@@ -1,6 +1,6 @@
 # P2 · 任务与执行 测试计划
 
-状态：**active（2026-11-20 执行证据回写；用例 0 pass / 4 partial / 5 missing）** — 覆盖口径见 §1、§4；pass 只表示该用例的断言已执行，不表示 PRD 的 AC 全覆盖。AC 级覆盖见 §6 的 30 行脚本矩阵（2026-11-26 实测），与这里的用例计数不是同一口径。
+状态：**active（2026-11-27 复核：AC 级 31 条全部 pass、542 条断言；用例级证据沿用 2026-11-20 记录，见 §2 与 §4）** — 覆盖口径见 §1、§4；pass 只表示该用例的断言已执行，不表示 PRD 的 AC 全覆盖。AC 级覆盖见 §6 的 31 行脚本矩阵（2026-11-27 实测），与这里的用例计数不是同一口径。
 > 产品域 spec：[`../../product/P2-TASK/spec.md`](../../product/P2-TASK/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
 
 <!-- EVIDENCE-SUMMARY-20261120 -->
@@ -149,10 +149,10 @@
 
 ## 4. 未实现与缺口
 
-- **unimplemented**：`PRD-TASK-003`、`PRD-TASK-004`、`PRD-TASK-005`。
+- **unimplemented**：无；`PRD-TASK-004` 与 `PRD-TASK-006` 为 `partial`，缺口见 `specs/product/P2-TASK/spec.md:136`、`:111`。
 - **用例级证据**：9 个用例 **pass 0 / partial 4 / missing 5**；pass 只表示该用例的断言已执行，不等于 PRD 覆盖。
 - **PRD 覆盖**：**0 covered / 0 partial / 6 gap**；本轮没有因局部证据升级任何 PRD 为 covered。
-- **AC 级补充**：2026-11-26 的 30 条 AC 脚本已登记在 §6，最近一轮 R3 整批（22:15:21–22:17:38，4 泳道）30 条全部 pass、断言 439 条，本节与 §2 的用例级计数未随之改写，两套数字按不同单位分别成立。
+- **AC 级补充**：31 条 AC 脚本已登记在 §6；2026-11-27 R5 整批（01:20:55 起，4 泳道）31 条全部 pass、542 条断言（`.tmp/p2-accept/r5-batch.json`），本节与 §2 的用例级计数未随之改写，两套数字按不同单位分别成立。
 - **未覆盖**：主用例 003–006 与 E3 仍 missing；任务 API、长任务进度、取消/重试、复杂度归属、权限与 375 无测试。
 - **证据命令/入口**：前端 `cd frontend && npm test`（**69/69 PASS**）、CDP `npm run test:e2e:cdp`（**11/11**，5 次）与后端 **223/223 PASS** 的交集；命令/环境见 [EVIDENCE](../../../docs/testing/EVIDENCE-20261120.md) 与 [BACKEND-EVIDENCE](../../../docs/testing/BACKEND-EVIDENCE-20261120.md)。
 - **限制**：本域 E2E/前端证据只覆盖既有 UI 路径；后端 223 PASS 只证明既有测试通过，不证明产品 AC 完成。Playwright Test 普通路径受沙箱限制，CI 未实跑。
@@ -166,13 +166,13 @@
 
 ## 6. AC 覆盖矩阵（ac-coverage 登记，2026-11-27）
 
-本节按 AC 粒度登记 31 条断言脚本，让 `scripts/ac-coverage.mjs` 能把 P2-TASK 域统计进来。口径与 §2、§4 的用例级计数不同：§2 的 9 个 TC 记的是 2026-11-20 那轮前端单测、后端测试与 CDP 用例的交集，本节记的是 2026-11-27 01:08:16–01:10:41 共享模式整批执行 `scripts/ac/` 脚本的结果，两套数字按不同单位分别成立，不能相加。31 条全部对应当前产物，没有沿用旧轮次的行。
+本节按 AC 粒度登记 31 条断言脚本，让 `scripts/ac-coverage.mjs` 能把 P2-TASK 域统计进来。口径与 §2、§4 的用例级计数不同：§2 的 9 个 TC 记的是 2026-11-20 那轮前端单测、后端测试与 CDP 用例的交集，本节记的是 2026-11-27 01:20:55 起、批次文件 mtime 01:23:20 的 R5 共享模式整批执行 `scripts/ac/` 脚本的结果（`.tmp/p2-accept/r5-batch.json`），两套数字按不同单位分别成立，不能相加。31 条全部对应当前产物，没有沿用旧轮次的行。测试计划早前写的 01:08:16–01:10:41 与该批次文件不符，不再作为本表的批次时间。
 
 登记规则由脚本决定，不按本表意图：`scripts/ac-coverage.mjs:81-89` 只认行首是 `|` 的表格行，行内必须有一格恰好等于 `pass`、`partial`、`missing`、`blocked` 之一才会登记；`script` 不是可写的状态词，而是脚本文件存在时由 `:124-140` 与 `:163` 推导出来的统计态。因此「判据类型」列写 `script`，「状态」列写实测判定。每行只能出现一个状态词，出现两个时 `scripts/check-evidence.mjs:300-326` 会把整行跳过。
 
 本轮构建与产物：2026-11-27 00:46:36 重建生产 `simo.exe`（sha256 `78e4b657…1E416A`），00:46:37.985 重建 `simo-testclock.exe`（sha256 `0e2bc007…16E8E01`）；前端 dist 于 00:46:27.73 完成构建（buildId `mwxsb8xc-9esox`），`frontend/src` 最新文件为 2026-11-26 22:51:59 的 `api.ts`，dist 晚于全部前端源码。`AC-TASK-006-03` 使用本轮 testclock，脚本内断言其 sha256 与本批一致。
 
-31 条断言合计 542 条取自 `.tmp/ac/<AC>.json` 的 `assertions`；每条生成时间取该文件的 `finishedAt`（Asia/Shanghai），耗时取 `durationMs`。批次汇总的 `elapsedMs` 为 144675 ms（`.tmp/p2-final-fix/run-batch-31.log`），按证据时间戳从首条 01:08:16 到末条 01:10:41 的跨度为 145361 ms，两者口径不同，差 686 ms；共享模式下分组并行，单条最长 49.6 s（003-03）、最短 11.1 s（005-03）。
+31 条断言合计 542 条取自 `.tmp/ac/<AC>.json` 的 `assertions`；每条生成时间取该文件的 `finishedAt`（Asia/Shanghai），耗时取 `durationMs`。`.tmp/p2-accept/r5-batch.json` 的 `elapsedMs` 为 144626，顶层 `startedAt`/`finishedAt` 为空，首条子记录起于 2026-11-27 01:20:55；`.tmp/p2-final-fix/run-batch-31.log` 记录 144675，两者差 49 ms。当前 `.tmp/ac` 的 `finishedAt` 落在 05:34–05:36，是提交后的一批重跑，只有单条 JSON、没有批次日志；重跑批次日志缺失，结论取自 r5 批次与重跑结果一致（31/31、542 条断言）。共享模式下分组并行，单条最长 49.6 s（003-03）、最短 11.1 s（005-03）。
 
 | # | AC | 标题 | 脚本 | 层级 | 判据类型 | 状态 | 断言数 | 最近实测 | 备注 |
 |---|---|---|---|---|---|---|---|---|---|

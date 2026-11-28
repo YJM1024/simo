@@ -68,7 +68,7 @@ mindmap
 | 域 | 名称 | 技术域码 | L2 | L3 | implemented | partial | unimplemented | 产品 spec | TEST |
 |---|---|---|---:|---:|---:|---:|---:|---|---|
 | [`P1`](#p1) | 会话与消息 | `CONV`/`SYNC` | 6 | 13 | 13 | 0 | 0 | [spec](../../specs/product/P1-CONV/spec.md) | [test](../../specs/test/P1-CONV/test-plan.md) |
-| [`P2`](#p2) | 任务与执行 | `TASK` | 3 | 6 | 0 | 3 | 3 | [spec](../../specs/product/P2-TASK/spec.md) | [test](../../specs/test/P2-TASK/test-plan.md) |
+| [`P2`](#p2) | 任务与执行 | `TASK` | 3 | 6 | 4 | 2 | 0 | [spec](../../specs/product/P2-TASK/spec.md) | [test](../../specs/test/P2-TASK/test-plan.md) |
 | [`P3`](#p3) | 工作台与视图 | `WORK` | 4 | 5 | 3 | 1 | 1 | [spec](../../specs/product/P3-WORK/spec.md) | [test](../../specs/test/P3-WORK/test-plan.md) |
 | [`P4`](#p4) | 文件与交付物 | `FILE` | 5 | 6 | 1 | 5 | 0 | [spec](../../specs/product/P4-FILE/spec.md) | [test](../../specs/test/P4-FILE/test-plan.md) |
 | [`P5`](#p5) | 记忆 | `MEM` | 3 | 6 | 0 | 5 | 1 | [spec](../../specs/product/P5-MEM/spec.md) | [test](../../specs/test/P5-MEM/test-plan.md) |
@@ -77,9 +77,9 @@ mindmap
 | [`P8`](#p8) | 设置与系统 | `SET`/`SYS` | 5 | 12 | 1 | 8 | 3 | [spec](../../specs/product/P8-SET/spec.md) | [test](../../specs/test/P8-SET/test-plan.md) |
 | [`P9`](#p9) | 工具与能力 | `TOOL` | 4 | 7 | 0 | 4 | 3 | [spec](../../specs/product/P9-TOOL/spec.md) | [test](../../specs/test/P9-TOOL/test-plan.md) |
 | [`P10`](#p10) | 指标 | `METRIC` | 3 | 6 | 3 | 2 | 1 | [spec](../../specs/product/P10-METRIC/spec.md) | [test](../../specs/test/P10-METRIC/test-plan.md) |
-| **合计** | — | 12 个技术域码 | **41** | **72** | **21** | **36** | **15** | **10/10** | **10/10** |
+| **合计** | — | 12 个技术域码 | **41** | **72** | **25** | **35** | **12** | **10/10** | **10/10** |
 
-> 覆盖口径（2026-11-22 P1 收口并移除 `PRD-SYNC-005`，2026-11-23 补 `PRD-CONV-009`，2026-11-26 该 PRD 交付并签发）：全仓 72 个 PRD = **13 covered / 37 partial / 22 gap**；P1 = **13 / 0 / 0**。上表 implemented / partial / unimplemented 三列统计实现状态，与覆盖状态分轴，全仓实现状态合计 21 implemented / 36 partial / 15 unimplemented；覆盖状态以各 PRD 行的“覆盖”列为准。
+> 覆盖口径（2026-11-22 P1 收口并移除 `PRD-SYNC-005`，2026-11-23 补 `PRD-CONV-009`，2026-11-26 该 PRD 交付并签发）：全仓 72 个 PRD = **13 covered / 37 partial / 22 gap**；P1 = **13 / 0 / 0**。上表 implemented / partial / unimplemented 三列统计实现状态，与覆盖状态分轴，全仓实现状态合计 25 implemented / 35 partial / 12 unimplemented；覆盖状态以各 PRD 行的“覆盖”列为准。
 
 ## 3. L2 / L3 功能点
 
@@ -156,22 +156,22 @@ mindmap
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-TASK-001` | 任务生命周期与执行组 | P0 | `partial` | [spec](../../specs/product/P2-TASK/spec.md#prd-task-001) | [CHG-B1-001](../../specs/changes/CHG-B1-001/spec.md)（AC 已改写为可判定） | [M1](../m1-contract.md) / [M10](../m10-contract.md) | — | [TC-P2-001](../../specs/test/P2-TASK/test-plan.md#tc-p2-001) |
-| `PRD-TASK-002` | 任务概览与进度 | P0 | `partial` | [spec](../../specs/product/P2-TASK/spec.md#prd-task-002) | [CHG-B1-001](../../specs/changes/CHG-B1-001/spec.md)（AC 已改写为可判定） | [M14](../m14-contract.md) / [M18](../m18-contract.md) | — | [TC-P2-002](../../specs/test/P2-TASK/test-plan.md#tc-p2-002) |
+| `PRD-TASK-001` | 任务生命周期与执行组 | P0 | `implemented` | [spec](../../specs/product/P2-TASK/spec.md#prd-task-001) | [CHG-B1-001](../../specs/changes/CHG-B1-001/spec.md)（AC 已改写为可判定） | [M1](../m1-contract.md) / [M10](../m10-contract.md) | — | [TC-P2-001](../../specs/test/P2-TASK/test-plan.md#tc-p2-001) |
+| `PRD-TASK-002` | 任务概览与进度 | P0 | `implemented` | [spec](../../specs/product/P2-TASK/spec.md#prd-task-002) | [CHG-B1-001](../../specs/changes/CHG-B1-001/spec.md)（AC 已改写为可判定） | [M14](../m14-contract.md) / [M18](../m18-contract.md) | — | [TC-P2-002](../../specs/test/P2-TASK/test-plan.md#tc-p2-002) |
 
 #### L2 · 长任务与异步
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-TASK-003` | 长任务异步与开始/结束消息 | P0 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P2-TASK/spec.md#prd-task-003) | [CHG-B1-001](../../specs/changes/CHG-B1-001/spec.md)（AC 已改写为可判定） | [M19](../m19-contract.md) | — | [TC-P2-003](../../specs/test/P2-TASK/test-plan.md#tc-p2-003) |
+| `PRD-TASK-003` | 长任务异步与开始/结束消息 | P0 | `implemented` | [spec](../../specs/product/P2-TASK/spec.md#prd-task-003) | [CHG-B1-001](../../specs/changes/CHG-B1-001/spec.md)（AC 已改写为可判定） | [M19](../m19-contract.md) | — | [TC-P2-003](../../specs/test/P2-TASK/test-plan.md#tc-p2-003) |
 | `PRD-TASK-006` | 取消·重试·预算·恢复 | P1 | `partial` | [spec](../../specs/product/P2-TASK/spec.md#prd-task-006) | [CHG-B1-001](../../specs/changes/CHG-B1-001/spec.md)（AC 已改写为可判定） | [M19](../m19-contract.md) | — | [TC-P2-004](../../specs/test/P2-TASK/test-plan.md#tc-p2-004) |
 
 #### L2 · 复杂度与归属
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-TASK-004` | 复杂度分级与确认门禁 | P0 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P2-TASK/spec.md#prd-task-004) | —（AC 已改写为可判定，CHG-B1-001） | [M10](../m10-contract.md) | — | [TC-P2-005](../../specs/test/P2-TASK/test-plan.md#tc-p2-005) |
-| `PRD-TASK-005` | 子会话与任务归属 | P0 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P2-TASK/spec.md#prd-task-005) | —（AC 已改写为可判定，CHG-B1-001） | [M1](../m1-contract.md) / [M10](../m10-contract.md) | — | [TC-P2-006](../../specs/test/P2-TASK/test-plan.md#tc-p2-006) |
+| `PRD-TASK-004` | 复杂度分级与确认门禁 | P0 | `partial` | [spec](../../specs/product/P2-TASK/spec.md#prd-task-004) | —（AC 已改写为可判定，CHG-B1-001） | [M10](../m10-contract.md) | — | [TC-P2-005](../../specs/test/P2-TASK/test-plan.md#tc-p2-005) |
+| `PRD-TASK-005` | 子会话与任务归属 | P0 | `implemented` | [spec](../../specs/product/P2-TASK/spec.md#prd-task-005) | —（AC 已改写为可判定，CHG-B1-001） | [M1](../m1-contract.md) / [M10](../m10-contract.md) | — | [TC-P2-006](../../specs/test/P2-TASK/test-plan.md#tc-p2-006) |
 
 ### P3 · 工作台与视图
 <a id="p3"></a>

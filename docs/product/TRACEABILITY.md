@@ -44,7 +44,7 @@
 | 域 | 已回写的部分证据 | 覆盖判定 | 不能升级的原因 |
 |---|---|---|---|
 | P1 会话与消息 | 前端 243/243（26.45s，0 skip）；后端全量 EXIT=0（16 个有测试的包全部 ok，另 10 个包无测试文件，`cmd/simo` 253.124s，日志 `backend/.tmp/final-backend.log`），定向 stop 2.07s、chat 整包 3.139s、停止上游 8.059s；E2E 19/19×2（01–16，07 OOS）；用例 33 条 AC = 33 通过 / 0 部分，SYNC-005 已移除、无 blocked 登记 | 已 13/0/0 | 2026-11-22 收口：12 个 PRD 判 covered；`PRD-CONV-006` 由 CDP 合成组合态补证（`IME-EVIDENCE-20261122.md`）；`PRD-CONV-005` 停止机制由 `stop_upstream_test.go` 假上游证明（10ms 取消、delta 0、idle 在 retracted 之后）；`PRD-CONV-008` 真机 304。2026-11-26 `PRD-CONV-009` 交付并签发：26 条 AC 全部 pass、560 条断言，升 covered |
-| P2 任务与执行 | RightPanel 6 展示层、E2E 06 定位 | 仍 0/0/6 | 后端生命周期/取消/重试/复杂度/子会话均无执行证据 |
+| P2 任务与执行 | 31 条 AC 脚本、RightPanel 6 展示层、E2E 06 定位 | 仍 0/0/6（实现轴 4/2/0） | 31 条 AC 已于 2026-11-27 执行（542 条断言），但 P2 无变更包与四列开发 spec，覆盖轴不升级；004/006 仍 partial |
 | P3 工作台与视图 | LibraryUtilities 2、App 工作台指标、RightPanel/E2E 07 | 仍 0/4/1 | WORK-005 未实现；真实 usage/每日聚合/最近活动未覆盖 |
 | P4 文件与交付物 | RightPanel 交付物、E2E 07 下载 | 仍 0/2/4 | 上传/隔离/预览/PDF/Office 未覆盖 |
 | P5–P9 | 后端 246/246 PASS（16 package with tests，0 skip）；P5 记忆、P6 团队、P7 调度、P8 设置/系统、P9 工具均有直接测试 | 仍 0/26/10 | 产品 AC/change 包/前端/权限/异常未齐；PASS 只证明既有测试通过 |
@@ -79,12 +79,12 @@
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
-| `PRD-TASK-001` | 任务生命周期与执行组 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-001](../../specs/test/P2-TASK/test-plan.md#tc-p2-001) | `gap` | 后端 tasks 路由存在，但无前端执行组完整契约、无域测试计划。 |
-| `PRD-TASK-002` | 任务概览与进度 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-002](../../specs/test/P2-TASK/test-plan.md#tc-p2-002) | `gap` | 右栏/概览已有部分展示；无 PRD、无 AC、无进度口径与测试。 |
-| `PRD-TASK-003` | 长任务异步与开始/结束消息 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-003](../../specs/test/P2-TASK/test-plan.md#tc-p2-003) | `gap` | 仅有 m19 契约；异步开始/结束消息、解耦与恢复未实现验收。 |
-| `PRD-TASK-006` | 取消·重试·预算·恢复 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-004](../../specs/test/P2-TASK/test-plan.md#tc-p2-004) | `gap` | 后端有 cancel/retry/runtime；预算/并发/恢复缺产品 spec 与前端入口。 |
-| `PRD-TASK-004` | 复杂度分级与确认门禁 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-005](../../specs/test/P2-TASK/test-plan.md#tc-p2-005) | `gap` | C0–C4 已写入 docs/task-complexity.md，但无实现、无测试。 |
-| `PRD-TASK-005` | 子会话与任务归属 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-006](../../specs/test/P2-TASK/test-plan.md#tc-p2-006) | `gap` | 父会话只维护 childSessionIds、子会话内建 Task 的规则已定，但未实现/未验证。 |
+| `PRD-TASK-001` | 任务生命周期与执行组 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-001](../../specs/test/P2-TASK/test-plan.md#tc-p2-001) | `gap` | 已实现（6 条 AC、96 条断言）；缺 P2 变更包与四列开发 spec，覆盖轴不升级。 |
+| `PRD-TASK-002` | 任务概览与进度 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-002](../../specs/test/P2-TASK/test-plan.md#tc-p2-002) | `gap` | 已实现（4 条 AC、61 条断言）；AC-002-03 已断言 5 秒内进度刷新且不刷新页面。 |
+| `PRD-TASK-003` | 长任务异步与开始/结束消息 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-003](../../specs/test/P2-TASK/test-plan.md#tc-p2-003) | `gap` | 已实现（6 条 AC、114 条断言）；开始/结束消息见 `tasks/notice.go:18-72,75-119`。 |
+| `PRD-TASK-006` | 取消·重试·预算·恢复 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-004](../../specs/test/P2-TASK/test-plan.md#tc-p2-004) | `gap` | 部分实现（7 条 AC、88 条断言）；`/runtime` 预算仍硬编码（`chat/runtime.go:306`）。 |
+| `PRD-TASK-004` | 复杂度分级与确认门禁 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-005](../../specs/test/P2-TASK/test-plan.md#tc-p2-005) | `gap` | 部分实现（4 条 AC 脚本、102 条断言）；C3/C4 经 `/api/chat` 的对话分级证据缺失。 |
+| `PRD-TASK-005` | 子会话与任务归属 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-006](../../specs/test/P2-TASK/test-plan.md#tc-p2-006) | `gap` | 已实现（4 条 AC、81 条断言）；子会话归属见 `tasks/child_sessions.go:16-81`。 |
 ### P3 · 工作台与视图
 <a id="p3"></a>
 
@@ -202,7 +202,7 @@
 ## 5. Gap 清单（按域）
 
 - **P1 会话与消息**：无 PRD 级 gap，13 个 PRD 全部 covered / 0 partial。`PRD-CONV-009`（会话内任务与编排）于 2026-11-26 交付并签发，26 条 AC 全部 pass、560 条断言，验收报告 [ACCEPT-CONV-007-R5](../testing/ACCEPT-CONV-007-R5-20261126.md)。其余 12 个 PRD 维持 covered（33 条既有 AC 全 pass）。非阻塞项：`AC-CONV-008-05` 的组件级负路径（G18）仍缺断言；真实厂商 403、跨标签双 WS、断网 e2e（CONV-005）与物理输入法（CONV-006）属环境限制，不进 AC 判据。
-- **P2 任务与执行**：`PRD-TASK-001`（partial）、`PRD-TASK-002`（partial）、`PRD-TASK-003`（unimplemented）、`PRD-TASK-006`（partial）、`PRD-TASK-004`（unimplemented）、`PRD-TASK-005`（unimplemented）
+- **P2 任务与执行**：`PRD-TASK-001`（implemented）、`PRD-TASK-002`（implemented）、`PRD-TASK-003`（implemented）、`PRD-TASK-005`（implemented）、`PRD-TASK-004`（partial，C3/C4 对话分级证据缺失）、`PRD-TASK-006`（partial，`/runtime` 预算未接线）
 - **P3 工作台与视图**：`PRD-WORK-005`（unimplemented）
 - **P4 文件与交付物**：`PRD-FILE-001`（partial）、`PRD-FILE-005`（partial）、`PRD-FILE-002`（partial）、`PRD-FILE-006`（partial）
 - **P5 记忆**：`PRD-MEM-001`（partial）、`PRD-MEM-006`（unimplemented）、`PRD-MEM-002`（partial）、`PRD-MEM-003`（partial）、`PRD-MEM-004`（partial）、`PRD-MEM-005`（partial）

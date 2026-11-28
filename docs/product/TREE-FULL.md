@@ -4,7 +4,7 @@
 
 口径说明三条。状态词只有 `covered` / `partial` / `gap` / `未建` 四个，`covered` 必须同时具备产品 AC、变更包、开发 spec、测试证据，缺一项即 `partial`（依据 `docs/product/TRACEABILITY.md:11-13`）。`未建` 只表示产品 spec 标 `unimplemented` 且代码侧查不到实现，与 `gap`（有实现但无 AC 或无证据）分开计数。代码实况一律用路由与文件名作证，凡本文件未列出证据的"存在"都不成立。
 
-数量基线：72 个 PRD = 13 covered / 37 partial / 22 gap；按实现轴是 21 implemented / 36 partial / 15 unimplemented（`docs/product/TREE.md` 第 2 节合计行）。`gap` 的 22 条里 15 条属于 `未建`、7 条属于有实现无证据，两个数相加等于 22。第 2 节逐域明细的逐条状态相加与这套域级计数一致，唯一按推断分配的是 P4 的四条（见 2.4 说明）。
+数量基线：72 个 PRD = 13 covered / 37 partial / 22 gap；按实现轴是 25 implemented / 35 partial / 12 unimplemented（`docs/product/TREE.md` 第 2 节合计行）。`gap` 的 22 条里 12 条属于 `未建`、10 条属于有实现但覆盖轴未升级（其中 P2 的 003/004/005 已有 AC 证据，缺变更包与四列开发 spec），两个数相加等于 22。第 2 节逐域明细的逐条状态相加与这套域级计数一致，唯一按推断分配的是 P4 的四条（见 2.4 说明）。
 
 ## 1. 总览
 

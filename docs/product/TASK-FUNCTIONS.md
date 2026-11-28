@@ -10,12 +10,12 @@
 
 | 功能点编号 | 标题 | 要解决的问题 | 状态 | 覆盖表状态 | 证据或缺口 |
 |---|---|---|---|---|---|
-| PRD-TASK-001 | 任务生命周期与执行组 | 让用户看见任务从创建到终态的完整过程，并能读取详情 | 部分实现 | partial（`specs/changes/CHG-CONV-007/spec.md:280-292`） | 状态机、列表、详情、批次创建均在（`backend/internal/modules/tasks/conv.go:100-151`、`:584-751`、`:947-1140`）；详情内没有重试、取消、编辑、删除入口；旧 `GET /api/tasks/{id}` 不校验会话（`backend/internal/modules/tasks/http.go:211-233`） |
-| PRD-TASK-002 | 任务概览与进度 | 让用户在右栏概览里看懂当前会话的执行情况 | 部分实现 | partial（同上） | 投影三组与计数在（`backend/internal/modules/sessions/spec_projection.go:184-352`）；ETag 与 5 秒刷新未验证；概览只列前 2 条任务（`frontend/src/components/library.tsx:1234-1239`），与 `AC-TASK-001-01` 的 3 行不一致 |
-| PRD-TASK-003 | 长任务异步与开始结束消息 | 发起后不阻塞对话，执行过程有始有终可追溯 | 部分实现 | unimplemented（`specs/product/P2-TASK/spec.md:182-189`） | 异步创建与任务卡消息已实现（`backend/internal/modules/chat/loop.go:549-605`、`conv.go:584-751`）；开始消息与单任务结束消息未实现（`backend/internal/modules/tasks/real_executor.go:62-122`、`workflow.go:447-450`） |
-| PRD-TASK-004 | 复杂度分级与确认门禁 | 按复杂度决定建不建任务与子会话，并在执行前确认方案 | 未实现 | unimplemented（同上） | 全仓没有 `complexity` 字段、C0 至 C4 分级函数与 `TaskPlan` 表（`backend/internal/core/task/task.go:102-144`、`backend/internal/core/eventlog/eventlog.go:36-41`）；只有 `docs/task-complexity.md` 的设计 |
-| PRD-TASK-005 | 子会话与任务归属 | 子会话里的任务不混进父会话，跨会话不可见 | 未实现 | unimplemented（同上） | 任务只按 `session_id` 归属（`conv.go:875-932`），没有 `childSessionIds`；父层“含 N 个子会话”入口不存在，前端按钮禁用（`frontend/src/app.tsx:1521`） |
-| PRD-TASK-006 | 取消、重试、预算与恢复 | 长任务可中止、可重来、资源耗尽后可恢复 | 部分实现 | partial（同上） | 取消、重试、恢复接口齐（`conv.go:1208-1728`）；预算耗尽停在 `running` 加资源等待，不是 `blocked`（`real_executor.go:102-119`）；旧重试接口没有状态守卫（`backend/internal/modules/tasks/service.go:386-415`） |
+| PRD-TASK-001 | 任务生命周期与执行组 | 让用户看见任务从创建到终态的完整过程，并能读取详情 | 已实现 | gap（覆盖轴未重算，见 `docs/product/TRACEABILITY.md:84`） | 状态机、列表、详情、批次创建均在（`backend/internal/modules/tasks/conv.go:100-151`、`:584-751`、`:947-1140`）；6 条 AC 已 pass（96 条断言）；跨会话读取由 `backend/internal/modules/tasks/http.go:228-230,309-310` 校验归属并返回 404 |
+| PRD-TASK-002 | 任务概览与进度 | 让用户在右栏概览里看懂当前会话的执行情况 | 已实现 | gap（同上） | 投影三组与计数在（`backend/internal/modules/sessions/spec_projection.go:184-352`）；AC-TASK-002-03 已断言 5 秒内进度刷新且不刷新页面（61 条断言） |
+| PRD-TASK-003 | 长任务异步与开始结束消息 | 发起后不阻塞对话，执行过程有始有终可追溯 | 已实现 | gap（覆盖轴未重算，见 `docs/product/TRACEABILITY.md:84`） | 异步创建、任务卡与开始/结束消息均在（`backend/internal/modules/chat/loop.go:549-605`、`backend/internal/modules/tasks/conv.go:584-751`、`backend/internal/modules/tasks/notice.go:18-72,75-119`）；6 条 AC 已登记为 pass（`.tmp/ac/AC-TASK-003-*.json`，114 条断言） |
+| PRD-TASK-004 | 复杂度分级与确认门禁 | 按复杂度决定建不建任务与子会话，并在执行前确认方案 | 部分实现 | partial（同上） | 核心已落地：`backend/internal/core/task/complexity.go`、`backend/internal/modules/tasks/plan.go`、`backend/internal/modules/chat/loop.go:584-604`、`frontend/src/components/library.tsx:536-590`；4 条 AC 脚本 pass（102 条断言），但 AC-TASK-004-01 仍以请求体 `multiRound`/`crossDomain` flag 直接建方案，C3/C4 经 `/api/chat` 的对话分级证据缺失，C4 无集成测试 |
+| PRD-TASK-005 | 子会话与任务归属 | 子会话里的任务不混进父会话，跨会话不可见 | 已实现 | gap（同上） | 子会话归属由 `backend/internal/modules/tasks/child_sessions.go:16-81` 投影；父层“含 N 个子会话”入口在 `frontend/src/app.tsx:1407-1408`、`frontend/src/components/library.tsx:1278-1400`；4 条 AC pass（81 条断言） |
+| PRD-TASK-006 | 取消、重试、预算与恢复 | 长任务可中止、可重来、资源耗尽后可恢复 | 部分实现 | partial（同上） | 取消、重试、预算触顶与恢复已落地（`backend/internal/modules/tasks/real_executor.go:45-52,108-127`；`conv.go:1596-1598` 重试守卫）；7 条 AC pass（88 条断言）；但 `GET /api/tasks/{id}/runtime` 仍硬编码 `taskTokenBudget:200000、remaining:200000、used:0`（`backend/internal/modules/chat/runtime.go:306`），D-03 未关闭 |
 | PRD-CONV-009 | 任务卡消息与右栏任务投影 | 在对话流与右栏里看见、打开并操作任务 | 已实现 | in 与 covered（`specs/changes/CHG-CONV-007/spec.md:280-292`） | 前端任务卡、筛选、详情、任务图、交付物全链在（`frontend/src/components/tasks.tsx`、`frontend/src/components/library.tsx`、`frontend/src/app.tsx`）；变更级 8 条 AC 已签 |
 
 ## 3 逐功能点展开
@@ -31,7 +31,7 @@
 5. B-001-05 列表同时返回 `counts`，键为 `all`、`pending`、`running`、`failed`、`done`，`blocked` 与 `queued` 计入 `pending`，来源 `conv.go:823-840`，对应 `AC-TASK-002-02`。
 6. B-001-06 详情返回 `task`、`steps`、`traces`、`deliverables`、`context`、`budget`，`currentStepId` 取第一个 `running` 步骤，没有时取第一个 `pending` 步骤，来源 `conv.go:1078-1140`，对应 `AC-TASK-001-02`、`AC-CONV-009-25`。
 7. B-001-07 详情请求带 `sessionId` 且与任务所属会话不一致时返回 404，错误码 `task_not_found`，文案“任务不存在”，来源 `conv.go:1078-1100`，对应 `AC-TASK-001-06`。
-8. B-001-08 旧的 `GET /api/tasks/{id}` 只按 id 查询，不接收也不校验 `sessionId`，跨会话读取因此没有被拦截，来源 `backend/internal/modules/tasks/http.go:211-233`，无对应 AC，是 `AC-TASK-001-06` 的缺口。
+8. B-001-08 旧的 `GET /api/tasks/{id}` 原先只按 id 查询，跨会话读取没有被拦截；现已改为按 `sessionId` 校验归属、不一致返回 404，`AC-TASK-001-06` 通过（13 条断言，`backend/internal/modules/tasks/http.go:228-230,309-310`）。
 9. B-001-09 详情轨迹首屏返回 200 条、上限 500 条，超过上限按上限截断，来源 `conv.go:1092-1128`，对应 `AC-CONV-009-26`。
 10. B-001-10 详情的 `context.historyCount` 固定为 0，`goal`、`inputs`、`constraints` 来自任务字段，没有输入与约束时返回空数组，来源 `conv.go:1131-1136`，对应 `AC-CONV-009-03`、`AC-CONV-009-25`。
 11. B-001-11 会话没有任务时列表返回空数组、计数全 0、`total=0`、`hasMore=false`，前端显示“本会话还没有任务”，来源 `conv.go:947-998`、`frontend/src/components/tasks.tsx:179-181`，对应 `AC-TASK-001-04`。
@@ -54,11 +54,11 @@
 
 1. B-003-01 用户界面只有对话意图一个创建入口：`loop.go` 在 `decision.TaskIntent` 为真且 `classifyTaskIntent` 命中时先经 `PlanTask` 写方案卡，确认后才派生任务，C0/C1 轻量请求直接回答、不建任务也不出方案卡（DEC-43），没有“新建任务”按钮；后端另有会话级 `POST /api/sessions/{id}/tasks`，不是 `POST /api/tasks`，来源 `backend/internal/modules/chat/loop.go:556-620`、`backend/internal/modules/tasks/plan.go:169-260`、`backend/internal/modules/tasks/conv_http.go:15-25`，对应 `AC-TASK-003-01`、`AC-TASK-003-06`。
 2. B-003-02 创建在事务内完成并立即返回 `batchId`、`tasks`、`messageId`、`counts`，对话不等待执行结束，来源 `conv.go:584-751`、`conv_http.go:78-82`，对应 `AC-TASK-003-01`。
-3. B-003-03 任务开始时应写一条 `role=agent`、`category=progress`、`taskId=T` 的消息，并把 `reportMessageId` 指向它；代码里没有这条写入，来源 `specs/product/P2-TASK/spec.md:95-96`，对应 `AC-TASK-003-02`，当前未实现。
-4. B-003-04 任务结束时只由 workflow 任务写汇报消息，单任务 `WorkflowID` 为空时 `workflow.go` 直接返回，因此单任务没有结束消息，来源 `real_executor.go:62-122`、`backend/internal/modules/tasks/workflow.go:447-450`、`backend/internal/modules/chat/workflow_reports.go:14-70`，对应 `AC-TASK-003-03`。
-5. B-003-05 单任务与 workflow 任务的结束消息字段集应相同；单任务没有结束消息，字段集一致性无从成立，来源同 B-003-04，对应 `AC-TASK-003-05`。
-6. B-003-06 服务重启后 `running` 任务置 `interrupted`，`summary` 写明可用 `retry` 新 attempt，但开始消息并不存在，因此“开始消息仍只有 1 条”的断言无法满足，来源 `service.go:118-184`、`specs/product/P2-TASK/spec.md:99-100`，对应 `AC-TASK-003-04`。
-7. B-003-07 创建时写的是 `category=task` 的任务卡消息，它承担入口与卡片展示，不能替代 `category=progress` 的开始消息，来源 `conv.go:584-751`、`specs/changes/CHG-CONV-007/spec.md:66-78`，对应 `AC-CONV-009-01` 与 `AC-TASK-003-02` 的差别。
+3. B-003-03 任务开始时写一条 `role=agent`、`category=progress`、`taskId=T` 的消息，并把 `reportMessageId` 指向它；由 `backend/internal/modules/tasks/notice.go:18-72` 的 `beginTaskNotice` 在 `queued/pending → running` 时以 CAS 写入，来源 `notice.go:18-72`，对应 `AC-TASK-003-02`（已 pass，11 条断言）。
+4. B-003-04 任务进入终态时写结束消息，含状态、结论与至少 1 个产物名，单任务与 workflow 任务都写；由 `backend/internal/modules/tasks/notice.go:75-119` 的 `finalizeTask` 以 CAS 写入，来源 `notice.go:75-119`、`backend/internal/modules/chat/workflow_reports.go:14-70`，对应 `AC-TASK-003-03`（已 pass，16 条断言）。
+5. B-003-05 单任务与 workflow 任务的结束消息字段集相同，二者都带 `taskId`、`category`、`endMessageId` 与至少 1 个产物名；来源 `notice.go:75-119`、`workflow_reports.go:14-70`，对应 `AC-TASK-003-05`（已 pass，25 条断言）。
+6. B-003-06 服务重启后 `running` 任务置 `interrupted`，`summary` 写明可用 `retry` 新 attempt；开始消息的 CAS 只匹配 `queued/pending` 且按 attempt 限定，重启后开始消息仍为 1 条，重试后新 attempt 再写 1 条；来源 `service.go:118-184`、`notice.go:18-72`，对应 `AC-TASK-003-04`（已 pass，16 条断言）。
+7. B-003-07 创建时写 `category=task` 的任务卡消息，承担入口与卡片展示；开始消息是独立的 `category=progress` 消息，两者并存、不可互相替代；来源 `conv.go:584-751`、`notice.go:18-72`，对应 `AC-CONV-009-01` 与 `AC-TASK-003-02`。
 8. B-003-08 会话不存在时创建返回 404“会话不存在”，参数非法返回 400，失败不落任务行，来源 `conv.go:584-600`，对应 `AC-TASK-003-01` 的失败路径。
 9. B-003-09 同一 `clientMutationId` 重复创建返回原批次并标 `idempotent=true`，不重复写任务与消息，来源 `conv.go:584-640`，对应 `AC-TASK-003-01` 的边界路径。
 
@@ -98,7 +98,7 @@
 8. B-006-08 重试把 `attempt` 加 1、状态置 `queued`、进度置 0、清空 `summary`、`outcome`、`failReason` 与等待字段，所有步骤回到 `pending`，任务 id 不变，来源 `conv.go:1492-1536`，对应 `AC-TASK-006-04`。
 9. B-006-09 重试不清空已有产物，`artifacts` 原样保留，来源 `conv.go:1492-1536`，对应 `AC-TASK-006-05`。
 10. B-006-10 重试时把下游中 `failed`、`cancelled`、`interrupted` 的任务一并重新排队，`done` 的下游不动，来源 `conv.go:1539-1565`，对应 `AC-TASK-006-04` 的级联路径。
-11. B-006-11 旧的 `POST /api/tasks/{id}/retry` 没有状态守卫，任何状态都会 `attempt` 加 1 并重新启动，与新接口的 409 行为冲突，来源 `service.go:386-415`，对应 `AC-TASK-006-04`，是缺口。
+11. B-006-11 旧的 `POST /api/tasks/{id}/retry` 原先没有状态守卫；现已与 `RetryConv` 共用 `retryableStatus`，运行中返回 409，`AC-TASK-006-02` 通过（8 条断言，`backend/internal/modules/tasks/conv.go:1277-1278`、`:1596-1598`）。
 12. B-006-12 预算耗尽时执行器把任务停在 `running`、`waitingReason=resource`、`outcome=budget_exceeded`，不置 `blocked`，来源 `real_executor.go:102-119`，对应 `AC-TASK-006-06`，与验收要求不符。
 13. B-006-13 恢复只接受 `waitingReason=resource` 的任务，`reason` 最长 200 字，其他情况返回 409，来源 `conv.go:1672-1700`，对应 `AC-TASK-006-06`。
 14. B-006-14 恢复保留已有 `running` 步骤，没有时把第一个 `pending` 或 `failed` 步骤置 `running`，`trigger_count` 加 1，进度与已完成步骤保留，来源 `conv.go:1700-1728`，对应 `AC-CONV-009-35`。
@@ -155,7 +155,7 @@ speckit 新增的 29 条 AC 与本节行为的对应关系如下，便于逐条�
 
 ## 4.4 取消与重试
 
-取消分 `self` 与 `chain` 两种范围，`chain` 只中断正在运行的下游，未开始的下游保持原状，已完成的保留（`conv.go:1298-1328`）。取消对终态是幂等的，返回 200 且不改 `updatedAt`（`conv.go:1220-1235`）。重试只接受三个失败类终态，重排时保留 id 与产物、重置步骤与进度（`conv.go:1468-1536`）。旧接口 `service.go` 的重试没有状态守卫，与新接口行为不一致（`service.go:386-415`）。这套规则约束 `PRD-TASK-001`、`PRD-TASK-006`。
+取消分 `self` 与 `chain` 两种范围，`chain` 只中断正在运行的下游，未开始的下游保持原状，已完成的保留（`conv.go:1298-1328`）。取消对终态是幂等的，返回 200 且不改 `updatedAt`（`conv.go:1220-1235`）。重试只接受三个失败类终态，重排时保留 id 与产物、重置步骤与进度（`conv.go:1468-1536`）。新旧两个重试入口共用 `retryableStatus` 状态守卫，运行中返回 409（`conv.go:1277-1278`、`service.go:445-450`）。这套规则约束 `PRD-TASK-001`、`PRD-TASK-006`。
 
 ## 4.5 预算与时限
 
@@ -171,11 +171,11 @@ speckit 新增的 29 条 AC 与本节行为的对应关系如下，便于逐条�
 
 ## 4.8 归属与隔离
 
-任务只按 `session_id` 归属，列表、计数、投影、任务图、交付物都带会话条件（`conv.go:875-932`、`conv.go:1768-1890`）。新接口在详情与四个写操作上校验会话，不一致返回 404（`conv_http.go:169-243`）。旧 `GET /api/tasks/{id}` 不校验会话，是隔离缺口（`http.go:211-233`）。会话树有 `parent_id`，但任务没有 `childSessionIds`，父层不统计子任务（`backend/internal/modules/sessions/migrations.go:34-42`、`conv.go:875-932`）。这套规则约束 `PRD-TASK-001`、`PRD-TASK-005`。
+任务只按 `session_id` 归属，列表、计数、投影、任务图、交付物都带会话条件（`conv.go:875-932`、`conv.go:1768-1890`）。新接口在详情与四个写操作上校验会话，不一致返回 404（`conv_http.go:169-243`）。旧 `GET /api/tasks/{id}` 也已在 `http.go:228-230,309-310` 校验归属并返回 404。会话树有 `parent_id`，子会话归属由 `tasks/child_sessions.go:16-81` 投影，父层按 `childSessionIds` 统计子任务。这套规则约束 `PRD-TASK-001`、`PRD-TASK-005`。
 
 ## 4.9 消息与卡片
 
-创建任务时写一条 `category=task`、`role=agent` 的消息，单任务卡承担入口，多任务折叠为汇总卡（`conv.go:584-751`、`tasks.tsx:253-378`）。任务消息必带 `taskId`，批次消息带 `batchId` 与任务数（`tasks.tsx:563-595`）。开始消息与单任务结束消息未实现，workflow 任务的汇报消息由 `workflow_reports.go` 写入（`real_executor.go:62-122`、`workflow.go:447-450`、`workflow_reports.go:14-70`）。卡片上的确认、取消、恢复是写入口，详情本身只读（`tasks.tsx:253-304`、`tasks.tsx:474-696`）。这套规则约束 `PRD-TASK-003` 与 `PRD-CONV-009`。
+创建任务时写一条 `category=task`、`role=agent` 的消息，单任务卡承担入口，多任务折叠为汇总卡（`conv.go:584-751`、`tasks.tsx:253-378`）。任务消息必带 `taskId`，批次消息带 `batchId` 与任务数（`tasks.tsx:563-595`）。开始消息与结束消息由 `backend/internal/modules/tasks/notice.go:18-72,75-119` 写入，单任务与 workflow 任务都有；`workflow_reports.go:14-70` 保留 workflow 的汇报消息。卡片上的确认、取消、恢复是写入口，详情本身只读（`tasks.tsx:253-304`、`tasks.tsx:474-696`）。这套规则约束 `PRD-TASK-003` 与 `PRD-CONV-009`。
 
 ## 4.10 交付物
 
@@ -217,7 +217,7 @@ C-02 预算耗尽的终态不一致。`AC-TASK-006-06` 要求预算触顶时任�
 
 C-03 覆盖表对 001、002、006 的描述过期。`specs/changes/CHG-CONV-007/spec.md:280-292` 写这三个功能点“缺前端入口”，而代码已有任务列表、详情、筛选、任务卡、取消、重试与恢复入口（`frontend/src/components/tasks.tsx`、`frontend/src/app.tsx`）。影响是变更包看起来把前端入口留给了后续批次，实际入口已交付，追溯时会把已完成项误判为缺口。建议裁决为更新覆盖表理由为“部分实现，缺开始结束消息、预算 blocked、子会话归属”，并保留 partial 状态。
 
-C-04 旧详情接口不校验会话。`AC-TASK-001-06` 与 `AC-TASK-005-03` 要求跨会话 404，新接口满足（`conv_http.go:194-210`），旧 `GET /api/tasks/{id}` 只按 id 查询（`http.go:211-233`）。影响是调用旧接口可以读到别的会话的任务标题与状态，隔离在旧路径上失效。建议裁决为下线旧路由或让它强制要求 `sessionId`，并在 `docs/product/TRACEABILITY.md` 记录旧路径为待移除。
+C-04 旧详情接口不校验会话（已关闭）。`AC-TASK-001-06` 与 `AC-TASK-005-03` 要求跨会话 404，新接口满足（`conv_http.go:194-210`），旧 `GET /api/tasks/{id}` 也已在 `http.go:228-230,309-310` 校验归属并返回 404；`AC-TASK-001-06` 通过（13 条断言）。
 
 C-05 `childSessionIds` 与父入口不存在。`specs/speckit/task-domain/spec.md` 的 Key Entities 要求 `TaskPlan.childSessionIds`，`AC-TASK-005-02` 要求父会话给“含 1 个子会话”入口；代码没有 `TaskPlan` 表、没有 `childSessionIds` 字段，前端“含子会话”按钮禁用并提示“当前版本仅加载当前会话”（`docs/task-complexity.md:21-36`、`app.tsx:1521`）。影响是父层无法展示子会话任务，也无法完成 C3、C4 的归属验收。建议裁决为先在任务域补 `childSessionIds` 与统计接口，再做入口，`AC-TASK-005-02` 随实现一起验收。
 
@@ -227,7 +227,7 @@ C-07 八个存储态与前端四套文案不一致。`FR-002` 要求 8 个状态
 
 C-08 `queued` 的计数口径冲突。`FR-003` 要求 `queued` 不并入“未开始”，四片筛选按存储态计数；`conv.go:823-840` 把 `blocked` 与 `queued` 都计入 `pending`，`spec_projection.go:343-352` 也把它们并入 `pending`。影响是“未开始”片与计数包含排队中与阻塞中的任务，用户看到的数字大于真正未开始的任务数。建议裁决为计数增加 `queued`、`blocked` 两个键，筛选片仍保持四片，但每片标注包含哪些存储态。
 
-C-09 开始消息的类别冲突。`AC-TASK-003-02` 与 Q-01 裁定开始消息为 `category=progress`，`CHG-CONV-007` 又用 `category=task` 的任务卡取代 B1-01 的开始消息，历史 `progress` 消息不迁移（`specs/changes/CHG-CONV-007/spec.md:66-78`、`specs/product/P2-TASK/spec.md:215`）。影响是同一“任务开始”语义存在两种消息类别，按旧判据验收会要求一条并不存在的 `progress` 消息。建议裁决为以 `category=task` 为唯一任务消息类别，废除 `AC-TASK-003-02` 的 `progress` 断言，改为断言任务卡的 `taskId` 与 `reportMessageId`。
+C-09 开始消息的类别冲突已关闭（2026-11-27 复核）。`AC-TASK-003-02` 与 Q-01 裁定开始消息为 `category=progress`，`CHG-CONV-007` 的任务卡用 `category=task`；`backend/internal/modules/tasks/notice.go:18-72` 现已在任务进入 `running` 时写 `progress` 开始消息，两种类别分别承担开始与入口，不再互相取代（`specs/changes/CHG-CONV-007/spec.md:66-78`、`specs/product/P2-TASK/spec.md:96`）。
 
 C-10 汇总卡展开上限冲突。`FR-007` 与 `AC-CONV-009-02` 要求默认 10 条、展开上限 50 条；前端默认 10 条、展开上限 100 条，后端单批上限 12 条（`tasks.tsx:312-378`、`conv.go:441-579`）。影响是“展开上限 50”永远触发不到，因为单批最多 12 条，而前端上限 100 也没有实际意义。建议裁决为把单批上限与汇总卡上限统一到 12 条，或把单批上限放宽到 50 条并保留展开 50。
 
@@ -236,6 +236,8 @@ C-11 重启后 `queued` 是否重排冲突。`AC-TASK-006-07` 与 `FR-016` 要�
 C-12 进度刷新机制冲突。Q-04 裁定进度走 `task.progress` 事件加 5 秒兜底轮询（`specs/product/P2-TASK/spec.md:218`），代码没有 `task.progress` 事件，只有 `task.updated`，前端也没有 5 秒定时轮询，只有事件驱动的 300 毫秒节流（`eventlog.go:36-41`、`app.tsx:813-841`）。影响是按 Q-04 验收会找不到 `task.progress`，断网或事件丢失时也没有兜底刷新。建议裁决为保留 `task.updated` 作为唯一进度事件，补一个低频兜底刷新，并把 Q-04 改成“事件优先、低频兜底”。
 
 ## 7 缺口清单
+
+> 本节是 2026-11-20 的审计快照，保留当时的缺口记录；其中 004 的复杂度分级与确认方案、005 的 `childSessionIds`、确认卡与提示已在后续实现。当前状态以文件第 2 节「功能点总表」的状态列为准（第 11-18 行）。
 
 缺实现，共 11 条。
 

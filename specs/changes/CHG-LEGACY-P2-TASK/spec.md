@@ -9,7 +9,7 @@ Implements: PRD-TASK-001, PRD-TASK-002, PRD-TASK-003, PRD-TASK-006, PRD-TASK-004
 - 日期：2026-11-20
 - 产品依据：`specs/product/P2-TASK/spec.md`
 - 实现状态：3 个部分实现（TASK-001/002/006）、3 个未实现（TASK-003/004/005）
-- 追溯状态：**0 covered / 0 partial / 6 gap**（按 `docs/product/TRACEABILITY.md` 当前实际；审计建议 0/3/3 与 TRACE 不一致，未按建议数改写，待统一口径）
+- 追溯状态：**0 covered / 0 partial / 6 gap**（覆盖轴，按 `docs/product/TRACEABILITY.md`；实现轴为 4 implemented / 2 partial / 0 unimplemented，2026-11-27 已统一，不再保留旧建议数）
 - 追溯：6 个 PRD 均有本 CHANGE 包，但六类产物与完整 AC 证据未闭环
 Change：CHG-LEGACY-P2-TASK
 变更类型：纯文档（历史归档补登，不改实现与产品 AC）
