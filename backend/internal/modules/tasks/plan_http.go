@@ -1,6 +1,9 @@
 package tasks
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
@@ -11,6 +14,7 @@ import (
 // 任务方案接口（PRD-TASK-004）：分级创建、查询、确认、拒绝。
 // 确认/拒绝都以方案状态为准做幂等：重复确认 200；已拒绝再确认 409；重复拒绝 200。
 func (m *Module) registerPlanHTTP(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/sessions/{id}/followups", m.handleFollowups)
 	mux.HandleFunc("POST /api/sessions/{id}/task-plans", m.handlePlanCreate)
 	mux.HandleFunc("GET /api/sessions/{id}/task-plans", m.handlePlanList)
 	mux.HandleFunc("GET /api/sessions/{id}/task-plans/{planId}", m.handlePlanGet)
@@ -36,8 +40,8 @@ func (m *Module) handlePlanCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	payload := map[string]any{
 		"ok": true, "complexity": result.Complexity.Complexity,
-		"classification": result.Complexity,
-		"plan":           result.Plan,
+		"classification":       result.Complexity,
+		"plan":                 result.Plan,
 		"requiresConfirmation": result.Plan != nil,
 	}
 	if result.Plan != nil {
@@ -103,7 +107,11 @@ func (m *Module) handlePlanReject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = m.readJSON(r, &body)
+	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil || len(bytes.TrimSpace(payload)) != 0 && json.Unmarshal(payload, &body) != nil {
+		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_argument", "请求体不是合法 JSON")
+		return
+	}
 	plan, err := m.RejectTaskPlan(r.Context(), sessionID, strings.TrimSpace(r.PathValue("planId")), body.Reason)
 	if err != nil {
 		writeConvError(w, err)

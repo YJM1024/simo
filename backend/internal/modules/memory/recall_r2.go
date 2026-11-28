@@ -78,8 +78,9 @@ type recallGraphResult struct {
 }
 
 func (m *Module) expandRecallGraph(ctx context.Context, seeds []string, scores map[string]float64,
-	why map[string]string, budget map[string]any) recallGraphResult {
+	why map[string]string, budget map[string]any, visibility recallVisibility) recallGraphResult {
 	out := recallGraphResult{edges: map[string]RecallEdge{}, hops: []map[string]any{}, warnings: []string{}}
+	asOf := time.Now().UnixMilli()
 	limit := 1
 	if r2RecallEnabled() {
 		limit = 2
@@ -133,10 +134,14 @@ func (m *Module) expandRecallGraph(ctx context.Context, seeds []string, scores m
 			if edgeLimitHit {
 				break
 			}
-			rows, err := m.store.Query(ctx, `SELECT src_entity,rel_type,dst_entity,source_item,source_version,confidence,edge_id
-				FROM recall_edges WHERE src_entity=? AND direction='forward'
-				ORDER BY confidence DESC, edge_id ASC LIMIT ?`, src, maxPerLayer)
+			rows, err := m.store.Query(ctx, `SELECT e.src_entity,e.rel_type,e.dst_entity,e.source_item,e.source_version,e.confidence,e.edge_id
+				FROM recall_edges e JOIN memories m ON m.id=e.source_item
+				WHERE e.src_entity=? AND e.direction='forward' AND e.valid_from<=? AND (e.valid_to=0 OR e.valid_to>?)
+					AND (e.source_version=m.version OR EXISTS (SELECT 1 FROM memory_item_history h
+						WHERE h.item_id=e.source_item AND h.version=e.source_version))
+				AND `+visibility.where+` ORDER BY e.confidence DESC, e.edge_id ASC LIMIT ?`, append(append([]any{src, asOf, asOf}, visibility.args...), maxPerLayer)...)
 			if err != nil {
+				out.warnings = appendUniqueStrings(out.warnings, "graph_degraded")
 				continue
 			}
 			for rows.Next() {
@@ -146,7 +151,7 @@ func (m *Module) expandRecallGraph(ctx context.Context, seeds []string, scores m
 				if rows.Scan(&from, &relType, &to, &sourceItem, &sourceVersion, &confidence, &edgeID) != nil {
 					continue
 				}
-				if to == "" || sourceItem == "" || confidence < 0.2 {
+				if to == "" || sourceItem == "" || confidence < 0.2 || visibility.entities[to] {
 					continue
 				}
 				out.edgeVisits++

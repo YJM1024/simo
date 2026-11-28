@@ -327,5 +327,16 @@ func migrations() []sqlite.Migration {
 				return err
 			},
 		},
+		{Version: 12, Name: "session follow-up sources and handoffs", Up: migrateFollowups},
+		{
+			Version: 13, Name: "seal follow-up input per task attempt",
+			Up: func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `CREATE TABLE task_followup_receipts(
+					task_id TEXT NOT NULL, attempt INTEGER NOT NULL, closed INTEGER NOT NULL CHECK(closed IN (0,1)),
+					PRIMARY KEY(task_id, attempt))`)
+				return err
+			},
+		},
+		{Version: 14, Name: "order follow-up evidence by actual dispatch", Up: migrateFollowupInputs},
 	}
 }

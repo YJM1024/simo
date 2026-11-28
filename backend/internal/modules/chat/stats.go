@@ -1,10 +1,9 @@
 package chat
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -83,6 +82,10 @@ func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	buckets := buildStatsBuckets(from, to, granularity)
+	if len(buckets) == 1000 && buckets[len(buckets)-1].End < to.UnixMilli() {
+		httpserver.WriteError(w, http.StatusBadRequest, "时间区间超过 1000 个统计分组")
+		return
+	}
 	bucketIndex := make(map[int64]int, len(buckets))
 	for i := range buckets {
 		bucketIndex[buckets[i].Start] = i
@@ -92,7 +95,7 @@ func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) {
 		if item, ok := sessions[id]; ok {
 			return item
 		}
-		item := &statsSession{SessionID: id, SessionTitle: m.sessionTitle(context.Background(), id)}
+		item := &statsSession{SessionID: id}
 		sessions[id] = item
 		return item
 	}
@@ -108,8 +111,7 @@ func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) {
 			buckets[idx].Tasks++
 		}
 	}
-	addTokens := func(sessionID string, at int64, prompt, completion, reasoning int64) {
-		total := prompt + completion + reasoning
+	addTokens := func(sessionID string, at int64, prompt, completion, reasoning, total int64) {
 		item := ensureSession(sessionID)
 		item.PromptTokens += prompt
 		item.CompletionTokens += completion
@@ -125,103 +127,65 @@ func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) {
 
 	fromMS := from.UnixMilli()
 	toMS := to.UnixMilli()
-	rows, err := m.store.Query(r.Context(), `SELECT session_id, at FROM messages
-		WHERE at >= ? AND at <= ? AND internal = 0`, fromMS, toMS)
+	// Consume and close each cursor before looking up associated resources. The
+	// application uses a single SQLite connection for both projections and lookups.
+	for _, series := range []struct {
+		query string
+		add   func(string, int64)
+	}{
+		{`SELECT session_id,at FROM messages WHERE at BETWEEN ? AND ? AND internal=0 AND role IN ('user','agent')`, addMessage},
+		{`SELECT session_id,created_at FROM tasks WHERE created_at BETWEEN ? AND ?`, addTask},
+	} {
+		query := series.query
+		args := []any{fromMS, toMS}
+		if sessionFilter != "" {
+			query += " AND session_id=?"
+			args = append(args, sessionFilter)
+		}
+		rows, err := m.store.Query(r.Context(), query, args...)
+		if err != nil {
+			httpserver.WriteError(w, http.StatusInternalServerError, "读取统计失败")
+			return
+		}
+		for rows.Next() {
+			var id string
+			var at int64
+			if err = rows.Scan(&id, &at); err != nil {
+				break
+			}
+			series.add(id, at)
+		}
+		rowErr := rows.Err()
+		closeErr := rows.Close()
+		if err != nil || rowErr != nil || closeErr != nil {
+			httpserver.WriteError(w, http.StatusInternalServerError, "读取统计失败")
+			return
+		}
+	}
+	seen := map[string]bool{}
+	samples, err := m.queryUsageSamples(r, fromMS, toMS, seen)
 	if err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "读取消息统计失败")
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取用量失败")
 		return
 	}
-	type statRow struct {
-		SessionID string
-		At        int64
+	turns, err := m.queryMetricTurns(r, fromMS, toMS)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取历史用量失败")
+		return
 	}
-	messageRows := make([]statRow, 0, 32)
-	for rows.Next() {
-		var item statRow
-		if rows.Scan(&item.SessionID, &item.At) == nil && (sessionFilter == "" || item.SessionID == sessionFilter) {
-			messageRows = append(messageRows, item)
+	for _, sample := range workbenchTokenSamples(samples, turns, seen) {
+		if sessionFilter != "" && sample.sessionID != sessionFilter {
+			continue
 		}
-	}
-	_ = rows.Close()
-	for _, item := range messageRows {
-		addMessage(item.SessionID, item.At)
-	}
-
-	rows, err = m.store.Query(r.Context(), `SELECT session_id, created_at FROM tasks
-		WHERE created_at >= ? AND created_at <= ?`, fromMS, toMS)
-	if err == nil {
-		taskRows := make([]statRow, 0, 16)
-		for rows.Next() {
-			var item statRow
-			if rows.Scan(&item.SessionID, &item.At) == nil && (sessionFilter == "" || item.SessionID == sessionFilter) {
-				taskRows = append(taskRows, item)
-			}
-		}
-		_ = rows.Close()
-		for _, item := range taskRows {
-			addTask(item.SessionID, item.At)
-		}
-	}
-
-	rows, err = m.store.Query(r.Context(), `SELECT at, payload FROM events
-		WHERE type = ? AND at >= ? AND at <= ?`, "usage.recorded", fromMS, toMS)
-	if err == nil {
-		type usageEvent struct {
-			At      int64
-			Payload []byte
-		}
-		events := make([]usageEvent, 0, 16)
-		for rows.Next() {
-			var at int64
-			var raw string
-			if rows.Scan(&at, &raw) == nil {
-				events = append(events, usageEvent{At: at, Payload: []byte(raw)})
-			}
-		}
-		_ = rows.Close()
-		type usagePayload struct {
-			ReplyID   string `json:"replyId"`
-			TaskID    string `json:"taskId"`
-			SessionID string `json:"sessionId"`
-			Usage     struct {
-				PromptTokens     int64 `json:"promptTokens"`
-				CompletionTokens int64 `json:"completionTokens"`
-				ReasoningTokens  int64 `json:"reasoningTokens"`
-				TotalTokens      int64 `json:"totalTokens"`
-			} `json:"usage"`
-		}
-		sessionCache := make(map[string]string)
-		for _, event := range events {
-			var payload usagePayload
-			if json.Unmarshal(event.Payload, &payload) != nil {
-				continue
-			}
-			sessionID := strings.TrimSpace(payload.SessionID)
-			if sessionID == "" && strings.TrimSpace(payload.ReplyID) != "" {
-				if cached, ok := sessionCache[payload.ReplyID]; ok {
-					sessionID = cached
-				} else {
-					_ = m.store.QueryRow(r.Context(), `SELECT session_id FROM messages WHERE id = ?`, payload.ReplyID).Scan(&sessionID)
-					sessionCache[payload.ReplyID] = sessionID
-				}
-			}
-			if sessionID == "" || (sessionFilter != "" && sessionID != sessionFilter) {
-				continue
-			}
-			reasoning := payload.Usage.ReasoningTokens
-			prompt := payload.Usage.PromptTokens
-			completion := payload.Usage.CompletionTokens
-			if prompt+completion+reasoning == 0 && payload.Usage.TotalTokens > 0 {
-				completion = payload.Usage.TotalTokens
-			}
-			addTokens(sessionID, event.At, prompt, completion, reasoning)
-		}
+		addTokens(sample.sessionID, sample.at, sample.prompt, sample.completion, sample.reasoning, sample.total)
 	}
 
 	bySession := make([]statsSession, 0, len(sessions))
 	for _, item := range sessions {
+		item.SessionTitle = m.sessionTitle(r.Context(), item.SessionID)
 		bySession = append(bySession, *item)
 	}
+	sort.Slice(bySession, func(i, j int) bool { return bySession[i].SessionID < bySession[j].SessionID })
 	totals := statsSession{}
 	for i := range buckets {
 		switch metric {
@@ -260,7 +224,7 @@ func parseStatsTime(raw string, endOfDay bool) (time.Time, error) {
 	}
 	if parsed, err := time.ParseInLocation("2006-01-02", raw, time.Local); err == nil {
 		if endOfDay {
-			return parsed.Add(24*time.Hour - time.Millisecond), nil
+			return parsed.AddDate(0, 0, 1).Add(-time.Millisecond), nil
 		}
 		return parsed, nil
 	}

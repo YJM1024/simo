@@ -1,0 +1,68 @@
+// Local scripted replies for the executable's normal model transport. No external model or credentials.
+import http from 'node:http'
+
+export async function startFixture(scenario) {
+  const summary='已核对三个输入项目，结论已存入公开台账。'
+  const call=(id,name,args)=>({tool_calls:[{index:0,id,type:'function',function:{name,arguments:JSON.stringify(args)}}]})
+  const file=scenario==='p4-more'?'季度报告.md':'验收台账.md'
+  const grant='我授权你在子会话独立跟进此预算差额。'
+  const server=http.createServer(async(req,res)=>{
+    if (req.method!=='POST' || req.url!=='/v1/chat/completions') {
+      res.writeHead(404).end()
+      return
+    }
+    try {
+      let raw=''
+      for await(const chunk of req) {
+        raw+=chunk
+        if(raw.length>1024*1024) throw Error('oversize fixture request')
+      }
+      const {messages}=JSON.parse(raw)
+      const system=messages[0]?.content || ''
+      const lastTool=messages.filter(message=>message.role==='tool').at(-1)
+      let delta
+      if(system.startsWith('判断用户消息')) delta={content:'{}'}
+      else if(scenario==='p1-content' && messages.at(-1)?.role==='user' && messages.at(-1).content.includes('请发一张回执表单')) {
+        delta=call('request_delivery_receipt','actions_invoke',{name:'chat.send_card',args:{
+          fallbackText:'请填写回执上的签收人。',schema:{
+            title:'签收回执',equivalence:{chatPrompt:'填写签收人并确认'},
+            blocks:[{id:'receipt',type:'form',props:{fields:[{kind:'text',name:'recipient',label:'签收人'}]},
+              actions:[{id:'confirm',action:'chat.send',label:'确认',route:'agent'}]}]
+          }
+        }})
+      }
+      else if(!system.includes('任务执行器')) delta={content:'已收到工作请求。'}
+      else if(['p2-file','p4-more'].includes(scenario)) delta=lastTool?.content?.includes('OK:')
+        ? {content:summary}
+        : call('one_authorized_file','write',{file_path:file,content:'# '+file.slice(0,-3)+'\n三项记录已经核对。'})
+      else if(system.includes('本次授权的输入为当前跟进任务')) delta={content:'凭证独立核查已完成。'}
+      else if(lastTool) delta={content:'原任务继续并已核对其余记录。'}
+      else delta=call('one_progress_finding','follow_up',{issueKey:'预算差额',title:'预算差额核验',
+        summary:'执行当前预算核对时发现一处差额，需要独立核验凭证。',grantQuote:grant})
+      res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'})
+      const frame=(payload,finish=null)=>'data: '+JSON.stringify({id:'local-fixture',object:'chat.completion.chunk',
+        model:'local-fixture',choices:[{index:0,delta:payload,finish_reason:finish}]})+'\n\n'
+      res.end(frame({role:'assistant'})+frame(delta)+frame({},delta.tool_calls?'tool_calls':'stop')+'data: [DONE]\n\n')
+    } catch {
+      if(!res.headersSent) res.writeHead(400)
+      res.end()
+    }
+  })
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+  return {url:'http://127.0.0.1:'+server.address().port+'/v1',
+    close:()=>new Promise(resolve=>server.close(resolve))}
+}
+
+export async function propose(page,request) {
+  await page.getByRole('button',{name:'新建会话',exact:true}).first().click()
+  const active=page.locator('.session-row.is-active:not([data-session-id="main"])')
+  await active.waitFor()
+  const id=await active.getAttribute('data-session-id')
+  await page.locator('aside.inspector[data-session="'+id+'"]').waitFor()
+  const box=page.getByRole('textbox',{name:'消息输入框'})
+  await box.fill(request)
+  await box.press('Enter')
+  const plan=page.locator('.msg-plan-card[data-status="pending"][data-complexity="C2"]')
+  await plan.waitFor()
+  return {id,plan}
+}

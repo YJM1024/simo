@@ -72,6 +72,7 @@ const (
 )
 
 type activeTurn struct {
+	OwnerAgentID     string
 	ID               string
 	SessionID        string
 	ReplyID          string
@@ -95,7 +96,7 @@ type activeTurn struct {
 	completionTokens atomic.Int64
 	reasoningTokens  atomic.Int64
 	totalTokens      atomic.Int64
-	model            string
+	model            atomic.Pointer[string]
 	metricsOnce      sync.Once
 	timeoutMu        sync.Mutex
 	timeoutReason    string
@@ -171,7 +172,13 @@ func (m *Module) startTurnExplicit(ctx context.Context, sessionID, text string, 
 	}
 	if m.sessions != nil {
 		session, err := m.sessions.Get(ctx, sessionID)
-		if err == nil && session.Archived != 0 {
+		if errors.Is(err, coresession.ErrNotFound) {
+			return Message{}, newRequestError("session_not_found", "会话不存在")
+		}
+		if err != nil {
+			return Message{}, fmt.Errorf("读取会话失败: %w", err)
+		}
+		if session.Archived != 0 {
 			return Message{}, newRequestError(codeSessionArchived, "会话已归档（只读），请先 unarchive")
 		}
 	}
@@ -267,9 +274,6 @@ func (m *Module) startTurnExplicit(ctx context.Context, sessionID, text string, 
 		Status:    "running",
 		StartedAt: now,
 	}
-	if err := m.createTurn(ctx, turn); err != nil {
-		return Message{}, fmt.Errorf("创建 turn 失败: %w", err)
-	}
 
 	user := Message{
 		ID:           newID("msg"),
@@ -289,18 +293,30 @@ func (m *Module) startTurnExplicit(ctx context.Context, sessionID, text string, 
 		user.RoutedFrom = originalSessionID
 		user.RoutedTo = sessionID
 	}
-	if !internal {
-		if err := m.createMessageWithAttachments(ctx, user); err != nil {
-			return Message{}, fmt.Errorf("写入用户消息失败: %w", err)
-		}
-		if routeTo != "" {
-			m.emitRouteAudit(ctx, originalSessionID, sessionID, user.ID, routeReason)
-			m.recordMessageRoute(ctx, user.ID, originalSessionID, sessionID, routeReason)
-		}
-		if _, err := m.events.Append(ctx, eventlog.TypeMessageCreated, user); err != nil {
-			return Message{}, fmt.Errorf("写 message.created 失败: %w", err)
-		}
+	reply := Message{
+		ID:           newID("msg"),
+		SessionID:    sessionID,
+		SessionTitle: sessionTitle,
+		Role:         RoleAgent,
+		Text:         "",
+		At:           time.Now().UnixMilli(),
+		Status:       StatusStreaming,
+		Attachments:  []Attachment{},
+		SessionPath:  sessionPath,
+		AgentID:      ownerAgentID,
 	}
+	if routeTo != "" {
+		reply.RoutedFrom = originalSessionID
+		reply.RoutedTo = sessionID
+	}
+	if err := m.admitTurn(ctx, turn, user, reply, routeReason); err != nil {
+		return Message{}, fmt.Errorf("保存会话回合失败: %w", err)
+	}
+
+	// The receipt is durable. A disconnected client can retry while the
+	// originally accepted turn finishes its memory and workflow decisions.
+	ctx, stopAdmission := context.WithTimeout(context.WithoutCancel(ctx), turnTimeout)
+	defer stopAdmission()
 
 	memoryNote := ""
 	workflowNote := ""
@@ -351,45 +367,13 @@ func (m *Module) startTurnExplicit(ctx context.Context, sessionID, text string, 
 		"turnId": turn.ID, "kind": decision.Kind, "payload": payload,
 	})
 
-	reply := Message{
-		ID:           newID("msg"),
-		SessionID:    sessionID,
-		SessionTitle: sessionTitle,
-		Role:         RoleAgent,
-		Text:         "",
-		At:           time.Now().UnixMilli(),
-		Status:       StatusStreaming,
-		Attachments:  []Attachment{},
-		SessionPath:  sessionPath,
-		AgentID:      ownerAgentID,
-	}
-	if routeTo != "" {
-		reply.RoutedFrom = originalSessionID
-		reply.RoutedTo = sessionID
-	}
-	if err := m.createMessage(ctx, reply); err != nil {
-		return Message{}, fmt.Errorf("写入 agent 占位消息失败: %w", err)
-	}
-	if routeTo != "" {
-		m.recordMessageRoute(ctx, reply.ID, originalSessionID, sessionID, routeReason)
-	}
-
-	// 契约 §5：普通 chat 立即回 reply.created；旧事件同时保留兼容 M1 客户端。
-	if _, err := m.events.Append(ctx, eventlog.TypeReplyCreated, map[string]any{
-		"id": reply.ID, "sessionId": sessionID, "role": RoleAgent, "status": StatusStreaming,
-		"category": reply.Category, "sessionPath": reply.SessionPath, "agentId": reply.AgentID,
-	}); err != nil {
-		return Message{}, fmt.Errorf("写 reply.created 失败: %w", err)
-	}
-	if _, err := m.events.Append(ctx, eventlog.TypeMessageCreated, reply); err != nil {
-		return Message{}, fmt.Errorf("写 agent message.created 失败: %w", err)
-	}
-	if _, err := m.events.Append(ctx, eventlog.TypeStatus, statusPayload{State: "thinking"}); err != nil {
+	if _, err := m.events.Append(ctx, eventlog.TypeStatus, statusPayload{State: "thinking", SessionID: sessionID}); err != nil {
 		m.log.Warn("写 status(thinking) 失败", "err", err)
 	}
 
 	runCtx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 	active := &activeTurn{
+		OwnerAgentID: ownerAgentID,
 		ID:           turn.ID,
 		SessionID:    sessionID,
 		ReplyID:      reply.ID,
@@ -484,6 +468,11 @@ func (m *Module) runTurn(active *activeTurn, user Message, decision DecisionEnve
 	if active.WorkflowNote != "" {
 		m.setReplyCategory(ctx, active.ReplyID, CategoryProgress)
 		m.streamText(ctx, active, active.WorkflowNote)
+		return
+	}
+	if note, handled := m.followupFromMessage(ctx, active, user); handled {
+		m.setReplyCategory(ctx, active.ReplyID, CategoryProgress)
+		m.streamText(ctx, active, note)
 		return
 	}
 	if decision.Kind == DecisionClarify {
@@ -623,8 +612,7 @@ func planConfirmationNote(plan coretask.PlanDecision) string {
 // 工具步数用尽后还会再发一次不带工具的收尾请求，保证助手回复不会落成空正文。
 func (m *Module) streamModel(ctx context.Context, active *activeTurn, userText string) error {
 	messages := m.buildModelMessages(ctx, active, userText)
-	prefix := strings.Builder{}
-	prefixDone := false
+	prefix := &replyPrefix{}
 	for step := 0; step < maxModelSteps; step++ {
 		if ctx.Err() != nil {
 			return errTurnCanceled
@@ -636,7 +624,7 @@ func (m *Module) streamModel(ctx context.Context, active *activeTurn, userText s
 			ReasoningEffort: m.effortForRole("secretary"),
 			MaxTokens:       m.maxOutputTokens,
 		}
-		res, err := m.streamOnce(ctx, active, req, &prefix, &prefixDone)
+		res, err := m.streamOnce(ctx, active, req, prefix)
 		if err != nil {
 			return err
 		}
@@ -666,7 +654,7 @@ func (m *Module) streamModel(ctx context.Context, active *activeTurn, userText s
 			})
 		}
 	}
-	return m.finishWithToolsDisabled(ctx, active, messages, &prefix, &prefixDone)
+	return m.finishWithToolsDisabled(ctx, active, messages, prefix)
 }
 
 // modelStreamResult 是一次模型请求消费完流之后的产出。
@@ -676,10 +664,35 @@ type modelStreamResult struct {
 	calls     []llm.ToolCall
 }
 
+// replyPrefix buffers the first line across ordinary tool rounds. The final
+// summary has its own first line, but the reply keeps its original category.
+type replyPrefix struct {
+	text        strings.Builder
+	done        bool
+	categorySet bool
+}
+
+func (p *replyPrefix) flush(ctx context.Context, m *Module, active *activeTurn) error {
+	category, body, found := categoryFromFirstLine(p.text.String())
+	if !p.categorySet {
+		if !found {
+			category = CategoryConsultation
+		}
+		m.setReplyCategory(ctx, active.ReplyID, category)
+		p.categorySet = true
+	}
+	p.done = true
+	p.text.Reset()
+	if body != "" {
+		return m.emitDelta(ctx, active, body)
+	}
+	return nil
+}
+
 // streamOnce 发一次模型请求并消费整条流：正文增量经分类行前缀门控后落库，
-// 思考写 trace.reasoning，工具调用收集后返回。prefix 与 prefixDone 跨请求保留，
+// 思考写 trace.reasoning，工具调用收集后返回。prefix 跨普通工具请求保留，
 // 让“回复第一行是 @@CATEGORY 标记”的剥离只发生一次。
-func (m *Module) streamOnce(ctx context.Context, active *activeTurn, req llm.ChatRequest, prefix *strings.Builder, prefixDone *bool) (modelStreamResult, error) {
+func (m *Module) streamOnce(ctx context.Context, active *activeTurn, req llm.ChatRequest, prefix *replyPrefix) (modelStreamResult, error) {
 	m.recordLLMRequest(req)
 	ch, err := m.provider.Stream(ctx, req)
 	if err != nil {
@@ -690,32 +703,34 @@ func (m *Module) streamOnce(ctx context.Context, active *activeTurn, req llm.Cha
 	}
 	var text, reasoning strings.Builder
 	var calls []llm.ToolCall
-	for event := range ch {
-		active.touch()
+stream:
+	for {
+		var event llm.Event
+		var open bool
+		select {
+		case <-ctx.Done():
+			return modelStreamResult{}, errTurnCanceled
+		case event, open = <-ch:
+			if !open {
+				break stream
+			}
+		}
 		if ctx.Err() != nil {
 			return modelStreamResult{}, errTurnCanceled
 		}
+		active.touch()
 		switch event.Kind {
 		case llm.KindDelta:
 			if event.Delta == "" {
 				continue
 			}
 			text.WriteString(event.Delta)
-			if !*prefixDone {
-				prefix.WriteString(event.Delta)
-				buffered := prefix.String()
+			if !prefix.done {
+				prefix.text.WriteString(event.Delta)
+				buffered := prefix.text.String()
 				if strings.Contains(buffered, "\n") || utf8.RuneCountInString(buffered) > 200 {
-					category, rest, found := categoryFromFirstLine(buffered)
-					if !found {
-						category = CategoryConsultation
-						rest = buffered
-					}
-					m.setReplyCategory(ctx, active.ReplyID, category)
-					*prefixDone = true
-					if rest != "" {
-						if err := m.emitDelta(ctx, active, rest); err != nil {
-							return modelStreamResult{}, err
-						}
+					if err := prefix.flush(ctx, m, active); err != nil {
+						return modelStreamResult{}, err
 					}
 				}
 				continue
@@ -729,7 +744,7 @@ func (m *Module) streamOnce(ctx context.Context, active *activeTurn, req llm.Cha
 			}
 			reasoning.WriteString(event.ReasoningDelta)
 			if _, err := m.events.Append(ctx, eventlog.TypeTraceReasoning, deltaPayload{
-				ID: active.ReplyID, Delta: event.ReasoningDelta,
+				SessionID: active.SessionID, ID: active.ReplyID, Delta: event.ReasoningDelta,
 			}); err != nil {
 				m.log.Warn("写 trace.reasoning 失败", "err", err)
 			}
@@ -751,19 +766,12 @@ func (m *Module) streamOnce(ctx context.Context, active *activeTurn, req llm.Cha
 		case llm.KindDone:
 		}
 	}
-	if !*prefixDone && len(calls) == 0 {
-		buffered := prefix.String()
-		category, rest, found := categoryFromFirstLine(buffered)
-		if !found {
-			category = CategoryConsultation
-			rest = buffered
-		}
-		m.setReplyCategory(ctx, active.ReplyID, category)
-		*prefixDone = true
-		if rest != "" {
-			if err := m.emitDelta(ctx, active, rest); err != nil {
-				return modelStreamResult{}, err
-			}
+	if ctx.Err() != nil {
+		return modelStreamResult{}, errTurnCanceled
+	}
+	if !prefix.done && len(calls) == 0 {
+		if err := prefix.flush(ctx, m, active); err != nil {
+			return modelStreamResult{}, err
 		}
 	}
 	if ctx.Err() != nil {
@@ -781,7 +789,7 @@ const stepBudgetFinalInstruction = "工具调用步数已用尽，本轮不能�
 // 工具定义），因此这次请求不占 maxModelSteps，也不可能再产生工具调用；思考回传沿用
 // 同一份 messages，历史 assistant 的 reasoning_content 已全部带回。
 // 若这次收尾也失败或没有正文，写入带原因的失败说明后返回错误，由 runTurn 置 error。
-func (m *Module) finishWithToolsDisabled(ctx context.Context, active *activeTurn, messages []llm.Message, prefix *strings.Builder, prefixDone *bool) error {
+func (m *Module) finishWithToolsDisabled(ctx context.Context, active *activeTurn, messages []llm.Message, prefix *replyPrefix) error {
 	if ctx.Err() != nil {
 		return errTurnCanceled
 	}
@@ -793,19 +801,30 @@ func (m *Module) finishWithToolsDisabled(ctx context.Context, active *activeTurn
 		ReasoningEffort: m.effortForRole("secretary"),
 		MaxTokens:       m.maxOutputTokens,
 	}
-	res, err := m.streamOnce(ctx, active, req, prefix, prefixDone)
+	if !prefix.done && prefix.text.Len() != 0 {
+		if err := prefix.flush(ctx, m, active); err != nil {
+			return err
+		}
+	}
+	finalPrefix := &replyPrefix{categorySet: prefix.categorySet}
+	res, err := m.streamOnce(ctx, active, req, finalPrefix)
 	if err != nil {
 		if ctx.Err() != nil {
 			return errTurnCanceled
 		}
-		m.emitStepBudgetFailure(ctx, active, prefixDone, "收尾请求失败："+truncate(err.Error(), 160))
+		m.emitStepBudgetFailure(ctx, active, &finalPrefix.categorySet, "收尾请求失败："+truncate(err.Error(), 160))
 		return fmt.Errorf("工具步数用尽且收尾请求失败: %w", err)
 	}
 	if err := m.setMessageReasoning(ctx, active.ReplyID, res.reasoning); err != nil {
 		m.log.Warn("持久化收尾思考内容失败", "err", err, "replyId", active.ReplyID)
 	}
-	if active.replyRunes.Load() == 0 {
-		m.emitStepBudgetFailure(ctx, active, prefixDone, "收尾请求没有返回任何正文")
+	_, visible, _ := categoryFromFirstLine(res.text)
+	if len(res.calls) != 0 {
+		m.emitStepBudgetFailure(ctx, active, &finalPrefix.categorySet, "收尾请求仍要求调用已禁用的工具")
+		return errors.New("收尾请求返回了工具调用")
+	}
+	if strings.TrimSpace(visible) == "" {
+		m.emitStepBudgetFailure(ctx, active, &finalPrefix.categorySet, "收尾请求没有返回任何正文")
 		return errors.New("工具步数用尽且收尾请求未返回正文")
 	}
 	return nil
@@ -927,7 +946,7 @@ func (m *Module) memoryContext(ctx context.Context, active *activeTurn, userText
 	for _, query := range queries {
 		var err error
 		result, err = m.memory.Search(ctx, corememory.SearchRequest{
-			Query: truncate(query, 500), Scopes: scopes, Limit: 8, MaxChars: 1200,
+			SessionID: active.SessionID, AgentID: active.OwnerAgentID, Query: truncate(query, 500), Scopes: scopes, Limit: 8, MaxChars: 1200,
 		})
 		if err != nil {
 			m.log.Warn("记忆检索失败", "err", err)
@@ -1124,26 +1143,26 @@ func (m *Module) recordUsage(ctx context.Context, active *activeTurn, usage llm.
 	active.reasoningTokens.Add(usage.ReasoningTokens)
 	active.totalTokens.Add(usage.TotalTokens)
 	if strings.TrimSpace(usage.Model) != "" {
-		active.model = usage.Model
+		active.model.Store(&usage.Model)
 	}
 }
 
 func (m *Module) emitDelta(ctx context.Context, active *activeTurn, delta string) error {
 	active.touch()
+	if err := m.appendMessageText(ctx, active.ReplyID, delta); err != nil {
+		return fmt.Errorf("追加回复失败: %w", err)
+	}
 	if delta != "" {
 		active.firstTokenAt.CompareAndSwap(0, time.Now().UnixMilli())
 		// 记录已落库的正文长度：工具步数用尽后用它判断收尾是否真的产出了正文，
 		// 只回了分类标记行也按空回复处理。
 		active.replyRunes.Add(int64(utf8.RuneCountInString(delta)))
 	}
-	if err := m.appendMessageText(ctx, active.ReplyID, delta); err != nil {
-		return fmt.Errorf("追加回复失败: %w", err)
-	}
-	if _, err := m.events.Append(ctx, eventlog.TypeReplyDelta, deltaPayload{ID: active.ReplyID, Delta: delta}); err != nil {
+	if _, err := m.events.Append(ctx, eventlog.TypeReplyDelta, deltaPayload{SessionID: active.SessionID, ID: active.ReplyID, Delta: delta}); err != nil {
 		return fmt.Errorf("写 reply.delta 失败: %w", err)
 	}
 	// M1 兼容事件。
-	if _, err := m.events.Append(ctx, eventlog.TypeMessageDelta, deltaPayload{ID: active.ReplyID, Delta: delta}); err != nil {
+	if _, err := m.events.Append(ctx, eventlog.TypeMessageDelta, deltaPayload{SessionID: active.SessionID, ID: active.ReplyID, Delta: delta}); err != nil {
 		return fmt.Errorf("写 message.delta 失败: %w", err)
 	}
 	return nil
@@ -1159,12 +1178,13 @@ func (m *Module) finish(ctx context.Context, active *activeTurn) {
 		return
 	}
 	if err := m.setMessageStatus(ctx, active.ReplyID, StatusDone); err != nil {
-		m.log.Error("落定消息状态失败", "err", err, "messageId", active.ReplyID)
+		m.fail(ctx, active, fmt.Errorf("落定消息状态失败: %w", err))
+		return
 	}
-	if _, err := m.events.Append(ctx, eventlog.TypeReplyDone, donePayload{ID: active.ReplyID, Status: StatusDone}); err != nil {
+	if _, err := m.events.Append(ctx, eventlog.TypeReplyDone, donePayload{SessionID: active.SessionID, ID: active.ReplyID, Status: StatusDone}); err != nil {
 		m.log.Error("写 reply.done 失败", "err", err)
 	}
-	if _, err := m.events.Append(ctx, eventlog.TypeMessageDone, donePayload{ID: active.ReplyID, Status: StatusDone}); err != nil {
+	if _, err := m.events.Append(ctx, eventlog.TypeMessageDone, donePayload{SessionID: active.SessionID, ID: active.ReplyID, Status: StatusDone}); err != nil {
 		m.log.Error("写 message.done 失败", "err", err)
 	}
 	_ = m.endTurn(context.Background(), active.ID, "ended", time.Now().UnixMilli())
@@ -1181,12 +1201,15 @@ func (m *Module) fail(ctx context.Context, active *activeTurn, cause error) {
 		m.retract(ctx, active, "user_correct")
 		return
 	}
-	_ = m.setMessageStatus(ctx, active.ReplyID, StatusError)
-	if _, err := m.events.Append(ctx, eventlog.TypeReplyDone, donePayload{ID: active.ReplyID, Status: StatusError}); err != nil {
-		m.log.Warn("写 reply.done 失败", "err", err)
-	}
-	if _, err := m.events.Append(ctx, eventlog.TypeMessageDone, donePayload{ID: active.ReplyID, Status: StatusError}); err != nil {
-		m.log.Warn("写 message.done 失败", "err", err)
+	if err := m.setMessageStatus(ctx, active.ReplyID, StatusError); err != nil {
+		m.log.Error("保存回复失败状态出错", "err", err, "messageId", active.ReplyID)
+	} else {
+		if _, err := m.events.Append(ctx, eventlog.TypeReplyDone, donePayload{SessionID: active.SessionID, ID: active.ReplyID, Status: StatusError}); err != nil {
+			m.log.Warn("写 reply.done 失败", "err", err)
+		}
+		if _, err := m.events.Append(ctx, eventlog.TypeMessageDone, donePayload{SessionID: active.SessionID, ID: active.ReplyID, Status: StatusError}); err != nil {
+			m.log.Warn("写 message.done 失败", "err", err)
+		}
 	}
 	_ = m.endTurn(context.Background(), active.ID, "error", time.Now().UnixMilli())
 	m.recordTurnMetrics(active, "error")
@@ -1196,10 +1219,11 @@ func (m *Module) retract(ctx context.Context, active *activeTurn, reason string)
 	// ctx 可能已取消；撤回本身必须落库，用独立 background 保证审计链完整。
 	bg := context.Background()
 	if err := m.retractMessage(bg, active.ReplyID); err != nil {
-		m.log.Error("撤回消息失败", "err", err, "messageId", active.ReplyID)
+		m.fail(bg, active, fmt.Errorf("撤回消息失败: %w", err))
+		return
 	}
 	if _, err := m.events.Append(bg, eventlog.TypeReplyRetracted, map[string]any{
-		"id": active.ReplyID, "reason": reason,
+		"id": active.ReplyID, "reason": reason, "sessionId": active.SessionID,
 	}); err != nil {
 		m.log.Error("写 reply.retracted 失败", "err", err)
 	}
@@ -1212,9 +1236,16 @@ func (m *Module) finishActive(active *activeTurn) {
 	m.mu.Lock()
 	delete(m.active, active.ReplyID)
 	remaining := len(m.active)
+	localBusy := false
+	for _, other := range m.active {
+		if other.SessionID == active.SessionID {
+			localBusy = true
+			break
+		}
+	}
 	m.mu.Unlock()
-	if remaining == 0 {
-		if _, err := m.events.Append(context.Background(), eventlog.TypeStatus, statusPayload{State: "idle"}); err != nil {
+	if !localBusy {
+		if _, err := m.events.Append(context.Background(), eventlog.TypeStatus, statusPayload{State: "idle", SessionID: active.SessionID, SessionOnly: remaining > 0}); err != nil {
 			m.log.Warn("写 status(idle) 失败", "err", err)
 		}
 	}

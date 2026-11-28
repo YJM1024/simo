@@ -25,21 +25,13 @@ func approvalGrantKey(tool string, args map[string]any) string {
 	}
 }
 
-func (m *Module) addSessionGrant(ctx context.Context, sessionID, tool string, args map[string]any) error {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || m.reads == nil {
+func addSessionGrantTx(ctx context.Context, tx *sql.Tx, sessionID, tool, key string) error {
+	if sessionID == "" || key == "" {
 		return nil
 	}
-	key := approvalGrantKey(tool, args)
-	if key == "" {
-		return nil
-	}
-	return m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO approval_grants(
-			id, session_id, tool, grant_key, created_at) VALUES (?, ?, ?, ?, ?)`,
-			newID("grant"), sessionID, tool, key, time.Now().UnixMilli())
-		return err
-	})
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO approval_grants(id,session_id,tool,grant_key,created_at) VALUES (?,?,?,?,?)`,
+		newID("grant"), sessionID, tool, key, time.Now().UnixMilli())
+	return err
 }
 
 func (m *Module) hasSessionGrant(ctx context.Context, sessionID, tool string, args map[string]any) bool {

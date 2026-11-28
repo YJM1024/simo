@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	coreaction "simo/internal/core/action"
 	"simo/internal/core/eventlog"
@@ -147,8 +148,8 @@ func toolDefinitions() []llm.Tool {
 			Type: "function",
 			Function: llm.FunctionDef{
 				Name:        "make_docx",
-				Description: "把 Markdown 生成 DOCX（python-docx），写入 artifacts；需要审批。",
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"markdown":{"type":"string"},"filename":{"type":"string"}},"required":["markdown"]}`),
+				Description: "把 Markdown 或段落块生成 DOCX（python-docx），写入 artifacts；需要审批。",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"markdown":{"type":"string"},"blocks":{"type":"array","items":{"type":"object","properties":{"type":{"enum":["paragraph","heading","bullet"]},"text":{"type":"string"},"level":{"type":"integer","minimum":1,"maximum":9}},"required":["type","text"]}},"filename":{"type":"string"}},"anyOf":[{"required":["markdown"]},{"required":["blocks"]}]}`),
 			},
 		},
 		{
@@ -171,8 +172,8 @@ func toolDefinitions() []llm.Tool {
 			Type: "function",
 			Function: llm.FunctionDef{
 				Name:        "make_image",
-				Description: "生成图片（Pillow 文本占位或处理 png_base64），写入 artifacts；需要审批。",
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"prompt":{"type":"string"},"filename":{"type":"string"},"png_base64":{"type":"string"}}}`),
+				Description: "生成图片（支持文字、SVG、PNG 或 png_base64），写入 artifacts；需要审批。",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"prompt":{"type":"string"},"filename":{"type":"string"},"png_base64":{"type":"string"},"png":{"type":"string","description":"PNG 的 base64 或 data URI"},"svg":{"type":"string","description":"完整的 SVG XML"}}}`),
 			},
 		},
 		{
@@ -430,6 +431,7 @@ func (m *Module) executeTool(ctx context.Context, sessionID string, call llm.Too
 	if auth.needsApproval && !auth.escalated && m.currentPermissions(sessionID).Approval != approvalNever &&
 		m.hasSessionGrant(ctx, sessionID, name, args) {
 		auth.needsApproval = false
+		ctx = withUserDelivery(ctx)
 	}
 	if auth.needsApproval {
 		// 审批记录保留模型请求的原始工具名（M5 write_file 兼容）；执行时再 canonicalize。
@@ -465,7 +467,7 @@ func (m *Module) auditToolCall(ctx context.Context, sessionID, tool string, args
 	case "web_search":
 		payload["query"] = stringArg(args, "query")
 	}
-	if tool == "make_pdf" || tool == "make_docx" || tool == "make_xlsx" || tool == "make_pptx" || tool == "make_image" {
+	if isFileGenerator(tool) {
 		payload["filename"] = stringArg(args, "filename")
 	}
 	m.auditEvent(ctx, eventlog.TypeToolCall, payload)
@@ -585,7 +587,24 @@ func (m *Module) runTool(ctx context.Context, sessionID, tool string, args map[s
 	}
 }
 
-func (m *Module) executeApprovedTool(tool string, args map[string]any, sandbox, sessionID string) string {
+func (m *Module) checkApprovalPolicy(sessionID, tool string, args map[string]any, sandbox string) error {
+	name := canonicalToolName(tool)
+	normalizeToolArgs(name, args)
+	auth := m.authorizeTool(sessionID, name, args)
+	if !auth.allowed || m.currentPermissions(sessionID).Approval == approvalNever || (sandbox != "" && auth.sandbox != sandbox) {
+		return errors.New("当前权限已变更，请重新申请")
+	}
+	return nil
+}
+
+func (m *Module) executeApprovedTool(tool string, args map[string]any, sandbox, sessionID, taskID string) string {
+	return m.runApprovedTool(withUserDelivery(context.WithValue(context.Background(), deliveryTaskKey{}, taskID)), tool, args, sandbox, sessionID)
+}
+
+func (m *Module) runApprovedTool(ctx context.Context, tool string, args map[string]any, sandbox, sessionID string) string {
+	if err := m.checkApprovalPolicy(sessionID, tool, args, sandbox); err != nil {
+		return "Error: " + err.Error() + " (code=denied)"
+	}
 	name := canonicalToolName(tool)
 	normalizeToolArgs(name, args)
 	if sandbox == "" {
@@ -594,7 +613,6 @@ func (m *Module) executeApprovedTool(tool string, args map[string]any, sandbox, 
 	if err := m.revalidateApproved(name, args, sandbox); err != nil {
 		return neutralize.Text(err.Error())
 	}
-	ctx := withUserDelivery(context.Background())
 	result := m.runTool(ctx, sessionID, name, args, sandbox)
 	result = m.limitToolOutput(result)
 	return neutralize.Text(result)
@@ -615,7 +633,7 @@ func (m *Module) revalidateApproved(tool string, args map[string]any, sandbox st
 	if tool == "run_python" && sandbox == sandboxReadOnly {
 		return errors.New("Error: approved run_python denied under read-only (code=sandbox_denied)")
 	}
-	if (tool == "make_pdf" || tool == "make_docx" || tool == "make_xlsx" || tool == "make_pptx" || tool == "make_image") &&
+	if isFileGenerator(tool) &&
 		sandbox == sandboxReadOnly {
 		return errors.New("Error: approved file generation denied under read-only (code=sandbox_denied)")
 	}
@@ -666,6 +684,10 @@ func (m *Module) toolGlob(args map[string]any, sandbox string) string {
 	if err != nil {
 		return fmt.Sprintf("Error: %v (code=path_denied)", err)
 	}
+	workspaceRoot, err := m.resolveToolPath(".", sandbox)
+	if err != nil {
+		return fmt.Sprintf("Error: %v (code=path_denied)", err)
+	}
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
 		return fmt.Sprintf("Error: 目录不存在: %s (code=not_found)", base)
@@ -681,7 +703,7 @@ func (m *Module) toolGlob(args map[string]any, sandbox string) string {
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(m.sandbox.Workspace, path)
+		rel, err := filepath.Rel(workspaceRoot, path)
 		if err != nil {
 			return nil
 		}
@@ -719,6 +741,10 @@ func (m *Module) toolGrep(args map[string]any, sandbox string) string {
 	if err != nil {
 		return fmt.Sprintf("Error: %v (code=path_denied)", err)
 	}
+	workspaceRoot, err := m.resolveToolPath(".", sandbox)
+	if err != nil {
+		return fmt.Sprintf("Error: %v (code=path_denied)", err)
+	}
 	var out strings.Builder
 	matches := 0
 	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
@@ -737,7 +763,7 @@ func (m *Module) toolGrep(args map[string]any, sandbox string) string {
 		if err != nil || len(data) > 2<<20 {
 			return nil
 		}
-		rel, _ := filepath.Rel(m.sandbox.Workspace, path)
+		rel, _ := filepath.Rel(workspaceRoot, path)
 		rel = filepath.ToSlash(rel)
 		for i, line := range strings.Split(string(data), "\n") {
 			if !re.MatchString(line) {
@@ -778,7 +804,9 @@ func (m *Module) toolWrite(ctx context.Context, sessionID string, args map[strin
 	}
 	m.reads.record(sessionID, abs)
 	if isUserDeliveryContext(ctx) {
-		m.registerUserDeliveryFile(ctx, sessionID, abs)
+		if err := m.registerUserDeliveryFile(ctx, sessionID, abs); err != nil {
+			return fmt.Sprintf("Error: 文件已写入，但登记交付物失败: %v (code=artifact_failed)", err)
+		}
 	}
 	return fmt.Sprintf("OK: 已写入 %s（%d 字节）", stringArg(args, "file_path"), len(content))
 }
@@ -821,7 +849,9 @@ func (m *Module) toolEdit(ctx context.Context, sessionID string, args map[string
 	}
 	m.reads.record(sessionID, abs)
 	if isUserDeliveryContext(ctx) {
-		m.registerUserDeliveryFile(ctx, sessionID, abs)
+		if err := m.registerUserDeliveryFile(ctx, sessionID, abs); err != nil {
+			return fmt.Sprintf("Error: 文件已写入，但登记交付物失败: %v (code=artifact_failed)", err)
+		}
 	}
 	return fmt.Sprintf("OK: 已编辑 %s（%d 处替换）", stringArg(args, "file_path"), count)
 }
@@ -831,10 +861,11 @@ func (m *Module) limitToolOutput(text string) string {
 		return text
 	}
 	full := []byte(text)
-	inline := full[:maxToolOutputBytes]
-	if !isValidUTF8Boundary(inline) {
-		inline = inline[:len(inline)-1]
+	cut := maxToolOutputBytes
+	for cut > 0 && !utf8.RuneStart(full[cut]) {
+		cut--
 	}
+	inline := full[:cut]
 	tail := string(full)
 	if len(tail) > 512 {
 		tail = tail[len(tail)-512:]
@@ -862,10 +893,6 @@ func (m *Module) limitToolOutput(text string) string {
 		result += "\n" + exitMarker
 	}
 	return result
-}
-
-func isValidUTF8Boundary(data []byte) bool {
-	return len(data) == 0 || strings.ToValidUTF8(string(data), "") == string(data)
 }
 
 func (m *Module) resolveToolPath(raw, sandbox string) (string, error) {

@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -87,6 +88,7 @@ type specProjection struct {
 	ChildSessionIDs      []string                       `json:"childSessionIds"`
 	Deliverables         specGroup[specDeliverableView] `json:"deliverables"`
 	PendingConfirmations specGroup[specPendingView]     `json:"pendingConfirmations"`
+	OldestPendingPlanAt  *int64                         `json:"oldestPendingPlanAt,omitempty"`
 	Links                specProjectionLinks            `json:"links"`
 }
 
@@ -241,7 +243,7 @@ func (m *Module) buildSpecProjection(ctx context.Context, session Session, limit
 					if len(tasks.Running.Items) < limit {
 						tasks.Running.Items = append(tasks.Running.Items, item)
 					}
-				default:
+				case "pending":
 					tasks.Pending.Total++
 					if len(tasks.Pending.Items) < limit {
 						tasks.Pending.Items = append(tasks.Pending.Items, item)
@@ -333,6 +335,18 @@ func (m *Module) buildSpecProjection(ctx context.Context, session Session, limit
 			Self:     fmt.Sprintf("/api/sessions/%s/spec-projection?taskLimit=%d", url.PathEscape(session.ID), limit),
 		},
 	}
+	// The plans table is optional for installations running only the sessions module.
+	if tableExists(ctx, m.store, "task_plans") {
+		var oldest sql.NullInt64
+		err := m.store.QueryRow(ctx, `SELECT MIN(created_at) FROM task_plans
+			WHERE session_id = ? AND status = 'pending'`, session.ID).Scan(&oldest)
+		if err != nil {
+			return specProjection{}, fmt.Errorf("读取待确认方案时间: %w", err)
+		}
+		if oldest.Valid {
+			projection.OldestPendingPlanAt = &oldest.Int64
+		}
+	}
 	return projection, nil
 }
 
@@ -355,8 +369,10 @@ func projectionTaskState(status string) string {
 		return "done"
 	case coretask.StatusRunning:
 		return "running"
-	default:
+	case coretask.StatusPending, coretask.StatusQueued, coretask.StatusBlocked:
 		return "pending"
+	default:
+		return ""
 	}
 }
 

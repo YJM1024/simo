@@ -188,7 +188,7 @@ $noBom = New-Object System.Text.UTF8Encoding($false)
 $exeHash = (Get-FileHash -Path $exeDst -Algorithm SHA256).Hash.ToLowerInvariant()
 $files = @()
 foreach ($f in (Get-ChildItem -Path $stage -File -Recurse | Sort-Object FullName)) {
-  $rel = $f.FullName.Substring($stage.Length).TrimStart('\').Replace('\', '/')
+  $rel = $f.FullName.Substring($stage.Length).Replace('\', '/').TrimStart('/')
   $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
   $files += [ordered]@{ path = $rel; bytes = $f.Length; sha256 = $h }
 }

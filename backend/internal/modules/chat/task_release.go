@@ -4,65 +4,184 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
 
+	coretask "simo/internal/core/task"
 	"simo/internal/platform/clock"
+	"simo/internal/platform/llm"
 )
 
-// ReleaseTaskApprovals 放行会话里等待中的工具审批：补会话授权，并把审批行标记为已放行。
-// 任务确认后由 tasks 模块调用；工具本身交给重启的执行器执行，避免这里执行一次、
-// 执行器再执行一次。返回本次放行的审批条数。
-func (m *Module) ReleaseTaskApprovals(ctx context.Context, sessionID string) (int, error) {
-	if m == nil || m.store == nil {
-		return 0, nil
-	}
-	now := clock.NowUnixMilli()
-	rows, err := m.store.Query(ctx, `SELECT id, tool, args, expires_at FROM approvals
-		WHERE session_id = ? AND status = 'pending' ORDER BY created_at`, sessionID)
-	if err != nil {
-		return 0, err
-	}
-	type pendingApproval struct {
-		id        string
-		tool      string
-		args      string
-		expiresAt int64
-	}
-	var pending []pendingApproval
-	for rows.Next() {
-		var item pendingApproval
-		if err := rows.Scan(&item.id, &item.tool, &item.args, &item.expiresAt); err != nil {
-			rows.Close()
-			return 0, err
+type taskApprovalKey struct{}
+type taskApprovalOwner struct {
+	ID      string
+	Attempt int
+}
+
+func migrateTaskApprovals(ctx context.Context, tx *sql.Tx) error {
+	for _, stmt := range []string{
+		"ALTER TABLE approvals ADD COLUMN task_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE approvals ADD COLUMN task_attempt INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE approvals ADD COLUMN dispatch_state TEXT NOT NULL DEFAULT ''",
+		"CREATE UNIQUE INDEX idx_approvals_pending_task ON approvals(session_id,task_id,task_attempt) WHERE task_id<>'' AND status='pending'",
+		"CREATE INDEX idx_approvals_task ON approvals(session_id, task_id, task_attempt) WHERE task_id<>''",
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
 		}
-		pending = append(pending, item)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
+	// Old task confirmations wrote indistinguishable session grants. Remove only
+	// those attributable to this bug, preserving matching explicit approvals.
+	type grant struct{ session, tool, key string }
+	automatic, explicit := map[grant]bool{}, map[grant]bool{}
+	rows, err := tx.QueryContext(ctx, `SELECT session_id,tool,args,decided_by FROM approvals
+		WHERE status='approved' AND (decision='allow_session' OR (decided_by='action' AND decision='allow'))`)
+	if err != nil {
+		return err
 	}
-	released := 0
-	for _, item := range pending {
-		// 已过期的审批不补授权；执行器续跑时会重新发起审批。
-		if item.expiresAt > 0 && item.expiresAt <= now {
-			continue
+	for rows.Next() {
+		var session, tool, raw, actor string
+		if err := rows.Scan(&session, &tool, &raw, &actor); err != nil {
+			rows.Close()
+			return err
 		}
 		args := map[string]any{}
-		if json.Unmarshal([]byte(item.args), &args) != nil {
-			args = map[string]any{}
+		if err := json.Unmarshal([]byte(raw), &args); err != nil {
+			continue
 		}
-		if err := m.addSessionGrant(ctx, sessionID, canonicalToolName(item.tool), args); err != nil {
-			return released, err
+		tool = canonicalToolName(tool)
+		g := grant{session, tool, approvalGrantKey(tool, args)}
+		if actor == "task_confirmation" {
+			automatic[g] = true
+		} else {
+			explicit[g] = true
 		}
-		if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE approvals
-				SET status = 'approved', decision = 'allow_session', result = 'released by task confirmation',
-					decided_at = ?, decided_by = 'task_confirmation'
-				WHERE id = ? AND status = 'pending'`, now, item.id)
-			return err
-		}); err != nil {
-			return released, err
-		}
-		released++
 	}
-	return released, nil
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for g := range automatic {
+		if explicit[g] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM approval_grants WHERE session_id=? AND tool=? AND grant_key=?`, g.session, g.tool, g.key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DecideTaskApproval shares the transaction that leaves the task's confirmation state.
+// Historical unbound approvals stay available for their own explicit decision.
+func (m *Module) DecideTaskApproval(ctx context.Context, tx *sql.Tx, task coretask.Task, confirm, allowToolDecision bool) (bool, error) {
+	// A direct human decision may already be dispatching this operation. Leave
+	// the wait intact until its result can safely be replayed by the task.
+	var executing bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM approvals WHERE session_id=? AND task_id=? AND task_attempt=? AND dispatch_state='executing')`, task.SessionID, task.ID, task.Attempt).Scan(&executing); err != nil || executing {
+		return false, err
+	}
+	now := clock.NowUnixMilli()
+	if confirm && !allowToolDecision {
+		var pending bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM approvals WHERE session_id=? AND task_id=? AND task_attempt=? AND status='pending' AND (expires_at=0 OR expires_at>?))`, task.SessionID, task.ID, task.Attempt, now).Scan(&pending)
+		if err != nil || pending {
+			return false, err
+		}
+	}
+	status, decision, state := "denied", "deny", "done"
+	if confirm {
+		status, decision, state = "approved", "allow_once", "ready"
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE approvals SET status=?, decision=?, dispatch_state=?, decided_at=?, decided_by='task_confirmation'
+		WHERE task_id=? AND session_id=? AND task_attempt=? AND status='pending'
+		AND (expires_at=0 OR expires_at>?)`, status, decision, state, now, task.ID, task.SessionID, task.Attempt, now)
+	return err == nil, err
+}
+
+func (m *Module) resumeTaskTools(ctx context.Context, task coretask.Task, onAction func(string, string)) ([]llm.Message, error) {
+	if m.store == nil {
+		return nil, nil
+	}
+	rows, err := m.store.Query(ctx, `SELECT id,tool,args,sandbox,status,result,dispatch_state FROM approvals
+		WHERE session_id=? AND task_id=? AND task_attempt=? AND status IN ('approved','denied')
+		ORDER BY created_at,id`, task.SessionID, task.ID, task.Attempt)
+	if err != nil {
+		return nil, err
+	}
+	type operation struct{ id, tool, raw, sandbox, status, result, state string }
+	var operations []operation
+	for rows.Next() {
+		var op operation
+		if err := rows.Scan(&op.id, &op.tool, &op.raw, &op.sandbox, &op.status, &op.result, &op.state); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		operations = append(operations, op)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	var history []llm.Message
+	for _, op := range operations {
+		if op.state == "executing" {
+			return nil, errors.New("之前的审批执行结果尚未确认，已停止自动重试")
+		}
+		if op.state == "ready" {
+			err := m.store.Write(ctx, func(tx *sql.Tx) error {
+				res, err := tx.ExecContext(ctx, `UPDATE approvals SET dispatch_state='executing' WHERE id=? AND dispatch_state='ready' AND status='approved'`, op.id)
+				if err != nil {
+					return err
+				}
+				count, err := res.RowsAffected()
+				if err == nil && count != 1 {
+					return errors.New("审批已被另一个执行器领取")
+				}
+				return err
+			})
+			if err != nil {
+				return nil, err
+			}
+			args := map[string]any{}
+			if err := json.Unmarshal([]byte(op.raw), &args); err != nil {
+				return nil, err
+			}
+			canonical := canonicalToolName(op.tool)
+			op.result = m.runApprovedTool(withUserDelivery(ctx), op.tool, args, op.sandbox, task.SessionID)
+			if err := m.finishApproval(context.WithoutCancel(ctx), op.id, op.result); err != nil {
+				return nil, err
+			}
+			if onAction != nil && !strings.HasPrefix(op.result, "Error:") {
+				onAction(canonical, "工具 "+canonical+" 调用成功")
+			}
+		}
+		if op.status == "denied" {
+			op.result = "denied by user"
+		}
+		call := llm.ToolCall{ID: op.id, Type: "function", Function: llm.FunctionCall{Name: op.tool, Arguments: op.raw}}
+		history = append(history, llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}, llm.Message{Role: "tool", ToolCallID: op.id, Content: op.result})
+	}
+	return history, nil
+}
+
+func (m *Module) finishApproval(ctx context.Context, id, result string) error {
+	return m.store.Write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE approvals SET result=?,dispatch_state='done' WHERE id=? AND dispatch_state='executing'`, result, id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err == nil && n != 1 {
+			return fmt.Errorf("审批 %s 不在执行中", id)
+		}
+		return err
+	})
 }

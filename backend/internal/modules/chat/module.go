@@ -8,6 +8,7 @@ package chat
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -55,10 +56,24 @@ type debugLLMRequest struct {
 	Tools           []llm.Tool    `json:"tools"`
 }
 
+type chatStore interface {
+	Write(context.Context, func(*sql.Tx) error) error
+	Query(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRow(context.Context, string, ...any) *sql.Row
+}
+
+type chatEvents interface {
+	AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error)
+	Append(context.Context, string, any) (eventlog.Event, error)
+	LatestID(context.Context) (int64, error)
+	Replay(context.Context, int64) ([]eventlog.Event, error)
+	Subscribe(context.Context) (<-chan eventlog.Event, func())
+}
+
 // Module 是 chat 模块。
 type Module struct {
-	store    *store.Store
-	events   *eventlog.Logger
+	store    chatStore
+	events   chatEvents
 	provider llm.Provider
 	taskSvc  coretask.Service
 	meter    *tokenmeter.Meter
@@ -137,9 +152,7 @@ func New(
 	if maxTokens <= 0 {
 		maxTokens = 1024
 	}
-	return &Module{
-		store:            st,
-		events:           events,
+	m := &Module{
 		provider:         provider,
 		taskSvc:          taskSvc,
 		meter:            meter,
@@ -165,6 +178,13 @@ func New(
 		reads:            newReadGuard(),
 		unread:           newUnreadHub(),
 	}
+	if st != nil {
+		m.store = st
+	}
+	if events != nil {
+		m.events = events
+	}
+	return m
 }
 
 // ID 实现 module.Module。

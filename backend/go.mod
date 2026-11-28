@@ -3,6 +3,7 @@ module simo
 go 1.27
 
 require (
+	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/coder/websocket v1.8.15
 	golang.org/x/sys v0.49.0
 	modernc.org/sqlite v1.61.1

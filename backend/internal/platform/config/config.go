@@ -92,7 +92,9 @@ func HomeDir() (string, error) {
 		return "", fmt.Errorf("无法定位用户目录（可设置 SIMO_HOME 覆盖）: %w", err)
 	}
 	newHome := filepath.Join(home, ".simo")
-	migrateLegacyHome(newHome)
+	if err := migrateLegacyHome(newHome); err != nil {
+		return "", fmt.Errorf("迁移旧数据目录失败: %w", err)
+	}
 	return newHome, nil
 }
 
@@ -224,7 +226,9 @@ func Parse(args []string) (Config, error) {
 		dbFlag = filepath.Join(home, dbFlag)
 	}
 	cfg.DBPath = filepath.Clean(dbFlag)
-	migrateLegacyDB(home, cfg.DBPath)
+	if err := migrateLegacyDB(home, cfg.DBPath); err != nil {
+		return Config{}, fmt.Errorf("迁移旧数据库失败: %w", err)
+	}
 
 	if enableFlag != "" {
 		cfg.Modules = enabledSet(splitList(enableFlag))

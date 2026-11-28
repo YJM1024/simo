@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict'
+
+export async function run({page, check, snapshot}) {
+  const rail = page.locator('aside.inspector')
+  const timeline = page.locator('.conversation-scroll')
+  const row = id => page.locator('.session-row[data-session-id="' + id + '"]')
+  const active = page.locator('.session-row.is-active')
+  const taskCards = rail.locator('button.task-card')
+  const plan = (complexity, status) => timeline.locator('.msg-plan-card[data-complexity="' + complexity + '"][data-status="' + status + '"]')
+  const c2 = '请按三步完成月报：1. 收集反馈 2. 比较各项数据 3. 汇总本月情况。'
+  const c3 = '请多轮迭代完成下月项目计划：1. 整理计划要求 2. 复核各项关键目标 3. 交付工作安排。'
+  const c4 = '请跨部门并行完成交付：1. 核对业务 2. 整理预算 3. 调研市场 4. 审核文件 5. 拆解风险 6. 明确进度 7. 评估质量 8. 给出报告。'
+  const test = (id, title, verify) => check({id: 'AC-TASK-' + id, title, scope: 'partial', run: verify})
+  async function select(id) {
+    await row(id).locator('.session-title').click()
+    await page.locator('aside.inspector[data-session="' + id + '"]').waitFor()
+  }
+  async function create() {
+    await select('main')
+    await page.getByRole('button', {name: '新建会话', exact: true}).first().click()
+    await page.locator('.session-row.is-active:not([data-session-id="main"])').waitFor()
+    return active.getAttribute('data-session-id')
+  }
+  async function send(text) {
+    const box = page.getByRole('textbox', {name: '消息输入框'})
+    await box.fill(text)
+    await box.press('Enter')
+    await timeline.locator('.from-user').filter({hasText: text}).waitFor()
+  }
+  async function tab(key) {
+    if (await rail.getAttribute('data-tab') !== key || await rail.getAttribute('data-collapsed') === 'true') {
+      await rail.locator('button[data-tab="' + key + '"]').click()
+    }
+    await page.locator('aside.inspector[data-tab="' + key + '"][data-collapsed="false"]').waitFor()
+  }
+  async function emptyScope() {
+    await tab('overview')
+    const emptyTasks = rail.getByRole('button', {name:'任务，0 个进行中'})
+    await emptyTasks.waitFor()
+    assert.equal(await emptyTasks.getAttribute('title'), '本会话还没有任务')
+    await rail.locator('.insp-block[data-block="tasks"]').waitFor()
+    assert.equal(await rail.locator('.insp-children-toggle').count(), 0)
+    await rail.getByText('任务 0 · 交付物 0', {exact:true}).waitFor()
+  }
+  async function reject(tier, text) {
+    const session = await create()
+    await send(text)
+    const pending = plan(tier, 'pending')
+    await pending.waitFor()
+    await emptyScope()
+    await snapshot(tier + '等待确认且会话为空')
+    await pending.getByRole('button', {name: '拒绝', exact:true}).click()
+    const refused = plan(tier, 'rejected')
+    await refused.waitFor()
+    assert.equal(await refused.getByRole('button').count(), 0)
+    await emptyScope()
+    assert.equal(await timeline.locator('.msg-task-card').count(), 0)
+    await snapshot(tier + '已拒绝且会话仍为空')
+    return {session, tier}
+  }
+
+  await test('004-02', 'C3 拒绝后方案已关闭，任务、子会话和交付物仍为空', () => reject('C3', c3))
+  await test('004-03', 'C4 拒绝前后检查确认卡、任务列表、子会话入口和文件数', () => reject('C4', c4))
+
+  let parent, child, childTask
+  await test('003-02', '直接子会话的开始汇报与任务卡同屏可读且唯一', async () => {
+    parent = await create()
+    await send(c3)
+    await plan('C3', 'pending').getByRole('button', {name: '确认执行'}).click()
+    await tab('overview')
+    await rail.getByRole('button', {name:'含 1 个子会话'}).click()
+    await page.waitForFunction(id => document.querySelector('.session-row.is-active')?.dataset.sessionId !== id, parent)
+    child = await active.getAttribute('data-session-id')
+    assert(child && child !== parent)
+    await tab('tasks')
+    await taskCards.first().waitFor()
+    childTask = await taskCards.first().getAttribute('data-task-id')
+    const scoped = timeline.locator('.msg[data-session-id="' + child + '"][data-task-id="' + childTask + '"]')
+    const start = scoped.filter({hasText:'任务开始'})
+    await start.waitFor({timeout:30000})
+    assert.equal(await start.count(), 1)
+    await timeline.locator('.msg-task-card').first().waitFor()
+    assert.match(await start.innerText(), /进度/)
+    await snapshot('子会话任务卡与唯一开始汇报')
+    return {parent, child, childTask}
+  })
+  await test('005-04', '归档父会话后从侧栏打开原子会话，任务详情仍可读且完成状态不变', async () => {
+    assert(childTask)
+    const card = taskCards.and(rail.locator('[data-task-id="' + childTask + '"]'))
+    await card.filter({hasText:'已完成'}).waitFor({timeout:30000})
+    const title = await card.locator('.task-card-title').innerText()
+    await select(parent)
+    const show = page.getByRole('button', {name:'显示归档', exact:true})
+    if (await show.getAttribute('aria-pressed') === 'false') await show.click()
+    await row(parent).getByRole('button', {name:'会话操作'}).click()
+    await row(parent).getByRole('button', {name:'归档', exact:true}).click()
+    await row(parent).and(page.locator('[data-archived="1"]')).waitFor()
+    await select(child)
+    await tab('tasks')
+    await card.filter({hasText:'已完成'}).click()
+    const detail = page.getByRole('dialog', {name:'任务详情'})
+    await detail.getByRole('heading', {name:title, exact:true}).waitFor()
+    assert.match(await detail.innerText(), /已完成/)
+    assert.match(await detail.innerText(), /来源子会话/)
+    await snapshot('归档上级之后仍可读取原子任务')
+    await detail.getByRole('button',{name:'关闭任务详情'}).click()
+    return {parent, child, childTask, title}
+  })
+  let session, task
+  await test('006-01', '取消正在执行的普通任务，卡片和结束消息显示已取消', async () => {
+    session = await create()
+    await send(c2)
+    await plan('C2','pending').getByRole('button', {name:'确认执行'}).click()
+    await tab('tasks')
+    const current = rail.locator('#task-list').getByRole('button', {name:/取消任务/})
+    const start = timeline.locator('.msg-progress').filter({hasText:'任务开始'})
+    await start.waitFor({timeout:30000})
+    task = await start.getAttribute('data-task-id')
+    assert(task)
+    await current.click({timeout:4000})
+    const cancelled = rail.locator('button.task-card[data-task-id="' + task + '"]')
+    await cancelled.filter({hasText:'已取消'}).waitFor()
+    const end = timeline.locator('.msg[data-task-id="' + task + '"]').filter({hasText:'任务结束'})
+    await end.waitFor()
+    assert.match(await end.innerText(), /取消/)
+    assert.equal(await current.count(), 0)
+    await snapshot('取消后任务卡和结束回执')
+    return {session, task}
+  })
+  await test('006-04', '重试后查看原任务第二次尝试及其新的开始回执', async () => {
+    assert(task)
+    await rail.locator('#task-list').getByRole('button', {name:/重试任务/}).click()
+    const original = rail.locator('button.task-card[data-task-id="' + task + '"]')
+    await original.click()
+    const detail = page.getByRole('dialog', {name:'任务详情'})
+    await detail.getByText(/尝试 2 次/).waitFor()
+    await snapshot('原任务的第二次尝试')
+    await detail.getByRole('button', {name:'关闭任务详情'}).click()
+    const starts = timeline.locator('.msg[data-task-id="' + task + '"]').filter({hasText:'任务开始'})
+    await starts.nth(1).waitFor({timeout:30000})
+    assert.equal(await starts.count(), 2)
+    await snapshot('两次尝试各有自己的开始回执')
+    return {session, task}
+  })
+}

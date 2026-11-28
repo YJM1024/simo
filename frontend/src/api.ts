@@ -65,7 +65,7 @@ async function readTaskBody<T>(response: Response): Promise<T> {
   throw new ApiError(`请求失败（${response.status}），请稍后重试`, response.status, code)
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return readBody<T>(await send(path, init))
 }
 
@@ -147,9 +147,9 @@ export function listMessages(sessionId: string, limit = 100): Promise<{ messages
   return request(`/api/messages?sessionId=${encodeURIComponent(sessionId)}&limit=${limit}`)
 }
 
-export function sendChat(sessionId: string, text: string, clientMutationId?: string): Promise<{ messageId?: string }> {
+export function sendChat(sessionId: string, text: string, clientMutationId?: string, attachments?: string[]): Promise<{ messageId?: string }> {
   // 发消息会改变会话的最近活动/未读等列表字段，成功后让列表 ETag 失效。
-  return afterSessionMutation(request('/api/chat', { method: 'POST', body: JSON.stringify({ sessionId, text, clientMutationId }) }))
+  return afterSessionMutation(request('/api/chat', { method: 'POST', body: JSON.stringify({ sessionId, text, clientMutationId, attachments }) }))
 }
 
 export function createSessionDraft(parentId: string, title: string): Promise<unknown> {
@@ -193,6 +193,7 @@ export function submitCardAction(cardId: string, actionId: string, payload: Reco
 
 export interface WsDelta {
   id: string
+  sessionId?: string
   delta: string
   seq?: number
 }
@@ -205,6 +206,7 @@ export interface ChatEvents {
 
 export function connectEvents(sessionId: string, handlers: {
   onDelta: (delta: WsDelta) => void
+  onMessageCreated?: (message: Message) => void
   onStatus: (status: string) => void
   onEvent?: (event: { type: string; id: string; seq?: number; eventId?: number; data?: Record<string, unknown> }) => void
   /**
@@ -230,6 +232,7 @@ export function connectEvents(sessionId: string, handlers: {
     const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
     socket = new WebSocket(`${protocol}://${location.host}/api/ws?sessionId=${encodeURIComponent(sessionId)}`)
     socket.addEventListener('open', () => {
+      if (stopped) return
       // 只有连接稳定存活一段时间才清零重试预算；反复 open 后立刻 close 仍算连续失败。
       stable = window.setTimeout(() => {
         failures = 0
@@ -240,6 +243,7 @@ export function connectEvents(sessionId: string, handlers: {
       socket?.send(JSON.stringify({ type: 'subscribe', data: { sessionId, since: typeof cursor === 'number' && Number.isFinite(cursor) ? cursor : undefined } }))
     })
     socket.addEventListener('message', (event) => {
+      if (stopped) return
       try {
         const frame = JSON.parse(String(event.data)) as { type?: string; data?: unknown; id?: unknown }
         // 事件游标取信封顶层的数字 id；缺失（hello/status/错误帧等非持久化事件）时不推进游标。
@@ -259,12 +263,41 @@ export function connectEvents(sessionId: string, handlers: {
           handlers.onStatus('error')
           return
         }
-        // §17.5.3：任务事件按任务 id 透传，payload 原样交给上层做增量与去重。
-        if (data && typeof data.id === 'string' && (frame.type === 'task.created' || frame.type === 'task.updated' || frame.type === 'task.progress' || frame.type === 'task.step' || frame.type === 'task.trace' || frame.type === 'task.report' || frame.type === 'task.reminder')) {
-          handlers.onEvent?.({ type: frame.type, id: data.id, eventId, data: data as unknown as Record<string, unknown> })
+        if (frame.type === 'view.updated' || frame.type === 'workflow.updated') {
+          const update = frame.data as {sessionId?: string; pageId?: string; id?: string} | null
+          if (update?.sessionId === sessionId) handlers.onEvent?.({
+            type: frame.type, id: update.pageId ?? update.id ?? sessionId, eventId, data: update,
+          })
           return
         }
-        if (data && typeof data.id === 'string' && (frame.type === 'message.created' || frame.type === 'reply.done' || frame.type === 'message.done')) handlers.onEvent?.({ type: frame.type, id: data.id, seq: data.seq, eventId })
+        if (frame.type === 'followup.updated') {
+          const relation = frame.data as { sourceSessionId?: unknown; childSessionId?: unknown } | null
+          if (typeof relation?.sourceSessionId === 'string') {
+            handlers.onEvent?.({ type: frame.type, id: relation.sourceSessionId, eventId, data: relation })
+          }
+          return
+        }
+        // §17.5.3：任务事件按任务 id 透传，payload 原样交给上层做增量与去重。
+        if (data && (frame.type === 'task.created' || frame.type === 'task.updated' || frame.type === 'task.progress' || frame.type === 'task.step' || frame.type === 'task.trace' || frame.type === 'task.report' || frame.type === 'task.reminder')) {
+          const payload = data as unknown as Record<string, unknown>
+          const taskId = typeof payload.taskId === 'string' ? payload.taskId : data.id
+          if (typeof taskId === 'string') {
+            // A trace sequence is unique within a task. A step's seq is its position
+            // and stays constant when that step transitions from running to done.
+            const normalized = frame.type === 'task.trace' && payload.traceSeq === undefined
+              ? { ...payload, traceSeq: payload.seq } : payload
+            handlers.onEvent?.({ type: frame.type, id: taskId, eventId, data: normalized })
+          }
+          return
+        }
+        if (data && typeof data.id === 'string' && (frame.type === 'message.created' || frame.type === 'reply.done' || frame.type === 'message.done' || frame.type === 'reply.retracted')) {
+          if (frame.type === 'message.created' && data.sessionId === sessionId) {
+            const message = frame.data as Partial<Message>
+            if ((message.role === 'user' || message.role === 'agent') && typeof message.text === 'string'
+              && typeof message.at === 'number' && typeof message.status === 'string') handlers.onMessageCreated?.(message as Message)
+          }
+          if (!data.sessionId || sessionId === data.sessionId) handlers.onEvent?.({ type: frame.type, id: data.id, seq: data.seq, eventId })
+        }
       } catch {
         // 非 JSON 帧忽略
       }
@@ -414,7 +447,18 @@ export async function getSpecProjection(sessionId: string, taskLimit = 3, cache 
     }
     return { projection: cached?.projection ?? null, notModified: true }
   }
-  const projection = await readBody<SessionSpecProjection>(response)
+  type Entry = string | { text: string }
+  type WireProjection = Omit<SessionSpecProjection, 'goal' | 'constraints' | 'inputs'> & {
+    goal: Entry | null; constraints: Entry[]; inputs: Entry[]
+  }
+  const wire = await readBody<WireProjection>(response)
+  const entryText = (entry: Entry): string => typeof entry === 'string' ? entry : entry.text
+  const projection: SessionSpecProjection = {
+    ...wire,
+    goal: wire.goal === null ? null : entryText(wire.goal),
+    constraints: wire.constraints.map(entryText),
+    inputs: wire.inputs.map(entryText),
+  }
   if (cache) {
     const etag = response.headers.get('ETag')
     if (etag) rememberSpecProjection(key, etag, projection)
@@ -491,6 +535,11 @@ export interface ResumeTaskPayload {
   ok?: boolean
   task?: unknown
   resumedStepId?: string
+}
+
+export async function changeTaskState(sessionId: string, taskId: string, action: 'cancel' | 'retry'): Promise<unknown> {
+  const route = `/api/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/${action}`
+  return afterSessionMutation(readTaskBody(await send(route, { method: 'POST' })))
 }
 
 export async function resumeTask(sessionId: string, taskId: string, reason: string): Promise<ResumeTaskPayload> {

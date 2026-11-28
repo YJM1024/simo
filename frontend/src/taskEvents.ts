@@ -115,6 +115,9 @@ export function mergeTaskStep(step: TaskStep, event: TaskEvent): TaskStep {
   const next: TaskStep = { ...step }
   if (typeof event.status === 'string') next.status = event.status
   if (typeof event.traceCount === 'number') next.traceCount = event.traceCount
+  if (typeof event.summary === 'string') next.summary = event.summary
+  if (typeof event.startedAt === 'number') next.startedAt = event.startedAt
+  if (typeof event.finishedAt === 'number') next.finishedAt = event.finishedAt
   if (typeof event.failReason === 'string') next.failReason = event.failReason
   return next
 }

@@ -1,3 +1,6 @@
+import { request } from '../api'
+import { MobileFiles, SessionFiles, UploadButton } from './SessionFiles'
+import type { UploadedAttachment } from '../fileApi'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { RefObject } from 'react'
@@ -130,13 +133,19 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
     return (
     <div key={session.id} className={`session-row ${depth > 0 ? 'child' : ''} ${activeId === session.id ? 'is-active' : ''} ${session.archived ? 'is-archived' : ''}`}
       data-session-id={session.id}
+      data-archived={session.archived ? '1' : '0'}
+      aria-current={activeId === session.id ? 'page' : undefined}
       data-depth={depth}
       style={depth > 0 ? { paddingLeft: `calc(var(--sp-8) + ${depth * 16}px)` } : undefined}
       onDoubleClick={() => { setEditing(session.id); setDraft(session.title) }}
       onClick={() => onSelect(session.id)}
       role="button"
       tabIndex={0}
-      onKeyDown={(event) => { if (event.key === 'Enter') onSelect(session.id) }}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
+        event.preventDefault()
+        onSelect(session.id)
+      }}
     >
       {hasChildren ? (
         <button type="button" className="session-toggle" aria-expanded={!collapsed.has(session.id)}
@@ -451,7 +460,7 @@ function renderTable(rows: string[][], aligns: TableAlign[], key: string): React
   )
 }
 
-function renderTextBlocks(part: string, partIndex: number): React.ReactNode[] {
+function renderTextBlocks(part: string, partIndex: number, headings = false): React.ReactNode[] {
   const lines = part.split('\n')
   const nodes: React.ReactNode[] = []
   let paragraph: string[] = []
@@ -464,6 +473,13 @@ function renderTextBlocks(part: string, partIndex: number): React.ReactNode[] {
   }
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
+    const heading = headings && /^(#{1,6})\s+(.+)$/.exec(line)
+    if (heading) {
+      flushParagraph()
+      const Tag = `h${heading[1].length}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
+      nodes.push(<Tag key={`${partIndex}-h${count++}`}>{renderInline(heading[2])}</Tag>)
+      continue
+    }
     if (isTableLine(line) && i + 1 < lines.length && isTableLine(lines[i + 1])) {
       const header = splitTableRow(line)
       const separator = splitTableRow(lines[i + 1])
@@ -489,15 +505,19 @@ function renderTextBlocks(part: string, partIndex: number): React.ReactNode[] {
   return nodes
 }
 
-function renderMessageText(text: string): React.ReactNode {
+function renderMessageText(text: string, headings = false): React.ReactNode {
   const fenced = text.split(/(```[\s\S]*?```)/g)
   return fenced.map((part, index) => {
     if (part.startsWith('```')) {
       const code = part.replace(/^```[^\n]*\n?/, '').replace(/```$/, '')
       return <pre key={index}><code>{code}</code></pre>
     }
-    return renderTextBlocks(part, index)
+    return renderTextBlocks(part, index, headings)
   })
+}
+
+export function renderFileMarkdown(text: string): React.ReactNode {
+  return renderMessageText(text, true)
 }
 
 /** 消息流任务卡需要的任务数据与动作；缺任务数据时卡片仍以消息文本渲染（单卡入口不消失）。 */
@@ -566,7 +586,7 @@ function TaskPlanCard({ message, readOnly, busy, error, onConfirm, onReject }: {
         <span className={`msg-plan-status is-${plan.status}`}>{PLAN_STATUS_LABEL[plan.status] ?? plan.status}</span>
       </div>
       <p className="msg-plan-summary">
-        计划 {plan.planSteps.length} 步，将创建 {plan.taskCount} 个任务、{plan.childSessionCount} 个子会话。
+        计划 {plan.planSteps.length} 步{pending ? `，将创建 ${plan.taskCount} 个任务、${plan.childSessionCount} 个子会话。` : '。'}
       </p>
       {plan.planSteps.length > 0 && (
         <ol className="msg-plan-steps">
@@ -576,7 +596,9 @@ function TaskPlanCard({ message, readOnly, busy, error, onConfirm, onReject }: {
       {plan.requestText && plan.requestText !== message.text && <p className="msg-plan-request">{plan.requestText}</p>}
       {pending && overdue && !expired && <p className="msg-plan-hint" role="status">已等待 {waitingMinutes} 分钟未确认，确认后才会创建任务。</p>}
       {pending && expired && <p className="msg-plan-hint is-expired" role="status">待确认超时（超过 12 小时），方案不会自动执行。</p>}
-      {plan.status === 'confirmed' && <p className="msg-plan-result">已确认，任务与子会话已创建。</p>}
+      {plan.status === 'confirmed' && <p className="msg-plan-result">已确认{Array.isArray(plan.taskIds) && Array.isArray(plan.childSessionIds)
+        ? `，已生成 ${plan.taskIds.length} 个任务，关联 ${plan.childSessionIds.length} 个子会话。`
+        : '。'}</p>}
       {plan.status === 'rejected' && <p className="msg-plan-result">已拒绝，未创建任何任务或子会话{plan.rejectedReason ? `（${plan.rejectedReason}）` : ''}。</p>}
       {error && <p className="msg-task-error" role="alert">{error}</p>}
       {pending && !readOnly && (
@@ -603,10 +625,15 @@ export function MessageItem({ message, onCardAction, readOnly = false, onRetry, 
         const area = document.createElement('textarea')
         area.value = message.text
         area.style.position = 'fixed'; area.style.opacity = '0'
-        document.body.appendChild(area); area.select()
-        const ok = document.execCommand('copy')
-        document.body.removeChild(area)
-        setCopyState(ok ? 'copied' : 'error')
+        const previous = document.activeElement
+        document.body.appendChild(area)
+        try {
+          area.select()
+          setCopyState(document.execCommand('copy') ? 'copied' : 'error')
+        } finally {
+          area.remove()
+          if (previous instanceof HTMLElement) previous.focus({preventScroll: true})
+        }
       } catch { setCopyState('error') }
     }
     if (copyResetTimer.current !== null) window.clearTimeout(copyResetTimer.current)
@@ -680,7 +707,8 @@ export function MessageItem({ message, onCardAction, readOnly = false, onRetry, 
       <div className="msg-body">
         <div className="msg-meta"><b>{isUser ? '你' : '司墨'}</b><span>·</span>{category && <><span className={`tag msg-tag msg-tag-${categoryKey}`}>{category}</span><span>·</span></>}<span>{formatTime(message.at)}</span>{failed && <span className="badge danger">失败</span>}{message.text.trim() && <button type="button" className="msg-copy" onClick={() => void copy()} aria-label="复制消息">{copyState === 'copied' ? '已复制' : copyState === 'error' ? '复制失败' : '复制'}</button>}</div>
         <div className="msg-text">
-          {message.text.trim() ? <>{renderMessageText(message.text)}{streaming && <p><span className="stream-caret" aria-hidden="true" /></p>}</> : streaming ? <p><span className="stream-caret" aria-hidden="true" /></p> : failed ? <p className="err-text">回复生成失败，未返回内容。</p> : null}
+          {Boolean(message.attachments?.length) && <ul aria-label="消息附件">{message.attachments?.map(file => <li key={file.id}><a href={`/api/uploads/${encodeURIComponent(file.id)}`} download={file.name ?? ''}>{file.name ?? '附件'}</a></li>)}</ul>}
+          {message.text.trim() ? <>{renderMessageText(message.text)}{streaming && <p><span className="stream-caret" aria-hidden="true" /></p>}</> : streaming ? <p><span className="stream-caret" aria-hidden="true" /></p> : failed ? <p className="err-text">回复生成失败，未返回内容。</p> : message.status === 'retracted' ? <p>回复已停止。</p> : null}
           {failed && onRetry && !readOnly && <button className="btn sm" type="button" onClick={() => onRetry(message)}>重试</button>}
           {(message.cards ?? []).map((card) => <CardBlock key={card.id} card={card} onSubmit={onCardAction} readOnly={readOnly} />)}
         </div>
@@ -745,8 +773,8 @@ export function WorkbenchChart({ buckets }: { buckets: StatsBucket[] }): React.R
   return (
     <div className="chart" role="img" aria-label="每日消息统计">
       {buckets.map((bucket) => {
-        const pct = Math.max(2, Math.round((bucket.messages / max) * 100))
-        return <div className="bar" key={bucket.label}><i className={`h${pct}`} /><span>{bucket.label.slice(5)}</span></div>
+        const pct = Math.round((bucket.messages / max) * 100)
+        return <div className="bar" key={bucket.label} title={`${bucket.label} \u00b7 ${bucket.messages}`}><i aria-hidden="true" style={{height: pct * 0.65, minHeight: bucket.messages ? 1 : 0}} /><span>{bucket.label.slice(5)}</span></div>
       })}
     </div>
   )
@@ -1028,11 +1056,13 @@ export function TimelineGroups({ messages, currentSessionId, activeMessageId, on
   )
 }
 
-export function Composer({ disabled, streaming, onSend, onStop, sendError, prefill }: { disabled: boolean; streaming: boolean; onSend: (text: string) => Promise<void>; onStop: () => void; sendError?: string; prefill?: { text: string; seq: number } }): React.ReactNode {
+export function Composer({ session, disabled, streaming, onSend, onStop, sendError, prefill }: { session?: Session; disabled: boolean; streaming: boolean; onSend: (text: string, attachments?: string[]) => Promise<void>; onStop: () => void; sendError?: string; prefill?: { text: string; seq: number } }): React.ReactNode {
   const [text, setText] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [sending, setSending] = useState(false)
   const [localError, setLocalError] = useState('')
+  const [attachments, setAttachments] = useState<UploadedAttachment[]>([])
+  const [uploading, setUploading] = useState(false)
   // 失败消息的「重试」只把上一条用户消息填回输入框：后端没有回复级重试接口，
   // 直接重发 /api/chat 会多落一条用户消息（chat/loop.go startTurn 每次新建），所以交给用户确认后发送。
   useEffect(() => {
@@ -1079,12 +1109,14 @@ export function Composer({ disabled, streaming, onSend, onStop, sendError, prefi
   }
   async function submit(): Promise<void> {
     const value = text.trim()
-    if (!value || disabled || sending) return
+    if (!value || disabled || sending || uploading || streaming) return
     setText('')
     setLocalError('')
     setSending(true)
     try {
-      await onSend(value)
+      if (attachments.length) await onSend(value, attachments.map(file => file.id))
+      else await onSend(value)
+      setAttachments([])
     } catch (err) {
       setText(value)
       setLocalError(err instanceof Error ? err.message : '发送失败，请重试')
@@ -1097,6 +1129,7 @@ export function Composer({ disabled, streaming, onSend, onStop, sendError, prefi
   return (
     <div className="composer">
       <div className="composer-box">
+        {attachments.length > 0 && <div className="attachment-chips" aria-label="待发送附件">{attachments.map(file => <span key={file.id}>{file.name}<button type="button" aria-label={`移除 ${file.name}`} disabled={sending} onClick={() => setAttachments(current => current.filter(item => item.id !== file.id))}>×</button></span>)}</div>}
         <textarea ref={textareaRef} value={text} onChange={(event) => setText(event.target.value)} placeholder="给司墨发消息…" aria-label="消息输入框" disabled={disabled}
           onCompositionStart={() => { composingRef.current = true }}
           onCompositionEnd={() => { composingRef.current = false; compositionEndAtRef.current = Date.now() }}
@@ -1113,7 +1146,10 @@ export function Composer({ disabled, streaming, onSend, onStop, sendError, prefi
           }} />
         {(localError || sendError) && <p className="composer-error" role="alert">{localError || sendError}</p>}
         <div className="composer-foot">
-          <div className="composer-left"><Icon name="file" /> <span>支持 Markdown 格式</span></div>
+          <div className="composer-left">{session && <>
+            <UploadButton sessionId={session.id} label="添加附件" remaining={5 - attachments.length} disabled={disabled || sending || attachments.length >= 5} onBusy={setUploading} onUploaded={files => setAttachments(current => [...current, ...files])} />
+            <MobileFiles session={session} renderMarkdown={renderFileMarkdown} />
+          </>}<span className="composer-format-hint">支持 Markdown 格式</span></div>
           <div className="composer-right">
             <span className="composer-hint-group">
               {!disabled && <button className="composer-hint-icon" type="button" aria-pressed={sendMode === 'shift-enter'} aria-label={ariaAction} onClick={() => setMode(sendMode === 'enter' ? 'shift-enter' : 'enter')}>
@@ -1122,7 +1158,7 @@ export function Composer({ disabled, streaming, onSend, onStop, sendError, prefi
               <span className="composer-hint composer-send-mode-hint" aria-live="polite">{hint}</span>
             </span>
             {streaming && <button className="btn sm composer-stop" type="button" onClick={onStop}>停止</button>}
-            <button className="send" type="button" disabled={disabled || sending || streaming || !text.trim()} onClick={() => void submit()}>{sending ? '发送中…' : '发送'}</button>
+            <button className="send" type="button" disabled={disabled || sending || uploading || streaming || !text.trim()} onClick={() => void submit()}>{sending ? '发送中…' : '发送'}</button>
           </div>
         </div>
       </div>
@@ -1134,12 +1170,14 @@ export function StatusDot({ tone }: { tone: 'done' | 'running' | 'pending' }): R
   return <i className={`exec-dot ${tone}`} aria-hidden="true" />
 }
 
-export function TaskItem({ task, tone, onClick }: { task: Task; tone: 'done' | 'running' | 'pending'; onClick?: () => void }): React.ReactNode {
+type ExecutionTask = Pick<Task, 'id' | 'title' | 'updatedAt' | 'messageId'> & Partial<Pick<Task, 'createdAt'>>
+
+export function TaskItem({ task, tone, onClick }: { task: ExecutionTask; tone: 'done' | 'running' | 'pending'; onClick?: () => void }): React.ReactNode {
   return (
     <button type="button" className="exec-row task-row" onClick={onClick} title={onClick ? '定位到相关消息' : undefined}>
       <StatusDot tone={tone} />
       <span className="exec-title" title={task.title}>{task.title}</span>
-      <span className="exec-time">{formatTime(task.createdAt)}</span>
+      <span className="exec-time">{formatTime(task.createdAt ?? task.updatedAt)}</span>
     </button>
   )
 }
@@ -1186,11 +1224,40 @@ export function DeliverableItem({ artifact, onOpen, downloadUrl }: { artifact: A
   )
 }
 
-export function ExecutionGroup({ title, tasks, total, defaultCount, tone, emptyTitle, emptyDescription, onTaskClick, onExpandAll, groupError, onRetryGroup }: { title: string; tasks: Task[]; total?: number; defaultCount: number; tone: 'done' | 'running' | 'pending'; emptyTitle: string; emptyDescription: string; onTaskClick?: (task: Task) => void; onExpandAll?: () => void; groupError?: string; onRetryGroup?: () => void }): React.ReactNode {
+export function ExecutionGroup({ title, tasks, total, defaultCount, tone, emptyTitle, emptyDescription, onTaskClick, onExpandAll, groupError, onRetryGroup, sessionId }: { sessionId?: string; title: string; tasks: ExecutionTask[]; total?: number; defaultCount: number; tone: 'done' | 'running' | 'pending'; emptyTitle: string; emptyDescription: string; onTaskClick?: (task: ExecutionTask) => void; onExpandAll?: () => void; groupError?: string; onRetryGroup?: () => void }): React.ReactNode {
   const [expanded, setExpanded] = useState(false)
-  const totalCount = Math.max(total ?? tasks.length, tasks.length)
-  const visible = expanded ? tasks : tasks.slice(0, defaultCount)
-  const shown = expanded ? tasks.length : Math.min(defaultCount, tasks.length)
+  // Only the opened group needs extra pages. A failed page keeps all rows already read.
+  const [extra, setExtra] = useState<{ base: ExecutionTask[]; rows: ExecutionTask[]; complete: boolean } | null>(null)
+  const [pageError, setPageError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const cursor = useRef<{ base: ExecutionTask[]; rows: ExecutionTask[]; after: string } | null>(null)
+  useEffect(() => {
+    setPageError('')
+    if (!expanded || !sessionId || tasks.length !== 50 || (total ?? 0) <= tasks.length) return
+    if (cursor.current?.base !== tasks) cursor.current = { base: tasks, rows: [], after: tasks[tasks.length - 1].id }
+    const current = cursor.current
+    const controller = new AbortController()
+    const load = async () => {
+      while (current.after && !controller.signal.aborted) {
+        const url = `/api/sessions/${encodeURIComponent(sessionId)}/spec-projection/tasks/${tone}?after=${encodeURIComponent(current.after)}`
+        const page = await request<{items: ExecutionTask[]; nextAfter: string}>(url, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        if (page.nextAfter && page.nextAfter === current.after) throw new Error('任务列表未前进，请重试')
+        current.rows = [...current.rows, ...page.items]
+        current.after = page.nextAfter
+        setExtra({ base: tasks, rows: current.rows, complete: !current.after })
+      }
+    }
+    void load().catch((err: unknown) => {
+      if (!controller.signal.aborted) setPageError(err instanceof Error ? err.message : '读取更多任务失败')
+    })
+    return () => controller.abort()
+  }, [expanded, sessionId, tasks, total, tone, retry])
+  const all = extra?.base === tasks ? [...tasks, ...extra.rows] : tasks
+  const totalCount = extra?.base === tasks && extra.complete ? all.length : Math.max(total ?? tasks.length, all.length)
+  const visible = expanded ? all : tasks.slice(0, defaultCount)
+  const shown = visible.length
+  const error = groupError || pageError
   // 展开时若接口只返回了首页（total > items），先请上层按合同上限补取；补取后展开态沿用，计数随 items 变为 n/n。
   const toggle = (): void => {
     const next = !expanded
@@ -1202,10 +1269,10 @@ export function ExecutionGroup({ title, tasks, total, defaultCount, tone, emptyT
       <button type="button" className="exec-head" aria-expanded={expanded} onClick={toggle}>
         <span className="exec-toggle">{expanded ? '▾' : '▸'}</span><span className="exec-name">{title}</span><span className="exec-count">{`${shown}/${totalCount}`}</span>
       </button>
-      {groupError && (
+      {error && (
         <div className="exec-group-error" role="alert">
-          <span className="exec-group-error-text">{groupError}</span>
-          {onRetryGroup && <button className="btn sm" type="button" onClick={onRetryGroup}>重试</button>}
+          <span className="exec-group-error-text">{error}</span>
+          {(pageError || onRetryGroup) && <button className="btn sm" type="button" onClick={pageError ? () => setRetry((n) => n + 1) : onRetryGroup}>重试</button>}
         </div>
       )}
       {visible.length === 0 ? <EmptyState title={emptyTitle} description={emptyDescription} /> : (
@@ -1275,7 +1342,20 @@ export function saveInspOverviewCollapsed(sessionId: string | undefined, blocks:
 }
 
 /** 概览四块：固定顺序 目标 / 输入 / 任务 / 交付物，块头可折叠且按会话记忆。 */
-export function OverviewContent({ session, projection, loading, error = '', onRetry, onTaskClick, onArtifactOpen, counts, onJumpTasks, onJumpDeliverables, childSessions = [], onOpenChildSession }: {
+function PendingPlanTimeout({ createdAt }: { createdAt: number }) {
+  const [now, setNow] = useState(Date.now)
+  const timeoutAt = createdAt + 12 * 60 * 60 * 1000
+  useEffect(() => {
+    const current = Date.now()
+    setNow(current)
+    if (current >= timeoutAt) return
+    const timer = window.setTimeout(() => setNow(Date.now()), timeoutAt - current)
+    return () => window.clearTimeout(timer)
+  }, [timeoutAt])
+  return now >= timeoutAt ? <em>待确认超时</em> : null
+}
+
+export function OverviewContent({ session, projection, loading, error = '', onRetry, onTaskClick, onArtifactOpen, counts, onJumpTasks, onJumpDeliverables, childSessions = [], onOpenChildSession, followups }: {
   session: Session | null
   projection: import('../types').SessionSpecProjection | null
   loading: boolean
@@ -1284,8 +1364,9 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
   onTaskClick?: (task: { id: string; title: string; messageId?: string }) => void
   onArtifactOpen?: (id: string) => void
   counts?: TaskCounts
+  followups?: React.ReactNode
   /** 概览块里的「还有 N 个」跳到任务标签。 */
-  onJumpTasks?: () => void
+  onJumpTasks?: (firstHiddenId?: string) => void
   /** 交付物块的「还有 N 个」跳到交付物标签。 */
   onJumpDeliverables?: () => void
   /**
@@ -1322,7 +1403,7 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
     ...(projection?.tasks.pending.items ?? []),
     ...(projection?.tasks.done.items ?? []),
   ]
-  const visibleTasks = overviewTasks.slice(0, 3)
+  const visibleTasks = overviewTasks.slice(0, 2)
   const moreTasks = Math.max(0, taskCounts.all - visibleTasks.length)
   // 子会话入口的数量只认投影（后端按 sessions.parent_id 实时聚合）；id 用来在只有一个子会话时直接进入。
   const childSessionCount = projection?.childSessionCount ?? 0
@@ -1348,7 +1429,7 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
       {!loading && !error && !projection && <EmptyState title="暂无会话投影" description="当前会话还没有可用的 SessionSpec。" />}
       {!loading && !error && projection && (
         <>
-          <div className="insp-spec-status"><b>{statusLabel}</b><span>rev {projection.revision}</span>{projection.pendingConfirmations.total > 0 && <em>待确认 {projection.pendingConfirmations.total}</em>}</div>
+          <div className="insp-spec-status"><b>{statusLabel}</b><span>rev {projection.revision}</span>{projection.pendingConfirmations.total > 0 && <em>待确认 {projection.pendingConfirmations.total}</em>}{projection.oldestPendingPlanAt ? <PendingPlanTimeout createdAt={projection.oldestPendingPlanAt} /> : null}</div>
           <section className="insp-block" data-block="goal">
             {blockHead('goal', '目标')}
             {!collapsed('goal') && <div className="insp-block-body" id="insp-block-goal"><p className="insp-text">{projection.goal || (projection.status === 'draft' ? '目标待生成。' : '本会话未记录目标。')}</p></div>}
@@ -1369,8 +1450,9 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
                     <span className="exec-time">{task.state === 'done' ? '已完成' : task.state === 'running' ? '进行中' : task.state === 'failed' ? '失败' : '未开始'}</span>
                   </button>
                 ))}
-                {visibleTasks.length === 0 && <p className="insp-text">本会话还没有任务。</p>}
-                {moreTasks > 0 && <button type="button" className="insp-more" onClick={onJumpTasks}>还有 {moreTasks} 个</button>}
+                {visibleTasks.length === 0 && taskCounts.all === 0 && <p className="insp-text">本会话还没有任务。</p>}
+                {moreTasks > 0 && <button type="button" className="insp-more" onClick={() => onJumpTasks?.(overviewTasks[visibleTasks.length]?.id)}>还有 {moreTasks} 个</button>}
+                {followups}
                 {childSessionCount > 0 && (
                   <div className="insp-children" data-child-sessions={childSessionCount}>
                     <button
@@ -1380,7 +1462,7 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
                       title="这些是子会话里的任务，不计入本会话"
                       onClick={() => {
                         // 只有一个子会话时一次点击就进它的视图；多个时先展开，由用户挑。
-                        if (childSessionCount === 1 || childSessions.length === 1) {
+                        if (childSessionCount === 1) {
                           enterChild(childSessionIds[0] ?? childSessions[0]?.id)
                           return
                         }
@@ -1452,6 +1534,7 @@ type RightPanelProps = React.ComponentProps<typeof OverviewContent> & {
   onCollapsedChange?: (collapsed: boolean) => void
   onTaskFilterChange?: (filter: TaskFilter) => void
   onOpenTask?: (task: TaskView) => void
+  onChangeListTask?: React.ComponentProps<typeof TasksTab>['onChangeTask']
   onLoadMoreTasks?: () => void
   onRetryTasks?: () => void
   deliverableGroups?: DeliverableGroup[]
@@ -1464,6 +1547,7 @@ type RightPanelProps = React.ComponentProps<typeof OverviewContent> & {
   onRetryDeliverables?: () => void
   onOpenTaskById?: (taskId: string) => void
   onOpenFile?: (file: TaskFile) => void
+  detailTaskId?: string | null
   detail?: TaskDetailPayload | null
   /** 详情接口返回前的列表快照：外壳、模式与几何先用它成立。 */
   detailTask?: TaskView | null
@@ -1473,20 +1557,21 @@ type RightPanelProps = React.ComponentProps<typeof OverviewContent> & {
   /** 详情数据到达后要对齐的步骤行；来自任务卡/图节点跳转，空则按任务状态落点。 */
   jumpStepId?: string | null
   /** 概览「还有 N 个」：切到任务标签并把首个未显示的任务对齐到滚动口顶。 */
-  onJumpToTasks?: () => void
+  onJumpToTasks?: (firstHiddenId?: string) => void
   graphOpen?: boolean
   graph?: TaskGraphPayload | null
   graphLoading?: boolean
   graphError?: string
   onCloseDetail?: () => void
   onRetryDetail?: () => void
+  onLoadEarlierTraces?: React.ComponentProps<typeof TaskDetailLayer>['onLoadEarlier']
   /** 资源等待时详情层里的恢复入口；恢复成功后由 resumeNotice 说明从哪一步继续。 */
   onResumeDetail?: () => void
   resumeBusy?: boolean
   resumeNotice?: string
   onCloseGraph?: () => void
   onRetryGraph?: () => void
-  /** 旧概览的「展开执行组」入口在三标签版里不再渲染，属性保留以免调用点改签名。 */
+  /** 任务标签的分组视图按需补取本会话投影。 */
   onExpandGroup?: (kind: string) => void
   groupError?: { group: string; message: string } | null
   onRetryGroup?: () => void
@@ -1501,6 +1586,11 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
   const { session, tab, onTabChange, collapsed, onCollapsedChange, counts } = props
   const [innerTab, setInnerTab] = useState<RightTab>('overview')
   const activeTab = tab ?? innerTab
+  const [showFiles, setShowFiles] = useState(false)
+  const [groupedTasks, setGroupedTasks] = useState(false)
+  const [taskFilterHost, setTaskFilterHost] = useState<HTMLDivElement | null>(null)
+  useEffect(() => { setGroupedTasks(false) }, [session?.id, activeTab])
+  useEffect(() => { if (props.jumpTaskId) setGroupedTasks(false) }, [props.jumpTaskId])
   const controlledCollapse = collapsed !== undefined
   const [innerCollapsed, setInnerCollapsed] = useState(false)
   const collapsedNow = collapsed ?? innerCollapsed
@@ -1616,10 +1706,12 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
       <div className="insp-panel" hidden={panelHidden}>
         <div className="insp-head" hidden={panelHidden}>
           <b>{tabTitle}</b>
-          <span>{activeTab === 'tasks' ? `${countsAll} 个任务` : activeTab === 'deliverables' ? `${props.deliverablesTotal ?? 0} 个交付物` : session ? '会话投影' : ''}</span>
+          <span>{activeTab === 'tasks' ? `${countsAll} 个任务` : activeTab === 'deliverables' && !showFiles ? `${props.deliverablesFileCount ?? 0} 个文件` : activeTab === 'overview' && session ? '会话投影' : ''}</span>
+          {activeTab === 'tasks' && <button type="button" className="btn sm task-group-toggle" aria-pressed={groupedTasks} onClick={() => setGroupedTasks((current) => !current)}>{groupedTasks ? '返回任务列表' : '按执行状态分组'}</button>}
           {drawerMode && <button type="button" className="insp-drawer-close" aria-label="关闭右栏" onClick={closeDrawer}>×</button>}
           <button type="button" className="insp-collapse" aria-label={visualCollapsed ? '展开右栏' : '收起右栏'} aria-expanded={!visualCollapsed} aria-controls="insp-panel" onClick={() => { if (drawerRange) { setDrawerOpen(false); setCollapsed(true); return } setCollapsed(!collapsedNow) }}>{visualCollapsed ? '«' : '»'}</button>
         </div>
+        {activeTab === 'tasks' && !groupedTasks && <div ref={setTaskFilterHost} className="insp-task-filters" />}
         <div className="insp-body" id="insp-panel" role="region" hidden={panelHidden}>
           {activeTab === 'overview' ? (
             <OverviewContent
@@ -1635,9 +1727,24 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
               onJumpDeliverables={() => props.onTabChange?.('deliverables')}
               childSessions={props.childSessions}
               onOpenChildSession={props.onOpenChildSession}
+              followups={props.followups}
             />
+          ) : activeTab === 'tasks' && groupedTasks ? (
+            props.error ? <ErrorState title="任务分组加载失败" description={props.error} onRetry={props.onRetry} /> :
+            !props.projection ? <LoadingState label="任务分组加载中…" /> :
+            <section aria-label="按执行状态分组">
+              {([['done', '已完成'], ['running', '进行中'], ['pending', '未开始']] as const).map(([state, label]) => {
+                const group = props.projection!.tasks[state]
+                return <ExecutionGroup key={state} sessionId={session?.id} tone={state} title={label} defaultCount={3}
+                  tasks={group.items} total={group.total} emptyTitle={`暂无${label}任务`} emptyDescription=""
+                  onTaskClick={props.onTaskClick} onExpandAll={() => props.onExpandGroup?.(state)}
+                  groupError={props.groupError?.group === state ? props.groupError.message : undefined}
+                  onRetryGroup={props.onRetryGroup}
+                />
+              })}
+            </section>
           ) : activeTab === 'tasks' ? (
-            <TasksTab
+            <TasksTab key={session?.id} filterHost={taskFilterHost}
               tasks={props.tasks ?? []}
               counts={counts}
               filter={props.taskFilter ?? 'all'}
@@ -1647,11 +1754,24 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
               jumpTaskId={props.jumpTaskId ?? null}
               onFilterChange={props.onTaskFilterChange ?? (() => undefined)}
               onOpenTask={props.onOpenTask ?? (() => undefined)}
+              onChangeTask={props.onChangeListTask}
               onLoadMore={props.onLoadMoreTasks}
               onRetry={props.onRetryTasks}
             />
           ) : (
-            <DeliverablesTab
+            <>
+              <div className="delivery-views" role="tablist" aria-label="交付物视图" onKeyDown={event => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+                event.preventDefault()
+                const nextFiles = event.key === 'Home' ? false : event.key === 'End' ? true : !showFiles
+                setShowFiles(nextFiles)
+                event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]')[nextFiles ? 1 : 0].focus()
+              }}>
+                <button id="delivery-tab-tasks" type="button" role="tab" tabIndex={showFiles ? -1 : 0} aria-selected={!showFiles} aria-controls="delivery-view" onClick={() => setShowFiles(false)}>任务交付物</button>
+                <button id="delivery-tab-files" type="button" role="tab" tabIndex={showFiles ? 0 : -1} aria-selected={showFiles} aria-controls="delivery-view" onClick={() => setShowFiles(true)}>文件</button>
+              </div>
+              <div role="tabpanel" id="delivery-view" aria-labelledby={showFiles ? 'delivery-tab-files' : 'delivery-tab-tasks'}>
+                {showFiles ? (session && <SessionFiles key={session.id} session={session} renderMarkdown={renderFileMarkdown} />) : <DeliverablesTab
               groups={props.deliverableGroups ?? []}
               loading={props.deliverablesLoading ?? false}
               error={props.deliverablesError ?? ''}
@@ -1662,15 +1782,18 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
               onOpenFile={props.onOpenFile}
               onLoadMore={props.onLoadMoreDeliverables}
               onRetry={props.onRetryDeliverables}
-            />
+            />}
+              </div>
+            </>
           )}
         </div>
         <div className="insp-foot" hidden={panelHidden}>
-          <span>任务 {countsAll} · 交付物 {props.deliverablesTotal ?? 0}</span>
+          <span>任务 {countsAll} · 交付物 {props.deliverablesFileCount ?? 0}</span>
         </div>
       </div>
-      {(props.detail || props.detailTask) && (
+      {(props.detailTaskId || props.detail || props.detailTask) && (
         <TaskDetailLayer
+          key={props.detailTaskId ?? props.detail?.task.id ?? props.detailTask?.id}
           open
           detail={props.detail ?? null}
           fallbackTask={props.detailTask ?? null}
@@ -1681,6 +1804,7 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
           jumpStepId={props.jumpStepId ?? null}
           onClose={props.onCloseDetail ?? (() => undefined)}
           onRetry={props.onRetryDetail}
+          onLoadEarlier={props.onLoadEarlierTraces}
           onOpenFile={props.onOpenFile}
           onResume={props.onResumeDetail}
           resumeBusy={props.resumeBusy ?? false}

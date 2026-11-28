@@ -34,6 +34,7 @@ export interface Message {
   role: 'user' | 'agent'
   text: string
   at: number
+  sequence?: number
   status: string
   agentId?: string
   taskId?: string
@@ -178,6 +179,7 @@ export interface SessionSpecProjection {
   childSessionIds?: string[]
   deliverables: { total: number; items: SpecDeliverable[]; hasMore: boolean }
   pendingConfirmations: { total: number }
+  oldestPendingPlanAt?: number
 }
 
 // ---- P1-CONV §17 任务域（F-CONV-009） ----

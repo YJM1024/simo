@@ -2,15 +2,14 @@ package tasks
 
 import (
 	"errors"
-	"fmt"
+	"io"
 	"net/http"
-	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	coretask "simo/internal/core/task"
 	"simo/internal/platform/httpserver"
+	"simo/internal/platform/workspace"
 )
 
 func (m *Module) registerHTTP(mux *http.ServeMux) {
@@ -106,26 +105,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
 	batchFilter := strings.TrimSpace(r.URL.Query().Get("batchId"))
 	if sessionID != "" {
-		// 会话化列表：筛选、计数、展示态与游标走同一套实现。
-		filter := ListFilter{BatchID: batchFilter, Mode: strings.TrimSpace(r.URL.Query().Get("mode"))}
-		if statusFilter != "" {
-			filter.Status = strings.Split(statusFilter, ",")
-		}
-		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-			if limit, convErr := strconv.Atoi(raw); convErr == nil {
-				filter.Limit = limit
-			}
-		}
-		tasks, hasMore, nextBefore, err := m.ListConvTasks(r.Context(), sessionID, filter)
-		if err != nil {
-			writeConvError(w, err)
-			return
-		}
-		counts, _ := m.sessionTaskCounts(r.Context(), sessionID)
-		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "tasks": tasks, "counts": counts,
-			"hasMore": hasMore, "nextBefore": nextBefore,
-		})
+		m.writeConvList(w, r, sessionID)
 		return
 	}
 	list, err := m.List(r.Context(), sessionID)
@@ -396,49 +376,59 @@ func (m *Module) handleArtifact(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleArtifactContent(w http.ResponseWriter, r *http.Request) {
 	artifact, relPath, err := m.getArtifact(r.Context(), strings.TrimSpace(r.PathValue("id")))
 	if err != nil {
-		m.writeTaskError(w, err)
+		if errors.Is(err, ErrArtifactNotFound) {
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物不存在")
+		} else {
+			m.log.Error("读取产物失败", "err", err)
+			httpserver.WriteStructuredError(w, http.StatusInternalServerError, "", "读取产物失败")
+		}
 		return
 	}
-	allowInternal := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("source")), "files")
+	allowInternal := r.URL.Query().Get("source") == "files"
 	path, err := m.artifactPath(artifact, relPath, allowInternal)
 	if err != nil {
-		httpserver.WriteError(w, http.StatusNotFound, "产物路径非法或不可作为用户交付物")
+		if errors.Is(err, ErrArtifactNotFound) {
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物路径非法或不可作为用户交付物")
+		} else {
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物路径非法")
+		}
 		return
 	}
-	// 二次防护：解析后必须仍在对应存储根内。
 	root := m.sandbox.Artifacts
 	if artifact.StorageScope == coretask.ArtifactStorageWorkspace {
 		root = m.sandbox.Workspace
 	}
-	rootAbs, _ := filepath.Abs(root)
-	abs, _ := filepath.Abs(path)
-	rel, err := filepath.Rel(rootAbs, abs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		httpserver.WriteError(w, http.StatusNotFound, "产物路径非法")
-		return
-	}
-	data, err := os.ReadFile(path)
+	file, err := workspace.OpenStoredFile(root, path)
 	if err != nil {
-		httpserver.WriteError(w, http.StatusNotFound, "产物不存在")
+		if errors.Is(err, workspace.ErrEscape) {
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物路径非法")
+		} else {
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物不存在")
+		}
 		return
 	}
-	contentType := contentTypeFor(artifact.Name, data)
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物不存在")
+		return
+	}
+	var head [512]byte
+	n, err := file.ReadAt(head[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		httpserver.WriteStructuredError(w, http.StatusInternalServerError, "", "读取产物失败")
+		return
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	w.Header().Set("Content-Type", contentTypeFor(artifact.Name, head[:n]))
 	w.Header().Set("Content-Disposition", contentDisposition(artifact.Name, isDownloadRequest(r)))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
-}
-
-func inlineArtifactMime(contentType string) bool {
-	contentType = strings.ToLower(contentType)
-	return strings.HasPrefix(contentType, "text/") || strings.HasPrefix(contentType, "image/") ||
-		strings.HasPrefix(contentType, "application/pdf") || strings.HasPrefix(contentType, "application/json")
+	http.ServeContent(w, r, artifact.Name, info.ModTime(), file)
 }
 
 func contentTypeFor(name string, data []byte) string {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".txt", ".log":
+	case ".txt", ".log", ".go", ".py", ".js", ".jsx", ".ts", ".tsx", ".css", ".sql", ".c", ".h", ".cpp", ".java", ".rs":
 		return "text/plain; charset=utf-8"
 	case ".md", ".markdown":
 		return "text/markdown; charset=utf-8"

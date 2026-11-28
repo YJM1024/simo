@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DeliverableGroup, Message, TaskCounts, TaskDetailPayload, TaskFile, TaskGraphPayload, TaskStep, TaskView, TraceItem } from '../types'
 import { badgeText, currentStepId } from '../taskEvents'
 
@@ -99,7 +100,7 @@ export function TaskFilterBar({ filter, counts, onChange }: { filter: TaskFilter
 
 const EMPTY_COUNTS: TaskCounts = { all: 0, pending: 0, running: 0, failed: 0, done: 0 }
 
-export function TasksTab({ tasks, counts = EMPTY_COUNTS, filter, loading, error = '', hasMore = false, jumpTaskId, onFilterChange, onOpenTask, onLoadMore, onRetry }: {
+export function TasksTab({ tasks, counts = EMPTY_COUNTS, filter, loading, error = '', hasMore = false, jumpTaskId, filterHost, onFilterChange, onOpenTask, onChangeTask, onLoadMore, onRetry }: {
   tasks: TaskView[]
   counts?: TaskCounts
   filter: TaskFilter
@@ -107,13 +108,16 @@ export function TasksTab({ tasks, counts = EMPTY_COUNTS, filter, loading, error 
   error?: string
   hasMore?: boolean
   jumpTaskId?: string | null
+  filterHost?: HTMLElement | null
   onFilterChange: (filter: TaskFilter) => void
   onOpenTask: (task: TaskView) => void
+  onChangeTask?: (task: TaskView, action: 'cancel' | 'retry') => Promise<void>
   onLoadMore?: () => void
   onRetry?: () => void
 }): React.ReactNode {
   // 跳转落点的代次：切筛选或开始新一次跳转都会 +1，旧定时器据此作废。
   const jumpEpoch = useRef(0)
+  const jumpSpace = useRef<HTMLDivElement>(null)
   // 概览「还有 N 个」跳过来时把目标卡对齐到滚动口顶：落点 0–8px，500ms 后复测一次（§17.4.1 / F-CONV-009-07）。
   // 目标卡常晚于跳转信号一帧出现（列表还在加载），所以找不到时按 50ms 重试；布局稳定后再对齐并在 120/500ms 复测。
   useEffect(() => {
@@ -128,6 +132,12 @@ export function TasksTab({ tasks, counts = EMPTY_COUNTS, filter, loading, error 
       const target = host?.querySelector<HTMLElement>(`[data-task-id="${jumpTaskId}"]`)
       const scroller = document.getElementById('insp-panel') ?? host?.closest<HTMLElement>('.insp-body') ?? null
       if (!target || !scroller) return
+      const space = jumpSpace.current
+      if (space) {
+        // Leave enough room after even the last row for the requested 4px landing.
+        const needed = scroller.clientHeight + target.getBoundingClientRect().top - space.getBoundingClientRect().top - 4
+        space.style.height = Math.max(0, Math.ceil(needed)) + 'px'
+      }
       target.focus?.({ preventScroll: true })
       alignTaskListJump(scroller, target)
     }
@@ -151,22 +161,25 @@ export function TasksTab({ tasks, counts = EMPTY_COUNTS, filter, loading, error 
     jumpEpoch.current += 1
     const reset = (): void => {
       const scroller = document.getElementById('insp-panel')
+      if (jumpSpace.current) jumpSpace.current.style.height = ''
       if (scroller) scroller.scrollTop = 0
     }
     reset()
     const timers = [window.setTimeout(reset, 60), window.setTimeout(reset, 260)]
     return () => { for (const timer of timers) window.clearTimeout(timer) }
   }, [filter])
-  return (
-    <div className="task-panel" data-filter={filter}>
-      <TaskFilterBar filter={filter} counts={counts} onChange={(next) => {
+  const filters = <TaskFilterBar filter={filter} counts={counts} onChange={(next) => {
         // 点当前片也要回顶（AC-CONV-009-12）：筛选值不变时 React 不会重跑上面的 effect。
         // 用户主动选筛选项时，尚未落点的跳转一律作废。
         jumpEpoch.current += 1
+        if (jumpSpace.current) jumpSpace.current.style.height = ''
         const scroller = document.getElementById('insp-panel')
         if (scroller) scroller.scrollTop = 0
         onFilterChange(next)
       }} />
+  return (
+    <div className="task-panel" data-filter={filter}>
+      {filterHost ? createPortal(filters, filterHost) : filters}
       {error ? (
         <div className="task-list-error" role="alert">
           <p>任务加载失败</p>
@@ -181,17 +194,42 @@ export function TasksTab({ tasks, counts = EMPTY_COUNTS, filter, loading, error 
       ) : (
         <>
           <div className="task-list" id="task-list" role="list">
-            {tasks.map((task) => <TaskCard key={task.id} task={task} isJumpTarget={task.id === jumpTaskId} onOpen={() => onOpenTask(task)} />)}
+            {tasks.map((task) => (
+              <div key={task.id} role="listitem">
+                <TaskCard task={task} isJumpTarget={task.id === jumpTaskId} onOpen={() => onOpenTask(task)} />
+                {onChangeTask && <TaskStateAction task={task} onChange={onChangeTask} />}
+              </div>
+            ))}
           </div>
           {hasMore && (
             <div className="task-list-sentinel">
               <button type="button" className="btn sm" disabled={loading} onClick={onLoadMore}>{loading ? '加载中…' : '加载更多'}</button>
             </div>
           )}
+          <div ref={jumpSpace} aria-hidden="true" className="task-jump-space" />
         </>
       )}
     </div>
   )
+}
+
+function TaskStateAction({ task, onChange }: { task: TaskView; onChange: NonNullable<React.ComponentProps<typeof TasksTab>['onChangeTask']> }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const action = ['failed', 'cancelled', 'interrupted'].includes(task.status) ? 'retry'
+    : task.displayStatus === 'running' || task.displayStatus === 'pending' ? 'cancel' : null
+  if (!action) return null
+  const label = action === 'retry' ? '重试任务' : '取消任务'
+  return <div className="task-row-actions">
+    <button type="button" className="btn sm" aria-label={`${label}：${task.title}`} disabled={busy} onClick={async () => {
+      setBusy(true)
+      setError('')
+      try { await onChange(task, action) }
+      catch (err) { setError(err instanceof Error ? err.message : `${label}失败`) }
+      finally { setBusy(false) }
+    }}>{busy ? '处理中…' : label}</button>
+    {error && <span role="alert">{error}</span>}
+  </div>
 }
 
 /** 厚卡：四态都可点开只读详情；计划卡画步骤刻度，边做边想卡画最近一条轨迹（§17.4.2）。 */
@@ -418,7 +456,7 @@ export function DeliverablesTab({ groups, loading, error = '', total = 0, fileCo
           {group.files.length === 0 ? (
             <p className="deliverable-empty">
               {group.taskStatus === 'failed'
-                ? '没有生成文件。任务在第 5 步写入初稿时失败，临时文件不计入交付物'
+                ? '任务已失败，没有可交付文件。'
                 : '还没有生成文件'}
             </p>
           ) : (
@@ -472,11 +510,11 @@ function detailJumpSelector(detail: TaskDetailPayload, stepId: string | null | u
 
 /** 详情接口未就绪时的外壳：用列表里的 TaskView 立即渲染标题、状态与步骤，模式与几何先成立（§17.7.1）。 */
 function fallbackDetail(task: TaskView): TaskDetailPayload {
-  const steps = (task.steps ?? []).map((step, index) => ({ id: step.id, seq: index + 1, title: step.title, status: step.status })) as TaskDetailPayload['steps']
+  const steps = (task.steps ?? []).map((step, index) => ({ id: step.id, seq: index + 1, title: step.title, status: step.status, traceCount: 0 }))
   return { task, steps, traces: [], tracesHasMore: false, deliverables: [] }
 }
 
-export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = null, loading, error = '', mode = 'overlay', collapsed = false, jumpStepId = null, onClose, onRetry, onOpenFile, onResume, resumeBusy = false, resumeNotice = '', sourceSessionTitle = '' }: {
+export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = null, loading, error = '', mode = 'overlay', collapsed = false, jumpStepId = null, onClose, onRetry, onLoadEarlier, onOpenFile, onResume, resumeBusy = false, resumeNotice = '', sourceSessionTitle = '' }: {
   open: boolean
   detail: TaskDetailPayload | null
   fallbackTask?: TaskView | null
@@ -485,6 +523,7 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
   mode?: string
   collapsed?: boolean
   jumpStepId?: string | null
+  onLoadEarlier?: (before: number) => Promise<Pick<TaskDetailPayload, 'traces' | 'tracesHasMore'>>
   onClose: () => void
   onRetry?: () => void
   onOpenFile?: (file: TaskFile) => void
@@ -498,16 +537,18 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
 }): React.ReactNode {
   const detail = loadedDetail ?? (fallbackTask ? fallbackDetail(fallbackTask) : null)
   const [expanded, setExpanded] = useState<string | null>(null)
-  const [traceLimit, setTraceLimit] = useState(200)
+  const [traceLimit, setTraceLimit] = useState(TRACE_PAGE_SIZE)
+  const [earlierPage, setEarlierPage] = useState<Pick<TaskDetailPayload, 'traces' | 'tracesHasMore'> | null>(null)
+  const [pageError, setPageError] = useState('')
+  const [pageLoading, setPageLoading] = useState(false)
+  const anchor = useRef<{ seq: string; top: number } | null>(null)
   const [expandedTraces, setExpandedTraces] = useState<Set<string>>(new Set())
   const closeRef = useRef<HTMLButtonElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setExpanded(initialExpandedStep(detail))
-    setTraceLimit(200)
-    setExpandedTraces(new Set())
-  }, [detail?.task.id, loadedDetail])
+  }, [detail?.task.id, Boolean(loadedDetail)])
 
   useEffect(() => {
     if (!open) return
@@ -565,9 +606,14 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
     row.classList.add('is-jump-target')
     const timer = window.setTimeout(() => row.classList.remove('is-jump-target'), 1200)
     return () => { window.cancelAnimationFrame(frame); window.clearTimeout(timer); row.classList.remove('is-jump-target') }
-  }, [open, detail, jumpStepId])
+  }, [open, detail?.task.id, Boolean(loadedDetail), jumpStepId])
 
-  const detailTraces = detail?.traces ?? []
+  const detailTraces = useMemo(() => {
+    const bySequence = new Map<number, TraceItem>()
+    for (const trace of earlierPage?.traces ?? []) bySequence.set(trace.seq, trace)
+    for (const trace of detail?.traces ?? []) bySequence.set(trace.seq, trace)
+    return Array.from(bySequence.values())
+  }, [earlierPage, detail?.traces])
   // 两种详情共用同一个可见窗口：按时间与序号升序排好后，只渲染最后 visibleCount 条。
   const orderedTraces = useMemo(
     () => [...detailTraces].sort((a, b) => a.at - b.at || a.seq - b.seq),
@@ -576,17 +622,56 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
   const visibleCount = Math.min(traceLimit, TRACE_CAP, orderedTraces.length)
   const visibleTraces = orderedTraces.slice(orderedTraces.length - visibleCount)
   const visibleTraceSet = useMemo(() => new Set(visibleTraces), [orderedTraces, visibleCount])
-  const tracesRemain = orderedTraces.length > visibleCount || Boolean(detail?.tracesHasMore)
+  const remoteHasMore = earlierPage?.tracesHasMore ?? Boolean(detail?.tracesHasMore)
+  const tracesRemain = orderedTraces.length > visibleCount || remoteHasMore
   const tracesAtCap = tracesRemain && visibleCount >= TRACE_CAP
   const tracesByStep = useMemo(() => {
     const map = new Map<string, TraceItem[]>()
-    for (const trace of detailTraces) {
+    for (const trace of orderedTraces) {
       if (!trace.stepId) continue
       const list = map.get(trace.stepId)
       if (list) list.push(trace); else map.set(trace.stepId, [trace])
     }
     return map
-  }, [detailTraces])
+  }, [orderedTraces])
+
+  useLayoutEffect(() => {
+    if (!anchor.current) return
+    const body = bodyRef.current
+    const row = body?.querySelector<HTMLElement>(`[data-trace-seq="${anchor.current.seq}"]`)
+    if (body && row) body.scrollTop += row.getBoundingClientRect().top - anchor.current.top
+    anchor.current = null
+  }, [visibleCount])
+
+  const loadEarlier = async (): Promise<void> => {
+    const nextLimit = Math.min(TRACE_CAP, traceLimit + TRACE_PAGE_SIZE)
+    if (pageLoading || nextLimit === traceLimit) return
+    const rememberPosition = (): void => {
+      const body = bodyRef.current
+      if (!body) return
+      const top = body.getBoundingClientRect().top
+      const row = Array.from(body.querySelectorAll<HTMLElement>('[data-trace-seq]')).find(item => item.getBoundingClientRect().bottom >= top)
+      if (row?.dataset.traceSeq) anchor.current = { seq: row.dataset.traceSeq, top: row.getBoundingClientRect().top }
+    }
+    if (onLoadEarlier && remoteHasMore && orderedTraces.length < nextLimit && orderedTraces.length > 0) {
+      setPageLoading(true)
+      setPageError('')
+      try {
+        const before = Math.min(...orderedTraces.map(trace => trace.seq))
+        const page = await onLoadEarlier(before)
+        rememberPosition()
+        setEarlierPage(prev => ({ traces: [...page.traces, ...(prev?.traces ?? [])], tracesHasMore: page.tracesHasMore }))
+        setTraceLimit(nextLimit)
+      } catch (err) {
+        setPageError(err instanceof Error ? err.message : '更早轨迹加载失败')
+      } finally {
+        setPageLoading(false)
+      }
+      return
+    }
+    rememberPosition()
+    setTraceLimit(nextLimit)
+  }
 
   if (!open) return null
   const task = detail?.task
@@ -604,8 +689,9 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
   const tracePager = (
     <>
       {tracesRemain && !tracesAtCap && (
-        <button type="button" className="btn sm task-traces-more" aria-label="加载更早轨迹" onClick={() => setTraceLimit((limit) => Math.min(TRACE_CAP, limit + TRACE_PAGE_SIZE))}>加载更早</button>
+        <button type="button" className="btn sm task-traces-more" aria-label="加载更早轨迹" disabled={pageLoading} onClick={() => void loadEarlier()}>{pageLoading ? '加载中…' : '加载更早'}</button>
       )}
+      {pageError && <p role="alert">{pageError}</p>}
       {tracesAtCap && <p className="insp-placeholder task-traces-cap" role="status">已显示最近 {TRACE_CAP} 条，达到上限</p>}
       {visibleCount > TRACE_PAGE_SIZE && !tracesAtCap && <p className="insp-placeholder">仅显示最近 {visibleCount} 条</p>}
     </>
@@ -679,14 +765,15 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
                 <span className="task-detail-label">循环轨迹</span>
                 <span className="task-detail-label-count">{totalTraces} 条 · 正序</span>
               </div>
-              {detailTraces.length === 0 ? <p className="insp-placeholder">暂无轨迹</p> : <TimelineTraces traces={visibleTraces} />}
               {tracePager}
+              {detailTraces.length === 0 ? <p className="insp-placeholder">暂无轨迹</p> : <TimelineTraces traces={visibleTraces} />}
             </>
           ) : (
             <>
               <div className="task-detail-section">
                 <span className="task-detail-label">步骤</span>
               </div>
+              {tracePager}
               {steps.length === 0 ? <p className="insp-placeholder">暂无步骤</p> : (
                 <ol className="task-steps">
                   {steps.map((step) => (
@@ -703,7 +790,6 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
                   ))}
                 </ol>
               )}
-              {tracePager}
             </>
           )}
           <div className="task-detail-section"><span className="task-detail-label">启动上下文</span></div>

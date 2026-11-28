@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"simo/internal/core/eventlog"
 	corememory "simo/internal/core/memory"
+	coresession "simo/internal/core/session"
 	"simo/internal/platform/httpserver"
 )
 
@@ -87,23 +89,43 @@ func (m *Module) consolidationLoop() {
 		case <-m.ctx.Done():
 			return
 		case <-ticker.C:
-			rows, err := m.store.Query(m.ctx, `SELECT DISTINCT session_id FROM raw_messages`)
-			if err != nil {
-				continue
-			}
-			sessions := make([]string, 0, 8)
-			for rows.Next() {
-				var sessionID string
-				if rows.Scan(&sessionID) == nil && sessionID != "" {
-					sessions = append(sessions, sessionID)
-				}
-			}
-			_ = rows.Close()
-			for _, sessionID := range sessions {
-				_, _, _ = m.consolidate(m.ctx, sessionID, "", "schedule", 30, false)
+			if err := m.consolidatePendingSessions(m.ctx); err != nil && m.ctx.Err() == nil {
+				m.log.Warn("定期巩固记忆失败", "err", err)
 			}
 		}
 	}
+}
+
+func (m *Module) consolidatePendingSessions(ctx context.Context) error {
+	rows, err := m.store.Query(ctx, `SELECT DISTINCT r.session_id FROM raw_messages r
+		WHERE r.session_id<>'' AND NOT EXISTS(SELECT 1 FROM memory_consolidated_messages done WHERE done.message_id=r.id)
+		ORDER BY r.session_id`)
+	if err != nil {
+		return err
+	}
+	var sessions []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		sessions = append(sessions, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	var failures []error
+	for _, id := range sessions {
+		if _, _, err := m.consolidate(ctx, id, "", "schedule", 30, false); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", id, err))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func (m *Module) handleDebugConsolidate(w http.ResponseWriter, r *http.Request) {
@@ -122,6 +144,15 @@ func (m *Module) handleDebugConsolidate(w http.ResponseWriter, r *http.Request) 
 		httpserver.WriteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": map[string]any{"code": "invalid_argument", "message": err.Error()}})
 		return
 	}
+	if !strings.HasPrefix(r.URL.Path, "/api/debug/") {
+		if !consolidationEnabled() {
+			httpserver.WriteError(w, http.StatusConflict, "记忆巩固已关闭")
+			return
+		}
+		req.Force = false
+		req.AgentID = ""
+		req.Trigger = "manual"
+	}
 	if strings.TrimSpace(req.SessionID) == "" {
 		req.SessionID = "main"
 	}
@@ -133,8 +164,8 @@ func (m *Module) handleDebugConsolidate(w http.ResponseWriter, r *http.Request) 
 	}
 	result, job, err := m.consolidate(r.Context(), req.SessionID, req.AgentID, req.Trigger, req.MaxMessages, req.Force)
 	if err != nil {
-		httpserver.WriteJSON(w, http.StatusBadRequest, map[string]any{"ok": false,
-			"error": map[string]any{"code": "consolidation_failed", "message": err.Error()}})
+		m.log.Error("巩固记忆失败", "err", err)
+		httpserver.WriteError(w, http.StatusInternalServerError, "巩固记忆失败")
 		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "data": result, "job": job})
@@ -151,18 +182,26 @@ func (m *Module) handleDebugConsolidationStatus(w http.ResponseWriter, r *http.R
 		candidate_count,created_count,merged_count,conflict_count,skipped_count,reason,idempotency_key,created_at,updated_at
 		FROM memory_consolidation_jobs WHERE (?='' OR session_id=?) ORDER BY created_at DESC LIMIT 50`,
 		sessionID, sessionID)
-	if err == nil {
-		for rows.Next() {
-			var job consolidationJob
-			var sources string
-			if rows.Scan(&job.ID, &job.SessionID, &job.AgentID, &job.Trigger, &job.Status, &sources,
-				&job.CandidateCount, &job.CreatedCount, &job.MergedCount, &job.ConflictCount,
-				&job.SkippedCount, &job.Reason, &job.IdempotencyKey, &job.CreatedAt, &job.UpdatedAt) == nil {
-				job.SourceIDs = decodeStringArray(sources)
-				jobs = append(jobs, job)
-			}
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取巩固状态失败")
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var job consolidationJob
+		var sources string
+		if err := rows.Scan(&job.ID, &job.SessionID, &job.AgentID, &job.Trigger, &job.Status, &sources,
+			&job.CandidateCount, &job.CreatedCount, &job.MergedCount, &job.ConflictCount,
+			&job.SkippedCount, &job.Reason, &job.IdempotencyKey, &job.CreatedAt, &job.UpdatedAt); err != nil {
+			httpserver.WriteError(w, http.StatusInternalServerError, "读取巩固记录失败")
+			return
 		}
-		_ = rows.Close()
+		job.SourceIDs = decodeStringArray(sources)
+		jobs = append(jobs, job)
+	}
+	if rows.Err() != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取巩固记录失败")
+		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "jobs": jobs, "total": len(jobs),
 		"enabled": consolidationEnabled(), "threshold": consolidationThreshold()})
@@ -172,200 +211,199 @@ func (m *Module) maybeConsolidateTrigger(sessionID string) {
 	if !consolidationEnabled() || sessionID == "" {
 		return
 	}
-	stateID, count := m.consolidationPendingCount(sessionID)
-	_ = stateID
+	var count int
+	if err := m.store.QueryRow(m.ctx, `SELECT COUNT(*)`+pendingConsolidation, sessionID).Scan(&count); err != nil {
+		if m.ctx.Err() == nil {
+			m.log.Warn("读取待巩固消息失败", "err", err)
+		}
+		return
+	}
 	if count < consolidationThreshold() {
 		return
 	}
+	m.wg.Add(1)
 	go func() {
-		_, _, _ = m.consolidate(context.Background(), sessionID, "", "threshold", 50, false)
+		defer m.wg.Done()
+		if _, _, err := m.consolidate(m.ctx, sessionID, "", "threshold", 50, false); err != nil && m.ctx.Err() == nil {
+			m.log.Warn("消息达到阈值后巩固失败", "sessionId", sessionID, "err", err)
+		}
 	}()
 }
 
-func (m *Module) consolidationPendingCount(sessionID string) (string, int) {
-	var lastID string
-	_ = m.store.QueryRow(context.Background(), `SELECT last_message_id FROM memory_consolidation_state WHERE session_id=?`, sessionID).Scan(&lastID)
-	var count int
-	_ = m.store.QueryRow(context.Background(), `SELECT COUNT(*) FROM raw_messages WHERE session_id=? AND id>?`, sessionID, lastID).Scan(&count)
-	return lastID, count
-}
+const pendingConsolidation = ` FROM raw_messages r WHERE r.session_id=? AND NOT EXISTS
+	(SELECT 1 FROM memory_consolidated_messages done WHERE done.message_id=r.id)`
 
 func (m *Module) consolidate(ctx context.Context, sessionID, agentID, trigger string, maxMessages int, force bool) (consolidationResult, consolidationJob, error) {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		sessionID = "main"
+	sessionID = firstNonEmpty(sessionID, "main")
+	if agentID == "" && m.sessionLookup != nil {
+		session, err := m.sessionLookup(ctx, sessionID)
+		if err != nil && !errors.Is(err, coresession.ErrNotFound) {
+			return consolidationResult{}, consolidationJob{}, err
+		}
+		agentID = session.OwnerAgentID
 	}
-	if agentID == "" {
-		agentID = "agent:simo"
-	}
+	agentID = "agent:" + strings.TrimPrefix(firstNonEmpty(agentID, "simo"), "agent:")
 	if maxMessages <= 0 || maxMessages > 200 {
 		maxMessages = 50
 	}
-	var lastMessageID string
-	_ = m.store.QueryRow(ctx, `SELECT last_message_id FROM memory_consolidation_state WHERE session_id=?`, sessionID).Scan(&lastMessageID)
-	rows, err := m.store.Query(ctx, `SELECT id,role,text,created_at FROM raw_messages
-		WHERE session_id=? AND id>? ORDER BY id ASC LIMIT ?`, sessionID, lastMessageID, maxMessages)
+	var result consolidationResult
+	var jobID string
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT r.id,r.role,r.text,r.created_at`+pendingConsolidation+` ORDER BY r.created_at,r.rowid LIMIT ?`, sessionID, maxMessages)
+		if err != nil {
+			return err
+		}
+		var sources []consolidationSourceMessage
+		var ids []string
+		for rows.Next() {
+			var src consolidationSourceMessage
+			if err := rows.Scan(&src.id, &src.role, &src.text, &src.at); err != nil {
+				rows.Close()
+				return err
+			}
+			sources = append(sources, src)
+			ids = append(ids, src.id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		result.Warnings = []string{}
+		if len(sources) == 0 {
+			err := tx.QueryRowContext(ctx, `SELECT id FROM memory_consolidation_jobs WHERE session_id=? AND status IN ('done','partial') ORDER BY created_at DESC,rowid DESC LIMIT 1`, sessionID).Scan(&jobID)
+			if err == sql.ErrNoRows {
+				result.Warnings = append(result.Warnings, "no_new_messages")
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			result.Idempotent = true
+			result.Job, err = loadConsolidationJobTx(ctx, tx, jobID)
+			return err
+		}
+		now := time.Now().UnixMilli()
+		key := consolidationIdempotency(sessionID, ids)
+		if force {
+			key += ":force:" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		}
+		jobID = newMemoryID("mjob")
+		candidates := buildConsolidationCandidates(sessionID, agentID, sources)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_consolidation_jobs(id,session_id,agent_id,trigger,status,source_json,
+			candidate_count,idempotency_key,created_at,updated_at) VALUES(?,?,?,?,'running',?,?,?,?,?)
+			ON CONFLICT(idempotency_key) DO UPDATE SET updated_at=excluded.updated_at`, jobID, sessionID, agentID, trigger, mustJSON(ids), len(candidates), key, now, now); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM memory_consolidation_jobs WHERE idempotency_key=?`, key).Scan(&jobID); err != nil {
+			return err
+		}
+		var created, merged, conflicts, skipped int
+		for _, c := range candidates {
+			res, err := m.submitConsolidationTx(ctx, tx, jobID, "session", sessionID, agentID, c, now)
+			if err != nil {
+				return err
+			}
+			switch res.Outcome {
+			case "accepted":
+				created++
+			case "disputed":
+				conflicts++
+			case "ignored", "retracted":
+				skipped++
+			default:
+				merged++
+			}
+			if res.Item.ID == "" || !isAgentGenericCandidate(c) {
+				continue
+			}
+			// An agent view references the canonical memory. Writing the fact a second
+			// time would either violate the fact-key constraint or duplicate a norm.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO agent_memory(id,agent_id,memory_id,source_conversation_ids_json,source_canonical_ids_json,job_key,created_at)
+				SELECT ?,?,?,?,canonical_refs_json,?,? FROM memories WHERE id=? AND NOT EXISTS
+				(SELECT 1 FROM agent_memory WHERE agent_id=? AND memory_id=? AND job_key=?)`,
+				newMemoryID("amem"), agentID, res.Item.ID, mustJSON([]string{sessionID}), key, now, res.Item.ID, agentID, res.Item.ID, key); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_entities(memory_id,entity_id,role,source) VALUES(?,?,'about','canonical')`, res.Item.ID, entityIDForScope(agentID)); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO memory_writeback_audit(id,job_id,session_id,agent_id,target,memory_id,content_hash,outcome,source_json,created_at)
+				SELECT ?,?,?,?,'agent',?,?,'linked',?,? WHERE NOT EXISTS
+				(SELECT 1 FROM memory_writeback_audit WHERE job_id=? AND target='agent' AND memory_id=?)`, newMemoryID("waudit"), jobID, sessionID, agentID, res.Item.ID, hashMemoryText(c.Content), mustJSON(c.Refs), now, jobID, res.Item.ID); err != nil {
+				return err
+			}
+
+		}
+		if len(candidates) == 0 {
+			result.Warnings = append(result.Warnings, "no_candidates")
+		}
+		status := "done"
+		if len(candidates) > 0 && skipped == len(candidates) {
+			status = "partial"
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE memory_consolidation_jobs SET status=?,created_count=?,merged_count=?,conflict_count=?,skipped_count=?,updated_at=? WHERE id=?`, status, created, merged, conflicts, skipped, now, jobID); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO memory_consolidated_messages(message_id,job_id) VALUES(?,?)`, id, jobID); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO memory_consolidation_state(session_id,agent_id,last_message_id,last_run_at,processed_messages) VALUES(?,?,?,?,?)
+			ON CONFLICT(session_id) DO UPDATE SET agent_id=excluded.agent_id,last_message_id=excluded.last_message_id,last_run_at=excluded.last_run_at,
+			processed_messages=memory_consolidation_state.processed_messages+excluded.processed_messages`, sessionID, agentID, ids[len(ids)-1], now, len(ids))
+		if err != nil {
+			return err
+		}
+		result.Job, err = loadConsolidationJobTx(ctx, tx, jobID)
+		return err
+	})
 	if err != nil {
 		return consolidationResult{}, consolidationJob{}, err
 	}
-	type sourceMessage = consolidationSourceMessage
-	sources := make([]sourceMessage, 0, maxMessages)
-	for rows.Next() {
-		var message sourceMessage
-		if rows.Scan(&message.id, &message.role, &message.text, &message.at) == nil {
-			sources = append(sources, message)
+	result.OK = true
+	if jobID != "" {
+		j := result.Job
+		if !result.Idempotent {
+			_, _ = m.events.Append(ctx, eventlog.TypeMemoryConsolidated, map[string]any{"jobId": j.ID, "sessionId": sessionID, "agentId": agentID, "trigger": trigger, "sourceMessageIds": j.SourceIDs, "candidates": j.CandidateCount, "created": j.CreatedCount, "merged": j.MergedCount, "conflicts": j.ConflictCount, "skipped": j.SkippedCount, "idempotencyKey": j.IdempotencyKey})
 		}
 	}
-	_ = rows.Close()
-	if len(sources) == 0 {
-		var latestJobID string
-		_ = m.store.QueryRow(ctx, `SELECT id FROM memory_consolidation_jobs WHERE session_id=?
-			ORDER BY created_at DESC LIMIT 1`, sessionID).Scan(&latestJobID)
-		if latestJobID != "" {
-			job := m.loadConsolidationJob(ctx, latestJobID)
-			return consolidationResult{OK: true, Job: job, Idempotent: true, Warnings: []string{}}, job, nil
-		}
-		return consolidationResult{OK: true, Warnings: []string{"no_new_messages"}}, consolidationJob{}, nil
-	}
-	sourceIDs := make([]string, 0, len(sources))
-	for _, message := range sources {
-		sourceIDs = append(sourceIDs, message.id)
-	}
-	idempotencyKey := consolidationIdempotency(sessionID, sourceIDs)
-	if force {
-		idempotencyKey += ":force:" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	}
-	var existingJobID string
-	_ = m.store.QueryRow(ctx, `SELECT id FROM memory_consolidation_jobs WHERE idempotency_key=?`, idempotencyKey).Scan(&existingJobID)
-	if existingJobID != "" && !force {
-		job := m.loadConsolidationJob(ctx, existingJobID)
-		return consolidationResult{OK: true, Job: job, Idempotent: true, Warnings: []string{}}, job, nil
-	}
-	now := time.Now().UnixMilli()
-	jobID := newMemoryID("mjob")
-	candidates := buildConsolidationCandidates(sessionID, agentID, sources)
-	// 先写 job（用唯一键拦住并发重复），失败不产生半写。
-	inserted := false
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_consolidation_jobs(
-			id,session_id,agent_id,trigger,status,source_json,candidate_count,created_count,merged_count,
-			conflict_count,skipped_count,reason,idempotency_key,created_at,updated_at)
-			VALUES (?,?,?,?, 'running', ?,?,0,0,0,0,'',?,?,?)`,
-			jobID, sessionID, agentID, trigger, mustJSON(sourceIDs), len(candidates), idempotencyKey, now, now)
-		if err != nil {
-			return err
-		}
-		affected, _ := result.RowsAffected()
-		inserted = affected > 0
-		return nil
-	}); err != nil {
-		return consolidationResult{}, consolidationJob{}, err
-	}
-	if !inserted {
-		_ = m.store.QueryRow(ctx, `SELECT id FROM memory_consolidation_jobs WHERE idempotency_key=?`, idempotencyKey).Scan(&existingJobID)
-		job := m.loadConsolidationJob(ctx, existingJobID)
-		return consolidationResult{OK: true, Job: job, Idempotent: true}, job, nil
-	}
-	created, merged, conflicts, skipped := 0, 0, 0, 0
-	warnings := make([]string, 0, 4)
-	for _, candidate := range candidates {
-		submitResult, err := m.Submit(ctx, candidate)
-		if err != nil {
-			skipped++
-			warnings = append(warnings, "candidate_failed:"+err.Error())
-			continue
-		}
-		switch submitResult.Outcome {
-		case "accepted":
-			created++
-		case "disputed":
-			conflicts++
-		case "ignored", "retracted":
-			skipped++
-		default:
-			merged++
-		}
-		_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_writeback_audit(
-				id,job_id,session_id,agent_id,target,memory_id,content_hash,outcome,source_json,created_at)
-				VALUES (?,?,?,?, 'session', ?,?,?,?,?)`,
-				newMemoryID("waudit"), jobID, sessionID, agentID, submitResult.Item.ID,
-				hashMemoryText(candidate.Content), submitResult.Outcome, mustJSON(candidate.Refs), now)
-			return err
-		})
-		if strings.TrimSpace(submitResult.Item.ID) != "" && isAgentGenericCandidate(candidate) {
-			agentCandidate := candidate
-			agentCandidate.Scope = "domain:agent-" + strings.TrimPrefix(agentID, "agent:")
-			agentCandidate.Refs = append(append([]string{}, candidate.Refs...), "session:"+sessionID)
-			agentCandidate.Source = "conversation"
-			agentResult, agentErr := m.Submit(ctx, agentCandidate)
-			if agentErr == nil && agentResult.Item.ID != "" {
-				_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-					_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO agent_memory(id,agent_id,memory_id,
-						source_conversation_ids_json,source_canonical_ids_json,job_key,created_at)
-						VALUES (?,?,?,?,?,?,?)`, newMemoryID("amem"), agentID, agentResult.Item.ID,
-						mustJSON([]string{sessionID}), mustJSON([]string{}), idempotencyKey, now)
-					if err != nil {
-						return err
-					}
-					_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_entities(memory_id,entity_id,role,source)
-						VALUES (?,?, 'about','canonical')`, agentResult.Item.ID, "ent-agent-simo")
-					return err
-				})
-				_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-					_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_writeback_audit(
-						id,job_id,session_id,agent_id,target,memory_id,content_hash,outcome,source_json,created_at)
-						VALUES (?,?,?,?, 'agent', ?,?,?,?,?)`,
-						newMemoryID("waudit"), jobID, sessionID, agentID, agentResult.Item.ID,
-						hashMemoryText(candidate.Content), agentResult.Outcome, mustJSON(agentCandidate.Refs), now)
-					return err
-				})
-			}
-		}
-	}
-	status := "done"
-	if skipped == len(candidates) && len(candidates) > 0 {
-		status = "partial"
-	}
-	_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE memory_consolidation_jobs SET status=?,created_count=?,merged_count=?,
-			conflict_count=?,skipped_count=?,updated_at=? WHERE id=?`,
-			status, created, merged, conflicts, skipped, time.Now().UnixMilli(), jobID)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO memory_consolidation_state(session_id,agent_id,last_message_id,last_run_at,processed_messages)
-			VALUES (?,?,?,?,?)
-			ON CONFLICT(session_id) DO UPDATE SET agent_id=excluded.agent_id,
-			last_message_id=excluded.last_message_id,last_run_at=excluded.last_run_at,
-			processed_messages=memory_consolidation_state.processed_messages+excluded.processed_messages`,
-			sessionID, agentID, sourceIDs[len(sourceIDs)-1], now, len(sources))
-		return err
-	})
-	job := m.loadConsolidationJob(ctx, jobID)
-	_, _ = m.events.Append(ctx, eventlog.TypeMemoryConsolidated, map[string]any{
-		"jobId": jobID, "sessionId": sessionID, "agentId": agentID, "trigger": trigger,
-		"sourceMessageIds": sourceIDs, "candidates": len(candidates), "created": created,
-		"merged": merged, "conflicts": conflicts, "skipped": skipped, "idempotencyKey": idempotencyKey,
-	})
-	if len(candidates) == 0 {
-		warnings = append(warnings, "no_candidates")
-	}
-	return consolidationResult{OK: true, Job: job, Warnings: warnings}, job, nil
+	return result, result.Job, nil
 }
 
-func (m *Module) loadConsolidationJob(ctx context.Context, jobID string) consolidationJob {
+func (m *Module) submitConsolidationTx(ctx context.Context, tx *sql.Tx, jobID, target, sessionID, agentID string, c corememory.Candidate, now int64) (corememory.SubmitResult, error) {
+	var res corememory.SubmitResult
+	// A pre-upgrade process could have committed this candidate before stopping mid-job.
+	hash := hashMemoryText(c.Content)
+	err := tx.QueryRowContext(ctx, `SELECT memory_id,outcome FROM memory_writeback_audit WHERE job_id=? AND target=? AND content_hash=? LIMIT 1`, jobID, target, hash).Scan(&res.Item.ID, &res.Outcome)
+	if err == nil {
+		return res, nil
+	}
+	if err != sql.ErrNoRows {
+		return res, err
+	}
+	if err := m.submitCandidateTx(ctx, tx, c, &res); err != nil {
+		return res, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO memory_writeback_audit(id,job_id,session_id,agent_id,target,memory_id,content_hash,outcome,source_json,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`, newMemoryID("waudit"), jobID, sessionID, agentID, target, res.Item.ID, hash, res.Outcome, mustJSON(c.Refs), now)
+	return res, err
+}
+
+func loadConsolidationJobTx(ctx context.Context, tx *sql.Tx, jobID string) (consolidationJob, error) {
 	var job consolidationJob
 	var sources string
-	if m.store.QueryRow(ctx, `SELECT id,session_id,agent_id,trigger,status,source_json,candidate_count,
+	err := tx.QueryRowContext(ctx, `SELECT id,session_id,agent_id,trigger,status,source_json,candidate_count,
 		created_count,merged_count,conflict_count,skipped_count,reason,idempotency_key,created_at,updated_at
 		FROM memory_consolidation_jobs WHERE id=?`, jobID).Scan(&job.ID, &job.SessionID, &job.AgentID,
 		&job.Trigger, &job.Status, &sources, &job.CandidateCount, &job.CreatedCount, &job.MergedCount,
 		&job.ConflictCount, &job.SkippedCount, &job.Reason, &job.IdempotencyKey,
-		&job.CreatedAt, &job.UpdatedAt) == nil {
-		job.SourceIDs = decodeStringArray(sources)
-	}
-	return job
+		&job.CreatedAt, &job.UpdatedAt)
+	job.SourceIDs = decodeStringArray(sources)
+	return job, err
 }
 
 func buildConsolidationCandidates(sessionID, agentID string, sources []consolidationSourceMessage) []corememory.Candidate {

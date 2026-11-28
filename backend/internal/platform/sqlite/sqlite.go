@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,6 +57,9 @@ func Open(path string) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("解析数据库路径失败: %w", err)
 	}
+	if err := checkLegacyLocation(abs); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败: %w", err)
 	}
@@ -80,7 +85,7 @@ func Open(path string) (*DB, error) {
 	}
 
 	// modernc.org/sqlite 的 DSN；WAL 让读写不互相阻塞，单写者仍由 Write() 保证。
-	dsn := "file:" + filepath.ToSlash(abs) +
+	dsn := databaseURI(abs) +
 		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
 	sqlDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -106,6 +111,50 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	return d, nil
+}
+
+func databaseURI(path string) string {
+	return "file:" + (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()
+}
+
+var uriEscape = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
+
+// Older builds passed the path directly as a SQLite URI. A name with '#' or
+// '%20' could open another physical file while keeping the lock in the
+// configured directory. Never silently replace a user's history with an empty DB.
+func checkLegacyLocation(path string) error {
+	if !strings.ContainsAny(path, "%?#") {
+		return nil
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Dir(path)); err != nil {
+		return nil // The old build would have created this directory first.
+	}
+	old, _, _ := strings.Cut(path, "#")
+	old, _, _ = strings.Cut(old, "?")
+	old = uriEscape.ReplaceAllStringFunc(old, func(escape string) string {
+		value, _ := url.PathUnescape(escape)
+		return value
+	})
+	if old == path {
+		return nil
+	}
+	info, err := os.Stat(old)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	legacy, err := sql.Open("sqlite", databaseURI(old)+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	defer legacy.Close()
+	var version int
+	if err := legacy.QueryRow("SELECT version FROM schema_migrations WHERE module='__platform__' LIMIT 1").Scan(&version); err == nil && version > 0 {
+		return fmt.Errorf("检测到旧版可能把此工作区的数据写在 %q。请退出司墨并备份数据库及其 -wal、-shm 文件，确认归属后将备份还原至 %q，或选择其他空目录", old, path)
+	}
+	return nil
 }
 
 func acquireLockFile(lockPath string) (*os.File, error) {

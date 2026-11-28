@@ -89,6 +89,10 @@ func (m *Module) handleConvList(w http.ResponseWriter, r *http.Request) {
 		writeConvError(w, err)
 		return
 	}
+	m.writeConvList(w, r, sessionID)
+}
+
+func (m *Module) writeConvList(w http.ResponseWriter, r *http.Request, sessionID string) {
 	query := r.URL.Query()
 	filter := ListFilter{
 		Mode:    strings.TrimSpace(query.Get("mode")),
@@ -111,7 +115,11 @@ func (m *Module) handleConvList(w http.ResponseWriter, r *http.Request) {
 		writeConvError(w, err)
 		return
 	}
-	counts, _ := m.sessionTaskCounts(r.Context(), sessionID)
+	counts, err := m.sessionTaskCounts(r.Context(), sessionID)
+	if err != nil {
+		writeConvError(w, err)
+		return
+	}
 	total, err := m.CountConvTasks(r.Context(), sessionID, filter)
 	if err != nil {
 		writeConvError(w, err)
@@ -223,7 +231,7 @@ func (m *Module) handleConvConfirmation(w http.ResponseWriter, r *http.Request) 
 		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_task_status", "请求体不是合法 JSON")
 		return
 	}
-	task, stepID, err := m.ConfirmConv(r.Context(), taskID, input)
+	task, stepID, err := m.confirmConv(r.Context(), taskID, input, httpserver.IsLoopbackRequest(r))
 	if err != nil {
 		writeConvError(w, err)
 		return
@@ -248,7 +256,10 @@ func (m *Module) handleConvResume(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Reason string `json:"reason"`
 	}
-	_ = m.readJSON(r, &input)
+	if err := m.readJSON(r, &input); err != nil && !errors.Is(err, io.EOF) {
+		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_argument", "请求体不是合法 JSON")
+		return
+	}
 	task, resumedStepID, err := m.ResumeConv(r.Context(), taskID, input.Reason)
 	if err != nil {
 		writeConvError(w, err)

@@ -39,15 +39,16 @@ func turnTotalTimeout() time.Duration {
 
 // recoverStaleStreaming 修复历史遗留的 streaming 消息（服务启动时没有活跃 turn）。
 func (m *Module) recoverStaleStreaming(ctx context.Context) {
-	rows, err := m.store.Query(ctx, `SELECT id FROM messages WHERE status='streaming' ORDER BY rowid ASC`)
+	rows, err := m.store.Query(ctx, `SELECT id,session_id FROM messages WHERE status='streaming' ORDER BY rowid ASC`)
 	if err != nil {
 		return
 	}
-	ids := make([]string, 0, 8)
+	type staleReply struct{ id, session string }
+	ids := make([]staleReply, 0, 8)
 	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
+		var reply staleReply
+		if rows.Scan(&reply.id, &reply.session) == nil {
+			ids = append(ids, reply)
 		}
 	}
 	_ = rows.Close()
@@ -62,7 +63,8 @@ func (m *Module) recoverStaleStreaming(ctx context.Context) {
 	m.mu.Unlock()
 	now := clock.NowUnixMilli()
 	recovered := 0
-	for _, id := range ids {
+	for _, reply := range ids {
+		id := reply.id
 		if active[id] {
 			continue
 		}
@@ -78,9 +80,9 @@ func (m *Module) recoverStaleStreaming(ctx context.Context) {
 		}
 		recovered++
 		_, _ = m.events.Append(ctx, eventlog.TypeReplyDone, donePayload{
-			ID: id, Status: StatusFailed, Reason: "instance_restarted_streaming_recovered"})
+			ID: id, SessionID: reply.session, Status: StatusFailed, Reason: "instance_restarted_streaming_recovered"})
 		_, _ = m.events.Append(ctx, eventlog.TypeMessageDone, donePayload{
-			ID: id, Status: StatusFailed, Reason: "instance_restarted_streaming_recovered"})
+			ID: id, SessionID: reply.session, Status: StatusFailed, Reason: "instance_restarted_streaming_recovered"})
 		m.insertRecoveryAction(ctx, "message", id, "streaming_recovered", map[string]any{
 			"reason": "instance restarted while streaming",
 		})
@@ -152,7 +154,7 @@ func (m *Module) failTimedOut(active *activeTurn, reason string) {
 				WHERE id=? AND status='streaming'`, text, now, active.ReplyID)
 			return err
 		})
-		payload := donePayload{ID: active.ReplyID, Status: StatusFailed, Reason: reason}
+		payload := donePayload{ID: active.ReplyID, SessionID: active.SessionID, Status: StatusFailed, Reason: reason}
 		_, _ = m.events.Append(bg, eventlog.TypeReplyDone, payload)
 		_, _ = m.events.Append(bg, eventlog.TypeMessageDone, payload)
 		_ = m.endTurn(bg, active.ID, "timeout", now)

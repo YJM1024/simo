@@ -2,13 +2,13 @@ package chat
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -17,6 +17,7 @@ import (
 
 	coreaction "simo/internal/core/action"
 	coreagent "simo/internal/core/agent"
+	"simo/internal/core/eventlog"
 	corememory "simo/internal/core/memory"
 	coresession "simo/internal/core/session"
 	coretask "simo/internal/core/task"
@@ -169,7 +170,16 @@ func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
 	args := map[string]any{}
 	if r.Body != nil {
 		raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-		if readErr == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		if readErr != nil {
+			status := http.StatusBadRequest
+			var tooLarge *http.MaxBytesError
+			if errors.As(readErr, &tooLarge) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			httpserver.WriteJSON(w, status, map[string]any{"ok": false, "error": map[string]any{"code": "INVALID_ACTION_ARGS", "message": "无法读取动作参数或参数过大"}})
+			return
+		}
+		if len(strings.TrimSpace(string(raw))) > 0 {
 			if err := json.Unmarshal(raw, &args); err != nil {
 				httpserver.WriteJSON(w, http.StatusBadRequest, map[string]any{"ok": false,
 					"error": map[string]any{"code": "INVALID_ACTION_ARGS", "message": "动作参数不是合法 JSON: " + err.Error()}})
@@ -184,8 +194,18 @@ func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
 	if sessionID == "" {
 		sessionID = defaultSessionID
 	}
+	source := any("http")
+	viewPageID := ""
+	if origin, ok := args["source"].(map[string]any); ok && stringArg(origin, "kind") == "view" {
+		if err := m.checkViewAction(r.Context(), sessionID, name, args, origin); err != nil {
+			m.writeViewError(w, err)
+			return
+		}
+		viewPageID = stringArg(origin, "pageId")
+		source = map[string]any{"kind": "view", "pageId": stringArg(origin, "pageId"), "blockId": stringArg(origin, "blockId"), "actionId": stringArg(origin, "actionId")}
+	}
 	dryRun := boolArg(args, "dryRun") || boolArg(args, "dry_run")
-	if dryRun {
+	if dryRun && name != "ui.set_view" && name != "ui.view.rollback" {
 		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "dryRun": true, "action": name,
 			"data": map[string]any{"wouldDo": "将执行 " + name, "risk": def.Risk, "args": args},
@@ -200,13 +220,26 @@ func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": map[string]any{"code": "DENIED_NEVER", "message": "never 策略拒绝执行"}})
 		return
 	}
+	run := func(response http.ResponseWriter) {
+		m.executeAllowedHTTPAction(response, r, def, sessionID, args, source, viewPageID)
+	}
+	if viewPageID != "" && !def.ReadOnly && !dryRun {
+		m.runViewWriteOnce(w, r, sessionID, viewPageID, name, args, run)
+		return
+	}
+	run(w)
+}
+
+func (m *Module) executeAllowedHTTPAction(w http.ResponseWriter, r *http.Request, def coreaction.Definition, sessionID string, args map[string]any, source any, viewPageID string) {
+	name := def.Name
 	if def.Risk == "R3" {
 		if m.hasSessionGrant(r.Context(), sessionID, coreaction.ToolName(name), args) {
-			data, err := m.executeAction(r.Context(), sessionID, name, args)
+			data, err := m.executeAction(localDecisionContext(r), sessionID, name, args)
 			if err != nil {
 				m.writeActionError(w, err)
 				return
 			}
+			m.auditEvent(r.Context(), eventlog.TypeActionExecuted, map[string]any{"action": name, "sessionId": sessionID, "risk": def.Risk, "source": source})
 			httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "action": name, "data": data})
 			return
 		}
@@ -218,12 +251,22 @@ func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": map[string]any{"code": "APPROVAL_REQUIRED", "message": "该动作需要审批", "risk": def.Risk, "approvalId": approval.ID}})
 		return
 	}
-	data, err := m.executeAction(r.Context(), sessionID, name, args)
+	var data any
+	var err error
+	if viewPageID != "" && def.ReadOnly {
+		data, err = m.viewData(r.Context(), sessionID, viewPageID, map[string]any{"action": name, "args": args})
+		if err != nil {
+			m.writeViewError(w, err)
+			return
+		}
+	} else {
+		data, err = m.executeAction(localDecisionContext(r), sessionID, name, args)
+	}
 	if err != nil {
 		m.writeActionError(w, err)
 		return
 	}
-	m.auditEvent(r.Context(), "action.executed", map[string]any{"action": name, "sessionId": sessionID, "risk": def.Risk, "source": "http"})
+	m.auditEvent(r.Context(), eventlog.TypeActionExecuted, map[string]any{"action": name, "sessionId": sessionID, "risk": def.Risk, "source": source})
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "action": name, "data": data})
 }
 
@@ -240,7 +283,18 @@ func (m *Module) writeActionError(w http.ResponseWriter, err error) {
 	httpserver.WriteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": map[string]any{"code": "ACTION_INTERNAL", "message": err.Error()}})
 }
 
+// Approval decisions are only accepted on a local request made by the user.
+type localDecisionKey struct{}
+
+func localDecisionContext(r *http.Request) context.Context {
+	return context.WithValue(r.Context(), localDecisionKey{}, httpserver.IsLoopbackRequest(r))
+}
+
 func (m *Module) executeAction(ctx context.Context, sessionID, name string, args map[string]any) (any, error) {
+	if (name == "permission.approve" || name == "permission.deny") && ctx.Value(localDecisionKey{}) != true {
+		return nil, &actionError{Code: "HUMAN_DECISION_REQUIRED", Message: "审批决定需要用户通过本机接口提交", Status: http.StatusForbidden}
+	}
+
 	def, _ := coreaction.Find(name)
 	switch name {
 	case "session.list":
@@ -519,33 +573,17 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 		m.permissionSet(sessionID, args)
 		return m.permissionPayload(sessionID), nil
 	case "permission.approve", "permission.deny":
-		decision := "allow"
-		status := "approved"
+		decision := "allow_once"
 		if name == "permission.deny" {
 			decision = "deny"
-			status = "denied"
+		} else if stringArg(args, "decision") == "allow_session" {
+			decision = "allow_session"
 		}
-		approval, err := m.getApproval(ctx, stringArg(args, "id"))
+		approval, err := m.resolveApproval(context.WithoutCancel(ctx), stringArg(args, "id"), decision, "action", sessionID)
 		if err != nil {
-			return nil, &actionError{Code: "APPROVAL_NOT_FOUND", Message: "审批不存在", Status: http.StatusNotFound}
+			return nil, err
 		}
-		if approval.Status != "pending" {
-			return nil, &actionError{Code: "APPROVAL_NOT_PENDING", Message: "审批已处理", Status: http.StatusConflict}
-		}
-		result := ""
-		if decision == "allow" {
-			result = m.executeApprovedTool(approval.Tool, mustJSONMap(approval.Args), approval.Sandbox, approval.SessionID)
-			_ = m.addSessionGrant(ctx, approval.SessionID, canonicalToolName(approval.Tool), mustJSONMap(approval.Args))
-		} else {
-			result = "denied"
-		}
-		now := time.Now().UnixMilli()
-		_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE approvals SET status = ?, result = ?, decision = ?, decided_at = ?, decided_by = 'action' WHERE id = ?`,
-				status, result, decision, now, approval.ID)
-			return err
-		})
-		return map[string]any{"approvalId": approval.ID, "decision": decision, "status": status, "result": result}, nil
+		return map[string]any{"approvalId": approval.ID, "decision": decision, "status": approval.Status, "result": approval.Result}, nil
 	case "chat.send_card":
 		result, err := m.sendCard(ctx, sessionID, args)
 		if err != nil {
@@ -607,11 +645,38 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 		}
 		return m.meter.Report(), nil
 	case "system.stats":
-		return m.statsAction(sessionID), nil
+		return m.statsAction(ctx, sessionID, args)
 	case "system.runtime":
 		return m.runtimeStatusPayload(ctx), nil
-	case "file.list":
-		return m.listWorkspaceFiles(ctx), nil
+	case "file.list", "file.session-list":
+		if name == "file.list" && stringArg(args, "sessionId") == "" {
+			return m.listWorkspaceFiles(ctx), nil
+		}
+		if id := stringArg(args, "id"); name == "file.session-list" && id != "" && id != sessionID {
+			return nil, viewActionError(viewDenied())
+		}
+		return m.listSessionFiles(ctx, sessionID, stringArg(args, "kind"))
+	case "file.get", "file.preview", "file.download":
+		files, err := m.listSessionFiles(ctx, sessionID, "")
+		if err != nil {
+			return nil, err
+		}
+		id := stringArg(args, "id")
+		for _, f := range files {
+			rawID := strings.TrimPrefix(strings.TrimPrefix(f.ID, "file-upload-"), "file-artifact-")
+			if id != f.ID && id != rawID {
+				continue
+			}
+			if name == "file.get" {
+				return f, nil
+			}
+			url := f.PreviewURL
+			if name == "file.download" {
+				url = f.DownloadURL
+			}
+			return map[string]any{"file": f, "url": url}, nil
+		}
+		return nil, &actionError{Code: "FILE_NOT_FOUND", Message: "本会话没有该文件", Status: http.StatusNotFound}
 	}
 	return nil, &actionError{Code: "ACTION_UNSUPPORTED", Message: "动作尚未实现: " + name, Status: http.StatusNotImplemented}
 }
@@ -654,13 +719,24 @@ func (m *Module) permissionSet(sessionID string, args map[string]any) {
 	m.perms.set(sessionID, settings)
 }
 
-func (m *Module) statsAction(sessionID string) any {
+func (m *Module) statsAction(ctx context.Context, sessionID string, args map[string]any) (any, error) {
+	query := url.Values{"sessionId": []string{sessionID}}
+	for _, key := range []string{"from", "to", "metric", "granularity"} {
+		if value := stringArg(args, key); value != "" {
+			query.Set(key, value)
+		}
+	}
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/stats?sessionId="+sessionID+"&metric=messages&granularity=day", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/stats?"+query.Encode(), nil).WithContext(ctx)
 	m.handleStats(recorder, request)
-	var payload any
-	_ = json.Unmarshal(recorder.Body.Bytes(), &payload)
-	return payload
+	var payload map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		return nil, err
+	}
+	if recorder.Code != http.StatusOK {
+		return nil, &actionError{Code: "STATS_UNAVAILABLE", Status: recorder.Code, Message: "读取统计失败"}
+	}
+	return payload, nil
 }
 
 func (m *Module) runtimeStatusPayload(ctx context.Context) map[string]any {

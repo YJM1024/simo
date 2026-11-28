@@ -1,0 +1,321 @@
+import assert from 'node:assert/strict'
+
+const composer = tab => tab.getByRole('textbox', { name: '消息输入框' })
+const mode = tab => tab.getByRole('button', { name: /^切换发送方式/ })
+const row = (tab, id) => tab.locator('.session-row[data-session-id="' + id + '"]')
+const active = (tab, id) => tab.locator('.session-row.is-active[data-session-id="' + id + '"]')
+const userMessage = (tab, text) => tab.locator('.conversation-scroll .from-user .msg-text').filter({ hasText: text })
+// The next turn belongs to the same visible conversation. Providers can word their answers freely.
+const reply = (tab, text) => userMessage(tab, text)
+  .locator('xpath=ancestor::*[@data-timeline-message][1]/following-sibling::*[@data-timeline-message][1]')
+  .locator('article.from-agent')
+const status = (tab, label) => tab.locator('.status').filter({ hasText: label })
+const unread = (tab, id) => row(tab, id).getByLabel('未读')
+
+async function select(tab, id) {
+  await row(tab, id).locator('.session-title').click()
+  await active(tab, id).waitFor()
+}
+
+async function send(tab, text, key = 'Control+Enter') {
+  await composer(tab).fill(text)
+  await composer(tab).press(key)
+  await userMessage(tab, text).waitFor()
+  assert.equal(await userMessage(tab, text).count(), 1)
+}
+
+async function finished(tab, text) {
+  await reply(tab, text).locator('.msg-text').filter({ hasText: /\S/ }).waitFor({ timeout: 30000 })
+  await tab.getByRole('button', { name: '停止', exact: true }).waitFor({ state: 'hidden', timeout: 30000 })
+  assert.equal(await reply(tab, text).getByText('失败', {exact:true}).count(), 0)
+}
+
+async function newSession(tab, text) {
+  await select(tab, 'main')
+  await tab.getByRole('button', { name: '新建会话', exact: true }).first().click()
+  const child = tab.locator('.session-row.is-active:not([data-session-id="main"])')
+  await child.waitFor()
+  const id = await child.getAttribute('data-session-id')
+  await send(tab, text)
+  await finished(tab, text)
+  return id
+}
+
+async function setMode(tab, useShift) {
+  const target = String(useShift)
+  if (await mode(tab).getAttribute('aria-pressed') !== target) {
+    await tab.locator('.composer-right').hover()
+    await mode(tab).click()
+  }
+  await tab.locator('.composer button[aria-pressed="' + target + '"]').waitFor()
+}
+
+export async function run({ page, context, baseURL, check, snapshot }) {
+  const stamp = Date.now().toString(36)
+  const marker = label => label + ' ' + stamp
+  const first = await newSession(page, marker('午后问候'))
+  const second = await newSession(page, marker('傍晚问候'))
+  const peer = await context.newPage()
+  await peer.goto(baseURL)
+  await row(peer, first).waitFor()
+
+  // A separate browser profile acts as an online participant while this profile is offline.
+  const observer = await context.browser().newContext({ locale: 'zh-CN', viewport: { width: 1600, height: 1000 } })
+  const other = await observer.newPage()
+  peer.setDefaultTimeout(5000)
+  other.setDefaultTimeout(5000)
+
+  async function unreadCycle(label, crossTab) {
+    // A separate source session starts the work. Neither the sender nor either observing tab has visited B.
+    // Watching a reply finish after leaving B is insufficient: its assistant row may already be read.
+    await select(other, second)
+    await select(page, first)
+    await select(peer, first)
+    await active(page, first).waitFor()
+    await unread(page, first).waitFor({ state: 'hidden' })
+    const branches = other.locator('.session-row[data-depth="2"]')
+    const previous = await branches.evaluateAll(rows => rows.map(node => node.dataset.sessionId))
+    const text = '请多轮修改欢迎词草稿，先整理第一版，再依次收集意见和定稿。稿件编号：' + label
+    await composer(other).fill(text)
+    await other.getByRole('button', { name: '发送', exact: true }).click()
+    await userMessage(other, text).waitFor()
+    const plan = other.locator('.msg-plan-card[data-complexity="C3"][data-status="pending"]')
+    await plan.getByRole('button', { name: '确认执行' }).click()
+    await other.waitForFunction(known => Array.from(document.querySelectorAll('.session-row[data-depth="2"]'))
+      .some(node => !known.includes(node.dataset.sessionId)), previous)
+    const added = (await branches.evaluateAll(rows => rows.map(node => node.dataset.sessionId)))
+      .filter(id => !previous.includes(id))
+    assert.equal(added.length, 1)
+    const background = added[0]
+    await unread(page, background).waitFor({ timeout: 5000 })
+    for (const tab of [page, peer]) assert.equal(await active(tab, first).count(), 1)
+    assert.equal(await active(other, second).count(), 1)
+    assert.equal(await unread(page, first).count(), 0, 'The unrelated foreground session should stay read')
+    await snapshot('后台工作会话出现未读-' + label)
+    const reader = crossTab ? peer : page
+    await row(reader, background).waitFor()
+    const at = Date.now()
+    await select(reader, background)
+    await active(page, background).waitFor({ timeout: 500 })
+    await unread(page, background).waitFor({ state: 'hidden', timeout: 500 })
+    const readMs = Date.now() - at
+    const workMessage = page.locator('.conversation-scroll .msg[data-session-id="' + background + '"]')
+      .filter({ hasText: /任务开始|任务结束/ }).first()
+    await workMessage.waitFor()
+    const observed = (await workMessage.innerText()).slice(0, 170)
+    await page.reload()
+    await row(page, background).waitFor()
+    assert.equal(await unread(page, background).count(), 0, 'The new child should remain read after reload')
+    return { message: label, foreground: first, source: second, background, readMs, observed }
+  }
+
+  try {
+    await other.goto(baseURL)
+    await row(other, second).waitFor()
+    await check({ id: 'AC-SYNC-002-01', title: '同源双标签来回切换，选中的会话跟随且只出现一行', scope: 'partial', run: async () => {
+      for (const id of [first, second, first]) {
+        await select(peer, id)
+        await active(page, id).waitFor({ timeout: 500 })
+        assert.equal(await page.locator('.session-row.is-active').count(), 1)
+      }
+      await snapshot('另一标签选择的会话')
+      return { followed: [first, second, first] }
+    } })
+
+    await check({ id: 'AC-SYNC-001-01', title: '两个客户端订阅同一会话，按同一顺序收到两条消息及回复', scope: 'partial', run: async () => {
+      await select(page, first)
+      await select(other, first)
+      await status(page, '已连接').waitFor()
+      await status(other, '已连接').waitFor()
+      const markers = [marker('你好，甲'), marker('你好，乙')]
+      for (const text of markers) {
+        await send(other, text)
+        await finished(page, text)
+        await finished(other, text)
+      }
+      const clients = []
+      for (const tab of [page, other]) {
+        const expected = []
+        for (const text of markers) {
+          const article = userMessage(tab, text).locator('xpath=ancestor::article[1]')
+          expected.push(await article.getAttribute('data-message-id'), await reply(tab, text).getAttribute('data-message-id'))
+        }
+        assert(expected.every(Boolean))
+        assert.equal(new Set(expected).size, 4)
+        const visibleIds = await tab.locator('.conversation-scroll .msg').evaluateAll(rows => rows.map(row => row.dataset.messageId))
+        assert.deepEqual(visibleIds.filter(id => expected.includes(id)), expected)
+        clients.push(expected)
+      }
+      assert.deepEqual(clients[0], clients[1])
+      await snapshot('双客户端看到有序对话')
+      return { markers, orderedMessages: clients[0], messagesPerClient: 4 }
+    } })
+
+    await check({ id: 'AC-SYNC-003-01', title: '切换发送偏好后 Enter 换行，刷新后相同偏好仍生效', scope: 'partial', run: async () => {
+      await setMode(page, false)
+      await setMode(page, true)
+      const text = marker('未发送的换行')
+      await composer(page).fill(text)
+      await composer(page).press('Enter')
+      assert.equal(await composer(page).inputValue(), text + '\n')
+      assert.equal(await userMessage(page, text).count(), 0)
+      await page.reload()
+      await page.locator('.composer button[aria-pressed="true"]').waitFor()
+      await snapshot('刷新后保留发送偏好')
+      return { entered: 'newline', pressedAfterReload: await mode(page).getAttribute('aria-pressed') }
+    } })
+
+    await check({ id: 'AC-SYNC-003-02', title: '另一标签修改发送方式后，本页偏好同步、未发草稿保留', scope: 'partial', run: async () => {
+      await select(page, first)
+      await active(peer, first).waitFor()
+      const draft = marker('留在本页的草稿')
+      await composer(page).fill(draft)
+      const pressed = await mode(page).getAttribute('aria-pressed')
+      await peer.locator('.composer button[aria-pressed="' + pressed + '"]').waitFor()
+      await setMode(peer, pressed !== 'true')
+      await page.locator('.composer button[aria-pressed="' + (pressed === 'true' ? 'false' : 'true') + '"]').waitFor({ timeout: 500 })
+      assert.equal(await composer(page).inputValue(), draft)
+      await snapshot('发送偏好同步且草稿仍在')
+      await composer(page).fill('')
+      return { draft, mode: await mode(page).getAttribute('aria-pressed') }
+    } })
+
+    await check({ id: 'AC-CONV-006-01', title: '两种偏好分别验证 Enter、Shift/Ctrl/Command+Enter 的实际发送或换行', scope: 'partial', run: async () => {
+      await select(page, first)
+      const outcomes = []
+      for (const shiftMode of [false, true]) {
+        await setMode(page, shiftMode)
+        for (const key of ['Enter', 'Shift+Enter', 'Control+Enter', 'Meta+Enter']) {
+          const text = marker((shiftMode ? '乙' : '甲') + '方问候 ' + key)
+          const sends = key === (shiftMode ? 'Shift+Enter' : 'Enter') || ['Control+Enter', 'Meta+Enter'].includes(key)
+          if (sends) {
+            await send(page, text, key)
+            await finished(page, text)
+            assert.equal(await composer(page).inputValue(), '')
+          } else {
+            await composer(page).fill(text)
+            await composer(page).press(key)
+            assert.equal(await userMessage(page, text).count(), 0)
+            assert.equal(await composer(page).inputValue(), text + '\n')
+          }
+          outcomes.push({ shiftMode, key, sends })
+        }
+      }
+      await snapshot('两种偏好的快捷键')
+      return { outcomes }
+    } })
+
+    await check({ id: 'AC-CONV-006-02', title: '中文组合输入时 Enter 不发消息，离线发送保留原文、联网可重发', scope: 'partial', run: async () => {
+      await select(page, first)
+      await setMode(page, false)
+      await composer(page).fill('')
+      await composer(page).focus()
+      const imeText = '拼音候选' + stamp
+      const keyboard = await context.newCDPSession(page)
+      try {
+        await keyboard.send('Input.imeSetComposition', { text: imeText, selectionStart: imeText.length, selectionEnd: imeText.length })
+        await composer(page).press('Enter')
+        assert.equal(await userMessage(page, imeText).count(), 0)
+        assert((await composer(page).inputValue()).includes(imeText))
+        await keyboard.send('Input.insertText', { text: imeText })
+      } finally {
+        await keyboard.detach()
+      }
+      const retry = marker('暂存后重新发送')
+      await composer(page).fill(retry)
+      await context.setOffline(true)
+      try {
+        await page.getByRole('button', { name: '发送', exact: true }).click()
+        await page.locator('.composer [role="alert"]').waitFor()
+        assert.equal(await composer(page).inputValue(), retry)
+        assert.equal(await userMessage(page, retry).count(), 0)
+        await snapshot('发送失败后保留原文')
+      } finally {
+        await context.setOffline(false)
+      }
+      await send(page, retry)
+      await finished(page, retry)
+      return { ime: 'Chromium Input.imeSetComposition', retriedMessage: retry }
+    } })
+
+    await check({ id: 'AC-CONV-005-01', title: '一次发送只产生一个气泡，增量显示期间能停止并重新输入', scope: 'partial', run: async () => {
+      await select(page, first)
+      const text = marker('你好，读到这里停一下。' + '晚安。'.repeat(45))
+      await send(page, text)
+      const stream = page.locator('.conversation-scroll .from-agent:has(.stream-caret)').last()
+      await stream.waitFor()
+      const streamId = await stream.getAttribute('data-message-id')
+      await page.getByRole('button', { name: '停止', exact: true }).click()
+      await page.getByRole('button', { name: '停止', exact: true }).waitFor({ state: 'hidden' })
+      assert.equal(await composer(page).inputValue(), '')
+      await composer(page).fill(marker('可以继续输入'))
+      assert(await page.getByRole('button', { name: '发送', exact: true }).isEnabled())
+      await snapshot('停止后可继续输入')
+      await composer(page).fill('')
+      return { streamId, userMessages: await userMessage(page, text).count() }
+    } })
+
+    await check({ id: 'AC-SYNC-001-02', title: '离线切会话出现重连态，联网后收到另一客户端在断网期间发来的消息', scope: 'partial', run: async () => {
+      await select(page, first)
+      await select(other, second)
+      await status(page, '已连接').waitFor()
+      const gap = marker('断网期间的问候')
+      await context.setOffline(true)
+      try {
+        await select(page, second)
+        await status(page, '重连中').waitFor({ timeout: 5000 })
+        await send(other, gap)
+        await finished(other, gap)
+        assert.equal(await userMessage(page, gap).count(), 0)
+        await snapshot('离线期间重连状态')
+      } finally {
+        await context.setOffline(false)
+      }
+      await status(page, '已连接').waitFor({ timeout: 5000 })
+      await userMessage(page, gap).waitFor()
+      await finished(page, gap)
+      await snapshot('恢复后收到断线期间的消息')
+      return { recoveredMessage: gap, copies: await userMessage(page, gap).count() }
+    } })
+
+    await check({ id: 'AC-SYNC-004-01', title: '后台会话收到消息后显示未读，点进后清除，刷新仍为已读', scope: 'partial', run: () => unreadCycle(marker('后台未读消息一'), false) })
+    await check({ id: 'AC-SYNC-004-02', title: '另一标签阅读后，本页未读点同步清除，刷新仍清除', scope: 'partial', run: () => unreadCycle(marker('后台未读消息二'), true) })
+    await check({ id: 'AC-SYNC-004-03', title: '所有浏览器停留在别处，后台工作子会话有新消息，进入后可观察读游标变化', scope: 'partial', run: () => unreadCycle(marker('后台未读消息三'), false) })
+
+    await check({ id: 'AC-CONV-007-01', title: '从实际派生的会话加载上级历史，另一标签同步显示同一条来源消息且没有重复', scope: 'partial', run: async () => {
+      await select(page, first)
+      const branchRows = page.locator('.session-row[data-depth="2"]')
+      const previous = new Set(await branchRows.evaluateAll(rows => rows.map(row => row.dataset.sessionId)))
+      const work = marker('请多轮修改欢迎词草稿，先整理第一版，再依次收集意见和定稿。')
+      await send(page, work)
+      const plan = page.locator('.msg-plan-card[data-complexity="C3"][data-status="pending"]')
+      await plan.getByRole('button', { name: '确认执行' }).click()
+      await page.locator('.msg-plan-card[data-complexity="C3"][data-status="confirmed"]').waitFor()
+      const next = branchRows.filter({ visible: true })
+      await page.waitForFunction(known => Array.from(document.querySelectorAll('.session-row[data-depth="2"]')).some(el => !known.includes(el.dataset.sessionId)), [...previous])
+      const children = (await next.evaluateAll(rows => rows.map(row => row.dataset.sessionId))).filter(id => !previous.has(id))
+      assert.equal(children.length, 1)
+      const child = children[0]
+      await select(page, child)
+      // The peer subscribes to the new branch through its own ordinary session-list read.
+      await peer.reload()
+      await select(peer, child)
+      await active(page, child).waitFor()
+      assert.equal(await userMessage(peer, work).count(), 0)
+      assert.equal(await userMessage(page, work).count(), 0)
+      await peer.getByRole('button', { name: /^显示上级会话/ }).click()
+      for (const tab of [peer, page]) {
+        await userMessage(tab, work).waitFor()
+        const article = tab.locator('.conversation-scroll .from-user').filter({ hasText: work })
+        assert.equal(await article.count(), 1)
+        assert.equal(await article.getAttribute('data-session-id'), first)
+        assert.equal(await active(tab, child).count(), 1)
+      }
+      await snapshot('同源标签加载上级历史')
+      return { parent: first, child, source: work, copiesPerTab: 1 }
+    } })
+  } finally {
+    await observer.close()
+    await peer.close()
+  }
+}

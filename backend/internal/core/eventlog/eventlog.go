@@ -57,8 +57,10 @@ const (
 	TypeUsageRecorded  = "usage.recorded"
 
 	// M9 审计（log-only；不广播到 WS）。
-	TypeToolCall         = "tool.call"
-	TypePermissionChange = "permission.changed"
+	TypeToolCall          = "tool.call"
+	TypeActionExecuted    = "action.executed"
+	TypeViewBindingDenied = "view.binding.denied"
+	TypePermissionChange  = "permission.changed"
 
 	// M26 视图（广播到 WS）。
 	TypeViewUpdated       = "view.updated"
@@ -75,10 +77,12 @@ const (
 	TypeSessionRead = "session_read"
 
 	// M43 消息自动路由（审计）。
-	TypeMessageRouted = "message.routed"
+	TypeMessageRouted   = "message.routed"
+	TypeFollowupUpdated = "followup.updated"
 
 	// M30 记忆巩固（审计，不广播用户 WS）。
 	TypeMemoryConsolidated = "memory.consolidated"
+	TypeMemoryRecall       = "memory.recall"
 
 	// 团队内部事件：落库审计，不广播到用户 WS。
 	TypeTeamCreated          = "team.created"
@@ -125,17 +129,21 @@ var persistedTypes = map[string]struct{}{
 	TypeDecisionRecord: {},
 	TypeUsageRecorded:  {},
 
-	TypeToolCall:         {},
-	TypePermissionChange: {},
+	TypeToolCall:          {},
+	TypeActionExecuted:    {},
+	TypeViewBindingDenied: {},
+	TypePermissionChange:  {},
 
 	TypeViewUpdated:        {},
 	TypeViewRender:         {},
 	TypeViewBindingFailed:  {},
 	TypeViewRendererError:  {},
 	TypeMemoryConsolidated: {},
+	TypeMemoryRecall:       {},
 	TypeCardUpdated:        {},
 	TypeCardAction:         {},
 	TypeMessageRouted:      {},
+	TypeFollowupUpdated:    {},
 	TypeSessionRead:        {},
 
 	TypeTeamCreated:          {},
@@ -203,40 +211,67 @@ func New(st *store.Store) *Logger {
 	}
 }
 
+// Entry is an event to persist with its associated state change.
+type Entry struct {
+	Type    string
+	Payload any
+}
+
 // Append 校验类型、落库、Flush、广播，返回带 id 的事件。
 func (l *Logger) Append(ctx context.Context, typ string, payload any) (Event, error) {
-	if !IsPersistedType(typ) {
-		return Event{}, fmt.Errorf("%w: %q", ErrUnknownEventType, typ)
-	}
-	data, err := json.Marshal(payload)
+	events, err := l.AppendWith(ctx, []Entry{{Type: typ, Payload: payload}}, nil)
 	if err != nil {
-		return Event{}, fmt.Errorf("序列化事件 payload 失败: %w", err)
-	}
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	at := l.now()
-	var id int64
-	if err := l.store.Write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT INTO events(at, type, payload) VALUES (?, ?, ?)`, at, typ, string(data))
-		if err != nil {
-			return err
-		}
-		id, err = res.LastInsertId()
-		return err
-	}); err != nil {
-		return Event{}, fmt.Errorf("写事件 %s 失败: %w", typ, err)
-	}
-
-	// 三屏障检查点 M1 版：事件落库后再显式 Flush，然后才允许 WebSocket 推送。
-	if err := l.store.Flush(ctx); err != nil {
 		return Event{}, err
 	}
+	return events[0], nil
+}
 
-	ev := Event{ID: id, At: at, Type: typ, Payload: data}
-	l.broker.Publish(ev)
-	return ev, nil
+// AppendWith commits the described state change and its public events together.
+// A post-commit checkpoint error returns the durable events so the caller can
+// finish an accepted operation. Subscribers receive only checkpointed events.
+func (l *Logger) AppendWith(ctx context.Context, entries []Entry, change func(*sql.Tx) error) ([]Event, error) {
+	events := make([]Event, len(entries))
+	for i, entry := range entries {
+		if !IsPersistedType(entry.Type) {
+			return nil, fmt.Errorf("%w: %q", ErrUnknownEventType, entry.Type)
+		}
+		data, err := json.Marshal(entry.Payload)
+		if err != nil {
+			return nil, fmt.Errorf("序列化事件 payload 失败: %w", err)
+		}
+		events[i] = Event{Type: entry.Type, Payload: data}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.store.Write(ctx, func(tx *sql.Tx) error {
+		if change != nil {
+			if err := change(tx); err != nil {
+				return err
+			}
+		}
+		for i := range events {
+			ev := &events[i]
+			ev.At = l.now()
+			res, err := tx.ExecContext(ctx, `INSERT INTO events(at, type, payload) VALUES (?, ?, ?)`, ev.At, ev.Type, string(ev.Payload))
+			if err != nil {
+				return fmt.Errorf("写事件 %s 失败: %w", ev.Type, err)
+			}
+			ev.ID, err = res.LastInsertId()
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := l.store.Flush(ctx); err != nil {
+		return events, err
+	}
+	for _, ev := range events {
+		l.broker.Publish(ev)
+	}
+	return events, nil
 }
 
 // Replay 返回 id > afterID 的持久化事件（按 id 升序）。

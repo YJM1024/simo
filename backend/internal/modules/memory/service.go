@@ -22,20 +22,34 @@ const (
 	maxLimit        = 50
 )
 
-// Submit æ˜¯å”¯ä¸€å†™å…¥å£ï¼šå€™é€‰ç”±å•å†™è€…åœ¨æ­¤åˆå¹¶ï¼Œè°ƒç”¨æ–¹ä¸èƒ½ç›´æŽ¥å†™ memory_itemsã€‚
+// Submit writes both memory models and the candidate record in one transaction.
 func (m *Module) Submit(ctx context.Context, c corememory.Candidate) (corememory.SubmitResult, error) {
+	var result corememory.SubmitResult
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		return m.submitCandidateTx(ctx, tx, c, &result)
+	})
+	if err != nil {
+		return corememory.SubmitResult{}, err
+	}
+	return result, nil
+}
+
+func (m *Module) submitCandidateTx(ctx context.Context, tx *sql.Tx, c corememory.Candidate, result *corememory.SubmitResult) error {
 	c = normalizeCandidate(c)
+	if strings.TrimSpace(c.Assertion) == "opinion" && strings.TrimSpace(c.AttributedTo) == "" {
+		return fmt.Errorf("观点记忆需要注明归属")
+	}
 	if c.Content == "" && c.Mode != "retract" {
-		return corememory.SubmitResult{}, fmt.Errorf("è®°å¿†å€™é€‰ content ä¸èƒ½ä¸ºç©º")
+		return fmt.Errorf("记忆候选内容不能为空")
 	}
 	if c.Scope == "" {
 		c.Scope = corememory.ScopeGlobal
 	}
 	if utf8.RuneCountInString(c.Content) > 2000 {
-		return corememory.SubmitResult{}, fmt.Errorf("记忆 content 超过 2000 字符")
+		return fmt.Errorf("记忆 content 超过 2000 字符")
 	}
 	if !validScope(c.Scope) {
-		return corememory.SubmitResult{}, fmt.Errorf("éžæ³•ä½œç”¨åŸŸ %qï¼ˆå…è®¸ global/domain:*/task:*ï¼‰", c.Scope)
+		return fmt.Errorf("无效的记忆作用域 %q", c.Scope)
 	}
 	c.Kind = normalizeKind(c.Kind)
 	c.Source = normalizeSource(c.Source)
@@ -54,24 +68,122 @@ func (m *Module) Submit(ctx context.Context, c corememory.Candidate) (corememory
 		mode = "assert"
 	}
 	if mode != "assert" && mode != "replace" && mode != "retract" {
-		return corememory.SubmitResult{}, fmt.Errorf("æœªçŸ¥å€™é€‰æ¨¡å¼ %q", mode)
+		return fmt.Errorf("未知的候选模式 %q", mode)
+	}
+	c.Mode = mode
+	now := time.Now().UnixMilli()
+	existing, err := findTargetTx(ctx, tx, c, mode)
+	if err != nil {
+		return err
 	}
 
-	var result corememory.SubmitResult
-	c.Mode = mode
-	err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		now := time.Now().UnixMilli()
-		existing, err := findTargetTx(ctx, tx, c, mode)
+	switch mode {
+	case "retract":
+		if existing == nil {
+			result.Outcome = "ignored"
+			return insertCandidateTx(ctx, tx, c, now, *result, "")
+		}
+		if err := snapshotItemTx(ctx, tx, *existing); err != nil {
+			return err
+		}
+		existing.Status = corememory.StatusRetracted
+		existing.Version++
+		existing.UpdatedAt = now
+		if err := updateItemTx(ctx, tx, *existing); err != nil {
+			return err
+		}
+		result.Item = *existing
+		result.Outcome = "retracted"
+	case "replace":
+		if existing == nil {
+			item := newItem(c, now)
+			if err := insertItemTx(ctx, tx, item); err != nil {
+				return err
+			}
+			result.Item = item
+			result.Outcome = "accepted"
+			break
+		}
+		if normalizeText(existing.Content) == normalizeText(c.Content) {
+			if err := snapshotItemTx(ctx, tx, *existing); err != nil {
+				return err
+			}
+			existing.Version++
+			existing.UpdatedAt = now
+			if err := updateItemTx(ctx, tx, *existing); err != nil {
+				return err
+			}
+			result.Item = *existing
+			result.Outcome = "merged"
+			break
+		}
+		// 偏好是单值槽位：重复写入更新现有 active（版本/历史），不因共用 key 转 disputed。
+		if isPreferenceSlot(existing, c) {
+			if isPreferenceContradiction(existing.Content, c.Content) {
+				*result, err = markDisputedTx(ctx, tx, c, *existing, now)
+				if err != nil {
+					return err
+				}
+				break
+			}
+			result.Item, err = updatePreferenceTx(ctx, tx, *existing, c, now)
+			if err != nil {
+				return err
+			}
+			result.Outcome = "merged"
+			break
+		}
+		// 显式“改成”仍可能是语义冲突（契约验收 §7.4：A/B 都保留并 disputed）。
+		*result, err = markDisputedTx(ctx, tx, c, *existing, now)
 		if err != nil {
 			return err
 		}
-
-		switch mode {
-		case "retract":
-			if existing == nil {
-				result.Outcome = "ignored"
-				return insertCandidateTx(ctx, tx, c, now, result, "")
+	default:
+		if existing == nil {
+			item := newItem(c, now)
+			if err := insertItemTx(ctx, tx, item); err != nil {
+				return err
 			}
+			result.Item = item
+			result.Outcome = "accepted"
+			break
+		}
+		if normalizeText(existing.Content) == normalizeText(c.Content) {
+			if err := snapshotItemTx(ctx, tx, *existing); err != nil {
+				return err
+			}
+			if c.Confidence > existing.Confidence {
+				existing.Confidence = c.Confidence
+			}
+			if c.Importance > existing.Importance {
+				existing.Importance = c.Importance
+			}
+			existing.Version++
+			existing.UpdatedAt = now
+			if err := updateItemTx(ctx, tx, *existing); err != nil {
+				return err
+			}
+			result.Item = *existing
+			result.Outcome = "merged"
+			break
+		}
+		// 结构冲突可裁决：user_confirmed 优先于 inferred，但不原地覆盖旧值。
+		if isPreferenceSlot(existing, c) {
+			if isPreferenceContradiction(existing.Content, c.Content) {
+				*result, err = markDisputedTx(ctx, tx, c, *existing, now)
+				if err != nil {
+					return err
+				}
+				break
+			}
+			result.Item, err = updatePreferenceTx(ctx, tx, *existing, c, now)
+			if err != nil {
+				return err
+			}
+			result.Outcome = "merged"
+			break
+		}
+		if authorityRank(c.Authority) > authorityRank(existing.Authority) {
 			if err := snapshotItemTx(ctx, tx, *existing); err != nil {
 				return err
 			}
@@ -81,129 +193,26 @@ func (m *Module) Submit(ctx context.Context, c corememory.Candidate) (corememory
 			if err := updateItemTx(ctx, tx, *existing); err != nil {
 				return err
 			}
-			result.Item = *existing
-			result.Outcome = "retracted"
-		case "replace":
-			if existing == nil {
-				item := newItem(c, now)
-				if err := insertItemTx(ctx, tx, item); err != nil {
-					return err
-				}
-				result.Item = item
-				result.Outcome = "accepted"
-				break
-			}
-			if normalizeText(existing.Content) == normalizeText(c.Content) {
-				if err := snapshotItemTx(ctx, tx, *existing); err != nil {
-					return err
-				}
-				existing.Version++
-				existing.UpdatedAt = now
-				if err := updateItemTx(ctx, tx, *existing); err != nil {
-					return err
-				}
-				result.Item = *existing
-				result.Outcome = "merged"
-				break
-			}
-			// 偏好是单值槽位：重复写入更新现有 active（版本/历史），不因共用 key 转 disputed。
-			if isPreferenceSlot(existing, c) {
-				if isPreferenceContradiction(existing.Content, c.Content) {
-					result, err = markDisputedTx(ctx, tx, c, *existing, now)
-					if err != nil {
-						return err
-					}
-					break
-				}
-				result.Item, err = updatePreferenceTx(ctx, tx, *existing, c, now)
-				if err != nil {
-					return err
-				}
-				result.Outcome = "merged"
-				break
-			}
-			// 显式“改成”仍可能是语义冲突（契约验收 §7.4：A/B 都保留并 disputed）。
-			result, err = markDisputedTx(ctx, tx, c, *existing, now)
-			if err != nil {
+			newItemValue := newItem(c, now)
+			if err := insertItemTx(ctx, tx, newItemValue); err != nil {
 				return err
 			}
-		default:
-			if existing == nil {
-				item := newItem(c, now)
-				if err := insertItemTx(ctx, tx, item); err != nil {
-					return err
-				}
-				result.Item = item
-				result.Outcome = "accepted"
-				break
-			}
-			if normalizeText(existing.Content) == normalizeText(c.Content) {
-				if err := snapshotItemTx(ctx, tx, *existing); err != nil {
-					return err
-				}
-				if c.Confidence > existing.Confidence {
-					existing.Confidence = c.Confidence
-				}
-				if c.Importance > existing.Importance {
-					existing.Importance = c.Importance
-				}
-				existing.Version++
-				existing.UpdatedAt = now
-				if err := updateItemTx(ctx, tx, *existing); err != nil {
-					return err
-				}
-				result.Item = *existing
-				result.Outcome = "merged"
-				break
-			}
-			// 结构冲突可裁决：user_confirmed 优先于 inferred，但不原地覆盖旧值。
-			if isPreferenceSlot(existing, c) {
-				if isPreferenceContradiction(existing.Content, c.Content) {
-					result, err = markDisputedTx(ctx, tx, c, *existing, now)
-					if err != nil {
-						return err
-					}
-					break
-				}
-				result.Item, err = updatePreferenceTx(ctx, tx, *existing, c, now)
-				if err != nil {
-					return err
-				}
-				result.Outcome = "merged"
-				break
-			}
-			if authorityRank(c.Authority) > authorityRank(existing.Authority) {
-				if err := snapshotItemTx(ctx, tx, *existing); err != nil {
-					return err
-				}
-				existing.Status = corememory.StatusRetracted
-				existing.Version++
-				existing.UpdatedAt = now
-				if err := updateItemTx(ctx, tx, *existing); err != nil {
-					return err
-				}
-				newItemValue := newItem(c, now)
-				if err := insertItemTx(ctx, tx, newItemValue); err != nil {
-					return err
-				}
-				result.Item = newItemValue
-				result.Outcome = "accepted"
-				break
-			}
-			// 语义冲突：两条并存，标 disputed，写 conflict。
-			result, err = markDisputedTx(ctx, tx, c, *existing, now)
-			if err != nil {
-				return err
-			}
+			result.Item = newItemValue
+			result.Outcome = "accepted"
+			break
 		}
-		if result.Item.ID != "" {
-			if err := m.syncV3Tx(ctx, tx, c, result.Item, now); err != nil {
-				return err
-			}
+		// 语义冲突：两条并存，标 disputed，写 conflict。
+		*result, err = markDisputedTx(ctx, tx, c, *existing, now)
+		if err != nil {
+			return err
 		}
-		return insertCandidateTx(ctx, tx, c, now, result, result.Item.ID)
-	})
-	return result, err
+	}
+	if result.Item.ID != "" && result.Outcome != "retracted" {
+		if err := m.syncV3Tx(ctx, tx, c, result.Item, now); err != nil {
+			return err
+		}
+	}
+	return insertCandidateTx(ctx, tx, c, now, *result, result.Item.ID)
 }
 
 func snapshotItemTx(ctx context.Context, tx *sql.Tx, old corememory.Item) error {
@@ -303,6 +312,9 @@ func markDisputedTx(ctx context.Context, tx *sql.Tx, c corememory.Candidate, exi
 
 // Search 执行 FTS5 检索 + scope 过滤 + 多因子打分；返回前更新使用强度。
 func (m *Module) Search(ctx context.Context, req corememory.SearchRequest) (corememory.SearchResult, error) {
+	if req.SessionID != "" && m.v3Read {
+		return m.searchContext(ctx, req)
+	}
 	limit := req.Limit
 	if limit <= 0 {
 		limit = defaultLimit
@@ -316,6 +328,9 @@ func (m *Module) Search(ctx context.Context, req corememory.SearchRequest) (core
 	}
 	scopes := normalizeScopes(req.Scopes)
 	query := strings.TrimSpace(req.Query)
+	if len(req.Scopes) > 0 && len(scopes) == 0 {
+		return corememory.SearchResult{Items: []corememory.Item{}, Query: query, Scopes: scopes, Budget: maxChars}, nil
+	}
 	items := make([]corememory.Item, 0, limit)
 	var err error
 	if query == "" {
@@ -590,18 +605,21 @@ func scanItems(rows *sql.Rows) ([]corememory.Item, error) {
 }
 
 func appendScopeFilter(query string, args []any, scopes []string) (string, []any) {
+	conditions := make([]string, 0, len(scopes))
 	for _, scope := range scopes {
-		scope = strings.TrimSpace(scope)
-		if scope == "" {
+		switch scope = strings.TrimSpace(scope); scope {
+		case "":
 			continue
-		}
-		if strings.HasSuffix(scope, ":") {
-			query += ` AND scope LIKE ?`
+		case "domain:", "task:":
+			conditions = append(conditions, "scope LIKE ?")
 			args = append(args, scope+"%")
-		} else {
-			query += ` AND scope = ?`
+		default:
+			conditions = append(conditions, "scope = ?")
 			args = append(args, scope)
 		}
+	}
+	if len(conditions) > 0 {
+		query += " AND (" + strings.Join(conditions, " OR ") + ")"
 	}
 	return query, args
 }
@@ -716,7 +734,13 @@ func updateItemTx(ctx context.Context, tx *sql.Tx, item corememory.Item) error {
 		item.CreatedAt, item.UpdatedAt, item.ID); err != nil {
 		return err
 	}
-	return syncFTS(ctx, tx, item.ID, item.Content)
+	if err := syncFTS(ctx, tx, item.ID, item.Content); err != nil {
+		return err
+	}
+	if item.Status == corememory.StatusDisputed || item.Status == corememory.StatusRetracted {
+		return syncMemoryStateTx(ctx, tx, item)
+	}
+	return nil
 }
 
 func syncFTS(ctx context.Context, tx *sql.Tx, id, content string) error {
@@ -823,7 +847,7 @@ func normalizeScopes(scopes []string) []string {
 	seen := make(map[string]bool)
 	for _, scope := range scopes {
 		scope = strings.TrimSpace(scope)
-		if scope == "" || seen[scope] || !validScope(scope) {
+		if seen[scope] || (!validScope(scope) && scope != "domain:" && scope != "task:") {
 			continue
 		}
 		seen[scope] = true

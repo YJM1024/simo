@@ -1,0 +1,350 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+// Intermediate executor states are deterministic SQLite fixtures. Each session
+// is created first by the running application's session API. No test injects DOM,
+// rewrites browser responses, or mutates an existing session or task.
+const method='真实网页与隔离数据库前置'
+const sequence=n=>Array.from({length:n},(_,i)=>i+1)
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+const id=prefix=>prefix+'-'+randomUUID().replaceAll('-','').slice(0,16)
+
+async function install(baseURL) {
+  assert.equal(new URL(baseURL).hostname,'127.0.0.1')
+  const home=realpathSync(process.env.SIMO_HOME)
+  assert.equal(path.dirname(home),realpathSync(tmpdir()))
+  assert.match(path.basename(home),/^simo-five-p1-task-states-[a-zA-Z0-9]{6}$/)
+  const dbPath=realpathSync(path.join(home,'simo.db'))
+  assert.equal(path.dirname(dbPath),home)
+  const sessions={}
+  for (const label of ['详情','空角标','十个','十一个','混合筛选','三个分组','八节点','二十一节点']) {
+    const title='状态样例-'+label+'-'+randomUUID().slice(0,8)
+    const res=await fetch(new URL('/api/sessions',baseURL),{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({title,parentId:'main',draft:false})})
+    assert.equal(res.status,201)
+    const {session}=await res.json()
+    assert.equal(session.title,title)
+    sessions[label]={id:session.id,title}
+  }
+  // Prove the selected loopback service uses this exact ephemeral database.
+  const probe=new DatabaseSync(dbPath,{readOnly:true})
+  try {
+    const get=probe.prepare('SELECT title FROM sessions WHERE id=?')
+    for(const session of Object.values(sessions)) assert.equal(get.get(session.id).title,session.title)
+  } finally {probe.close()}
+  const db=new DatabaseSync(dbPath)
+  db.exec('PRAGMA busy_timeout=5000')
+  const now=Date.now()-50000
+  const insertTask=db.prepare(`INSERT INTO tasks(id,session_id,title,kind,status,payload,created_at,updated_at,mode,
+    order_index,started_at,finished_at,progress,steps,depends_on_json,waiting_reason,fail_reason)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+  const insertStep=db.prepare('INSERT INTO task_steps(id,task_id,seq,title,status,summary,started_at,finished_at) VALUES(?,?,?,?,?,?,?,?)')
+  const insertTrace=db.prepare('INSERT INTO task_traces(id,task_id,step_id,seq,category,tool,text,at) VALUES(?,?,?,?,?,?,?,?)')
+  const insertDep=db.prepare('INSERT INTO task_deps(task_id,dep_id,join_mode,created_at) VALUES(?,?,?,?)')
+  function task(session,index,title,status='running',mode='plan',steps=[],deps=[]) {
+    const taskId=id('task'), terminal=['done','failed'].includes(status), start=!['pending','queued'].includes(status)?now:0
+    insertTask.run(taskId,session.id,title,'mock',status,title,now+index,now+index,mode,index,start,terminal?now+index:0,
+      status==='done'?100:status==='running'?Math.round(100*steps.filter(s=>s.status==='done').length/Math.max(1,steps.length)):0,
+      JSON.stringify(steps),JSON.stringify(deps),status==='pending' && deps.length?'dependency':'',status==='failed'?'证据缺失':'')
+    for(const s of steps) insertStep.run(s.id,taskId,s.seq,s.title,s.status,s.status==='done'?'已复核':'',
+      s.status==='pending'?0:now+s.seq,s.status==='done'?now+s.seq+10:0)
+    for(const dep of deps) insertDep.run(taskId,dep,'all',now)
+    return taskId
+  }
+  function trace(taskId,stepId,seq){
+    const category=['think','action','observe'][(seq-1)%3]
+    const text='核对记录 '+seq
+    insertTrace.run(id('trace'),taskId,stepId,seq,category,category==='action'?'read':'',text,now+seq*1000)
+  }
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    const steps=sequence(8).map(seq=>({id:id('step'),title:'第'+seq+'步 核对凭证',seq,
+      status:seq<=5?'done':seq===6?'running':'pending'}))
+    const plan=task(sessions['详情'],0,'八步凭证复核','running','plan',steps)
+    for(const n of sequence(5)) trace(plan,steps[n-1].id,n)
+    for(const n of sequence(8)) trace(plan,steps[5].id,5+n)
+    const explore=task(sessions['详情'],1,'资料逐条核验','running','explore')
+    for(const n of sequence(14)) trace(explore,'',n)
+    for(const [label,count] of [['十个',10],['十一个',11]]) {
+      for(const n of sequence(count)) task(sessions[label],n,'进行中的核对 '+n)
+    }
+    const mixed=['pending','done','running','pending','failed','pending','done','running','pending','done','pending'].map((status,i)=>{
+      const title='账单核对 '+(i+1)
+      return {id:task(sessions['混合筛选'],i,title,status),title,status}
+    })
+    const groups=['done','running','queued'].map((status,i)=>{
+      const title=['费用报表已提交','核验当月金额','等待结算凭证'][i]
+      const state=status==='queued'?'pending':status
+      return {id:task(sessions['三个分组'],i,title,status),title,state}
+    })
+    const graph=[]
+    for(const [i,state] of ['done','done','done','done','running','pending','failed','pending'].entries()) {
+      graph.push(task(sessions['八节点'],i,'复核节点 '+(i+1),state,'plan',[],i===7?[graph[6]]:[]))
+    }
+    const large=[]
+    for (const n of sequence(21)) {
+      // Five initial nodes, then a single chain; the first downstream node
+      // requires all five to preserve an unambiguous five-node maximum layer.
+      const deps=n<=5?[]:n===6?[...large]:[large.at(-1)]
+      large.push(task(sessions['二十一节点'],n,'大图节点 '+n,n<=5?'done':'pending','plan',[],deps))
+    }
+    const fixture={database:dbPath,preparation:'使用服务端公开 API 新建此清单中的会话，SQLite 事务只插入这些会话的任务、步骤、轨迹和依赖。',sessions:{}}
+    const count=db.prepare(`SELECT
+      (SELECT count(*) FROM tasks WHERE session_id=:session) AS tasks,
+      (SELECT count(*) FROM task_steps WHERE task_id IN (SELECT id FROM tasks WHERE session_id=:session)) AS task_steps,
+      (SELECT count(*) FROM task_traces WHERE task_id IN (SELECT id FROM tasks WHERE session_id=:session)) AS task_traces,
+      (SELECT count(*) FROM task_deps WHERE task_id IN (SELECT id FROM tasks WHERE session_id=:session)) AS task_deps`)
+    for (const [label,session] of Object.entries(sessions))
+      fixture.sessions[label]={id:session.id,...count.get({session:session.id})}
+    db.exec('COMMIT')
+    return {sessions,plan,explore,steps,graph,large,mixed,groups,now,fixture}
+  } catch(error) {
+    db.exec('ROLLBACK')
+    throw error
+  } finally {db.close()}
+}
+
+export async function run({page,baseURL,check,snapshot}) {
+  const f=await install(baseURL)
+  await page.reload()
+  const pane=page.getByRole('complementary',{name:'会话右栏'})
+  const rail=pane.getByRole('navigation',{name:'右栏导航'})
+  const tasksTab=rail.locator('button[data-tab="tasks"]')
+  const detail=page.getByRole('dialog',{name:'任务详情',exact:true})
+  const graph=page.getByRole('dialog',{name:'任务图',exact:true})
+  async function select(label) {
+    const session=f.sessions[label]
+    const row=page.locator('.session-row[data-session-id="'+session.id+'"]')
+    await row.locator('.session-title').click()
+    await row.and(page.locator('.is-active')).waitFor()
+    await page.locator('aside.inspector[data-session="'+session.id+'"]').waitFor()
+  }
+  async function showTask(taskId) {
+    await select('详情')
+    if(await pane.getAttribute('data-tab')!=='tasks' || await pane.getAttribute('data-collapsed')==='true') await tasksTab.click()
+    await pane.locator('button.task-card[data-task-id="'+taskId+'"]').click()
+    await detail.locator('h2').waitFor()
+    assert.equal(await detail.getAttribute('data-task-id'),taskId)
+  }
+  await check({id:'AC-CONV-009-05',scope:'full',method,title:'按序显示八步，第六步默认展开八条轨迹，第五步可回看，第七步没有操作',run:async()=>{
+    await showTask(f.plan)
+    const steps=detail.locator('li.task-step')
+    await steps.nth(7).waitFor()
+    await delay(1000)
+    assert.deepEqual(await steps.locator('.task-step-title').allTextContents(),f.steps.map(s=>s.title))
+    assert.deepEqual(await steps.evaluateAll(nodes=>nodes.map(n=>n.dataset.status)),f.steps.map(s=>s.status))
+    const fifth=steps.nth(4),sixth=steps.nth(5),seventh=steps.nth(6)
+    assert.equal(await sixth.getByRole('button').first().getAttribute('aria-expanded'),'true')
+    assert.equal(await sixth.locator('.task-trace').count(),8)
+    assert.match(await sixth.locator('.task-step-head').innerText(),/轨迹 8 条 · 进行中/)
+    await snapshot('第六步默认展开八条操作轨迹')
+    const toggle=fifth.locator('button.task-step-head')
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false')
+    await toggle.click()
+    await delay(500)
+    assert.equal(await toggle.getAttribute('aria-expanded'),'true')
+    assert.equal(await fifth.locator('.task-trace').count(),1)
+    assert.match(await fifth.locator('.task-trace').innerText(),/核对记录 5/)
+    const expanded=()=>steps.locator('.task-step-head[aria-expanded="true"]').evaluateAll(nodes=>nodes.map(n=>n.parentElement.dataset.stepId))
+    const before=await expanded()
+    assert.equal(await seventh.locator('button,[role="button"],[tabindex]').count(),0)
+    await seventh.locator('.task-step-title').click()
+    await delay(500)
+    assert.deepEqual(await expanded(),before)
+    await snapshot('第五步可回看第七步无入口')
+    await detail.getByRole('button',{name:'关闭任务详情'}).click()
+    return {fixture:f.fixture,task:f.plan,stepCount:8,defaultTraces:8,archivedTraces:1,expanded:before}
+  }})
+  await check({id:'AC-CONV-009-06',scope:'full',method,title:'边做边想详情展示十四条按时间排序的只读轨迹，无步骤和分组',run:async()=>{
+    if(await detail.isVisible()) await detail.getByRole('button',{name:'关闭任务详情'}).click()
+    await showTask(f.explore)
+    const rows=detail.locator('.task-timeline > li.task-trace')
+    await rows.nth(13).waitFor()
+    await delay(1000)
+    assert.equal(await detail.locator('.task-timeline').count(),1)
+    assert.equal(await detail.locator('.task-steps,.task-step').count(),0)
+    assert.equal(await rows.count(),14)
+    assert.equal(await rows.locator('button,[aria-expanded],details,ol,ul').count(),0)
+    const timeline=await rows.evaluateAll(nodes=>nodes.map(n=>({seq:Number(n.dataset.traceSeq),
+      at:Date.parse(n.querySelector('time').dateTime),label:n.querySelector('.task-trace-text').textContent})))
+    assert.deepEqual(timeline.map(t=>t.seq),sequence(14))
+    assert.deepEqual(timeline.map(t=>t.at),sequence(14).map(n=>f.now+n*1000))
+    assert.deepEqual(timeline.map(t=>t.label),sequence(14).map(n=>'核对记录 '+n))
+    assert.equal(await rows.and(page.locator('.is-current')).count(),1)
+    assert.equal(await rows.last().evaluate(n=>n.classList.contains('is-current')),true)
+    await rows.first().scrollIntoViewIfNeeded()
+    await snapshot('十四条无分组轨迹起点')
+    await rows.last().scrollIntoViewIfNeeded()
+    await snapshot('十四条无分组轨迹终点')
+    await detail.getByRole('button',{name:'关闭任务详情'}).click()
+    return {task:f.explore,timeline}
+  }})
+  await check({id:'AC-CONV-009-09',scope:'full',method,title:'当前会话分别有零、二、十和十一个进行中任务，任务角标不显示两位数',run:async()=>{
+    if(await detail.isVisible()) await detail.getByRole('button',{name:'关闭任务详情'}).click()
+    const observed=[]
+    for(const [label,count,expected] of [['空角标',0,null],['详情',2,'2'],['十个',10,'9+'],['十一个',11,'9+']]) {
+      await select(label)
+      await delay(5000)
+      const badge=tasksTab.locator('.insp-badge')
+      const text=await badge.count()?await badge.innerText():null
+      assert.equal(text,expected)
+      assert.equal(await badge.count(),expected===null?0:1)
+      assert(!/^\d{2,}$/.test(text || ''))
+      await snapshot('进行中'+count+'个任务的角标')
+      observed.push({session:f.sessions[label].id,running:count,badge:text})
+    }
+    return observed
+  }})
+  async function selectTasks(label) {
+    await select(label)
+    if(await pane.getAttribute('data-tab')!=='tasks' || await pane.getAttribute('data-collapsed')==='true')
+      await tasksTab.click()
+    await page.locator('aside.inspector[data-tab="tasks"][data-collapsed="false"]').waitFor()
+  }
+  await check({id:'AC-CONV-009-12',scope:'full',method,title:'混合状态的11个任务按四个筛选显示11/2/1/3，未开始的五项只在全部出现',run:async()=>{
+    await selectTasks('混合筛选')
+    const filters=pane.getByRole('group',{name:'任务筛选'})
+    const cards=pane.locator('#task-list button.task-card')
+    const cases=[['全部','all',11],['进行中','running',2],['失败','failed',1],['已完成','done',3]]
+    const observed=[]
+    assert.equal(await filters.getByRole('button').count(),4)
+    assert.equal(await filters.getByRole('button',{name:/未开始/}).count(),0)
+    for(const [label,status,n] of cases) {
+      const chip=filters.getByRole('button',{name:new RegExp('^'+label+'\\s*'+n+'$')})
+      await chip.click()
+      await delay(300)
+      assert.equal(await filters.locator('[aria-pressed="true"]').count(),1)
+      assert.equal(await chip.getAttribute('aria-pressed'),'true')
+      const rows=await cards.evaluateAll(ns=>ns.map(el=>({id:el.dataset.taskId,status:el.dataset.status,
+        title:el.querySelector('.task-card-title').textContent,display:el.querySelector('.task-status').textContent})))
+      assert.equal(rows.length,n)
+      const expected=f.mixed.filter(t=>status==='all' || t.status===status).map(t=>[t.id,t.title,t.status]).sort()
+      assert.deepEqual(rows.map(t=>[t.id,t.title,t.status]).sort(),expected)
+      assert.equal(rows.filter(t=>t.display==='未开始').length,status==='all'?5:0)
+      await snapshot('混合任务筛选-'+label+'-'+n+'项')
+      observed.push({filter:label,rows})
+    }
+    return {session:f.sessions['混合筛选'].id,observed,sampleMs:300}
+  }})
+  await check({id:'AC-TASK-001-01',scope:'partial',method,
+    title:'从任务页按执行状态分组，未展开的三组与页面自然加载的 taskLimit=3 投影逐项一致',run:async()=>{
+    const session=f.sessions['三个分组'].id
+    const response=page.waitForResponse(r=>{
+      const u=new URL(r.url())
+      return r.request().method()==='GET' && r.status()===200 && u.pathname==='/api/sessions/'+session+'/spec-projection' && u.searchParams.get('taskLimit')==='3'
+    })
+    const [res]=await Promise.all([response,selectTasks('三个分组')])
+    const projection=await res.json()
+    await pane.getByRole('button',{name:'按执行状态分组',exact:true}).click()
+    const groups=pane.getByRole('region',{name:'按执行状态分组'})
+    const rows=groups.locator('.exec-group')
+    await rows.nth(2).waitFor()
+    assert.equal(await rows.count(),3)
+    assert.equal(await groups.locator('.task-row').count(),3)
+    const observed=[]
+    for (const [label,state] of [['已完成','done'],['进行中','running'],['未开始','pending']]) {
+      const row=rows.filter({has:page.getByText(label,{exact:true})})
+      assert.equal(await row.locator('.exec-head').getAttribute('aria-expanded'),'false')
+      assert.equal(await row.locator('.exec-count').innerText(),'1/1')
+      const titles=await row.locator('.task-row .exec-title').allInnerTexts()
+      const api=projection.tasks[state]
+      assert.equal(api.total,1)
+      assert.deepEqual(api.items.map(t=>({id:t.id,title:t.title,state:t.state})),f.groups.filter(t=>t.state===state))
+      assert.deepEqual(titles,api.items.map(t=>t.title))
+      observed.push({label,state,titles})
+    }
+    await snapshot('任务页的三个执行状态分组与真实投影一致')
+    await pane.getByRole('button',{name:'返回任务列表'}).click()
+    return {session,source:res.url(),taskLimit:3,observed}
+  }})
+  async function openGraph(label,n) {
+    await select(label)
+    await page.getByRole('button',{name:'任务图',exact:true}).click()
+    await graph.locator('.task-graph-node').nth(n-1).waitFor()
+    await delay(1000)
+    assert.equal(await graph.locator('.task-graph-node').count(),n)
+  }
+  const nodes=graph.locator('.task-graph-node')
+  let smallGraph
+  await check({id:'AC-CONV-009-13',scope:'partial',method,title:'八节点包含四种状态，失败节点连接未开始节点的虚线可定位到下游任务',run:async()=>{
+    await openGraph('八节点',8)
+    const states=await nodes.evaluateAll(ns=>ns.map(n=>n.dataset.status))
+    assert.deepEqual([...states].sort(),['done','done','done','done','failed','pending','pending','running'])
+    const edge=graph.locator('path.task-graph-edge[data-style="dashed"]')
+    assert.equal(await edge.count(),1)
+    assert.equal(await edge.getAttribute('data-from'),f.graph[6])
+    assert.equal(await edge.getAttribute('data-to'),f.graph[7])
+    assert.equal(await edge.getAttribute('stroke-dasharray'),'4 3')
+    const next=graph.locator('[data-task-id="'+f.graph[7]+'"]')
+    assert.equal(await next.getAttribute('data-status'),'pending')
+    await snapshot('失败节点与未开始下游间的虚线')
+    await next.click()
+    await detail.locator('h2').waitFor()
+    assert.equal(await detail.getAttribute('data-task-id'),f.graph[7])
+    await detail.getByRole('button',{name:'关闭任务详情'}).click()
+    smallGraph={states,failed:f.graph[6],downstream:f.graph[7]}
+    return smallGraph
+  }})
+  await check({id:'AC-CONV-009-13',scope:'full',method,title:'八节点依赖正常，二十一节点图首层4+1可见、轴向滚动、无重叠且能返回',run:async()=>{
+    assert(smallGraph,'八节点依赖结果尚未验证')
+    await openGraph('二十一节点',21)
+    const geometry=await graph.evaluate(el=>{
+      const canvas=el.querySelector('.task-graph-canvas'),bounds=el.querySelector('.task-graph-body')
+      const nodes=[...canvas.querySelectorAll('.task-graph-node')].map(n=>{const r=n.getBoundingClientRect();return {id:n.dataset.taskId,x:r.x,y:r.y,w:r.width,h:r.height}})
+      const rect=el.getBoundingClientRect(), close=el.querySelector('[aria-label="关闭任务图"]').getBoundingClientRect()
+      return {nodes,scale:canvas.getBoundingClientRect().width/canvas.offsetWidth,sw:bounds.scrollWidth,cw:bounds.clientWidth,
+        sh:bounds.scrollHeight,ch:bounds.clientHeight,viewport:innerHeight,dialogTop:rect.top,dialogBottom:rect.bottom,
+        closeTop:close.top,closeBottom:close.bottom,cssSpacing80:getComputedStyle(el).getPropertyValue('--space-80')}
+    })
+    const five=f.large.slice(0,5).map(id=>geometry.nodes.find(n=>n.id===id))
+    assert.equal(new Set(five.slice(0,4).map(n=>n.y)).size,1)
+    assert(five[4].y>five[0].y)
+    assert.equal(new Set(five.slice(0,4).map(n=>n.x)).size,4)
+    assert.equal(geometry.scale,1)
+    assert(geometry.sh>geometry.ch || geometry.sw>geometry.cw)
+    for (const [i,a] of geometry.nodes.entries()) for(const b of geometry.nodes.slice(i+1))
+      assert(a.x+a.w<=b.x+1 || b.x+b.w<=a.x+1 || a.y+a.h<=b.y+1 || b.y+b.h<=a.y+1)
+    await snapshot('二十一节点打开时的实际画面')
+    if(geometry.closeTop<0 || geometry.closeBottom>geometry.viewport || five.some(n=>n.y<0 || n.y+n.h>geometry.viewport)) {
+      throw Object.assign(new Error('打开21节点图时关闭按钮或首层任务在屏幕外，无法从首层浏览该图'),{
+        observed:{...geometry,smallGraph,fixture:f.fixture}
+      })
+    }
+    const body=graph.locator('.task-graph-body')
+    await body.hover()
+    await page.mouse.wheel(0,geometry.sh)
+    await page.waitForFunction(()=>{const el=document.querySelector('.task-graph-body');return el && el.scrollTop+el.clientHeight>=el.scrollHeight-2})
+    await snapshot('二十一节点画布滚动到末尾')
+    await page.keyboard.press('Escape')
+    await graph.waitFor({state:'hidden'})
+    const previousViewport=page.viewportSize()
+    let compact
+    try {
+      await page.setViewportSize({width:1280,height:600})
+      await openGraph('二十一节点',21)
+      compact=await graph.evaluate((el,ids)=>{
+        const rect=el.getBoundingClientRect(),body=el.querySelector('.task-graph-body')
+        const close=el.querySelector('[aria-label="关闭任务图"]').getBoundingClientRect()
+        const box=body.getBoundingClientRect()
+        const firstLayer=ids.map(id=>el.querySelector('[data-task-id="'+id+'"]').getBoundingClientRect())
+        return {viewport:innerHeight,height:rect.height,top:rect.top,bottom:rect.bottom,
+          closeTop:close.top,closeBottom:close.bottom,scrollHeight:body.scrollHeight,bodyHeight:body.clientHeight,
+          firstLayerVisible:firstLayer.every(r=>r.top>=box.top && r.bottom<=box.bottom && r.left>=box.left && r.right<=box.right)}
+      },f.large.slice(0,5))
+      assert.equal(geometry.dialogBottom-geometry.dialogTop,620)
+      assert.equal(compact.height,compact.viewport-80)
+      assert(compact.top>=0 && compact.bottom<=compact.viewport && compact.closeTop>=0 && compact.closeBottom<=compact.viewport)
+      assert(compact.firstLayerVisible && compact.scrollHeight>compact.bodyHeight)
+      await snapshot('1280×600首层五节点与关闭按钮')
+      await graph.getByRole('button',{name:'关闭任务图'}).click()
+      await graph.waitFor({state:'hidden'})
+    } finally {await page.setViewportSize(previousViewport)}
+    return {smallGraph,scale:geometry.scale,firstLayer:five,scrollWidth:geometry.sw,scrollHeight:geometry.sh,
+      desktop:{height:geometry.dialogBottom-geometry.dialogTop,top:geometry.dialogTop,bottom:geometry.dialogBottom,
+        closeTop:geometry.closeTop,closeBottom:geometry.closeBottom,viewport:geometry.viewport},compact}
+  }})
+}

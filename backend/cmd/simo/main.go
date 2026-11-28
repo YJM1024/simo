@@ -176,6 +176,9 @@ func buildAppWithProvider(ctx context.Context, cfg config.Config, logger *slog.L
 		sessionOpts.Memory = memoryMod
 	}
 	sessionsMod := sessions.New(st, logger, sessionOpts)
+	if memoryMod != nil {
+		memoryMod.SetSessionLookup(sessionsMod.Get)
+	}
 	if tasksMod != nil {
 		tasksMod.SetSessions(sessionsMod)
 	}

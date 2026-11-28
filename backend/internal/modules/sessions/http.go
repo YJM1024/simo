@@ -19,6 +19,7 @@ func (m *Module) registerHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sessions/{id}/overview", m.handleOverviewGet)
 	mux.HandleFunc("GET /api/sessions/{id}/children", m.handleChildren)
 	mux.HandleFunc("GET /api/sessions/{id}/spec-projection", m.handleSpecProjection)
+	mux.HandleFunc("GET /api/sessions/{id}/spec-projection/tasks/{state}", m.handleSpecTaskPage)
 	mux.HandleFunc("POST /api/sessions/{id}/overview/refresh", m.handleOverviewRefresh)
 	mux.HandleFunc("POST /api/sessions/{id}/archive", m.handleArchive)
 	mux.HandleFunc("POST /api/sessions/{id}/unarchive", m.handleUnarchive)

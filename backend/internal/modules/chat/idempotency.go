@@ -18,7 +18,7 @@ import (
 //
 // 语义：
 //   - clientMutationId 缺省/空白 → 完全走旧路径，不做任何读写；
-//   - 首次提交 → 占位（message_id=”）→ 执行 → 回填 message_id；
+//   - 首次提交 → 领取占位 → 同一事务写入消息、创建事件和 message_id；
 //   - 重复提交且已完成 → 返回首次的 messageId，不产生新消息、不发事件；
 //   - 重复提交时首次仍在执行 → 最多等待 clientMutationWaitTimeout，超时返回
 //     mutation_in_progress 409；
@@ -55,13 +55,13 @@ func (m *Module) startTurnIdempotent(ctx context.Context, clientMutationID, sess
 		return existingID, true, nil
 	}
 
+	ctx = context.WithValue(ctx, clientMutationKey{}, clientMutationID)
 	msg, err := m.startTurnExplicit(ctx, sessionID, text, class, attachmentIDs, replyToMessageID, explicitSession)
 	if err != nil {
 		// 失败不记忆：释放占位，客户端用同一 id 重试仍会重新执行并拿到同样的错误。
 		m.releaseClientMutation(clientMutationID)
 		return "", false, err
 	}
-	m.finishClientMutation(clientMutationID, msg.ID)
 	return msg.ID, false, nil
 }
 
@@ -138,19 +138,7 @@ func (m *Module) readClientMutation(ctx context.Context, clientMutationID string
 	return messageID, true, nil
 }
 
-// finishClientMutation 回填结果。消息已经落库，回填失败只记录告警，不影响响应；
-// 使用脱离请求上下文的短超时，避免客户端断线导致结果没写进去。
-func (m *Module) finishClientMutation(clientMutationID, messageID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), clientMutationWriteLimit)
-	defer cancel()
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE client_mutations SET message_id = ?, updated_at = ? WHERE id = ?`,
-			messageID, time.Now().UnixMilli(), clientMutationID)
-		return err
-	}); err != nil {
-		m.log.Warn("回填 clientMutationId 结果失败", "err", err, "clientMutationId", clientMutationID, "messageId", messageID)
-	}
-}
+type clientMutationKey struct{}
 
 func (m *Module) releaseClientMutation(clientMutationID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), clientMutationWriteLimit)

@@ -111,7 +111,7 @@ func (m *Module) handleCardAction(w http.ResponseWriter, r *http.Request) {
 	if body == nil {
 		body = map[string]any{}
 	}
-	result, err := m.runCardAction(r.Context(), cardID, actionID, body)
+	result, err := m.runCardAction(localDecisionContext(r), cardID, actionID, body)
 	if err != nil {
 		writeCardError(w, err)
 		return
@@ -371,10 +371,8 @@ func (m *Module) validateCardSchema(ctx context.Context, sessionID string, raw a
 }
 
 func cardHasActions(schema map[string]any) bool {
-	if actions, ok := schema["actions"].([]any); ok && len(actions) > 0 {
-		return true
-	}
-	return cardWalkActions(schema, func([]map[string]any) bool { return true })
+	// The walker returns false as soon as a callback stops the traversal.
+	return !cardWalkActions(schema, func(actions []map[string]any) bool { return len(actions) == 0 })
 }
 
 func (m *Module) validateCardActionBindings(ctx context.Context, sessionID string, schema map[string]any) error {
@@ -505,6 +503,7 @@ func (m *Module) updateCard(ctx context.Context, cardID string, body map[string]
 		return Card{}, err
 	}
 	card.Schema = schema
+	card.Title = stringArg(schema, "title")
 	card.FallbackText = fallback
 	card.Version = newVersion
 	card.Status = status

@@ -46,9 +46,6 @@ func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidat
 	if assertion == "" {
 		assertion = "fact"
 	}
-	if assertion == "opinion" && strings.TrimSpace(c.AttributedTo) == "" {
-		assertion = "fact"
-	}
 	factKey := strings.TrimSpace(c.FactKey)
 	if factKey == "" && itemType == "semantic" && assertion == "fact" {
 		factKey = "legacy|" + contentHash(item.Content)
@@ -73,13 +70,18 @@ func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidat
 		err := tx.QueryRowContext(ctx, `SELECT id, content FROM memories
 			WHERE type='semantic' AND status='active' AND fact_key=? AND id<>? LIMIT 1`, factKey, item.ID).
 			Scan(&existingID, &existingContent)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
 		if err == nil && normalizeText(existingContent) != normalizeText(item.Content) {
 			status = corememory.StatusDisputed
 			conflictID := newID("conf")
-			_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO conflicts(
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conflicts(
 				id, type, memory_a, memory_b, status, ask_policy, reason, created_at, updated_at)
 				VALUES (?, 'fact_contradiction', ?, ?, 'open', 'defer', '同 factKey 不同值', ?, ?)`,
-				conflictID, existingID, item.ID, now, now)
+				conflictID, existingID, item.ID, now, now); err != nil {
+				return err
+			}
 			item.ConflictWith = appendUnique(item.ConflictWith, existingID)
 		}
 	}
@@ -136,6 +138,9 @@ func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidat
 			return err
 		}
 	}
+	if err := syncScopeOwnership(ctx, tx, item, c.OwnerAgent, now); err != nil {
+		return err
+	}
 	entityIDs := c.EntityRefs
 	if len(entityIDs) == 0 && item.Scope != "" {
 		entityIDs = []string{entityIDForScope(item.Scope)}
@@ -147,11 +152,15 @@ func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidat
 		if entityID == "" {
 			continue
 		}
-		_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO entities(
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO entities(
 			id,kind,name,canonical_name,owner_agent,created_at,updated_at)
-			VALUES (?, 'domain', ?, ?, ?, ?, ?)`, entityID, entityID, entityID, owner, now, now)
-		_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_entities(memory_id,entity_id,role,source)
-			VALUES (?, ?, 'primary', 'canonical')`, item.ID, entityID)
+			VALUES (?, 'domain', ?, ?, ?, ?, ?)`, entityID, entityID, entityID, owner, now, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_entities(memory_id,entity_id,role,source)
+			VALUES (?, ?, 'primary', 'canonical')`, item.ID, entityID); err != nil {
+			return err
+		}
 	}
 	if factKey != "" {
 		disputed := "[]"
@@ -162,38 +171,135 @@ func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidat
 		if status != corememory.StatusActive {
 			active = ""
 		}
-		_, _ = tx.ExecContext(ctx, `INSERT INTO entity_facts(fact_key,subject_entity,predicate,qualifier_json,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO entity_facts(fact_key,subject_entity,predicate,qualifier_json,
 			active_memory_id,active_since,disputed_memory_ids_json,updated_at)
 			VALUES (?, ?, 'legacy', '{}', ?, ?, ?, ?)
 			ON CONFLICT(fact_key) DO UPDATE SET
 				active_memory_id=CASE WHEN excluded.active_memory_id<>'' THEN excluded.active_memory_id ELSE entity_facts.active_memory_id END,
 				disputed_memory_ids_json=excluded.disputed_memory_ids_json, updated_at=excluded.updated_at`,
-			factKey, firstEntity(entityIDs), active, now, disputed, now)
+			factKey, firstEntity(entityIDs), active, now, disputed, now); err != nil {
+			return err
+		}
 	}
 	if len(entityIDs) > 0 && item.Content != "" {
 		for _, view := range []string{"what_happened", "what_is", "what_should", "how_to", "current_state"} {
 			nodeID := "pyr-" + item.ID + "-" + view
-			_, _ = tx.ExecContext(ctx, `INSERT OR REPLACE INTO pyramid_nodes(
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO pyramid_nodes(
 				id, entity_id, level, view, text, coverage, status, config_version, created_at, invalid_at)
 				VALUES (?, ?, 0, ?, ?, 1.0, 'active', 'v1', ?, 0)`,
-				nodeID, entityIDs[0], view, item.Content, now)
-			_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO pyramid_sources(node_id, source_kind, source_id, source_version)
-				VALUES (?, 'memory', ?, ?)`, nodeID, item.ID, item.Version)
+				nodeID, entityIDs[0], view, item.Content, now); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO pyramid_sources(node_id, source_kind, source_id, source_version)
+				VALUES (?, 'memory', ?, ?) ON CONFLICT(node_id,source_kind,source_id) DO UPDATE SET source_version=excluded.source_version`, nodeID, item.ID, item.Version); err != nil {
+				return err
+			}
 		}
 	}
-	_, _ = tx.ExecContext(ctx, `DELETE FROM memory_fts_v3 WHERE memory_id = ?`, item.ID)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM memory_fts_v3 WHERE memory_id = ?`, item.ID); err != nil {
+		return err
+	}
 	if status != corememory.StatusRetracted {
-		_, _ = tx.ExecContext(ctx, `INSERT INTO memory_fts_v3(memory_id,content) VALUES (?,?)`, item.ID, item.Content)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts_v3(memory_id,content) VALUES (?,?)`, item.ID, item.Content); err != nil {
+			return err
+		}
 	}
 	if item.ConflictWith != nil {
 		for _, other := range item.ConflictWith {
-			_, _ = tx.ExecContext(ctx, `INSERT OR IGNORE INTO conflicts(
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conflicts(
 				id,type,memory_a,memory_b,status,reason,created_at,updated_at)
 				VALUES (?, 'fact_contradiction', ?, ?, 'open', 'legacy conflict', ?, ?)`,
-				"conf-"+item.ID+"-"+other, item.ID, other, now, now)
+				"conf-"+item.ID+"-"+other, item.ID, other, now, now); err != nil {
+				return err
+			}
+		}
+	}
+	return refreshMemoryPyramid(ctx, tx, item.ID, now)
+}
+
+// A session or task with an explicit agent supplies an observed ownership relation.
+// Other scopes have no owner relation. Keep the source memory and version for graph recall.
+func syncScopeOwnership(ctx context.Context, tx *sql.Tx, item corememory.Item, owner string, now int64) error {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return nil
+	}
+	agentName := strings.TrimPrefix(owner, "agent:")
+	if agentName == "" {
+		return nil
+	}
+	owner = "agent:" + agentName
+	var kind, name string
+	switch {
+	case strings.HasPrefix(item.Scope, "domain:session-"):
+		kind, name = "conversation", strings.TrimPrefix(item.Scope, "domain:session-")
+	case strings.HasPrefix(item.Scope, "task:"):
+		kind, name = "task", strings.TrimPrefix(item.Scope, "task:")
+	default:
+		return nil
+	}
+	if name == "" {
+		return nil
+	}
+	scopeID, agentID := entityIDForScope(item.Scope), entityIDForScope(owner)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO entities(id,kind,name,canonical_name,owner_agent,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,owner_agent=excluded.owner_agent,updated_at=excluded.updated_at,
+		name=CASE WHEN entities.name IN(entities.id,?) THEN excluded.name ELSE entities.name END,
+		canonical_name=CASE WHEN entities.canonical_name IN(entities.id,?) THEN excluded.canonical_name ELSE entities.canonical_name END`,
+		scopeID, kind, name, name, owner, now, now, item.Scope, item.Scope); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO entities(id,kind,name,canonical_name,owner_agent,created_at,updated_at)
+		VALUES (?,'agent',?,?,?,?,?)`, agentID, agentName, agentName, owner, now, now); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE entity_relations SET valid_to=? WHERE from_entity=? AND rel_type='owned_by'
+		AND source='memory_scope' AND to_entity<>? AND valid_to=0`, now, scopeID, agentID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE recall_edges SET valid_to=? WHERE valid_to=0 AND edge_id IN
+		(SELECT id FROM entity_relations WHERE from_entity=? AND rel_type='owned_by' AND source='memory_scope' AND valid_to=?)`, now, scopeID, now); err != nil {
+		return err
+	}
+	relationID := "owner-" + contentHash(scopeID+"\x00"+agentID)
+	attrs := mustJSON(map[string]any{"sourceItem": item.ID, "sourceVersion": item.Version})
+	if _, err := tx.ExecContext(ctx, `INSERT INTO entity_relations(id,from_entity,to_entity,rel_type,attrs_json,source,confidence,valid_from,valid_to,created_at)
+		VALUES (?,?,?,'owned_by',?,'memory_scope',1,?,0,?) ON CONFLICT(id) DO UPDATE SET
+		attrs_json=excluded.attrs_json,valid_from=CASE WHEN entity_relations.valid_to>0 THEN excluded.valid_from ELSE entity_relations.valid_from END,valid_to=0`,
+		relationID, scopeID, agentID, attrs, now, now); err != nil {
+		return err
+	}
+	for _, direction := range []string{"forward", "reverse"} {
+		src, dst := scopeID, agentID
+		if direction == "reverse" {
+			src, dst = dst, src
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO recall_edges(edge_id,direction,src_entity,rel_type,dst_entity,source_item,source_version,confidence,valid_from,valid_to)
+			SELECT id,?,?,'owned_by',?,?,?,confidence,valid_from,valid_to FROM entity_relations WHERE id=?`,
+			direction, src, dst, item.ID, item.Version, relationID); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// A status change retains the original source, owner, canonical references and attribution.
+func syncMemoryStateTx(ctx context.Context, tx *sql.Tx, item corememory.Item) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE memories SET status=?,version=?,updated_at=?,conflict_with_json=? WHERE id=?`, item.Status, item.Version, item.UpdatedAt, mustJSON(item.ConflictWith), item.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE entity_facts SET active_memory_id='',updated_at=? WHERE active_memory_id=?`, item.UpdatedAt, item.ID); err != nil {
+		return err
+	}
+	if item.Status == corememory.StatusRetracted {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM memory_fts_v3 WHERE memory_id=?`, item.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE pyramid_nodes SET status='stale',invalid_at=? WHERE level=0 AND id IN (SELECT node_id FROM pyramid_sources WHERE source_kind='memory' AND source_id=?)`, item.UpdatedAt, item.ID); err != nil {
+			return err
+		}
+	}
+	return refreshMemoryPyramid(ctx, tx, item.ID, item.UpdatedAt)
 }
 
 func entityIDForScope(scope string) string {

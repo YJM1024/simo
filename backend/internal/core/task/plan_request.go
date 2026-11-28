@@ -83,11 +83,12 @@ func DerivePlanSteps(text string) ([]string, StepReason) {
 	lineMarkers := make([]string, 0, 8)
 	for _, line := range strings.Split(normalized, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if !planStepMarker.MatchString(trimmed) {
+		at := planStepMarker.FindStringIndex(trimmed)
+		if at == nil || decimalMarker(trimmed, at[1]) {
 			continue
 		}
-		marker := strings.TrimSpace(planStepMarker.FindString(trimmed))
-		step := strings.TrimSpace(planStepMarker.ReplaceAllString(trimmed, ""))
+		marker := strings.TrimSpace(trimmed[:at[1]])
+		step := strings.TrimSpace(trimmed[at[1]:])
 		if len([]rune(step)) >= 2 {
 			listed = append(listed, step)
 			lineMarkers = append(lineMarkers, marker)
@@ -165,12 +166,18 @@ func PlanFlags(text string) (multiRound, crossDomain bool) {
 }
 
 // 单行编号列表：编号前必须是分隔标点或空白，避免命中版本号与小数。
-var planInlineMarker = regexp.MustCompile(`[：:，,。；;、\s](?:\d{1,2}[.)、）]|[（(]\d{1,2}[）)])`)
+var planInlineMarker = regexp.MustCompile(`(?:^|[：:，,。；;、\s])(?:\d{1,2}[.)、）]|[（(]\d{1,2}[）)])`)
 
 // splitInlineNumbered 把“说明：1. 甲 2. 乙 3. 丙”切成甲/乙/丙；少于两段返回 nil。
 // 第二个返回值是命中的编号片段，用于判定理由。
 func splitInlineNumbered(text string) ([]string, []string) {
-	indexes := planInlineMarker.FindAllStringIndex(text, -1)
+	matches := planInlineMarker.FindAllStringIndex(text, -1)
+	indexes := matches[:0]
+	for _, at := range matches {
+		if !decimalMarker(text, at[1]) {
+			indexes = append(indexes, at)
+		}
+	}
 	if len(indexes) < 2 {
 		return nil, nil
 	}
@@ -182,10 +189,6 @@ func splitInlineNumbered(text string) ([]string, []string) {
 			end = indexes[i+1][0]
 		}
 		start := at[1]
-		// “1.5 倍”这类小数不是编号：编号后紧跟数字就跳过。
-		if start < len(text) && text[start] >= '0' && text[start] <= '9' {
-			continue
-		}
 		step := strings.TrimSpace(text[start:end])
 		step = strings.Trim(step, "：:，,。；;、 ")
 		if len([]rune(step)) >= 2 {
@@ -200,6 +203,11 @@ func splitInlineNumbered(text string) ([]string, []string) {
 		return nil, nil
 	}
 	return steps, markers
+}
+
+// A dot immediately followed by a digit belongs to a number, including inside a step.
+func decimalMarker(text string, end int) bool {
+	return end > 0 && end < len(text) && text[end-1] == '.' && text[end] >= '0' && text[end] <= '9'
 }
 
 func hasPlanSequence(text string) bool {

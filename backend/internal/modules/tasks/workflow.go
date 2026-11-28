@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -19,10 +20,21 @@ const (
 	workflowDone      = "done"
 	workflowFailed    = "failed"
 	workflowCancelled = "cancelled"
+	workflowPartial   = "partial"
 
 	maxWorkflowTasks       = 12
 	maxWorkflowConcurrency = 3
 )
+
+var errWorkflowStateChanged = errors.New("工作流已切换状态")
+
+func workflowTerminal(status string) bool {
+	switch status {
+	case workflowDone, workflowFailed, workflowCancelled, workflowPartial:
+		return true
+	}
+	return false
+}
 
 var _ coretask.WorkflowService = (*Module)(nil)
 
@@ -64,6 +76,7 @@ func (m *Module) CreateWorkflow(ctx context.Context, input coretask.NewWorkflow)
 	}
 	tasks := make([]coretask.Task, 0, len(input.Tasks))
 	for i, spec := range input.Tasks {
+		key := strings.TrimSpace(spec.Key)
 		task := coretask.Task{
 			ID:         "task-" + randomHex(8),
 			SessionID:  sessionID,
@@ -80,7 +93,7 @@ func (m *Module) CreateWorkflow(ctx context.Context, input coretask.NewWorkflow)
 			UpdatedAt:  now,
 		}
 		if task.Title == "" {
-			task.Title = "任务 " + spec.Key
+			task.Title = "任务 " + key
 		}
 		for _, depKey := range spec.DependsOn {
 			depKey = strings.TrimSpace(depKey)
@@ -90,23 +103,23 @@ func (m *Module) CreateWorkflow(ctx context.Context, input coretask.NewWorkflow)
 			}
 			task.DependsOn = append(task.DependsOn, depID)
 		}
-		keys[spec.Key] = task.ID
+		keys[key] = task.ID
 		tasks = append(tasks, task)
 	}
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+	if err := m.createTasksWithDirs(ctx, func(tx *sql.Tx) ([]coretask.Task, error) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO workflows(
 			id, session_id, title, status, plan_json, summary, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, '', ?, ?)`,
 			workflow.ID, workflow.SessionID, workflow.Title, workflow.Status, workflow.PlanJSON,
 			workflow.CreatedAt, workflow.UpdatedAt); err != nil {
-			return err
+			return nil, err
 		}
 		for _, task := range tasks {
-			if err := saveTaskTx(ctx, tx, task); err != nil {
-				return err
+			if err := insertTaskAndSteps(ctx, tx, task); err != nil {
+				return nil, err
 			}
 		}
-		return nil
+		return tasks, nil
 	}); err != nil {
 		return coretask.Workflow{}, err
 	}
@@ -147,7 +160,10 @@ func (m *Module) ListWorkflows(ctx context.Context, sessionID string) ([]coretas
 	}
 	_ = rows.Close()
 	for i := range out {
-		tasks, _ := m.workflowTasks(ctx, out[i].ID)
+		tasks, err := m.workflowTasks(ctx, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
 		out[i].Tasks = tasks
 		out[i].Progress = workflowProgress(tasks)
 	}
@@ -165,7 +181,10 @@ func (m *Module) GetWorkflow(ctx context.Context, id string) (coretask.Workflow,
 	if err != nil {
 		return coretask.Workflow{}, err
 	}
-	wf.Tasks, _ = m.workflowTasks(ctx, wf.ID)
+	wf.Tasks, err = m.workflowTasks(ctx, wf.ID)
+	if err != nil {
+		return coretask.Workflow{}, err
+	}
 	wf.Progress = workflowProgress(wf.Tasks)
 	return wf, nil
 }
@@ -202,7 +221,10 @@ func (m *Module) workflowTasks(ctx context.Context, workflowID string) ([]coreta
 	}
 	_ = rows.Close()
 	for i := range out {
-		artifacts, _ := m.ListArtifacts(ctx, out[i].ID)
+		artifacts, err := m.ListArtifacts(ctx, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
 		out[i].Artifacts = artifacts
 	}
 	return out, nil
@@ -213,13 +235,17 @@ func (m *Module) PauseWorkflow(ctx context.Context, id string) (coretask.Workflo
 	if err != nil {
 		return coretask.Workflow{}, err
 	}
-	if wf.Status == workflowDone || wf.Status == workflowCancelled || wf.Status == workflowFailed {
+	if workflowTerminal(wf.Status) || wf.Status == workflowPaused {
 		return wf, nil
 	}
 	if err := m.updateWorkflow(ctx, wf.ID, workflowPaused, ""); err != nil {
+		if errors.Is(err, errWorkflowStateChanged) {
+			return m.GetWorkflow(ctx, wf.ID)
+		}
 		return coretask.Workflow{}, err
 	}
 	m.reportWorkflowNotice(wf.ID, "工作流已暂停：运行中的任务会跑完，不再启动新任务。")
+	m.scheduleWaitingWorkflows(ctx, wf.ID)
 	return m.GetWorkflow(ctx, wf.ID)
 }
 
@@ -228,10 +254,13 @@ func (m *Module) ResumeWorkflow(ctx context.Context, id string) (coretask.Workfl
 	if err != nil {
 		return coretask.Workflow{}, err
 	}
-	if wf.Status == workflowCancelled || wf.Status == workflowDone || wf.Status == workflowFailed {
+	if workflowTerminal(wf.Status) {
 		return wf, nil
 	}
 	if err := m.updateWorkflow(ctx, wf.ID, workflowRunning, ""); err != nil {
+		if errors.Is(err, errWorkflowStateChanged) {
+			return m.GetWorkflow(ctx, wf.ID)
+		}
 		return coretask.Workflow{}, err
 	}
 	m.reportWorkflowNotice(wf.ID, "工作流已恢复，继续推进待开始任务。")
@@ -244,21 +273,21 @@ func (m *Module) CancelWorkflow(ctx context.Context, id string) (coretask.Workfl
 	if err != nil {
 		return coretask.Workflow{}, err
 	}
-	if err := m.updateWorkflow(ctx, wf.ID, workflowCancelled, "工作流已取消"); err != nil {
-		return coretask.Workflow{}, err
+	wf, closed, err := m.closeWorkflow(ctx, wf, workflowCancelled, "工作流已取消")
+	if err != nil || wf.Status != workflowCancelled {
+		return wf, err
 	}
-	m.reportWorkflowNotice(wf.ID, "工作流已取消，未完成任务不再启动。")
-	tasks, _ := m.workflowTasks(ctx, wf.ID)
-	for _, task := range tasks {
-		switch task.Status {
-		case coretask.StatusPending, coretask.StatusBlocked, coretask.StatusQueued:
-			task.Status = coretask.StatusCancelled
-			task.Outcome = "cancelled"
-			task.Summary = "工作流已取消"
-			task.UpdatedAt = time.Now().UnixMilli()
-			m.saveAndEmit(ctx, task, "", "")
-		case coretask.StatusRunning:
-			go func(taskID string) { _, _ = m.Cancel(context.Background(), taskID) }(task.ID)
+	if closed {
+		m.reportWorkflowNotice(wf.ID, "工作流已取消，未完成任务不再启动。")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for _, task := range wf.Tasks {
+		if isTerminalStatus(task.Status) {
+			continue
+		}
+		m.stopAttemptWithin(task.ID, task.Attempt, deadline)
+		if _, _, err := m.stopTaskState(ctx, task.ID, task.Attempt, coretask.StatusCancelled, "工作流已取消"); err != nil {
+			return coretask.Workflow{}, err
 		}
 	}
 	return m.GetWorkflow(ctx, wf.ID)
@@ -272,36 +301,132 @@ func (m *Module) MarkWorkflowPartial(ctx context.Context, id, summary string) (c
 	if summary == "" {
 		summary = "部分完成：预算或执行条件不足，未开始的任务已停止。"
 	}
-	if err := m.updateWorkflow(ctx, wf.ID, "partial", summary); err != nil {
-		return coretask.Workflow{}, err
+	wf, _, err = m.closeWorkflow(ctx, wf, workflowPartial, summary)
+	if err != nil || wf.Status != workflowPartial {
+		return wf, err
 	}
-	tasks, _ := m.workflowTasks(ctx, wf.ID)
-	for _, task := range tasks {
-		if task.Status == coretask.StatusPending || task.Status == coretask.StatusQueued {
-			task.Status = coretask.StatusCancelled
-			task.Outcome = "dropped"
-			task.Summary = summary
-			task.UpdatedAt = time.Now().UnixMilli()
-			m.saveAndEmit(ctx, task, "", "")
+	for _, task := range wf.Tasks {
+		if task.Status != coretask.StatusPending && task.Status != coretask.StatusQueued {
+			continue
+		}
+		if _, _, err := m.dropPendingTask(ctx, task, wf.Summary); err != nil {
+			return coretask.Workflow{}, err
 		}
 	}
 	return m.GetWorkflow(ctx, wf.ID)
 }
 
+// The winner owns the closure reason. Repeated callers may finish member
+// cleanup for the same decision, including after a concurrent write failed.
+func (m *Module) closeWorkflow(ctx context.Context, observed coretask.Workflow, status, summary string) (coretask.Workflow, bool, error) {
+	if workflowTerminal(observed.Status) {
+		return observed, false, nil
+	}
+	err := m.updateWorkflow(ctx, observed.ID, status, summary)
+	if errors.Is(err, errWorkflowStateChanged) {
+		current, err := m.GetWorkflow(ctx, observed.ID)
+		return current, false, err
+	}
+	if err != nil {
+		return coretask.Workflow{}, false, err
+	}
+	observed.Status = status
+	observed.Summary = summary
+	return observed, true, nil
+}
+
 func (m *Module) updateWorkflow(ctx context.Context, id, status, summary string) error {
+	if status == workflowPaused {
+		// A resumed scheduler may register a new timer for the same attempt.
+		// Finish parking and cancelling the old timers before that is possible.
+		m.wfMu.Lock()
+		defer m.wfMu.Unlock()
+	}
+	type queuedAttempt struct {
+		id         string
+		generation int
+	}
+	var parked []queuedAttempt
 	now := time.Now().UnixMilli()
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE workflows SET status = ?, summary = ?, updated_at = ? WHERE id = ?`,
+		result, err := tx.ExecContext(ctx, `UPDATE workflows SET status = ?, summary = ?, updated_at = ?
+			WHERE id = ? AND status NOT IN ('done','failed','cancelled','partial')`,
 			status, summary, now, id)
-		return err
+		if err != nil {
+			return err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed == 0 {
+			return errWorkflowStateChanged
+		}
+		if status != workflowPaused {
+			return nil
+		}
+		rows, err := tx.QueryContext(ctx, `UPDATE tasks SET status='pending', updated_at=?
+			WHERE workflow_id=? AND status='queued' RETURNING id,attempt`, now, id)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var attempt queuedAttempt
+			if err := rows.Scan(&attempt.id, &attempt.generation); err != nil {
+				return err
+			}
+			parked = append(parked, attempt)
+		}
+		return rows.Err()
 	}); err != nil {
 		return err
+	}
+	if len(parked) > 0 {
+		m.mu.Lock()
+		for _, attempt := range parked {
+			if handle := m.active[attempt.id]; handle != nil && handle.attempt == attempt.generation {
+				handle.cancel()
+			}
+		}
+		m.mu.Unlock()
 	}
 	wf, err := m.GetWorkflow(ctx, id)
 	if err == nil {
 		m.emitWorkflow(wf, eventlog.TypeWorkflowUpdated)
 	}
 	return nil
+}
+
+// Workflows may have been admitted while all global slots were occupied by
+// other sessions or standalone tasks. Wake those queues when a slot is freed.
+// The finishing workflow schedules its own dependents after recording its result.
+func (m *Module) scheduleWaitingWorkflows(ctx context.Context, completedWorkflow string) {
+	rows, err := m.store.Query(ctx, `SELECT id FROM workflows w WHERE status='running' AND id<>?
+		AND EXISTS (SELECT 1 FROM tasks t WHERE t.workflow_id=w.id AND t.status='pending')
+		ORDER BY created_at,rowid`, completedWorkflow)
+	if err != nil {
+		m.log.Warn("查询等待执行的工作流失败", "err", err)
+		return
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		m.log.Warn("读取等待执行的工作流失败", "err", err)
+		return
+	}
+	for _, id := range ids {
+		m.startReadyTasks(id)
+	}
 }
 
 func (m *Module) startReadyTasks(workflowID string) {
@@ -311,10 +436,7 @@ func (m *Module) startReadyTasks(workflowID string) {
 	if err != nil || wf.Status != workflowRunning {
 		return
 	}
-	tasks, err := m.workflowTasks(context.Background(), workflowID)
-	if err != nil {
-		return
-	}
+	tasks := wf.Tasks
 	byID := make(map[string]coretask.Task, len(tasks))
 	running := 0
 	for _, task := range tasks {
@@ -323,12 +445,10 @@ func (m *Module) startReadyTasks(workflowID string) {
 			running++
 		}
 	}
-	globalRunning := 0
-	if rows, err := m.store.Query(context.Background(), `SELECT COUNT(*) FROM tasks WHERE status IN ('running','queued')`); err == nil {
-		if rows.Next() {
-			_ = rows.Scan(&globalRunning)
-		}
-		_ = rows.Close()
+	var globalRunning int
+	if err := m.store.QueryRow(context.Background(), `SELECT COUNT(*) FROM tasks WHERE status IN ('running','queued')`).Scan(&globalRunning); err != nil {
+		m.log.Warn("读取任务并发数失败", "workflowId", workflowID, "err", err)
+		return
 	}
 	workflowLimit := envPositiveInt("SIMO_WORKFLOW_CONCURRENCY", maxWorkflowConcurrency)
 	globalLimit := envPositiveInt("SIMO_MAX_CONCURRENCY", maxWorkflowConcurrency)
@@ -360,17 +480,29 @@ func (m *Module) startReadyTasks(workflowID string) {
 		}
 		task.Status = coretask.StatusQueued
 		task.UpdatedAt = time.Now().UnixMilli()
-		if err := m.saveTask(context.Background(), task); err != nil {
+		var claimed int64
+		ctx := context.Background()
+		if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+			result, err := tx.ExecContext(ctx, `UPDATE tasks SET status='queued', updated_at=?
+				WHERE id=? AND attempt=? AND status='pending' AND workflow_id=?
+				AND EXISTS(SELECT 1 FROM workflows WHERE id=? AND status='running')`,
+				task.UpdatedAt, task.ID, task.Attempt, workflowID, workflowID)
+			if err != nil {
+				return err
+			}
+			claimed, err = result.RowsAffected()
+			return err
+		}); err != nil || claimed == 0 {
 			continue
 		}
 		m.emit(context.Background(), eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
 		m.startAttempt(task.ID, task.Attempt)
 		started++
 	}
-	m.maybeFinishWorkflow(workflowID, tasks)
+	m.maybeFinishWorkflow(workflowID)
 }
 
-func (m *Module) maybeFinishWorkflow(workflowID string, previous []coretask.Task) {
+func (m *Module) maybeFinishWorkflow(workflowID string) {
 	wf, err := m.GetWorkflow(context.Background(), workflowID)
 	if err != nil || wf.Status != workflowRunning {
 		return
@@ -399,7 +531,9 @@ func (m *Module) maybeFinishWorkflow(workflowID string, previous []coretask.Task
 			status = workflowFailed
 			summary = fmt.Sprintf("工作流结束：%d/%d 个任务成功，存在失败", done, len(tasks))
 		}
-		_ = m.updateWorkflow(context.Background(), workflowID, status, summary)
+		if err := m.updateWorkflow(context.Background(), workflowID, status, summary); err != nil {
+			return
+		}
 		if updated, err := m.GetWorkflow(context.Background(), workflowID); err == nil {
 			m.emitWorkflow(updated, eventlog.TypeWorkflowDone)
 			if status == workflowDone {
@@ -415,26 +549,60 @@ func (m *Module) onWorkflowTaskFinished(task coretask.Task) {
 	if task.WorkflowID == "" {
 		return
 	}
-	// 失败/取消的前置任务会把依赖标为 blocked，避免工作流永久停在 running。
-	if task.Status == coretask.StatusFailed || task.Status == coretask.StatusCancelled || task.Status == coretask.StatusInterrupted {
-		tasks, _ := m.workflowTasks(context.Background(), task.WorkflowID)
-		blockedDeps := map[string]bool{task.ID: true}
-		for _, candidate := range tasks {
-			if candidate.Status != coretask.StatusPending {
-				continue
+	switch task.Status {
+	case coretask.StatusFailed, coretask.StatusCancelled, coretask.StatusInterrupted:
+		ctx := context.Background()
+		members, err := m.workflowTasks(ctx, task.WorkflowID)
+		if err != nil {
+			m.log.Error("读取受影响工作流任务失败", "workflowId", task.WorkflowID, "err", err)
+			return
+		}
+		blocked := make([]coretask.Task, 0)
+		err = m.store.Write(ctx, func(tx *sql.Tx) error {
+			var current bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND workflow_id=? AND attempt=? AND status=?)`,
+				task.ID, task.WorkflowID, task.Attempt, task.Status).Scan(&current); err != nil || !current {
+				return err
 			}
-			for _, depID := range candidate.DependsOn {
-				if blockedDeps[depID] {
-					candidate.Status = coretask.StatusBlocked
-					candidate.Outcome = "blocked"
-					candidate.Summary = "前置任务失败/取消，任务被阻塞"
-					candidate.UpdatedAt = time.Now().UnixMilli()
-					_ = m.saveTask(context.Background(), candidate)
-					m.emit(context.Background(), eventlog.TypeTaskUpdated, taskEvent(candidate, "", ""))
-					blockedDeps[candidate.ID] = true
+			// Creation requires each dependency to precede its consumer. A single pass
+			// propagates only through pending tasks successfully claimed in this write.
+			unavailable := map[string]bool{task.ID: true}
+			for _, member := range members {
+				if member.Status != coretask.StatusPending {
+					continue
+				}
+				for _, dep := range member.DependsOn {
+					if !unavailable[dep] {
+						continue
+					}
+					member.Status, member.Outcome = coretask.StatusBlocked, "blocked"
+					member.Summary = "前置任务失败/取消，任务被阻塞"
+					member.UpdatedAt = time.Now().UnixMilli()
+					result, err := tx.ExecContext(ctx, `UPDATE tasks SET status=?, outcome=?, summary=?, updated_at=?
+						WHERE id=? AND workflow_id=? AND attempt=? AND status='pending'`,
+						member.Status, member.Outcome, member.Summary, member.UpdatedAt, member.ID, task.WorkflowID, member.Attempt)
+					if err != nil {
+						return err
+					}
+					count, err := result.RowsAffected()
+					if err != nil {
+						return err
+					}
+					if count == 1 {
+						unavailable[member.ID] = true
+						blocked = append(blocked, member)
+					}
 					break
 				}
 			}
+			return nil
+		})
+		if err != nil {
+			m.log.Error("工作流依赖状态保存失败", "workflowId", task.WorkflowID, "err", err)
+			return
+		}
+		for _, member := range blocked {
+			m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(member, "", ""))
 		}
 	}
 	m.startReadyTasks(task.WorkflowID)
@@ -452,7 +620,7 @@ func (m *Module) reportWorkflowTaskText(task coretask.Task, status, summary, nat
 	if err != nil {
 		return
 	}
-	artifacts, _ := m.ListArtifacts(context.Background(), task.ID)
+	artifacts, _ := m.taskDeliverables(context.Background(), task.ID)
 	var b strings.Builder
 	if strings.TrimSpace(natural) != "" {
 		b.WriteString(strings.TrimSpace(natural))
@@ -498,10 +666,19 @@ func (m *Module) reportWorkflowTaskText(task coretask.Task, status, summary, nat
 		b.WriteString("\n下一任务：")
 		b.WriteString(next)
 	}
-	reportID := "msg-" + randomHex(8)
-	// reportMessageId 固定指开始消息（DEC-41）；工作流汇报只走 task.report 事件。
-	task.UpdatedAt = time.Now().UnixMilli()
-	_ = m.saveTask(context.Background(), task)
+	// A terminal notice already exists. Reuse its ID so the chat consumer can
+	// deliver the workflow event without inserting a second message for the task.
+	reportID := task.EndMessageID
+	if reportID == "" {
+		reportID = "msg-" + randomHex(8)
+	}
+	var current bool
+	err = m.store.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM tasks
+		WHERE id=? AND attempt=? AND status=? AND waiting_reason=?)`,
+		task.ID, task.Attempt, task.Status, task.WaitingReason).Scan(&current)
+	if err != nil || !current {
+		return
+	}
 	m.emit(context.Background(), eventlog.TypeTaskReport, map[string]any{
 		"reportId": reportID, "taskId": task.ID, "workflowId": task.WorkflowID,
 		"sessionId": task.SessionID, "title": task.Title, "status": status,
@@ -526,8 +703,26 @@ func (m *Module) retryWorkflowTask(task coretask.Task) {
 	// 撞上 maxSteps 后按 DEC-40 停在 running + 资源等待，自动重试链永远走不到终态。
 	m.resetBudgetUsage(&task, false)
 	task.UpdatedAt = time.Now().UnixMilli()
-	_ = m.saveTask(context.Background(), task)
-	m.emit(context.Background(), eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+	ctx := context.Background()
+	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		var eligible bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND status='failed' AND attempt=?)`, task.ID, task.Attempt-1).Scan(&eligible); err != nil {
+			return err
+		}
+		if !eligible {
+			return errStateConflict("failed")
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE task_steps SET status='pending',summary='',fail_reason='',started_at=0,finished_at=0 WHERE task_id=?`, task.ID); err != nil {
+			return err
+		}
+		task.ReportMessageID = ""
+		task.StartedAt, task.FinishedAt = 0, 0
+		task.Outcome, task.FailReason = "", ""
+		return saveTaskConvTx(ctx, tx, task)
+	}); err != nil {
+		return
+	}
+	m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
 	m.startReadyTasks(task.WorkflowID)
 }
 
@@ -557,20 +752,4 @@ func (m *Module) emitWorkflow(wf coretask.Workflow, typ string) {
 		})
 	}
 	m.emit(context.Background(), typ, payload)
-}
-
-func saveTaskTx(ctx context.Context, tx *sql.Tx, task coretask.Task) error {
-	phases, _ := json.Marshal(task.Phases)
-	steps, _ := json.Marshal(task.Steps)
-	depends, _ := json.Marshal(task.DependsOn)
-	_, err := tx.ExecContext(ctx, `INSERT INTO tasks(
-		id, session_id, title, kind, status, payload, phases, steps, progress,
-		summary, outcome, attempt, workflow_id, depends_on_json, order_index, report_message_id,
-		budget_json, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		task.ID, task.SessionID, task.Title, task.Kind, task.Status, task.Payload,
-		string(phases), string(steps), task.Progress, task.Summary, task.Outcome,
-		task.Attempt, task.WorkflowID, string(depends), task.OrderIndex, task.ReportMessageID,
-		task.BudgetJSON, task.CreatedAt, task.UpdatedAt)
-	return err
 }

@@ -24,7 +24,7 @@ const (
 )
 
 var (
-	ErrNotFound       = errors.New("会话不存在")
+	ErrNotFound       = coresession.ErrNotFound
 	ErrInvalid        = errors.New("会话参数非法")
 	ErrArchived       = errors.New("会话已归档（只读）")
 	ErrArchiveBlocked = errors.New("归档被 blockers 拒绝")

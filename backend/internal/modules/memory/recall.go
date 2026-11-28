@@ -11,10 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"simo/internal/core/eventlog"
 	"simo/internal/platform/httpserver"
 )
 
 type RecallRequest struct {
+	readScopes      []string
 	RecallID        string         `json:"recallId"`
 	SessionID       string         `json:"sessionId"`
 	AgentID         string         `json:"agentId"`
@@ -73,16 +75,18 @@ type RecallPath struct {
 }
 
 type RecallResult struct {
-	OK           bool           `json:"ok"`
-	RecallID     string         `json:"recallId"`
-	Entities     []RecallEntity `json:"entities"`
-	Items        []RecallItem   `json:"items"`
-	Paths        []RecallPath   `json:"paths"`
-	Ask          any            `json:"ask,omitempty"`
-	Trace        any            `json:"trace"`
-	BudgetReport map[string]any `json:"budgetReport"`
-	Warnings     []string       `json:"warnings"`
-	Error        any            `json:"error"`
+	Mode          string         `json:"mode"`
+	VectorEnabled bool           `json:"vectorEnabled"`
+	OK            bool           `json:"ok"`
+	RecallID      string         `json:"recallId"`
+	Entities      []RecallEntity `json:"entities"`
+	Items         []RecallItem   `json:"items"`
+	Paths         []RecallPath   `json:"paths"`
+	Ask           any            `json:"ask,omitempty"`
+	Trace         any            `json:"trace"`
+	BudgetReport  map[string]any `json:"budgetReport"`
+	Warnings      []string       `json:"warnings"`
+	Error         any            `json:"error"`
 }
 
 func (m *Module) registerRecall(mux *http.ServeMux) {
@@ -97,27 +101,45 @@ func (m *Module) handleDebugRecall(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusForbidden, "debug 端点仅允许本机访问")
 		return
 	}
-	req := RecallRequest{}
+	req := RecallRequest{IncludeDisputed: true}
 	if r.Method == http.MethodPost {
-		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+			httpserver.WriteError(w, http.StatusBadRequest, "无效的召回请求")
+			return
+		}
 	} else {
 		query := r.URL.Query()
 		req.Query = firstNonEmpty(query.Get("query"), query.Get("q"))
 		req.SessionID = query.Get("sessionId")
 		req.AgentID = query.Get("agentId")
 		req.Trace = query.Get("trace")
+		req.IncludeDisputed = query.Get("includeDisputed") != "false"
 	}
 	if req.SessionID == "" {
 		req.SessionID = "main"
 	}
-	if req.AgentID == "" {
+	if strings.HasPrefix(r.URL.Path, "/api/debug/") && req.Trace == "" {
+		req.Trace = "full"
+	}
+	if r.URL.Path == "/api/memory/recall" && req.Trace == "full" {
+		req.Trace = "summary"
+	}
+	if req.AgentID == "" || r.URL.Path == "/api/memory/recall" {
 		req.AgentID = "agent:simo"
+	}
+	if len([]rune(req.Query)) > 2000 {
+		httpserver.WriteError(w, http.StatusBadRequest, "query 超过 2000 字符")
+		return
 	}
 	if strings.TrimSpace(req.Query) == "" {
 		httpserver.WriteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": map[string]any{"code": "invalid_argument", "message": "query 不能为空"}})
 		return
 	}
 	result := m.recall(r.Context(), req)
+	if !result.OK {
+		httpserver.WriteError(w, http.StatusInternalServerError, "召回查询失败")
+		return
+	}
 	httpserver.WriteJSON(w, http.StatusOK, result)
 }
 
@@ -142,6 +164,11 @@ func isLoopback(r *http.Request) bool {
 func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 	startedAt := time.Now()
 	result := RecallResult{OK: true, RecallID: req.RecallID, Entities: []RecallEntity{}, Items: []RecallItem{}, Paths: []RecallPath{}, Warnings: []string{"no_semantic_path"}}
+	result.Mode = "R1"
+	if r2RecallEnabled() {
+		result.Mode = "R2"
+	}
+	result.VectorEnabled = vectorRecallEnabled()
 	if result.RecallID == "" {
 		result.RecallID = "rc-" + time.Now().Format("150405.000000")
 	}
@@ -149,27 +176,13 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 	entityScores := map[string]float64{}
 	entityWhy := map[string]string{}
 	entityInfo := map[string]RecallEntity{}
-	// A: memory text (FTS/LIKE) + entity mention from memory bindings.
-	rows, err := m.store.Query(ctx, `SELECT id,type,sub_type,content,layer,version,status,importance
-		FROM memories WHERE status IN ('active','disputed') AND content LIKE ? LIMIT 40`, "%"+req.Query+"%")
-	if err == nil {
-		for rows.Next() {
-			var id, typ, subType, content, statusValue string
-			var layer, version, importance int
-			if rows.Scan(&id, &typ, &subType, &content, &layer, &version, &statusValue, &importance) == nil {
-				_ = content
-				_ = importance
-				_ = statusValue
-				_ = typ
-				_ = subType
-				_ = layer
-				_ = version
-			}
-		}
-		_ = rows.Close()
+	visibility, err := m.recallVisibility(ctx, req)
+	if err != nil {
+		result.OK = false
+		return result
 	}
 	// B/A: entity name and alias matching.
-	rows, err = m.store.Query(ctx, `SELECT e.id,e.entity_class,e.kind,e.name,e.canonical_name,e.aliases_json,
+	rows, err := m.store.Query(ctx, `SELECT e.id,e.entity_class,e.kind,e.name,e.canonical_name,e.aliases_json,
 		COALESCE((SELECT MAX(weight) FROM recall_aliases a WHERE a.entity_id=e.id),1.0)
 		FROM entities e WHERE e.status='active'`)
 	if err == nil {
@@ -177,6 +190,9 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 			var id, entityClass, kind, name, canonical, aliases string
 			var weight float64
 			if rows.Scan(&id, &entityClass, &kind, &name, &canonical, &aliases, &weight) != nil {
+				continue
+			}
+			if visibility.entities[id] {
 				continue
 			}
 			best := 0.0
@@ -205,24 +221,30 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 		_ = rows.Close()
 	}
 	// A: direct keyword entities via memory bindings.
-	rows, err = m.store.Query(ctx, `SELECT me.entity_id, COUNT(*) FROM memory_entities me
-		JOIN memories m ON m.id=me.memory_id WHERE m.content LIKE ? GROUP BY me.entity_id`, "%"+req.Query+"%")
+	keywordScores, err := m.keywordRecall(ctx, visibility, normalized)
+	if err != nil {
+		result.Warnings = appendUniqueStrings(result.Warnings, "fts_unavailable")
+	}
+	keywordIDs := recallKeys(keywordScores)
+	rows, err = m.store.Query(ctx, `SELECT entity_id,memory_id FROM memory_entities WHERE memory_id IN(SELECT value FROM json_each(?))`, mustJSON(keywordIDs))
 	bindingIDs := make([]string, 0, 8)
-	bindingScores := map[string]float64{}
+	bindingCounts := map[string]int{}
 	if err == nil {
 		for rows.Next() {
-			var id string
-			var count int
-			if rows.Scan(&id, &count) == nil {
-				bindingScores[id] = 0.5 + float64(count)*0.05
-				bindingIDs = append(bindingIDs, id)
+			var entityID, memoryID string
+			if rows.Scan(&entityID, &memoryID) != nil || visibility.entities[entityID] {
+				continue
 			}
+			if bindingCounts[entityID] == 0 {
+				bindingIDs = append(bindingIDs, entityID)
+			}
+			bindingCounts[entityID]++
 		}
 		_ = rows.Close()
 	}
 	// 关键：必须关闭 memory_entities 游标后再查 entities；单连接 SQLite 不能嵌套游标。
 	for _, id := range bindingIDs {
-		entityScores[id] = maxFloat(entityScores[id], bindingScores[id])
+		entityScores[id] = maxFloat(entityScores[id], 0.5+float64(bindingCounts[id])*0.05)
 		entityWhy[id] = "fts"
 	}
 	if len(bindingIDs) > 0 {
@@ -249,7 +271,7 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 	if err == nil {
 		for rows.Next() {
 			var id string
-			if rows.Scan(&id) == nil {
+			if rows.Scan(&id) == nil && !visibility.entities[id] {
 				entityScores[id] = maxFloat(entityScores[id], 0.9)
 				entityWhy[id] = "alias"
 			}
@@ -262,10 +284,16 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 	vectorCandidates := make([]map[string]any, 0, 8)
 	if vectorRecallEnabled() {
 		hits, vectorErr := m.SearchVector(ctx, req.Query, 20)
+		if vectorErr == nil {
+			hits, vectorErr = m.visibleVectorHits(ctx, visibility, hits)
+		}
 		if vectorErr != nil {
 			result.Warnings = appendUniqueStrings(result.Warnings, "vector_unavailable")
 		} else {
 			for _, hit := range hits {
+				if visibility.entities[hit.EntityID] {
+					continue
+				}
 				if hit.ItemID != "" {
 					vectorItemScores[hit.ItemID] = hit.Score
 					vectorUsed = true
@@ -304,7 +332,7 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 		seedIDs = append(seedIDs, id)
 	}
 	sort.Strings(seedIDs)
-	graph := m.expandRecallGraph(ctx, seedIDs, entityScores, entityWhy, req.Budget)
+	graph := m.expandRecallGraph(ctx, seedIDs, entityScores, entityWhy, req.Budget, visibility)
 	if len(graph.warnings) > 0 {
 		result.Warnings = appendUniqueStrings(result.Warnings, graph.warnings...)
 	}
@@ -339,14 +367,23 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 	// Items by selected entities, plus keyword fallback.
 	seen := map[string]bool{}
 	selectedEntitySet := map[string]bool{}
+	var selectedIDs []string
 	for _, entity := range entities {
+		// A word in one item does not make every other item in its mount relevant.
+		if entity.EntityClass == "mount" && entity.Why == "fts" {
+			continue
+		}
 		selectedEntitySet[entity.EntityID] = true
+		selectedIDs = append(selectedIDs, entity.EntityID)
 	}
+	directIDs := append(keywordIDs, recallKeys(vectorItemScores)...)
 	itemRows, err := m.store.Query(ctx, `SELECT m.id,m.version,m.type,m.sub_type,m.content,
 		COALESCE(m.layer,0),COALESCE(m.importance,5),COALESCE(m.status,'active'),
 		COALESCE(GROUP_CONCAT(me.entity_id, ','),'')
 		FROM memories m LEFT JOIN memory_entities me ON me.memory_id=m.id
-		WHERE m.status IN ('active','disputed') GROUP BY m.id ORDER BY m.updated_at DESC LIMIT 100`)
+		WHERE m.id IN (SELECT value FROM json_each(?) UNION SELECT memory_id FROM memory_entities
+		WHERE entity_id IN (SELECT value FROM json_each(?))) AND `+visibility.where+`
+		GROUP BY m.id ORDER BY m.updated_at DESC,m.id`, append([]any{mustJSON(directIDs), mustJSON(selectedIDs)}, visibility.args...)...)
 	if err == nil {
 		for itemRows.Next() {
 			var id, typ, subType, content, statusValue, entityCSV string
@@ -356,11 +393,12 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 			}
 			var refs []string
 			for _, ref := range strings.Split(entityCSV, ",") {
-				if strings.TrimSpace(ref) != "" {
+				if strings.TrimSpace(ref) != "" && !visibility.entities[ref] {
 					refs = append(refs, strings.TrimSpace(ref))
 				}
 			}
-			matched := strings.Contains(normalizeRecallText(content), normalized)
+			keywordMatch := strings.Contains(normalizeRecallText(content), normalized)
+			matched := keywordMatch || keywordScores[id] > 0
 			for _, ref := range refs {
 				if selectedEntitySet[ref] {
 					matched = true
@@ -374,13 +412,30 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 				continue
 			}
 			seen[id] = true
+			runes := []rune(content)
+			if len(runes) > 798 {
+				content = string(runes[:798]) + "…"
+			}
 			tokens := len([]rune(content))/2 + 1
-			itemScore := 0.8 + vectorScore*0.2
+			trust := "trusted"
+			if statusValue == "disputed" {
+				trust = "disputed"
+			}
+			relevance, why := 0.6, "entity"
+			if keywordMatch {
+				relevance, why = 1, "keyword"
+			} else if keywordScores[id] > relevance {
+				relevance, why = keywordScores[id], "keyword"
+			}
+			if vectorScore > relevance {
+				relevance, why = vectorScore, "vector"
+			}
+			itemScore := 0.95*relevance + 0.05*vectorScore
 			result.Items = append(result.Items, RecallItem{
 				ItemID: id, Version: version, Type: typ, SubType: subType, Content: content,
-				Score: itemScore, ScoreBreakdown: map[string]float64{"rel": itemScore, "imp": 0.6, "rec": 0.7, "str": 0.4},
-				Tokens: tokens, Cite: "[mem:" + id + "@" + itoa(version) + "]", Trust: "trusted",
-				EntityRefs: refs, Layer: layer, Why: "entity_or_fts",
+				Score: itemScore, ScoreBreakdown: map[string]float64{"rel": relevance, "imp": 0.6, "rec": 0.7, "str": 0.4},
+				Tokens: tokens, Cite: "[mem:" + id + "@" + itoa(version) + "]", Trust: trust,
+				EntityRefs: refs, Layer: layer, Why: why,
 			})
 		}
 		_ = itemRows.Close()
@@ -391,6 +446,10 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 		}
 		return result.Items[i].ItemID < result.Items[j].ItemID
 	})
+	if itemRows == nil || itemRows.Err() != nil {
+		result.OK = false
+		return result
+	}
 	maxItems := 8
 	budgetTokens := 8000
 	if value, ok := req.Budget["tokenBudget"].(float64); ok && int(value) > 0 {
@@ -441,25 +500,33 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 		tracePaths = append(tracePaths, map[string]any{"name": route,
 			"candidates": routeCandidates[route], "ranks": len(routeCandidates[route]), "dropped": []any{}})
 	}
+	traceItems := make([]map[string]any, 0, len(result.Items))
+	for _, item := range result.Items {
+		traceItems = append(traceItems, map[string]any{"id": item.ItemID, "version": item.Version, "cite": item.Cite, "score": item.Score, "why": item.Why, "tokens": item.Tokens, "trust": item.Trust})
+	}
+	queryExcerpt := []rune(normalized)
+	if len(queryExcerpt) > 200 {
+		queryExcerpt = queryExcerpt[:200]
+	}
 	trace := map[string]any{
 		"recallId": result.RecallID, "at": time.Now().UnixMilli(), "sessionId": req.SessionID,
 		"agentId": req.AgentID, "taskId": req.TaskID,
 		"queryPlan": map[string]any{
-			"normalizedQuery": normalized, "mentions": seedIDs, "hopLimit": graph.maxHop,
+			"normalizedQuery": string(queryExcerpt), "mentions": seedIDs, "hopLimit": graph.maxHop,
 			"intent": req.Intent, "filters": req.Filters,
 		},
 		"paths":    tracePaths,
 		"hops":     graph.hops,
 		"fusion":   result.Entities,
 		"entities": result.Entities,
-		"selected": result.Items,
+		"selected": traceItems,
 		"dropped":  []any{},
 		"warnings": result.Warnings,
 		"cost": map[string]any{"injectedTokens": tokensUsed, "edgeVisits": graph.edgeVisits,
 			"auxCalls": auxCalls, "auxTokens": 0, "latencyMs": time.Since(startedAt).Milliseconds()},
 	}
 	if r2RecallEnabled() {
-		agentic := m.applyRecallAgentic(ctx, &result, trace, req, normalized, seedIDs, startedAt)
+		agentic := m.applyRecallAgentic(ctx, &result, trace, req, string(queryExcerpt), seedIDs, startedAt)
 		auxCalls += agentic.auxCalls
 		result.Warnings = appendUniqueStrings(result.Warnings, agentic.warnings...)
 		if agentic.ask != nil {
@@ -479,8 +546,21 @@ func (m *Module) recall(ctx context.Context, req RecallRequest) RecallResult {
 		cost["latencyMs"] = time.Since(startedAt).Milliseconds()
 	}
 	trace["warnings"] = result.Warnings
-	if req.Trace != "off" {
+	if req.Trace == "full" && m.debugRecallEnabled() {
 		result.Trace = trace
+	} else if req.Trace != "off" {
+		summaries := make([]map[string]any, 0, len(tracePaths))
+		for _, path := range tracePaths {
+			summaries = append(summaries, map[string]any{"name": path["name"], "ranks": path["ranks"]})
+		}
+		result.Trace = map[string]any{"recallId": result.RecallID, "mode": result.Mode, "paths": summaries, "queryPlan": map[string]any{"hopLimit": graph.maxHop}, "cost": trace["cost"], "warnings": result.Warnings}
+	}
+	if len(req.readScopes) > 0 {
+		// Operational queries in a chat/task append a redacted explanation.
+		// Read-only browsing has no event-log side effects.
+		if _, err := m.events.Append(ctx, eventlog.TypeMemoryRecall, trace); err != nil {
+			m.log.Warn("记录记忆召回轨迹失败", "err", err)
+		}
 	}
 	return result
 }
@@ -489,6 +569,72 @@ type agenticOutcome struct {
 	auxCalls int
 	warnings []string
 	ask      any
+}
+
+// Restrict every recall route, including diagnostic traces and graph traversal.
+type recallVisibility struct {
+	entities map[string]bool
+	where    string
+	args     []any
+}
+
+func (m *Module) recallVisibility(ctx context.Context, req RecallRequest) (recallVisibility, error) {
+	agent := strings.TrimPrefix(firstNonEmpty(req.AgentID, "agent:simo"), "agent:")
+	v := recallVisibility{entities: map[string]bool{}, where: `m.status IN('active','disputed') AND (? OR m.status<>'disputed')
+		AND (m.sensitivity<>'sensitive' OR (m.owner_agent IN(?,?) AND (m.legacy_scope NOT LIKE 'domain:session-%' OR m.legacy_scope=?)))`,
+		args: []any{req.IncludeDisputed, agent, "agent:" + agent, "domain:session-" + req.SessionID}}
+	if clause, values := scopePredicate("m.legacy_scope", req.readScopes); clause != "" {
+		v.where += " AND (" + clause + ")"
+		v.args = append(v.args, values...)
+	}
+	rows, err := m.store.Query(ctx, `SELECT id FROM entities WHERE status<>'active' OR (sensitivity='sensitive' AND owner_agent NOT IN(?,?))`, agent, "agent:"+agent)
+	if err != nil {
+		return v, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return v, err
+		}
+		v.entities[id] = true
+	}
+	return v, rows.Err()
+}
+
+func (m *Module) visibleVectorHits(ctx context.Context, v recallVisibility, hits []VectorHit) ([]VectorHit, error) {
+	var ids []string
+	for _, h := range hits {
+		if h.ItemID != "" {
+			ids = append(ids, h.ItemID)
+		}
+	}
+	if len(ids) == 0 {
+		return hits, nil
+	}
+	rows, err := m.store.Query(ctx, `SELECT m.id FROM memories m WHERE m.id IN (SELECT value FROM json_each(?)) AND `+v.where, append([]any{mustJSON(ids)}, v.args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	visible := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		visible[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	allowed := make([]VectorHit, 0, len(hits))
+	for _, hit := range hits {
+		if hit.ItemID == "" || visible[hit.ItemID] {
+			allowed = append(allowed, hit)
+		}
+	}
+	return allowed, nil
 }
 
 func traceStepCount(trace map[string]any) int {
@@ -565,7 +711,7 @@ func (m *Module) handleDebugRecallSeed(w http.ResponseWriter, r *http.Request) {
 			sourceVersion := intField(relation, "source_version", intField(relation, "sourceVersion", 0))
 			confidence := floatField(relation, "confidence", 0.8)
 			_, _ = tx.ExecContext(r.Context(), `INSERT OR IGNORE INTO entity_relations(id,from_entity,to_entity,rel_type,attrs_json,source,confidence,valid_from,valid_to,created_at)
-				VALUES (?,?,?,?, '{}','canonical',?,?,0,?)`, id, from, to, relType, confidence, now, now)
+				VALUES (?,?,?,?, ?,'canonical',?,?,0,?)`, id, from, to, relType, mustJSON(map[string]any{"sourceItem": sourceItem, "sourceVersion": sourceVersion}), confidence, now, now)
 			for _, direction := range []string{"forward", "reverse"} {
 				src, dst := from, to
 				if direction == "reverse" {
@@ -595,6 +741,14 @@ func (m *Module) handleDebugRecallSeed(w http.ResponseWriter, r *http.Request) {
 				id, itemType, subType, "agent:simo", content, status, version, layer, now, now, now); err != nil {
 				return fmt.Errorf("seed memory %s: %w", id, err)
 			}
+			if _, err := tx.ExecContext(r.Context(), `DELETE FROM memory_fts_v3 WHERE memory_id=?`, id); err != nil {
+				return err
+			}
+			if status != "retracted" {
+				if _, err := tx.ExecContext(r.Context(), `INSERT INTO memory_fts_v3(memory_id,content) VALUES(?,?)`, id, content); err != nil {
+					return err
+				}
+			}
 			_, _ = tx.ExecContext(r.Context(), `DELETE FROM memory_entities WHERE memory_id=?`, id)
 			for _, ref := range anyStrings(item["entityRefs"]) {
 				_, _ = tx.ExecContext(r.Context(), `INSERT OR IGNORE INTO memory_entities(memory_id,entity_id,role,source) VALUES (?,?, 'primary','canonical')`, id, ref)
@@ -619,80 +773,12 @@ func (m *Module) handleDebugRecallRebuild(w http.ResponseWriter, r *http.Request
 		httpserver.WriteError(w, http.StatusForbidden, "debug 端点仅允许本机访问")
 		return
 	}
-	type entitySeed struct {
-		id, name, canonical, aliases string
-	}
-	entities := make([]entitySeed, 0, 32)
-	if rows, err := m.store.Query(r.Context(), `SELECT id,name,canonical_name,aliases_json FROM entities WHERE status='active'`); err == nil {
-		for rows.Next() {
-			var seed entitySeed
-			if rows.Scan(&seed.id, &seed.name, &seed.canonical, &seed.aliases) == nil {
-				entities = append(entities, seed)
-			}
-		}
-		_ = rows.Close()
-	}
-	type edgeSeed struct {
-		id, from, to, relType, sourceItem string
-		version                           int
-		confidence                        float64
-		validFrom, validTo                int64
-	}
-	edges := make([]edgeSeed, 0, 32)
-	if rows, err := m.store.Query(r.Context(), `SELECT id,from_entity,to_entity,rel_type,confidence,valid_from,valid_to FROM entity_relations`); err == nil {
-		for rows.Next() {
-			var edge edgeSeed
-			if rows.Scan(&edge.id, &edge.from, &edge.to, &edge.relType, &edge.confidence, &edge.validFrom, &edge.validTo) == nil {
-				edges = append(edges, edge)
-			}
-		}
-		_ = rows.Close()
-	}
-	now := time.Now().UnixMilli()
-	if err := m.store.Write(r.Context(), func(tx *sql.Tx) error {
-		_, _ = tx.ExecContext(r.Context(), `DELETE FROM recall_aliases`)
-		_, _ = tx.ExecContext(r.Context(), `DELETE FROM recall_entity_fts`)
-		_, _ = tx.ExecContext(r.Context(), `DELETE FROM recall_edges`)
-		for _, entity := range entities {
-			aliases := []string{entity.canonical, entity.name}
-			aliases = append(aliases, decodeStringArray(entity.aliases)...)
-			seen := map[string]bool{}
-			for _, alias := range aliases {
-				normalized := normalizeRecallText(alias)
-				if normalized == "" || seen[normalized] {
-					continue
-				}
-				seen[normalized] = true
-				_, _ = tx.ExecContext(r.Context(), `INSERT OR REPLACE INTO recall_aliases(alias,entity_id,source,weight,updated_at)
-					VALUES (?,?,'canonical',1.0,?)`, normalized, entity.id, now)
-			}
-			_, _ = tx.ExecContext(r.Context(), `INSERT INTO recall_entity_fts(entity_id,name,aliases) VALUES (?,?,?)`,
-				entity.id, entity.canonical, strings.Join(aliases, " "))
-		}
-		for _, edge := range edges {
-			for _, direction := range []string{"forward", "reverse"} {
-				src, dst := edge.from, edge.to
-				if direction == "reverse" {
-					src, dst = edge.to, edge.from
-				}
-				_, _ = tx.ExecContext(r.Context(), `INSERT OR REPLACE INTO recall_edges(edge_id,direction,src_entity,rel_type,dst_entity,source_item,source_version,confidence,valid_from,valid_to)
-					VALUES (?,?,?,?,?,?,?,?,?,?)`, edge.id, direction, src, edge.relType, dst,
-					edge.sourceItem, edge.version, edge.confidence, edge.validFrom, edge.validTo)
-			}
-		}
-		_, _ = tx.ExecContext(r.Context(), `INSERT OR REPLACE INTO recall_meta(key,value,updated_at) VALUES ('rebuilt_at',?,?)`,
-			fmt.Sprintf("%d", now), now)
-		return nil
-	}); err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "重建召回派生层失败")
+	result, err := m.rebuildIndexes(r.Context())
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "重建记忆索引失败")
 		return
 	}
-	vectorStats, vectorErr := m.rebuildRecallVectors(r.Context())
-	response := map[string]any{"ok": true, "rebuilt": true, "entities": len(entities), "edges": len(edges)}
-	if vectorErr == nil {
-		response["vectors"] = vectorStats
-	}
-	httpserver.WriteJSON(w, http.StatusOK, response)
+	httpserver.WriteJSON(w, http.StatusOK, result)
 }
 
 func insertRecallAlias(tx *sql.Tx, ctx context.Context, entityID, alias string, now int64) error {

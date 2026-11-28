@@ -16,7 +16,9 @@ mindmap
       消息与渲染
       输入与发送
       多标签与同步
+      右栏会话投影
       会话内任务与编排
+        会话负责人根据进展自动创建或复用子会话跟进
     P2 任务与执行
       任务生命周期
       长任务与异步
@@ -67,7 +69,7 @@ mindmap
 
 | 域 | 名称 | 技术域码 | L2 | L3 | implemented | partial | unimplemented | 产品 spec | TEST |
 |---|---|---|---:|---:|---:|---:|---:|---|---|
-| [`P1`](#p1) | 会话与消息 | `CONV`/`SYNC` | 6 | 13 | 13 | 0 | 0 | [spec](../../specs/product/P1-CONV/spec.md) | [test](../../specs/test/P1-CONV/test-plan.md) |
+| [`P1`](#p1) | 会话与消息 | `CONV`/`SYNC` | 6 | 14 | 13 | 0 | 1 | [spec](../../specs/product/P1-CONV/spec.md) | [test](../../specs/test/P1-CONV/test-plan.md) |
 | [`P2`](#p2) | 任务与执行 | `TASK` | 3 | 6 | 0 | 3 | 3 | [spec](../../specs/product/P2-TASK/spec.md) | [test](../../specs/test/P2-TASK/test-plan.md) |
 | [`P3`](#p3) | 工作台与视图 | `WORK` | 4 | 5 | 3 | 1 | 1 | [spec](../../specs/product/P3-WORK/spec.md) | [test](../../specs/test/P3-WORK/test-plan.md) |
 | [`P4`](#p4) | 文件与交付物 | `FILE` | 5 | 6 | 1 | 5 | 0 | [spec](../../specs/product/P4-FILE/spec.md) | [test](../../specs/test/P4-FILE/test-plan.md) |
@@ -77,9 +79,11 @@ mindmap
 | [`P8`](#p8) | 设置与系统 | `SET`/`SYS` | 5 | 12 | 1 | 8 | 3 | [spec](../../specs/product/P8-SET/spec.md) | [test](../../specs/test/P8-SET/test-plan.md) |
 | [`P9`](#p9) | 工具与能力 | `TOOL` | 4 | 7 | 0 | 4 | 3 | [spec](../../specs/product/P9-TOOL/spec.md) | [test](../../specs/test/P9-TOOL/test-plan.md) |
 | [`P10`](#p10) | 指标 | `METRIC` | 3 | 6 | 3 | 2 | 1 | [spec](../../specs/product/P10-METRIC/spec.md) | [test](../../specs/test/P10-METRIC/test-plan.md) |
-| **合计** | — | 12 个技术域码 | **41** | **72** | **21** | **36** | **15** | **10/10** | **10/10** |
+| **合计** | — | 12 个技术域码 | **41** | **73** | **21** | **36** | **16** | **10/10** | **10/10** |
 
-> 覆盖口径（2026-11-22 P1 收口并移除 `PRD-SYNC-005`，2026-11-23 补 `PRD-CONV-009`，2026-11-26 该 PRD 交付并签发）：全仓 72 个 PRD = **13 covered / 37 partial / 22 gap**；P1 = **13 / 0 / 0**。上表 implemented / partial / unimplemented 三列统计实现状态，与覆盖状态分轴，全仓实现状态合计 21 implemented / 36 partial / 15 unimplemented；覆盖状态以各 PRD 行的“覆盖”列为准。
+> 2026-11-28 新增 `PRD-CONV-011`，仍归 P1 现有“会话内任务与编排”。全树为 **10 域、41 个 L2、73 个 L3**。逐行登记的实现状态为 **21 / 36 / 16**（已实现 / 部分实现 / 未实现），验收覆盖为 **13 / 37 / 23**（完整 / 部分 / 缺口）。P1 的 14 项中已有 13 项覆盖，新增 1 项待实现。
+>
+> P2 的 R5 历史记录为 31 条 AC 通过。11 月 27 日的后续复核把六项分为四项已实现、两项部分实现（TASK-004、TASK-006）。[未实现清单](BACKLOG.md)已按复核移出三个旧项，加入 CONV-011 后实际登记 13 项。上表沿用原逐行状态，两种口径的差额来自这三个旧项。[复核明细](SPEC-GAP.md#domain-task) · [R5 原始记录](../../specs/speckit/task-domain/evidence.md)
 
 ## 3. L2 / L3 功能点
 
@@ -143,9 +147,12 @@ mindmap
 
 场景 I：会话内任务与编排（单个/批量创建、任务卡片与汇总卡、右栏三标签与 40px 竖条、概览四节折叠与定位、任务标签厚卡与四态筛选、计划与边做边想只读详情、任务图弹窗、等待语义、失败与取消、交付物下载、归属与无系统超时）。
 
+新增场景中，当前会话负责人根据用户输入或任务进展跟进独立事项，必要时创建或复用直接子会话。输入、执行、进度与结果都可以留在子会话，子会话负责人也可继续分支。`main` 可正常承接业务，也可只保留树根，保持 **0 条自有消息（含进度和摘要）、0 个任务**。根为空时，由当前业务会话处理判断、审批和调度，保留本地结果，无须向根汇报。祖先视图可按需只读聚合。分级确认与任务归属分别沿用 [TASK-004](../../specs/product/P2-TASK/spec.md#prd-task-004)、[TASK-005](../../specs/product/P2-TASK/spec.md#prd-task-005)。
+
 | PRD | L3 功能点 | P | 实现状态 | 覆盖 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|---|
 | `PRD-CONV-009` | 会话内任务与编排（新增） | P1 | `implemented` | `covered`（26 条 AC pass、560 条断言；见 [ACCEPT-CONV-007-R5](../testing/ACCEPT-CONV-007-R5-20261126.md)） | [spec](../../specs/product/P1-CONV/spec.md#prd-conv-009) | [CHG-CONV-007](../../specs/changes/CHG-CONV-007/proposal.md) | — | — | [TC-P1-CONV-009](../../specs/test/P1-CONV/test-plan.md#tc-p1-conv-009) |
+| `PRD-CONV-011` | 会话负责人根据进展自动创建或复用子会话跟进 | 待定 | `unimplemented` · [backlog](BACKLOG.md) | `gap` | [P1 产品规格](../../specs/product/P1-CONV/spec.md#prd-conv-011) | [CHG-CONV-009](../../specs/changes/CHG-CONV-009/proposal.md) | — | — | [TC-P1-CONV-063 至 068](../../specs/test/P1-CONV/test-plan.md#followup-conv-011) |
 
 ### P2 · 任务与执行
 <a id="p2"></a>

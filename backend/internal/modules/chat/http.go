@@ -100,9 +100,10 @@ func (m *Module) handleMessages(w http.ResponseWriter, r *http.Request) {
 	before := strings.TrimSpace(r.URL.Query().Get("before"))
 	paged := limit > 0 || before != ""
 	var list []Message
+	var hasMore bool
 	var err error
 	if paged {
-		list, err = m.listMessagesPage(r.Context(), ids, before, limit)
+		list, hasMore, err = m.listMessagesPage(r.Context(), ids, before, limit)
 	} else {
 		list, err = m.listMessagesForSessions(r.Context(), ids)
 	}
@@ -125,19 +126,12 @@ func (m *Module) handleMessages(w http.ResponseWriter, r *http.Request) {
 		list = []Message{}
 	}
 	if paged {
-		pageLimit := limit
-		if pageLimit <= 0 {
-			pageLimit = 30
-		}
-		if pageLimit > 200 {
-			pageLimit = 200
-		}
 		nextBefore := ""
 		if len(list) > 0 {
 			nextBefore = list[0].ID
 		}
 		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
-			"messages": list, "hasMore": len(list) >= pageLimit, "nextBefore": nextBefore,
+			"messages": list, "hasMore": hasMore, "nextBefore": nextBefore,
 		})
 		return
 	}
@@ -172,9 +166,9 @@ func (m *Module) handleMessageSearch(w http.ResponseWriter, r *http.Request) {
 		args = append(args, id)
 	}
 	args = append(args, "%"+query+"%")
-	rows, err := m.store.Query(r.Context(), `SELECT id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id, batch_id
+	rows, err := m.store.Query(r.Context(), `SELECT id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id, batch_id, sequence
 		FROM messages WHERE session_id IN (`+strings.Join(placeholders, ",")+`) AND internal = 0 AND text LIKE ?
-		ORDER BY rowid ASC LIMIT 50`, args...)
+		ORDER BY at ASC, sequence ASC LIMIT 50`, args...)
 	if err != nil {
 		httpserver.WriteError(w, http.StatusInternalServerError, "搜索消息失败")
 		return
@@ -183,7 +177,7 @@ func (m *Module) handleMessageSearch(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var msg Message
 		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Text, &msg.At, &msg.Status,
-			&msg.TaskID, &msg.WorkflowID, &msg.Tool, &msg.ApprovalID, &msg.Category, &msg.ReplyToID, &msg.BatchID); err != nil {
+			&msg.TaskID, &msg.WorkflowID, &msg.Tool, &msg.ApprovalID, &msg.Category, &msg.ReplyToID, &msg.BatchID, &msg.Sequence); err != nil {
 			_ = rows.Close()
 			httpserver.WriteError(w, http.StatusInternalServerError, "搜索消息失败")
 			return
@@ -301,7 +295,8 @@ func (m *Module) handleWS(w http.ResponseWriter, r *http.Request) {
 	defer m.unread.unregister(unreadSubscriber)
 
 	query := r.URL.Query()
-	sessionID := strings.TrimSpace(query.Get("sessionId"))
+	scope := strings.TrimSpace(query.Get("sessionId"))
+	sessionID := scope
 	if sessionID == "" {
 		sessionID = defaultSessionID
 	}
@@ -313,7 +308,7 @@ func (m *Module) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		subscribed = true
-		go m.wsPump(ctx, since, replay, out)
+		go m.wsPump(ctx, since, replay, scope, out)
 	}
 	if hasQuerySince {
 		startSubscription(querySince, true)
@@ -337,8 +332,11 @@ func (m *Module) handleWS(w http.ResponseWriter, r *http.Request) {
 				m.wsError(ctx, out, codeBadRequest, "subscribe.data 非法")
 				continue
 			}
-			if strings.TrimSpace(payload.SessionID) == "" {
-				payload.SessionID = sessionID
+			if scope == "" && !subscribed {
+				scope = strings.TrimSpace(payload.SessionID)
+				if scope != "" {
+					sessionID = scope
+				}
 			}
 			if payload.Since != nil {
 				since := *payload.Since
@@ -426,7 +424,7 @@ func (m *Module) wsWriter(ctx context.Context, cancel context.CancelFunc, conn *
 
 // wsPump 先订阅再回放，保证 subscribe 与实时事件之间没有窗口。
 // replay=false 时只订阅连接之后的事件（用 LatestID 跳过历史；需要历史请显式给 since）。
-func (m *Module) wsPump(ctx context.Context, since int64, replay bool, out chan<- wsEnvelope) {
+func (m *Module) wsPump(ctx context.Context, since int64, replay bool, scope string, out chan<- wsEnvelope) {
 	sub, unsubscribe := m.events.Subscribe(ctx)
 	defer unsubscribe()
 
@@ -446,10 +444,10 @@ func (m *Module) wsPump(ctx context.Context, since int64, replay bool, out chan<
 			if ev.ID <= last || !isWSEventType(ev.Type) {
 				continue
 			}
-			if suppressWSEvent(ev) {
+			if suppressWSEvent(ev) || !m.inSubscription(ctx, ev, scope) {
 				continue
 			}
-			if !m.wsSend(ctx, out, eventEnvelope(ev)) {
+			if !m.wsSend(ctx, out, m.scopedEventEnvelope(ctx, ev)) {
 				return
 			}
 			last = ev.ID
@@ -465,16 +463,65 @@ func (m *Module) wsPump(ctx context.Context, since int64, replay bool, out chan<
 			if ev.ID <= last || !isWSEventType(ev.Type) {
 				continue
 			}
-			if suppressWSEvent(ev) {
+			if suppressWSEvent(ev) || !m.inSubscription(ctx, ev, scope) {
 				continue
 			}
-			if !m.wsSend(ctx, out, eventEnvelope(ev)) {
+			if !m.wsSend(ctx, out, m.scopedEventEnvelope(ctx, ev)) {
 				return
 			}
 			last = ev.ID
 		case <-ctx.Done():
 			return
 		}
+	}
+}
+
+// A session subscription receives bodies from that session on both replay and
+// live delivery. Unread notifications and other workspace-level invalidations
+// keep their existing semantics. Older persisted deltas can lack a session ID.
+func (m *Module) inSubscription(ctx context.Context, ev eventlog.Event, scope string) bool {
+	switch ev.Type {
+	case eventlog.TypeStatus:
+		var p statusPayload
+		if json.Unmarshal(ev.Payload, &p) != nil {
+			return false
+		}
+		if scope == "" {
+			return !p.SessionOnly
+		}
+		return p.SessionID == "" || p.SessionID == scope
+	case eventlog.TypeFollowupUpdated:
+		var p struct {
+			SourceSessionID string `json:"sourceSessionId"`
+			ChildSessionID  string `json:"childSessionId"`
+		}
+		return json.Unmarshal(ev.Payload, &p) == nil && scope != "" && (scope == p.SourceSessionID || scope == p.ChildSessionID)
+	case eventlog.TypeReplyCreated, eventlog.TypeReplyDelta, eventlog.TypeReplyDone, eventlog.TypeReplyRetracted, eventlog.TypeTraceReasoning, eventlog.TypeMessageCreated, eventlog.TypeMessageDelta, eventlog.TypeMessageDone:
+		if scope == "" {
+			return true
+		}
+		var p struct {
+			ID        string `json:"id"`
+			SessionID string `json:"sessionId"`
+			MessageID string `json:"messageId"`
+		}
+		if json.Unmarshal(ev.Payload, &p) != nil {
+			return false
+		}
+		if p.SessionID != "" {
+			return p.SessionID == scope
+		}
+		id := p.ID
+		if id == "" {
+			id = p.MessageID
+		}
+		if id == "" {
+			return false
+		}
+		var owner string
+		return m.store.QueryRow(ctx, "SELECT session_id FROM messages WHERE id=?", id).Scan(&owner) == nil && owner == scope
+	default:
+		return true
 	}
 }
 
@@ -490,10 +537,39 @@ func isWSEventType(typ string) bool {
 		eventlog.TypeTeamMemberAdded, eventlog.TypeTeamMemberStatus, eventlog.TypeTeamOwnerChanged,
 		eventlog.TypeTeamMessageQueued, eventlog.TypeTeamMessageDelivered, eventlog.TypeTeamMessageFailed,
 		eventlog.TypeTeamTriggerFired, eventlog.TypeTeamTriggerFailed, eventlog.TypeTeamDeliverableReady,
-		eventlog.TypeCardUpdated, eventlog.TypeCardAction, eventlog.TypeSessionRead:
+		eventlog.TypeCardUpdated, eventlog.TypeCardAction, eventlog.TypeSessionRead, eventlog.TypeFollowupUpdated:
 		return true
 	}
 	return false
+}
+
+// Legacy creation events and task notices can omit the message timestamp or
+// insertion order. Read both from the same durable row used by history pages.
+func (m *Module) scopedEventEnvelope(ctx context.Context, ev eventlog.Event) wsEnvelope {
+	env := eventEnvelope(ev)
+	if ev.Type != eventlog.TypeMessageCreated && ev.Type != eventlog.TypeReplyCreated {
+		return env
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(ev.Payload, &fields) != nil {
+		return env
+	}
+	var id string
+	if json.Unmarshal(fields["id"], &id) != nil || id == "" {
+		if json.Unmarshal(fields["messageId"], &id) != nil || id == "" {
+			return env
+		}
+	}
+	var at, sequence int64
+	if m.store.QueryRow(ctx, `SELECT at,sequence FROM messages WHERE id=?`, id).Scan(&at, &sequence) != nil {
+		return env
+	}
+	fields["at"] = json.RawMessage(strconv.FormatInt(at, 10))
+	fields["sequence"] = json.RawMessage(strconv.FormatInt(sequence, 10))
+	if payload, err := json.Marshal(fields); err == nil {
+		env.Data = json.RawMessage(payload)
+	}
+	return env
 }
 
 func eventEnvelope(ev eventlog.Event) wsEnvelope {

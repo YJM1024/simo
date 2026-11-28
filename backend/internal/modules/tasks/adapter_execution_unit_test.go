@@ -1,0 +1,161 @@
+package tasks
+
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"simo/internal/core/eventlog"
+	coretask "simo/internal/core/task"
+)
+
+type taskExecutorProbe struct {
+	result   coretask.ExecutionResult
+	failure  error
+	observed []coretask.ExecutionRequest
+}
+
+func (p *taskExecutorProbe) ExecuteTask(_ context.Context, req coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
+	p.observed = append(p.observed, req)
+	return p.result, p.failure
+}
+
+func (u *taskUnit) expectTerminalNotice(task coretask.Task, status string) {
+	a := sqlmock.AnyArg()
+	u.mock.ExpectQuery("FROM task_artifacts a WHERE task_id").WithArgs(task.ID).WillReturnRows(unitRows("id task name mime size created"))
+	u.mock.ExpectExec("UPDATE tasks SET end_message_id").WithArgs(a, a, task.ID, task.Attempt, status).WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectExec("INSERT INTO messages").WithArgs(a, task.SessionID, a, a, task.ID, task.WorkflowID, a).WillReturnResult(sqlmock.NewResult(1, 1))
+}
+func (u *taskUnit) expectScope(task coretask.Task, status string, attempt int, wait string) {
+	u.mock.ExpectQuery("SELECT status, attempt, waiting_reason FROM tasks").WithArgs(task.ID).WillReturnRows(unitRows("status attempt wait", []driver.Value{status, attempt, wait}))
+}
+func TestUnitRealExecutorUsesRemainingBudgetAndCommitsOnlyOwningAttempt(t *testing.T) {
+	for _, scenario := range []string{"report", "empty report", "model exhausted", "token exhausted before call", "confirmation", "provider failure", "late provider result", "already waiting", "already terminal", "caller attempt stale", "queued claim lost"} {
+		t.Run(scenario, func(t *testing.T) {
+			u := taskUnitFixture(t)
+			u.StartDelay = 0
+			p := &taskExecutorProbe{}
+			u.SetExecutor(p)
+			task := unitTaskRow("model", "running")
+			task.Attempt = 2
+			task.ExecutorAgentID = "agent:paid"
+			task.Progress = 40
+			task.Payload = "汇总这个月"
+			task.ReportMessageID = "started"
+			task.BudgetJSON = `{"maxSteps":7,"usedSteps":3,"maxTokens":123,"usedTokens":23}`
+			task.Steps = []coretask.Step{{ID: "read", PhaseID: "p", Title: "读取", Status: "running"}}
+			task.Phases = []coretask.Phase{{ID: "p", Status: "running"}}
+			p.result = coretask.ExecutionResult{Steps: 2, Tokens: 10}
+			state, outcome, reason, summary := "done", "success", "", "任务完成："+task.Title
+			switch scenario {
+			case "model exhausted":
+				p.result.Budget = true
+				state, outcome, reason, summary = "running", "budget_exceeded", WaitingResource, "任务超出 token/步数预算，已暂停"
+			case "token exhausted before call":
+				task.BudgetJSON = `{"maxSteps":7,"usedSteps":3,"maxTokens":123,"usedTokens":123}`
+				state, outcome, reason, summary = "running", "budget_exceeded", WaitingResource, "任务预算已用完，等待追加预算"
+			case "confirmation":
+				p.result.Paused = true
+				state, outcome, reason, summary = "running", "paused", WaitingConfirmation, "任务等待审批/用户输入，已暂停"
+			case "provider failure":
+				p.failure = errors.New("服务中断")
+				state, outcome, summary = "failed", "failed", "任务执行失败：服务中断"
+			case "report":
+				p.result.Report = " 月度结论 "
+				summary = "月度结论"
+			case "already waiting":
+				task.WaitingReason = WaitingResource
+			case "already terminal":
+				task.Status = "done"
+			case "queued claim lost":
+				task.Status = "queued"
+				task.ReportMessageID = ""
+			}
+			u.readTask(task)
+			if scenario == "already waiting" || scenario == "already terminal" || scenario == "caller attempt stale" || scenario == "queued claim lost" {
+				attempt := 2
+				if scenario == "caller attempt stale" {
+					attempt = 1
+				}
+				if scenario == "queued claim lost" {
+					u.mock.ExpectBegin()
+					u.mock.ExpectExec("UPDATE tasks SET status=.*report_message_id").WithArgs("running", 5, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, 2).WillReturnResult(sqlmock.NewResult(0, 0))
+					u.mock.ExpectCommit()
+				}
+				u.runAttempt(u.ctx, task.ID, attempt)
+				if len(p.observed) != 0 {
+					t.Fatal(p.observed)
+				}
+				u.quiet(t)
+				return
+			}
+			a := sqlmock.AnyArg()
+			u.mock.ExpectBegin()
+			u.mock.ExpectExec("INSERT OR IGNORE INTO runtime_checkpoints").WithArgs(a, task.ID, 2, a, a, "dispatch", a).WillReturnResult(sqlmock.NewResult(0, 1))
+			u.mock.ExpectCommit()
+			u.expectSteps(task.ID, []driver.Value{"read", task.ID, 1, "读取", "running", "", "", 12, 0})
+			u.mock.ExpectQuery("FROM task_artifacts WHERE task_id").WithArgs(task.ID).WillReturnRows(unitRows("id task name mime size created kind scope rel", []driver.Value{"history", task.ID, "明细.txt", "text/plain", 10, 1, "user_delivery", "legacy_artifacts", ""}))
+			u.mock.ExpectBegin()
+			if scenario == "late provider result" {
+				u.expectScope(task, "queued", 3, "")
+				u.mock.ExpectCommit()
+			} else {
+				u.expectScope(task, "running", 2, "")
+				if state == "done" {
+					u.mock.ExpectExec("UPDATE task_steps SET status='done'").WithArgs(a, task.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+				}
+				if state == "failed" {
+					u.mock.ExpectExec("UPDATE task_steps SET status='failed'").WithArgs(a, a, task.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+				}
+				u.expectTaskSave(map[string]driver.Value{"id": task.ID, "attempt": 2, "report_message_id": "started", "status": state, "summary": summary, "outcome": outcome, "waiting_reason": reason}).WillReturnResult(sqlmock.NewResult(0, 1))
+				if state == "done" || state == "failed" {
+					u.expectTerminalNotice(task, state)
+				}
+				u.mock.ExpectCommit()
+				if state == "done" || state == "failed" {
+					u.mock.ExpectQuery("SELECT id FROM workflows").WithArgs("").WillReturnRows(unitRows("id"))
+				}
+				if state == "done" {
+					u.expectSteps(task.ID, []driver.Value{"read", task.ID, 1, "读取", "done", "", "", 12, 33})
+					u.mock.ExpectQuery("SELECT task_id FROM task_deps").WithArgs(task.ID).WillReturnRows(unitRows("id"))
+					u.mock.ExpectQuery("FROM task_deps d JOIN tasks").WithArgs(task.ID).WillReturnRows(unitRows("id mode state"))
+				}
+			}
+			u.runAttempt(u.ctx, task.ID, 2)
+			if scenario == "token exhausted before call" {
+				if len(p.observed) != 0 {
+					t.Fatal(p.observed)
+				}
+			} else {
+				if len(p.observed) != 1 {
+					t.Fatal(p.observed)
+				}
+				req := p.observed[0]
+				if req.MaxSteps != 4 || req.MaxTokens != 100 || req.Task.Attempt != 2 || req.Task.ExecutorAgentID != "agent:paid" || req.Description != task.Payload || len(req.Artifacts) != 1 || req.Artifacts[0].ID != "history" {
+					t.Fatal(req)
+				}
+			}
+			if scenario == "late provider result" {
+				if len(u.recorded.items) != 2 || u.recorded.items[1].kind != eventlog.TypeTaskProgress {
+					t.Fatal(u.recorded.items)
+				}
+				return
+			}
+			var last map[string]any
+			var messages int
+			for _, e := range u.recorded.items {
+				if e.kind == eventlog.TypeTaskUpdated {
+					last = e.payload
+				}
+				if e.kind == eventlog.TypeMessageCreated {
+					messages++
+				}
+			}
+			if last == nil || last["status"] != state || last["outcome"] != outcome || last["summary"] != summary || messages != btoi(state == "failed" || state == "done") {
+				t.Fatal(u.recorded.items)
+			}
+		})
+	}
+}

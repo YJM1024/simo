@@ -2,9 +2,7 @@ package chat
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"sync"
 	"time"
 
@@ -105,22 +103,29 @@ func (h *unreadHub) broadcast(sessionID string) bool {
 func (m *Module) consumeUnreadEvents(ch <-chan eventlog.Event) {
 	defer m.eventWG.Done()
 	for ev := range ch {
-		if ev.Type != eventlog.TypeMessageCreated {
-			continue
-		}
 		var msg struct {
+			ID        string `json:"id"`
 			SessionID string `json:"sessionId"`
 			Role      string `json:"role"`
-			At        int64  `json:"at"`
 			Internal  bool   `json:"internal"`
 		}
-		if err := json.Unmarshal(ev.Payload, &msg); err != nil {
+		if ev.Type != eventlog.TypeMessageCreated && ev.Type != eventlog.TypeSessionRead {
 			continue
 		}
-		if msg.Role != RoleAgent || msg.Internal || msg.SessionID == "" {
+		if err := json.Unmarshal(ev.Payload, &msg); err != nil || msg.SessionID == "" {
 			continue
 		}
-		unread, err := m.sessionUnreadAt(context.Background(), msg.SessionID, msg.At)
+		if ev.Type == eventlog.TypeSessionRead {
+			// 清除红点后，窗口内新到的未读消息也要再次通知。
+			m.unread.mu.Lock()
+			delete(m.unread.lastSent, msg.SessionID)
+			m.unread.mu.Unlock()
+			continue
+		}
+		if msg.Internal || (msg.Role != "" && msg.Role != RoleAgent) {
+			continue
+		}
+		unread, err := m.sessionMessageUnread(context.Background(), msg.SessionID, msg.ID)
 		if err != nil {
 			m.log.Warn("判定会话未读失败", "err", err, "sessionId", msg.SessionID)
 			continue
@@ -131,19 +136,12 @@ func (m *Module) consumeUnreadEvents(ch <-chan eventlog.Event) {
 	}
 }
 
-// sessionUnreadAt 判定某条消息（at 为该消息时间）是否严格晚于会话已读游标。
-//
-// 与 UnreadSessionIDs 的 SQL 口径一致：没有游标行即未读；游标 >= 消息时间即已读。
-// 用单行查询而不是扫全表，因为它在每条可见 agent 消息落库后都会走一次。
-func (m *Module) sessionUnreadAt(ctx context.Context, sessionID string, at int64) (bool, error) {
-	var readAt int64
-	err := m.store.QueryRow(ctx,
-		`SELECT last_read_at FROM session_read_cursors WHERE session_id = ?`, sessionID).Scan(&readAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return readAt < at, nil
+// 按消息主键检查归属、可见性和位置，包含同毫秒的后续消息。
+func (m *Module) sessionMessageUnread(ctx context.Context, sessionID, messageID string) (bool, error) {
+	var unread bool
+	err := m.store.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM messages m WHERE m.id = ? AND m.session_id = ?
+		  AND m.role = ? AND m.internal = 0 AND `+unreadMessagePredicate+`
+	)`, messageID, sessionID, RoleAgent).Scan(&unread)
+	return unread, err
 }

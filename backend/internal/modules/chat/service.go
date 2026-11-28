@@ -31,8 +31,8 @@ type DecisionRecord struct {
 // listMessages 按 sessionId 过滤消息；未知 sessionId 返回空列表（不返回全量）。
 func (m *Module) listMessages(ctx context.Context, sessionID string) ([]Message, error) {
 	rows, err := m.store.Query(ctx,
-		`SELECT id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id, batch_id, reasoning_content
-		   FROM messages WHERE session_id = ? AND internal = 0 ORDER BY rowid ASC`, sessionID)
+		`SELECT id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id, batch_id, reasoning_content, sequence
+		   FROM messages WHERE session_id = ? AND internal = 0 ORDER BY at ASC, sequence ASC`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("查询消息失败: %w", err)
 	}
@@ -41,7 +41,7 @@ func (m *Module) listMessages(ctx context.Context, sessionID string) ([]Message,
 	out := make([]Message, 0, 16)
 	for rows.Next() {
 		var msg Message
-		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Text, &msg.At, &msg.Status, &msg.TaskID, &msg.WorkflowID, &msg.Tool, &msg.ApprovalID, &msg.Category, &msg.ReplyToID, &msg.BatchID, &msg.ReasoningContent); err != nil {
+		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Text, &msg.At, &msg.Status, &msg.TaskID, &msg.WorkflowID, &msg.Tool, &msg.ApprovalID, &msg.Category, &msg.ReplyToID, &msg.BatchID, &msg.ReasoningContent, &msg.Sequence); err != nil {
 			return nil, fmt.Errorf("扫描消息失败: %w", err)
 		}
 		out = append(out, msg)
@@ -63,9 +63,9 @@ func (m *Module) listMessages(ctx context.Context, sessionID string) ([]Message,
 }
 
 // listMessagesPage 按 before 消息 id 向前分页；limit 缺省 30（M11）。
-func (m *Module) listMessagesPage(ctx context.Context, sessionIDs []string, before string, limit int) ([]Message, error) {
+func (m *Module) listMessagesPage(ctx context.Context, sessionIDs []string, before string, limit int) ([]Message, bool, error) {
 	if len(sessionIDs) == 0 {
-		return []Message{}, nil
+		return []Message{}, false, nil
 	}
 	if limit <= 0 {
 		limit = 30
@@ -80,53 +80,56 @@ func (m *Module) listMessagesPage(ctx context.Context, sessionIDs []string, befo
 		args = append(args, id)
 	}
 	query := `SELECT id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id,
-		batch_id, rowid FROM messages WHERE session_id IN (` + strings.Join(placeholders, ",") + `) AND internal = 0`
+		batch_id, sequence FROM messages WHERE session_id IN (` + strings.Join(placeholders, ",") + `) AND internal = 0`
 	if before != "" {
-		var beforeRow int64
-		if err := m.store.QueryRow(ctx, `SELECT rowid FROM messages WHERE id = ?`, before).Scan(&beforeRow); err != nil {
+		var beforeAt, beforeSequence int64
+		if err := m.store.QueryRow(ctx, `SELECT at, sequence FROM messages WHERE id = ?`, before).Scan(&beforeAt, &beforeSequence); err != nil {
 			if err == sql.ErrNoRows {
-				return []Message{}, nil
+				return []Message{}, false, nil
 			}
-			return nil, err
+			return nil, false, err
 		}
-		query += ` AND rowid < ?`
-		args = append(args, beforeRow)
+		query += ` AND (at, sequence) < (?, ?)`
+		args = append(args, beforeAt, beforeSequence)
 	}
-	query += ` ORDER BY rowid DESC LIMIT ?`
-	args = append(args, limit)
+	query += ` ORDER BY at DESC, sequence DESC LIMIT ?`
+	args = append(args, limit+1)
 	rows, err := m.store.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("分页查询消息失败: %w", err)
+		return nil, false, fmt.Errorf("分页查询消息失败: %w", err)
 	}
-	out := make([]Message, 0, limit)
+	out := make([]Message, 0, limit+1)
 	for rows.Next() {
 		var msg Message
-		var rowID int64
 		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Text, &msg.At, &msg.Status,
-			&msg.TaskID, &msg.WorkflowID, &msg.Tool, &msg.ApprovalID, &msg.Category, &msg.ReplyToID, &msg.BatchID, &rowID); err != nil {
+			&msg.TaskID, &msg.WorkflowID, &msg.Tool, &msg.ApprovalID, &msg.Category, &msg.ReplyToID, &msg.BatchID, &msg.Sequence); err != nil {
 			_ = rows.Close()
-			return nil, fmt.Errorf("扫描分页消息失败: %w", err)
+			return nil, false, fmt.Errorf("扫描分页消息失败: %w", err)
 		}
 		out = append(out, msg)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return nil, fmt.Errorf("遍历分页消息失败: %w", err)
+		return nil, false, fmt.Errorf("遍历分页消息失败: %w", err)
 	}
 	_ = rows.Close()
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
 	if err := m.attachUploads(ctx, out); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := m.attachTaskCounts(ctx, out); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := m.attachTaskPlans(ctx, out); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return out, nil
+	return out, hasMore, nil
 }
 
 // listMessagesForSessions 按多个会话取消息并按时间排序（M4 主窗口聚合）。
@@ -140,9 +143,9 @@ func (m *Module) listMessagesForSessions(ctx context.Context, sessionIDs []strin
 		placeholders[i] = "?"
 		args = append(args, id)
 	}
-	query := `SELECT id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id, batch_id FROM messages
+	query := `SELECT id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id, batch_id, sequence FROM messages
 		WHERE session_id IN (` + strings.Join(placeholders, ",") + `) AND internal = 0
-		ORDER BY at ASC, rowid ASC`
+		ORDER BY at ASC, sequence ASC`
 	rows, err := m.store.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("聚合查询消息失败: %w", err)
@@ -151,7 +154,7 @@ func (m *Module) listMessagesForSessions(ctx context.Context, sessionIDs []strin
 	out := make([]Message, 0, 16)
 	for rows.Next() {
 		var msg Message
-		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Text, &msg.At, &msg.Status, &msg.TaskID, &msg.WorkflowID, &msg.Tool, &msg.ApprovalID, &msg.Category, &msg.ReplyToID, &msg.BatchID); err != nil {
+		if err := rows.Scan(&msg.ID, &msg.SessionID, &msg.Role, &msg.Text, &msg.At, &msg.Status, &msg.TaskID, &msg.WorkflowID, &msg.Tool, &msg.ApprovalID, &msg.Category, &msg.ReplyToID, &msg.BatchID, &msg.Sequence); err != nil {
 			return nil, fmt.Errorf("扫描聚合消息失败: %w", err)
 		}
 		out = append(out, msg)
@@ -316,35 +319,14 @@ func (m *Module) sessionTitles(ctx context.Context, ids []string) map[string]str
 }
 
 func (m *Module) createMessage(ctx context.Context, msg Message) error {
-	return m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO messages(id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			msg.ID, msg.SessionID, msg.Role, msg.Text, msg.At, msg.Status, msg.TaskID, msg.WorkflowID, msg.Tool, msg.ApprovalID, msg.Category, msg.ReplyToID)
-		return err
-	})
+	return m.store.Write(ctx, func(tx *sql.Tx) error { return insertMessage(ctx, tx, msg) })
 }
 
-// createMessageWithAttachments 在同一事务里写 user message + message_attachments。
-func (m *Module) createMessageWithAttachments(ctx context.Context, msg Message) error {
-	return m.store.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO messages(id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			msg.ID, msg.SessionID, msg.Role, msg.Text, msg.At, msg.Status, msg.TaskID, msg.WorkflowID, msg.Tool, msg.ApprovalID, msg.Category, msg.ReplyToID); err != nil {
-			return err
-		}
-		stmt, err := tx.PrepareContext(ctx, `INSERT INTO message_attachments(
-			id, message_id, upload_id, name, rel_path, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, att := range msg.Attachments {
-			if _, err := stmt.ExecContext(ctx, newID("matt"), msg.ID, att.ID, att.Name, att.RelPath, att.Mime, att.Size, att.CreatedAt); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+func insertMessage(ctx context.Context, tx *sql.Tx, msg Message) error {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO messages(id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		msg.ID, msg.SessionID, msg.Role, msg.Text, msg.At, msg.Status, msg.TaskID, msg.WorkflowID, msg.Tool, msg.ApprovalID, msg.Category, msg.ReplyToID)
+	return err
 }
 
 func (m *Module) appendMessageText(ctx context.Context, id, delta string) error {
@@ -383,12 +365,10 @@ func (m *Module) retractMessage(ctx context.Context, id string) error {
 	})
 }
 
-func (m *Module) createTurn(ctx context.Context, turn TurnRecord) error {
-	return m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO turns(id, session_id, status, started_at, ended_at)
-			VALUES (?, ?, ?, ?, ?)`, turn.ID, turn.SessionID, turn.Status, turn.StartedAt, turn.EndedAt)
-		return err
-	})
+func insertTurn(ctx context.Context, tx *sql.Tx, turn TurnRecord) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO turns(id, session_id, status, started_at, ended_at)
+		VALUES (?, ?, ?, ?, ?)`, turn.ID, turn.SessionID, turn.Status, turn.StartedAt, turn.EndedAt)
+	return err
 }
 
 func (m *Module) endTurn(ctx context.Context, id, status string, endedAt int64) error {

@@ -1,24 +1,29 @@
 package chat
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
-	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
+	"image/png"
+	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
-
-	coretask "simo/internal/core/task"
 )
 
 const maxGeneratedBytes = 20 << 20
 
 var scriptTagRE = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
+var doctypeRE = regexp.MustCompile(`(?is)^\s*<!doctype\s+html[^>]*>`)
 
 type generatedArtifact struct {
 	ID          string `json:"id"`
@@ -30,11 +35,36 @@ type generatedArtifact struct {
 	DownloadURL string `json:"downloadUrl"`
 }
 
-func (m *Module) toolMakePDF(ctx context.Context, sessionID string, args map[string]any) string {
+type officeFormat struct {
+	kind, extension, mime string
+	inputs                []string
+}
+
+var officeFormats = map[string]officeFormat{
+	"make_docx":  {"docx", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", []string{"markdown", "blocks"}},
+	"make_xlsx":  {"xlsx", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", []string{"sheets"}},
+	"make_pptx":  {"pptx", "pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", []string{"slides"}},
+	"make_image": {"image", "png", "image/png", []string{"prompt", "png", "png_base64"}},
+}
+
+func isFileGenerator(name string) bool {
+	_, ok := officeFormats[name]
+	return name == "make_pdf" || ok
+}
+
+func generatedFilename(raw, ext string) string {
+	name := sanitizeGeneratedName(raw, "document."+ext)
+	if !strings.HasSuffix(strings.ToLower(name), "."+ext) {
+		name += "." + ext
+	}
+	return name
+}
+
+func pdfSource(args map[string]any) (string, error) {
 	htmlInput := strings.TrimSpace(stringArg(args, "html"))
 	markdown := stringArg(args, "markdown")
 	if htmlInput == "" && markdown == "" {
-		return "Error: 需要 html 或 markdown (code=bad_arguments)"
+		return "", fmt.Errorf("需要 html 或 markdown")
 	}
 	title := strings.TrimSpace(stringArg(args, "title"))
 	if title == "" {
@@ -46,19 +76,22 @@ func (m *Module) toolMakePDF(ctx context.Context, sessionID string, args map[str
 	} else {
 		doc = markdownToHTML(markdown, title)
 	}
+	// Install the policy before any user-supplied markup, preserving standards mode.
 	doc = scriptTagRE.ReplaceAllString(doc, "")
+	doc = "<!doctype html>" + `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">` + doctypeRE.ReplaceAllString(doc, "")
+	return doc, nil
+}
+
+func (m *Module) toolMakePDF(ctx context.Context, sessionID string, args map[string]any) string {
+	doc, err := pdfSource(args)
+	if err != nil {
+		return fmt.Sprintf("Error: %v (code=bad_arguments)", err)
+	}
 	chrome := m.chromeExecutable()
 	if chrome == "" {
 		return "Error: 未找到 Chrome；请配置 tools.chrome 或 SIMO_CHROME (code=chrome_missing)"
 	}
-	name := sanitizeGeneratedName(stringArg(args, "filename"), "document.pdf")
-	if !strings.HasSuffix(strings.ToLower(name), ".pdf") {
-		name += ".pdf"
-	}
-	target, err := m.generatedPath(sessionID, name)
-	if err != nil {
-		return fmt.Sprintf("Error: %v (code=path_denied)", err)
-	}
+	name := generatedFilename(stringArg(args, "filename"), "pdf")
 	tmpRoot, err := m.generatedTempRoot()
 	if err != nil {
 		return fmt.Sprintf("Error: 创建临时目录失败: %v (code=io_error)", err)
@@ -72,25 +105,29 @@ func (m *Module) toolMakePDF(ctx context.Context, sessionID string, args map[str
 	if err := os.WriteFile(htmlPath, []byte(doc), 0o600); err != nil {
 		return fmt.Sprintf("Error: 写入 HTML 失败: %v (code=io_error)", err)
 	}
-	profile := filepath.Join(tmpDir, "profile")
+	target := filepath.Join(tmpDir, "document.pdf")
+	if err := renderGeneratedHTML(ctx, chrome, tmpDir, htmlPath, "--no-pdf-header-footer", "--print-to-pdf="+target); err != nil {
+		return fmt.Sprintf("Error: Chrome 导出 PDF 失败: %v (code=pdf_failed)", err)
+	}
+	return m.finishGenerated(ctx, sessionID, name, "application/pdf", "pdf", target)
+}
+
+func renderGeneratedHTML(ctx context.Context, chrome, dir, htmlPath string, options ...string) error {
 	cmdCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cmdCtx, chrome,
-		"--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
-		"--no-default-browser-check", "--disable-extensions",
-		"--user-data-dir="+profile, "--print-to-pdf="+target,
-		"file:///"+filepath.ToSlash(htmlPath))
+	inputURL := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(htmlPath), "/")}
+	args := []string{"--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--user-data-dir=" + filepath.Join(dir, "profile")}
+	args = append(args, options...)
+	cmd := exec.CommandContext(cmdCtx, chrome, append(args, inputURL.String())...)
 	hideWindow(cmd)
+	tmpRoot := filepath.Dir(dir)
 	cmd.Env = append(os.Environ(), "TMP="+tmpRoot, "TEMP="+tmpRoot, "TMPDIR="+tmpRoot)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		m.log.Warn("Chrome 导出 PDF 失败，使用内置 PDF 回退", "err", err, "stderr", truncateRunes(stderr.String(), 300))
-		if fallbackErr := writeFallbackPDF(target, title, markdown); fallbackErr != nil {
-			return fmt.Sprintf("Error: Chrome 导出 PDF 失败: %v %s (code=pdf_failed)", err, truncateRunes(stderr.String(), 300))
-		}
+		return fmt.Errorf("%w %s", err, truncateRunes(stderr.String(), 300))
 	}
-	return m.finishGenerated(sessionID, name, "application/pdf", "pdf", target)
+	return nil
 }
 
 func (m *Module) toolMakeOffice(ctx context.Context, sessionID, tool string, args map[string]any) string {
@@ -98,43 +135,41 @@ func (m *Module) toolMakeOffice(ctx context.Context, sessionID, tool string, arg
 	if python == "" {
 		return "Error: 未找到 Python；请配置 tools.python 或 SIMO_PYTHON (code=python_missing)"
 	}
-	script := m.officeHelperPath()
-	if script == "" {
-		return "Error: 未找到 scripts/office_helper.py (code=helper_missing)"
+	format, ok := officeFormats[tool]
+	if !ok {
+		return "Error: 未知生成工具 (code=bad_arguments)"
 	}
-	kind, ext, mime := "", ".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-	switch tool {
-	case "make_docx":
-		kind = "docx"
-	case "make_xlsx":
-		kind, ext, mime = "xlsx", ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-	case "make_pptx":
-		kind, ext, mime = "pptx", ".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-	case "make_image":
-		kind, ext, mime = "image", ".png", "image/png"
-	}
-	base := sanitizeGeneratedName(stringArg(args, "filename"), "document"+ext)
-	if !strings.HasSuffix(strings.ToLower(base), strings.ToLower(ext)) {
-		base += ext
-	}
+	name := generatedFilename(stringArg(args, "filename"), format.extension)
 	tmpRoot, err := m.generatedTempRoot()
 	if err != nil {
 		return fmt.Sprintf("Error: 创建临时目录失败: %v (code=io_error)", err)
 	}
-	target, err := m.generatedPath(sessionID, base)
+	tmpDir, err := os.MkdirTemp(tmpRoot, "office-")
 	if err != nil {
-		return fmt.Sprintf("Error: %v (code=path_denied)", err)
+		return fmt.Sprintf("Error: 创建临时目录失败: %v (code=io_error)", err)
 	}
-	input := map[string]any{"kind": kind, "output": target}
-	for key, value := range args {
-		switch key {
-		case "filename", "sandbox_permissions", "justification":
-			continue
-		default:
-			input[key] = value
+	defer os.RemoveAll(tmpDir)
+	script := filepath.Join(tmpDir, "office_helper.py")
+	if err := os.WriteFile(script, officeHelperScript, 0o600); err != nil {
+		return fmt.Sprintf("Error: 准备生成工具失败: %v (code=io_error)", err)
+	}
+	target := filepath.Join(tmpDir, "document."+format.extension)
+	input := format.helperInput(target, args)
+	if svg := strings.TrimSpace(stringArg(args, "svg")); format.kind == "image" && svg != "" {
+		chrome := m.chromeExecutable()
+		if chrome == "" {
+			return "Error: SVG 渲染需要 Chrome (code=chrome_missing)"
 		}
+		raster, err := renderSVG(ctx, chrome, tmpDir, svg)
+		if err != nil {
+			return fmt.Sprintf("Error: SVG 渲染失败: %v (code=svg_failed)", err)
+		}
+		input["raster_input"] = raster
 	}
-	raw, _ := json.Marshal(input)
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return fmt.Sprintf("Error: 非法生成参数: %v (code=bad_arguments)", err)
+	}
 	cmdCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cmdCtx, python, script)
@@ -147,58 +182,144 @@ func (m *Module) toolMakeOffice(ctx context.Context, sessionID, tool string, arg
 	if err := cmd.Run(); err != nil {
 		return fmt.Sprintf("Error: Python helper 失败: %v %s (code=helper_failed)", err, truncateRunes(stderr.String(), 400))
 	}
-	var helperResult struct {
+	if err := officeReply(stdout.Bytes()); err != nil {
+		return fmt.Sprintf("Error: %v (code=helper_failed)", err)
+	}
+	return m.finishGenerated(ctx, sessionID, name, format.mime, format.extension, target)
+}
+
+func (format officeFormat) helperInput(target string, args map[string]any) map[string]any {
+	input := map[string]any{"kind": format.kind, "output": target}
+	for _, key := range format.inputs {
+		if value, ok := args[key]; ok {
+			input[key] = value
+		}
+	}
+	return input
+}
+
+func officeReply(raw []byte) error {
+	var reply struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 	}
-	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &helperResult); err != nil {
-		return fmt.Sprintf("Error: Python helper 输出非法: %s (code=helper_failed)", truncateRunes(stdout.String(), 300))
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &reply); err != nil {
+		return fmt.Errorf("Python helper 输出非法: %s", truncateRunes(string(raw), 300))
 	}
-	if !helperResult.OK {
-		return fmt.Sprintf("Error: %s (code=helper_failed)", truncateRunes(helperResult.Error, 400))
+	if !reply.OK {
+		return fmt.Errorf("Python helper 失败: %s", truncateRunes(reply.Error, 400))
 	}
-	return m.finishGenerated(sessionID, base, mime, strings.TrimPrefix(ext, "."), target)
+	return nil
 }
 
-func (m *Module) finishGenerated(sessionID, name, mime, ext, target string) string {
-	info, err := os.Stat(target)
-	if err != nil || info.IsDir() {
-		return fmt.Sprintf("Error: 生成文件不存在 (code=io_error)")
+func (m *Module) finishGenerated(ctx context.Context, sessionID, name, mime, ext, staged string) string {
+	file, err := os.Open(staged)
+	if err != nil {
+		return fmt.Sprintf("Error: 生成文件不存在: %v (code=io_error)", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return "Error: 生成结果不是普通文件 (code=io_error)"
 	}
 	if info.Size() > maxGeneratedBytes {
-		_ = os.Remove(target)
-		return fmt.Sprintf("Error: 生成文件超过 20MB (code=file_too_large)")
+		return "Error: 生成文件超过 20MB (code=file_too_large)"
 	}
-	artifact, err := m.registerGeneratedArtifact(context.Background(), sessionID, name, mime, info.Size(), target)
+	if err := validateGenerated(file, ext, info.Size()); err != nil {
+		return fmt.Sprintf("Error: 生成文件无效: %v (code=invalid_artifact)", err)
+	}
+	artifact, err := m.publishDelivery(ctx, sessionID, name, mime, file, info.Size())
 	if err != nil {
 		return fmt.Sprintf("Error: 登记产物失败: %v (code=artifact_failed)", err)
 	}
-	payload := map[string]any{"ok": true, "artifact": artifact}
-	raw, _ := json.Marshal(payload)
+	raw, _ := json.Marshal(map[string]any{"ok": true, "artifact": artifact})
 	return string(raw)
 }
 
-func (m *Module) registerGeneratedArtifact(ctx context.Context, sessionID, name, mime string, size int64, absPath string) (generatedArtifact, error) {
-	rel, err := filepath.Rel(m.sandbox.Workspace, absPath)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		return generatedArtifact{}, fmt.Errorf("产物路径越界")
-	}
-	rel = filepath.ToSlash(rel)
-	id := newID("artifact")
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO task_artifacts(
-			id, task_id, name, rel_path, mime, size, created_at, delivery_kind, storage_scope, workspace_rel_path)
-			VALUES (?, ?, ?, '', ?, ?, ?, ?, 'workspace', ?)`,
-			id, "session:"+sessionID, name, mime, size, time.Now().UnixMilli(),
-			coretask.ArtifactDeliveryKindUser, rel)
+// Verify chunk boundaries and CRCs without expanding arbitrary pixel dimensions.
+func validatePNG(file io.ReaderAt, size int64) error {
+	if _, err := png.DecodeConfig(io.NewSectionReader(file, 0, size)); err != nil {
 		return err
-	}); err != nil {
-		return generatedArtifact{}, err
 	}
-	return generatedArtifact{
-		ID: id, Name: name, Mime: mime, Size: size, Path: "workspace/" + rel,
-		PreviewURL: "/api/artifacts/" + id + "/content", DownloadURL: "/api/artifacts/" + id + "/content?download=1",
-	}, nil
+	var haveData bool
+	for offset := int64(8); offset+12 <= size; {
+		var header [8]byte
+		if _, err := file.ReadAt(header[:], offset); err != nil {
+			return err
+		}
+		length := int64(binary.BigEndian.Uint32(header[:4]))
+		end := offset + 12 + length
+		if end > size {
+			return fmt.Errorf("PNG 数据不完整")
+		}
+		crc := crc32.NewIEEE()
+		if _, err := io.Copy(crc, io.NewSectionReader(file, offset+4, length+4)); err != nil {
+			return err
+		}
+		var trailer [4]byte
+		if _, err := file.ReadAt(trailer[:], end-4); err != nil || crc.Sum32() != binary.BigEndian.Uint32(trailer[:]) {
+			return fmt.Errorf("PNG 校验失败")
+		}
+		switch string(header[4:]) {
+		case "IDAT":
+			haveData = haveData || length > 0
+		case "IEND":
+			if haveData && length == 0 && end == size {
+				return nil
+			}
+			return fmt.Errorf("PNG 结束位置无效")
+		}
+		offset = end
+	}
+	return fmt.Errorf("PNG 缺少结束块")
+}
+
+var pdfTrailerRE = regexp.MustCompile(`startxref\s+(\d+)\s+%%EOF\s*$`)
+
+func validateGenerated(file io.ReaderAt, ext string, size int64) error {
+	switch ext {
+	case "png":
+		return validatePNG(file, size)
+	case "pdf":
+		var header [5]byte
+		if _, err := file.ReadAt(header[:], 0); err != nil || string(header[:]) != "%PDF-" {
+			return fmt.Errorf("缺少 PDF 文件头")
+		}
+		tailSize := min(size, int64(1024))
+		tail := make([]byte, tailSize)
+		if _, err := file.ReadAt(tail, size-tailSize); err != nil {
+			return err
+		}
+		trailer := pdfTrailerRE.FindSubmatch(tail)
+		if trailer == nil {
+			return fmt.Errorf("PDF 不完整")
+		}
+		offset, err := strconv.ParseInt(string(trailer[1]), 10, 64)
+		if err != nil || offset <= 0 || offset >= size {
+			return fmt.Errorf("PDF 不完整")
+		}
+		return nil
+	case "docx", "xlsx", "pptx":
+		z, err := zip.NewReader(file, size)
+		if err != nil {
+			return err
+		}
+		part := map[string]string{"docx": "word/document.xml", "xlsx": "xl/workbook.xml", "pptx": "ppt/presentation.xml"}[ext]
+		for _, name := range []string{"[Content_Types].xml", "_rels/.rels", part} {
+			entry, err := z.Open(name)
+			if err != nil {
+				return err
+			}
+			if _, err = io.Copy(io.Discard, entry); err != nil {
+				entry.Close()
+				return err
+			}
+			entry.Close()
+		}
+		return nil
+	default:
+		return fmt.Errorf("未知文件格式 %q", ext)
+	}
 }
 
 func (m *Module) generatedTempRoot() (string, error) {
@@ -210,10 +331,6 @@ func (m *Module) generatedTempRoot() (string, error) {
 		return "", err
 	}
 	return root, nil
-}
-
-func (m *Module) generatedPath(sessionID, name string) (string, error) {
-	return m.userOutputPath(context.Background(), sessionID, name)
 }
 
 func sanitizeGeneratedName(input, fallback string) string {
@@ -240,127 +357,33 @@ func sanitizeGeneratedName(input, fallback string) string {
 	return name
 }
 
-func writeFallbackPDF(target, title, markdown string) error {
-	var text strings.Builder
-	text.WriteString(title)
-	text.WriteString("\n\n")
-	for _, line := range strings.Split(markdown, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			text.WriteString("\n")
-			continue
-		}
-		text.WriteString(line)
-		text.WriteString("\n")
+func findGeneratorExecutable(configured string, candidates ...string) string {
+	if configured = strings.TrimSpace(configured); configured != "" {
+		path, _ := exec.LookPath(configured)
+		return path
 	}
-	lines := strings.Split(text.String(), "\n")
-	if len(lines) > 55 {
-		lines = lines[:55]
-	}
-	var content strings.Builder
-	content.WriteString("BT\n/F1 12 Tf\n16 TL\n50 780 Td\n")
-	for _, line := range lines {
-		line = toPDFASCII(line)
-		line = strings.ReplaceAll(line, `\`, `\\`)
-		line = strings.ReplaceAll(line, "(", `\(`)
-		line = strings.ReplaceAll(line, ")", `\)`)
-		content.WriteString("(")
-		content.WriteString(line)
-		content.WriteString(") Tj\nT*\n")
-	}
-	content.WriteString("ET\n")
-	stream := content.String()
-	objects := []string{
-		"<< /Type /Catalog /Pages 2 0 R >>",
-		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
-		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-		fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(stream), stream),
-	}
-	var buf bytes.Buffer
-	buf.WriteString("%PDF-1.4\n")
-	offsets := make([]int, len(objects)+1)
-	for i, object := range objects {
-		offsets[i+1] = buf.Len()
-		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", i+1, object)
-	}
-	xref := buf.Len()
-	fmt.Fprintf(&buf, "xref\n0 %d\n", len(objects)+1)
-	buf.WriteString("0000000000 65535 f \n")
-	for i := 1; i <= len(objects); i++ {
-		fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[i])
-	}
-	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
-	return os.WriteFile(target, buf.Bytes(), 0o644)
-}
-
-func toPDFASCII(text string) string {
-	var b strings.Builder
-	for _, r := range text {
-		if r >= 32 && r <= 126 {
-			b.WriteRune(r)
-		} else if r == '\t' {
-			b.WriteString("    ")
-		} else {
-			b.WriteByte('?')
+	for _, name := range candidates {
+		if path, err := exec.LookPath(name); err == nil {
+			return path
 		}
 	}
-	return b.String()
+	return ""
 }
 
 func (m *Module) chromeExecutable() string {
-	if strings.TrimSpace(m.chromePath) != "" {
-		return m.chromePath
-	}
-	candidates := []string{
+	return findGeneratorExecutable(m.chromePath,
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
 		`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
 		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
 		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
-	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
-		}
-	}
-	if found, err := exec.LookPath("chrome"); err == nil {
-		return found
-	}
-	return ""
+		"chrome", "google-chrome", "chromium")
 }
 
 func (m *Module) pythonExecutable() string {
-	if configured := strings.TrimSpace(m.pythonPath); configured != "" {
-		if info, err := os.Stat(configured); err == nil && !info.IsDir() {
-			return configured
-		}
-		return ""
-	}
-	candidates := []string{
+	return findGeneratorExecutable(m.pythonPath,
 		`E:\dsh_home\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe`,
-		`C:\Python313\python.exe`,
-	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
-		}
-	}
-	if found, err := exec.LookPath("python"); err == nil {
-		return found
-	}
-	return ""
-}
-
-func (m *Module) officeHelperPath() string {
-	root, err := m.generatedTempRoot()
-	if err != nil {
-		return ""
-	}
-	helper := filepath.Join(root, "office_helper.py")
-	if err := os.WriteFile(helper, officeHelperScript, 0o600); err != nil {
-		return ""
-	}
-	return helper
+		`C:\Python313\python.exe`, "python3", "python")
 }
 
 func markdownToHTML(markdown, title string) string {

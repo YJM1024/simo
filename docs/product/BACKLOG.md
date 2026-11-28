@@ -2,7 +2,7 @@
 
 状态：**active（backlog，不代表完成）** — 本文件只登记当前 `unimplemented` 的产品功能点与推进顺序，不创建变更包、不写代码、不改变任何 PRD 的实现状态。
 > 关联：[`TREE.md`](TREE.md) · [`TRACEABILITY.md`](TRACEABILITY.md) · [`SPEC-GAP.md`](SPEC-GAP.md) · [`ID-SPEC.md`](ID-SPEC.md)。
-> 统计口径：12 个 `unimplemented` PRD；covered 13、partial 37、gap 22；本文件不把任何一项计入 covered/partial。
+> 统计口径：13 个 `unimplemented` PRD（含本次新增的 `PRD-CONV-011`）；覆盖目录逐行为 covered 13、partial 37、gap 23；本文件不把任何一项计入 covered/partial。
 
 ## 1. 口径
 
@@ -12,7 +12,7 @@
 - **本轮边界（2026-11-20）**：只做文档收口；不创建 `specs/changes/`、不改代码、不改 8787、不改 data。表中“是否本轮实现”全部为**否**。
 - **与 kernel 的边界**：P5–P9 的 change 包与 `docs/testing/BACKEND-EVIDENCE-20261120.md` 由 kernel 负责；本文件不与其写作用域冲突，也不预填其 evidence。
 
-## 2. 未实现清单（12 项，编号沿用原表）
+## 2. 未实现清单（13 项，编号沿用原表）
 
 > P2 任务与执行已于 2026-11-27 复核：`PRD-TASK-003`、`PRD-TASK-005` 已实现，`PRD-TASK-004` 转 `partial`（C3/C4 对话分级证据缺失），三条移出本清单。
 
@@ -30,6 +30,7 @@
 | 13 | [`PRD-TOOL-004`](../../specs/product/P9-TOOL/spec.md#prd-tool-004) | MCP 接入 | `unimplemented` | 未实现；无协议/安全验收 | P2 | MCP 传输、鉴权、审计、沙盒 | 先定 MCP 传输/鉴权/超时/审计与安全验收，再开 change 包 | 否 |
 | 14 | [`PRD-TOOL-007`](../../specs/product/P9-TOOL/spec.md#prd-tool-007) | 能力目录 L0–L3 | `unimplemented` | 只有 capability-catalog 草案；无实现、无测试 | P2 | [`capability-catalog`](capability-catalog.md)、P9 工具面 | 先把目录草案收敛为 L0–L3 可执行模型与入口，再开 change 包 | 否 |
 | 15 | [`PRD-METRIC-006`](../../specs/product/P10-METRIC/spec.md#prd-metric-006) | 导出·对比·告警 | `unimplemented` | 未实现；无导出/告警测试 | P2 | [`metrics-dashboard`](metrics-dashboard.md)、指标 API/遥测 | 先定导出格式、对比口径、告警阈值与权限，补指标契约，再开 change 包 | 否 |
+| 16 | [`PRD-CONV-011`](../../specs/product/P1-CONV/spec.md#prd-conv-011) | 会话负责人根据进展自动创建或复用子会话跟进 | `unimplemented` | 待验证事项判断、复用/新建和多级归属；主会话可为空根 | 待定 | [TASK-004](../../specs/product/P2-TASK/spec.md#prd-task-004)、[TASK-005](../../specs/product/P2-TASK/spec.md#prd-task-005) | 按 [CHG-CONV-009](../../specs/changes/CHG-CONV-009/proposal.md) 实现并执行 [TC-P1-CONV-063 至 068](../../specs/test/P1-CONV/test-plan.md#followup-conv-011) | 否 |
 
 ## 3. 建议分批
 

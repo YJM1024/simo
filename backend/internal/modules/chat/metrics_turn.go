@@ -30,6 +30,10 @@ func (m *Module) recordTurnMetrics(active *activeTurn, status string) {
 			total = prompt + completion + reasoning
 		}
 		ctx := context.Background()
+		var model string
+		if name := active.model.Load(); name != nil {
+			model = *name
+		}
 		if err := m.store.Write(ctx, func(tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO turn_metrics(
 				turn_id, session_id, reply_id, status, started_at, first_token_at, finished_at,
@@ -37,7 +41,7 @@ func (m *Module) recordTurnMetrics(active *activeTurn, status string) {
 				model, source)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'live')`,
 				active.ID, active.SessionID, active.ReplyID, status, active.StartedAt, first, finished,
-				ttft, duration, prompt, completion, reasoning, total, active.model)
+				ttft, duration, prompt, completion, reasoning, total, model)
 			return err
 		}); err != nil {
 			m.log.Warn("记录指标失败", "err", err, "turnId", active.ID, "replyId", active.ReplyID)

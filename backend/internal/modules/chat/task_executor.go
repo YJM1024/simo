@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	coreagent "simo/internal/core/agent"
 	corememory "simo/internal/core/memory"
 	coretask "simo/internal/core/task"
 	"simo/internal/platform/llm"
@@ -28,6 +29,8 @@ func (m *Module) executeTask(ctx context.Context, request coretask.ExecutionRequ
 	if m.provider == nil {
 		return coretask.ExecutionResult{}, fmt.Errorf("LLM provider 未配置")
 	}
+	ctx = context.WithValue(ctx, deliveryTaskKey{}, request.Task.ID)
+	ctx = context.WithValue(ctx, taskApprovalKey{}, taskApprovalOwner{ID: request.Task.ID, Attempt: request.Task.Attempt})
 	maxSteps := request.MaxSteps
 	if maxSteps <= 0 {
 		maxSteps = 8
@@ -43,37 +46,110 @@ func (m *Module) executeTask(ctx context.Context, request coretask.ExecutionRequ
 3) 工具调用受 M9 权限沙盒约束；需要审批时会返回 PENDING_APPROVAL，此时不要编造成功。
 4) 简单分析/整理任务优先直接完成，不要为了探索而启动 pwsh；不要过度使用工具；失败如实说明。
 5) 任务产物由系统自动保存；除非任务明确要求修改/写出文件或执行系统命令，否则不要调用 write/edit/pwsh；只读资料整理直接用 read/glob/grep。`
+	owner := request.Task.ExecutorAgentID
+	if owner == "" {
+		owner = m.sessionOwnerAgentID(ctx, request.Task.SessionID)
+	}
+	if role, ok := coreagent.Find(owner); ok {
+		system += "\n本任务负责人：" + role.Name + "（" + role.ID + "）。" + role.Persona
+	}
 	if !taskNeedsTools(request) {
-		system += "\n6) 本任务无需调用任何工具，请直接给出自然语言汇报。"
+		system += "\n6) 本任务无需文件、命令或网络工具，请直接给出自然语言汇报。"
 	}
 	messages := []llm.Message{{Role: "system", Content: system}}
 	messages = append(messages, llm.Message{Role: "system", Content: m.taskExecutionContext(ctx, request)})
 	messages = append(messages, llm.Message{Role: "user", Content: taskExecutionPrompt(request)})
+
 	tools := m.tools
 	if !taskNeedsTools(request) {
 		tools = nil
 	}
 
+	if request.Task.Kind == "followup" {
+		tools = followupWorkTools(tools)
+		systemScope := "本次授权的输入为当前跟进任务的目标和线索。额外的数据与操作需单独获得授权。"
+		messages[0].Content += "\n" + systemScope
+	}
+	followups, canFollow := m.taskSvc.(coretask.FollowupService)
+	var authority string
+	var children []followupChild
+	if canFollow {
+		var err error
+		authority, children, err = m.prepareTaskFollowup(ctx, request.Task)
+		if err != nil {
+			m.log.Warn("读取任务跟进范围失败", "taskId", request.Task.ID, "err", err)
+		}
+		canFollow = err == nil && coretask.FollowupPolicy(authority) != "local"
+		if canFollow {
+			tools = append(append([]llm.Tool(nil), tools...), followupTool)
+			messages[0].Content += "\n若在执行中实际发现了需要独立核查或交付的具体事项，可以调用 follow_up 交给子负责人，然后继续原工作。不为普通步骤、建议或尚未发生的假设分支。该工具不扩大本次工作的权限。"
+			messages = append(messages, llm.Message{Role: "user", Content: ownerContext(owner, children) + "\n本任务经确认的原申请（仅作同一事项的来源材料）：" + authority})
+		}
+	}
+	state, err := m.loadExecutionCheckpoint(ctx, request.Task)
+	if err != nil {
+		return coretask.ExecutionResult{}, fmt.Errorf("读取任务续跑记录: %w", err)
+	}
+	historyStart := len(messages)
+	messages = append(messages, state.Messages...)
+	if request.Task.ID != "" {
+		approvals, err := m.resumeTaskTools(ctx, request.Task, onAction)
+		if err != nil {
+			return coretask.ExecutionResult{}, err
+		}
+		messages = appendApprovalHistory(messages, approvals)
+	}
+	lastSource := state.LastSource
 	result := coretask.ExecutionResult{}
+	savePause := func(nextStep int) (coretask.ExecutionResult, error) {
+		checkpoint := taskExecutionCheckpoint{Messages: completedTaskMessages(messages[historyStart:]), NextStep: nextStep, LastSource: lastSource}
+		return result, m.saveExecutionCheckpoint(ctx, request.Task, checkpoint)
+	}
 	finalText := ""
 	for step := 0; step < maxSteps; step++ {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
+		if followups != nil && request.Task.Kind == "followup" {
+			updates, cursor, err := m.taskFollowupInputs(ctx, request.Task, lastSource)
+			if err != nil {
+				return result, fmt.Errorf("读取本任务的最新线索: %w", err)
+			}
+			messages = append(messages, updates...)
+			lastSource = cursor
+		}
 		var text, reasoning strings.Builder
 		var calls []llm.ToolCall
 		var usage llm.Usage
+		outputTokens := maxTokens - result.Tokens
+		if m.maxOutputTokens > 0 && m.maxOutputTokens < outputTokens {
+			outputTokens = m.maxOutputTokens
+		}
 		stream, err := m.provider.Stream(ctx, llm.ChatRequest{
 			Model:           m.provider.ModelName(),
 			Messages:        messages,
 			Tools:           tools,
 			ReasoningEffort: m.reasoningDefault,
-			MaxTokens:       m.maxOutputTokens,
+			MaxTokens:       outputTokens,
 		})
 		if err != nil {
 			return result, fmt.Errorf("模型请求失败: %w", err)
 		}
-		for event := range stream {
+		for {
+			var event llm.Event
+			var open bool
+			select {
+			case <-ctx.Done():
+				return result, ctx.Err()
+			case event, open = <-stream:
+			}
+			if !open {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+
 			switch event.Kind {
 			case llm.KindDelta:
 				text.WriteString(event.Delta)
@@ -99,20 +175,53 @@ func (m *Module) executeTask(ctx context.Context, request coretask.ExecutionRequ
 		if strings.TrimSpace(text.String()) != "" {
 			finalText = strings.TrimSpace(text.String())
 		}
-		if result.Tokens > maxTokens {
+		if result.Tokens > maxTokens || (result.Tokens == maxTokens && len(calls) > 0) {
 			result.Budget = true
-			result.Summary = fmt.Sprintf("任务超出 token 预算（%d > %d）", result.Tokens, maxTokens)
+			result.Summary = fmt.Sprintf("任务达到 token 预算（已用 %d，上限 %d）", result.Tokens, maxTokens)
 			result.Report = result.Summary
-			return result, nil
+			return savePause(state.NextStep + step + 1)
 		}
 		if len(calls) == 0 {
+			if followups != nil && request.Task.Kind == "followup" {
+				closed, err := m.closeFollowupInput(ctx, request.Task, lastSource)
+				if err != nil {
+					return result, err
+				}
+				if !closed {
+					if step+1 == maxSteps {
+						result.Budget = true
+						result.Summary = "任务达到步数预算，仍有新线索待处理。"
+						result.Report = result.Summary
+						return savePause(state.NextStep + step + 1)
+					}
+					messages = append(messages, llm.Message{Role: "assistant", Content: finalText})
+					continue
+				}
+			}
 			break
 		}
 		messages = append(messages, llm.Message{
 			Role: "assistant", Content: text.String(), ReasoningContent: reasoning.String(), ToolCalls: calls,
 		})
 		for _, call := range calls {
-			toolResult := m.executeTool(ctx, request.Task.SessionID, call)
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+
+			if call.Function.Name == followupTool.Function.Name {
+				outcome := "Error: 当前任务没有跟进权限"
+				if canFollow {
+					outcome = m.reportTaskFollowup(ctx, followups, request.Task, state.NextStep+step, call, authority, children)
+				}
+				messages = append(messages, llm.Message{Role: "tool", Content: outcome, ToolCallID: call.ID})
+				continue
+			}
+			var toolResult string
+			if request.Task.Kind == "followup" && !followupToolAllowed(tools, call.Function.Name) {
+				toolResult = "Error: 操作超出本次跟进授权 (code=denied_tool)"
+			} else {
+				toolResult = m.executeTool(ctx, request.Task.SessionID, call)
+			}
 			if denied, ok := permissionDeniedFromToolResult(call, toolResult); ok {
 				result.Permissions = append(result.Permissions, denied)
 			} else if onAction != nil && !strings.Contains(toolResult, "PENDING_APPROVAL") &&
@@ -124,7 +233,10 @@ func (m *Module) executeTask(ctx context.Context, request coretask.ExecutionRequ
 				result.Paused = true
 				result.Summary = "任务需要审批：" + firstLine(toolResult)
 				result.Report = "任务执行到需要审批的工具调用，已暂停等待用户确认：" + firstLine(toolResult)
-				return result, nil
+				return savePause(state.NextStep + step + 1)
+			}
+			if isFileGenerator(canonicalToolName(call.Function.Name)) && strings.HasPrefix(toolResult, "Error:") {
+				return result, fmt.Errorf("文件生成失败: %s", toolResult)
 			}
 			messages = append(messages, llm.Message{
 				Role: "tool", Content: toolResult, ToolCallID: call.ID,
@@ -134,7 +246,7 @@ func (m *Module) executeTask(ctx context.Context, request coretask.ExecutionRequ
 			result.Budget = true
 			result.Summary = fmt.Sprintf("任务超出步数预算（%d 步）", maxSteps)
 			result.Report = result.Summary
-			return result, nil
+			return savePause(state.NextStep + step + 1)
 		}
 	}
 	if finalText == "" {
@@ -172,6 +284,7 @@ func taskNeedsTools(request coretask.ExecutionRequest) bool {
 	lower := strings.ToLower(text)
 	for _, keyword := range []string{
 		"文件", "目录", "代码", "命令", "运行", "执行", "读取", "搜索", "查找", "修改", "写入",
+		"pdf", "docx", "xlsx", "pptx", "png", "导出", "生成图片",
 		"file", "dir", "code", "command", "run", "read", "grep", "glob", "write", "edit", "shell", "pwsh",
 	} {
 		if strings.Contains(lower, keyword) {
@@ -214,6 +327,11 @@ func taskExecutionPrompt(request coretask.ExecutionRequest) string {
 }
 
 func (m *Module) taskExecutionContext(ctx context.Context, request coretask.ExecutionRequest) string {
+	if request.Task.Kind == "followup" {
+		// The originating session grants only references and inputs for this task.
+		// Keep unrelated local history and global memories out of that handoff.
+		return "本任务引用的来源与输入：\n" + strings.Join(request.Task.Inputs, "\n")
+	}
 	var b strings.Builder
 	b.WriteString("会话上下文：\n")
 	if messages, err := m.listMessages(ctx, request.Task.SessionID); err == nil {
@@ -232,8 +350,13 @@ func (m *Module) taskExecutionContext(ctx context.Context, request coretask.Exec
 		}
 	}
 	if m.memory != nil {
+		owner := request.Task.ExecutorAgentID
+		if owner == "" {
+			owner = m.sessionOwnerAgentID(ctx, request.Task.SessionID)
+		}
 		if found, err := m.memory.Search(ctx, corememory.SearchRequest{
 			Query: request.Task.Title, Scopes: []string{"global"}, Limit: 4, MaxChars: 800,
+			SessionID: request.Task.SessionID, AgentID: owner, TaskID: request.Task.ID,
 		}); err == nil && len(found.Items) > 0 {
 			b.WriteString("相关记忆：\n")
 			for _, item := range found.Items {

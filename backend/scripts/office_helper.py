@@ -53,6 +53,25 @@ def make_docx(payload):
             document.add_paragraph(line[2:], style="List Bullet")
         else:
             document.add_paragraph(line)
+    blocks = payload.get("blocks", [])
+    if not isinstance(blocks, list):
+        raise ValueError("blocks must be a list")
+    for block in blocks:
+        if not isinstance(block, dict) or not isinstance(block.get("text"), str):
+            raise ValueError("each block needs a text string")
+        kind = block.get("type")
+        text = block["text"]
+        if kind == "heading":
+            level = block.get("level", 1)
+            if type(level) is not int or not 1 <= level <= 9:
+                raise ValueError("heading level must be between 1 and 9")
+            document.add_heading(text, level=level)
+        elif kind == "bullet":
+            document.add_paragraph(text, style="List Bullet")
+        elif kind == "paragraph":
+            document.add_paragraph(text)
+        else:
+            raise ValueError("unknown document block type")
     ensure_parent(payload["output"])
     document.save(payload["output"])
 
@@ -62,8 +81,10 @@ def make_xlsx(payload):
 
     workbook = Workbook()
     workbook.remove(workbook.active)
-    sheets = payload.get("sheets") or []
-    if not isinstance(sheets, list) or not sheets:
+    sheets = payload.get("sheets", [])
+    if not isinstance(sheets, list):
+        raise ValueError("sheets must be a list")
+    if not sheets:
         sheets = [{"name": "Sheet1", "rows": [[""]]}]
     for index, sheet in enumerate(sheets):
         title = str(sheet.get("name") or ("Sheet%d" % (index + 1)))
@@ -83,8 +104,10 @@ def make_pptx(payload):
     from pptx.util import Inches
 
     presentation = Presentation()
-    slides = payload.get("slides") or []
-    if not isinstance(slides, list) or not slides:
+    slides = payload.get("slides", [])
+    if not isinstance(slides, list):
+        raise ValueError("slides must be a list")
+    if not slides:
         slides = [{"title": "标题", "bullets": []}]
     for slide in slides:
         title = str(slide.get("title") or "标题")
@@ -111,6 +134,8 @@ def load_font(size):
         r"C:\Windows\Fonts\msyh.ttc",
         r"C:\Windows\Fonts\msyhbd.ttc",
         r"C:\Windows\Fonts\simhei.ttf",
+        "/System/Library/Fonts/STHeiti Light.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         r"C:\Windows\Fonts\arial.ttf",
     ):
         if os.path.exists(candidate):
@@ -124,10 +149,15 @@ def load_font(size):
 def make_image(payload):
     from PIL import Image, ImageDraw
 
-    encoded = payload.get("png_base64")
-    if encoded:
-        raw = base64.b64decode(str(encoded))
-        image = Image.open(io.BytesIO(raw)).convert("RGB")
+    encoded = payload.get("png_base64") or payload.get("png")
+    if payload.get("raster_input"):
+        with Image.open(payload["raster_input"]) as opened:
+            image = opened.copy()
+    elif encoded:
+        data = str(encoded).removeprefix("data:image/png;base64,")
+        raw = base64.b64decode("".join(data.split()), validate=True)
+        with Image.open(io.BytesIO(raw)) as opened:
+            image = opened.copy()
     else:
         prompt = str(payload.get("prompt") or "simo image")
         image = Image.new("RGB", (1000, 640), (30, 41, 59))

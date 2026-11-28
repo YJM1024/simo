@@ -423,5 +423,35 @@ func migrations() []sqlite.Migration {
 				return nil
 			},
 		},
+		{
+			Version: 7,
+			Name:    "preserve migrated sources and track consolidated messages by identity",
+			Up: func(ctx context.Context, tx *sql.Tx) error {
+				for _, stmt := range []string{
+					`UPDATE memories SET raw_refs_json=(SELECT refs FROM memory_items i WHERE i.id=memories.id)
+						WHERE canonical_missing=1 AND raw_refs_json='[]' AND EXISTS (SELECT 1 FROM memory_items i WHERE i.id=memories.id AND i.refs<>'[]')`,
+					`UPDATE memories SET status=(SELECT i.status FROM memory_items i WHERE i.id=memories.id),
+						version=(SELECT i.version FROM memory_items i WHERE i.id=memories.id),
+						updated_at=(SELECT i.updated_at FROM memory_items i WHERE i.id=memories.id),
+						conflict_with_json=(SELECT i.conflict_with FROM memory_items i WHERE i.id=memories.id)
+						WHERE EXISTS (SELECT 1 FROM memory_items i WHERE i.id=memories.id AND i.status IN ('disputed','retracted'))`,
+					`DELETE FROM memory_fts_v3 WHERE memory_id IN (SELECT id FROM memories WHERE status='retracted')`,
+					`UPDATE pyramid_nodes SET status='stale',invalid_at=COALESCE((SELECT MAX(m.updated_at)
+						FROM pyramid_sources s JOIN memories m ON m.id=s.source_id AND s.source_kind='memory' WHERE s.node_id=pyramid_nodes.id),0)
+						WHERE EXISTS(SELECT 1 FROM pyramid_sources s JOIN memories m ON m.id=s.source_id WHERE s.node_id=pyramid_nodes.id AND s.source_kind='memory' AND m.status='retracted')`,
+					`CREATE INDEX IF NOT EXISTS idx_memory_entity_lookup ON memory_entities(entity_id,memory_id)`,
+					`CREATE INDEX IF NOT EXISTS idx_memory_scope_status ON memories(legacy_scope,status)`,
+					`CREATE INDEX IF NOT EXISTS idx_pyramid_generation ON pyramid_nodes(config_version,status)`,
+					`CREATE TABLE memory_consolidated_messages (message_id TEXT PRIMARY KEY,job_id TEXT NOT NULL)`,
+					`INSERT OR IGNORE INTO memory_consolidated_messages(message_id,job_id)
+						SELECT src.value,j.id FROM memory_consolidation_jobs j,json_each(j.source_json) src WHERE j.status IN ('done','partial')`,
+				} {
+					if _, err := tx.ExecContext(ctx, stmt); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
 	}
 }

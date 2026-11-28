@@ -650,5 +650,37 @@ func migrations() []sqlite.Migration {
 				return err
 			},
 		},
+		{
+			Version: 26,
+			Name:    "task approval ownership and single execution",
+			Up:      migrateTaskApprovals,
+		},
+		{
+			Version: 27, Name: "custom view action receipts",
+			Up: func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `CREATE TABLE view_action_receipts (
+					id TEXT PRIMARY KEY, page_id TEXT NOT NULL, request_hash TEXT NOT NULL,
+					response_status INTEGER NOT NULL DEFAULT 0,
+					response_json TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+				)`)
+				return err
+			},
+		},
+		{
+			Version: 28, Name: "durable message insertion order",
+			Up: func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `
+					ALTER TABLE messages ADD COLUMN sequence INTEGER;
+					UPDATE messages SET sequence = rowid;
+					CREATE UNIQUE INDEX idx_messages_sequence ON messages(sequence);
+					CREATE INDEX idx_messages_session_time_sequence ON messages(session_id, at, sequence);
+					CREATE TRIGGER assign_message_sequence AFTER INSERT ON messages
+					WHEN NEW.sequence IS NULL BEGIN
+						UPDATE messages SET sequence = (SELECT COALESCE(MAX(sequence), 0) + 1 FROM messages)
+						WHERE id = NEW.id;
+					END;`)
+				return err
+			},
+		},
 	}
 }
