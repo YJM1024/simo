@@ -9,7 +9,7 @@
 
 把“任务与执行”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
 
-本域覆盖 6 个 L3 功能点：implemented 0、partial 3、unimplemented 3。
+本域覆盖 6 个 L3 功能点：implemented 4、partial 2、unimplemented 0。
 
 ## 2. 非目标
 
@@ -40,10 +40,10 @@
 <a id="prd-task-001"></a>
 
 - 优先级：P0
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M1](../../../docs/m1-contract.md) / [M10](../../../docs/m10-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：后端 tasks 路由存在，但无前端执行组完整契约、无域测试计划。
-- 当前剩余缺口：前端无独立任务执行组视图；AC 已改写为可判定，域级证据仍 missing。
+- 当前剩余缺口：无；6 条 AC 全部通过（96 条断言，R5 批次），跨会话读取已由 `backend/internal/modules/tasks/http.go:228-230,309-310` 校验归属并返回 404。
 - 目标行为：会话页能进入该会话的任务执行组，看到任务列表与逐任务详情（状态、进度、尝试次数），状态机械可读、空态与加载失败都有出口，跨会话任务不可见。
 - AC：
   - `AC-TASK-001-01` **主路径：会话内任务组可见**；前置：会话 S 有 3 条任务（done、running、queued 各 1）；动作：打开会话页右栏任务组，不展开；观察：默认展示 3 行，每行显示标题与状态；展开后最多展示 50 行；
@@ -55,17 +55,17 @@
   - `AC-TASK-001-04` **空态**；前置：会话 S0 无任何任务；动作：打开任务组；观察：显示空态文案，不显示 `0` 条任务之类的假计数；判据：`GET /api/sessions/S0/spec-projection?taskLimit=3` 返回 `tasks: []`，DOM 出现空态节点且任务行数为 0；断言：`scripts/ac/AC-TASK-001-04.mjs` case `主路径`；证据：脚本 JSON + 截图；判定：自动+人工。
   - `AC-TASK-001-05` **加载失败可重试**；前置：把投影接口置为 500（或断网）；动作：打开任务组，点击错误态上的「重试」；观察：先出现错误态，点击后重新发起 1 次请求；判据：错误态出现时 DOM 无任务行，点击重试后同一接口请求计数由 1 变 2（容许 ±0）；断言：`scripts/ac/AC-TASK-001-05.mjs` case `负路径-接口 500`；证据：脚本 JSON + 网络日志；判定：自动。
   - `AC-TASK-001-06` **负路径：不存在或跨会话任务不可读**；前置：任务 T2 属于会话 S2，当前会话为 S1；动作：`GET /api/tasks/T2` 与前端直接打开 T2 详情；观察：后端返回 404 且错误文案为「任务不存在」，前端显示同文案且不渲染 T2 标题；判据：HTTP 404 + `error.message="任务不存在"`，DOM 不含 T2 标题；
-    断言：`scripts/ac/AC-TASK-001-06.mjs` case `负路径-跨会话`；证据：脚本 JSON + 截图；判定：自动+人工。现状差异 D-04：`GET /api/tasks/{id}` 当前不校验 sessionId 归属，跨会话可读，本 AC 实现前记 **待实现**。
-- 现状差异：见 §8 D-04（跨会话读任务当前只按 id 查，不校验会话归属；`tasks/http.go` 的 `GET /api/tasks/{id}` 无 sessionId 约束），标记**待实现**。
+    断言：`scripts/ac/AC-TASK-001-06.mjs` case `负路径-跨会话`；证据：脚本 JSON + 截图；判定：自动+人工。现状差异 D-04：**已关闭（2026-11-27 复核）**，`backend/internal/modules/tasks/http.go:228-230,309-310` 已校验归属并返回 404；本 AC 已 pass（证据 `.tmp/ac/AC-TASK-001-06.json`，13 条断言）。
+- 现状差异：见 §8 D-04，**已关闭（2026-11-27 复核）**，`tasks/http.go:228-230,309-310` 返回 404。
 
 #### PRD-TASK-002 · 任务概览与进度
 <a id="prd-task-002"></a>
 
 - 优先级：P0
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M14](../../../docs/m14-contract.md) / [M18](../../../docs/m18-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：右栏/概览已有部分展示；无 PRD、无 AC、无进度口径与测试。
-- 当前剩余缺口：进度口径与刷新时限未落判据；AC 已改写为可判定，域级证据仍 missing。
+- 当前剩余缺口：无；4 条 AC 全部通过（61 条断言，R5 批次），AC-TASK-002-03 已断言 5 秒内 DOM 进度更新且不刷新页面。
 - 目标行为：任务进度是 0–100 的整数，概览计数与按状态查询结果一致，进度变化在有时限的窗口内反映到界面，首屏未返回时不显示假 0。
 - AC：
   - `AC-TASK-002-01` **进度取值与终态一致**；前置：会话 S 有 done、running、queued 任务各 1；动作：分别读取 `GET /api/tasks?sessionId=S&status=<status>`；观察：`done` 任务 `progress=100`，`queued` 任务 `progress=0`，任一任务 `progress` 为 0–100 的整数；
@@ -74,7 +74,7 @@
     断言：`scripts/ac/AC-TASK-002-02.mjs` case `主路径`；证据：脚本 JSON + 截图；判定：自动+人工。
   - `AC-TASK-002-03` **进度刷新有时限**；前置：running 任务 T 的 `progress` 由 10% 变为 40%（以接口返回该新值为起点）；动作：不刷新页面，连续采样界面进度文本；观察：5 秒内界面进度变为 40%；判据：起点后 5 秒内 DOM 进度文本与接口最新值相等，超过 5 秒即 fail；断言：`scripts/ac/AC-TASK-002-03.mjs` case `主路径`；证据：脚本 JSON（含起止时间戳）；判定：自动。
   - `AC-TASK-002-04` **加载中不显示假进度**；前置：把 `GET /api/tasks` 延迟 2 秒返回；动作：打开概览；观察：延迟期间显示加载态，不出现 `0%` 或任意进度条数值；判据：加载期间 DOM 无匹配 `/\d+%/` 的节点且存在加载态节点，接口返回后加载态消失；断言：`scripts/ac/AC-TASK-002-04.mjs` case `负路径-接口延迟`；证据：脚本 JSON + 截图；判定：自动+人工。
-- 现状差异：见 §8 D-02（进度刷新链路未验证；当前投影接口按 ETag 缓存，`progress` 变化是否触发前端重取未确认），标记**待实现/待核**。
+- 现状差异：见 §8 D-02（已于 2026-11-27 关闭；AC-TASK-002-03 已断言 5 秒内 DOM 进度文本与接口最新值一致且不刷新页面，12 条断言通过，证据 `.tmp/ac/AC-TASK-002-03.json`）。
 
 ### 4.2 L2 · 长任务与异步
 
@@ -82,27 +82,27 @@
 <a id="prd-task-003"></a>
 
 - 优先级：P0
-- 实现状态：`unimplemented`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M19](../../../docs/m19-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：仅有 m19 契约；异步开始/结束消息、解耦与恢复未实现验收。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前剩余缺口：无；6 条 AC 全部通过（114 条断言，R5 批次），开始/结束消息由 `backend/internal/modules/tasks/notice.go:18-127` 实现。
+> **implemented**：6 条 AC 通过；D-01 已在 notice.go:18-127 关闭。
 
 - 目标行为：发起长任务后接口在有时限内返回、会话不被阻塞；任务开始时与结束时各向会话消息流写 1 条消息，消息按 taskId 可追溯；进程重启后中断任务可见且不重复写开始消息。
 - AC：
   - `AC-TASK-003-01` **对话多步请求先出方案卡再派生任务**；前置：会话 S 可正常发送消息；动作：在会话内发送一条带编号或顺序词的明确多步请求，读取任务列表与会话消息，随后对该方案卡执行确认；
     观察：对话请求在 5 秒内返回 2xx，确认前任务 0 条且出现 1 张方案卡，确认后任务 1 条且 `status ∈ {queued,running}`；判据：确认前 `GET /api/tasks?sessionId=S` 的 `tasks.length` 为 0、`GET /api/sessions/S/messages` 中 `category="confirmation"` 且带 `taskPlan` 的消息恰好 1 条，确认返回 200 后同一列表出现 1 条任务且 `status ∈ {queued,running}`、无新增子会话；断言：`scripts/ac/AC-TASK-003-01.mjs` case `主路径`；证据：脚本 JSON（含确认前后两次响应）；判定：自动。
   - `AC-TASK-003-02` **开始消息落库**；前置：任务 T 由 `queued` 进入 `running`；动作：等待进入 running 后读取 `GET /api/sessions/S/messages`；观察：出现 1 条 `role="agent"`、`taskId=T`、`category="progress"` 的消息，正文含 T 的标题；
-    判据：接口返回该条消息，`category="progress"`、`task_id=T`，`reportMessageId` 等于该消息 `id`；开始消息与任务卡消息并存，历史 `messages` 数据不迁移，不补写开始消息（2026-11-22 已裁决）；断言：`scripts/ac/AC-TASK-003-02.mjs` case `主路径`；证据：脚本 JSON；判定：自动。现状差异 D-01：任何任务类型当前都不写开始消息（`real_executor.go` 只在终态调 `reportWorkflowTaskText`），本 AC 实现前记 **待实现**。
+    判据：接口返回该条消息，`category="progress"`、`task_id=T`，`reportMessageId` 等于该消息 `id`；开始消息与任务卡消息并存，历史 `messages` 数据不迁移，不补写开始消息（2026-11-22 已裁决）；断言：`scripts/ac/AC-TASK-003-02.mjs` case `主路径`；证据：脚本 JSON；判定：自动。现状差异 D-01：**已关闭（2026-11-27 复核）**，开始消息由 `backend/internal/modules/tasks/notice.go:18-72` 的 `beginTaskNotice` 写入；本 AC 已 pass（证据 `.tmp/ac/AC-TASK-003-02.json`，11 条断言）。
   - `AC-TASK-003-03` **结束消息落库且不重复**；前置：任务 T 执行成功进入 `done`；动作：查询该 taskId 的消息与任务详情；观察：存在 1 条结束消息，含结论文本与至少 1 个产物名；
     判据：`task_id=T` 的结束消息恰好 1 条、`task.endMessageId` 等于该消息 `id`、`task.reportMessageId` 仍指向开始消息，终态后 30 秒内该 taskId 消息数不再增加；断言：`scripts/ac/AC-TASK-003-03.mjs` case `主路径`；证据：脚本 JSON（含 30 秒前后两次计数）；判定：自动。
   - `AC-TASK-003-04` **重启不重复写开始消息**；前置：任务 T 处于 `running` 且开始消息已写 1 条、结束消息已写 0 条；动作：重启服务，随后触发一次重试；观察：重启后 T 变为 `interrupted`，开始消息仍为 1 条、结束消息 0 条，重试后开始消息增为 2 条、结束消息仍 0 条；
-     判据：重启后任务为 `status="interrupted"`、`task_id=T` 且 `category="progress"` 的消息行数仍为 1、`task_id=T` 的结束消息行数 0 且 `task.endMessageId` 为空；重试后 `category="progress"` 的消息行数 2、结束消息行数 0 且 `endMessageId` 仍为空；断言：`scripts/ac/AC-TASK-003-04.mjs` case `负路径-重启恢复`；证据：脚本 JSON + 重启前后两次查询结果；判定：自动。现状差异 D-01：开始消息未实现，本 AC 与 003-02 同批实现。
+     判据：重启后任务为 `status="interrupted"`、`task_id=T` 且 `category="progress"` 的消息行数仍为 1、`task_id=T` 的结束消息行数 0 且 `task.endMessageId` 为空；重试后 `category="progress"` 的消息行数 2、结束消息行数 0 且 `endMessageId` 仍为空；断言：`scripts/ac/AC-TASK-003-04.mjs` case `负路径-重启恢复`；证据：脚本 JSON + 重启前后两次查询结果；判定：自动。现状差异 D-01：**已关闭（2026-11-27 复核）**，重启与重试路径由 `notice.go:18-72` 的 CAS 与 `:75-119` 的终态写入覆盖；本 AC 已 pass（证据 `.tmp/ac/AC-TASK-003-04.json`，16 条断言）。
   - `AC-TASK-003-05` **单任务与工作流消息同构**；前置：一条 workflow 任务与一条非 workflow 单任务各跑完；动作：对比两条任务的结束消息字段；观察：两者都有结束消息，字段集合相同，仅 `workflowId` 有无不同；
      判据：两组结束消息的字段名集合相等（差集为空），每条都带 `taskId`、`category`、`endMessageId` 与至少 1 个产物名；断言：`scripts/ac/AC-TASK-003-05.mjs` case `主路径`；证据：脚本 JSON；判定：自动。
   - `AC-TASK-003-06` **轻量请求直接回答，不建任务也不出方案卡**；前置：会话 S 可正常发送消息；动作：先发送一条无编号、无顺序词的单句完成型请求（C0），再发送一条只有两步、带编号的请求（C1），分别等待回合结束；
     观察：两次请求都得到助手回复，任务 0 条、方案卡 0 张、无子会话；判据：两次 `GET /api/tasks?sessionId=S` 的 `tasks.length` 均为 0、`GET /api/sessions/S/messages` 中 `category="confirmation"` 的消息 0 条、每次助手消息 `status="done"` 且正文非空、`sessions` 无子会话；断言：`scripts/ac/AC-TASK-003-06.mjs` case `主路径`；证据：脚本 JSON（两次对话响应）；判定：自动。
-- 现状差异：见 §8 D-01（开始消息尚未实现：`backend/internal/modules/tasks/real_executor.go:62-122` 只在终态调 `reportWorkflowTaskText`，`workflow.go:447-450` 对 `task.WorkflowID==""` 直接 return；结束消息仅 workflow 任务有，经 `chat/workflow_reports.go:14-70` 写成 `messages` 行并带 `task_id`。产品要求单任务同样有开始与结束消息，**待实现**）。
+- 现状差异：见 §8 D-01，**已关闭（2026-11-27 复核）**；开始与结束消息由 `backend/internal/modules/tasks/notice.go:18-72,75-119` 写入，单任务与 workflow 任务同构由 `AC-TASK-003-05` 覆盖（证据 `.tmp/ac/AC-TASK-003-05.json`，25 条断言）。
 
 #### PRD-TASK-006 · 取消·重试·预算·恢复
 <a id="prd-task-006"></a>
@@ -111,7 +111,7 @@
 - 实现状态：`partial`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M19](../../../docs/m19-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：后端有 cancel/retry/runtime；预算/并发/恢复缺产品 spec 与前端入口。
-- 当前剩余缺口：前端取消/重试入口未做；预算未接真实用量；域级证据 missing。
+- 当前剩余缺口：取消、重试、预算触顶与恢复已落地并通过 7 条 AC（88 条断言）；`GET /api/tasks/{id}/runtime` 仍固定返回 `taskTokenBudget:200000、remaining:200000、used:0`（`backend/internal/modules/chat/runtime.go:306`），D-03 未关闭，故保留 partial。
 - 目标行为：运行中任务可取消且在有时限内到达 `cancelled`，重复取消无副作用；失败或已取消任务可重试且 attempt 递增、历史产物保留；预算触顶保持运行中并进入资源等待（`waitingReason="resource"`、`outcome="budget_exceeded"`），任务卡给恢复入口、恢复后从暂停步继续且已完成步骤不重跑；重启后任务是 `queued` 或 `interrupted`，不出现 `running` 悬挂。
 - AC：
   - `AC-TASK-006-01` **取消运行中任务**；前置：任务 T 处于 `running` 且有活跃执行器；动作：`POST /api/tasks/T/cancel`；观察：返回 2xx，`task.status="cancelled"`；判据：起点（cancel 请求发出）后 5 秒内 `GET /api/tasks/T` 返回 `status=cancelled`，且 DB 中该任务 `phases/steps` 无 `running` 行；
@@ -125,7 +125,7 @@
     判据：DB `tasks.status='running'`、`waitingReason="resource"`、`outcome="budget_exceeded"`、`attempt` 不变、`progress` 不前进，DOM 预算文案与恢复入口各 1 个，恢复后从暂停步继续、已完成步骤不重跑，恢复后 `waitingReason` 与 `outcome` 清空；断言：`scripts/ac/AC-TASK-006-06.mjs` case `负路径-预算触顶`；证据：脚本 JSON + 截图；判定：自动+人工。
   - `AC-TASK-006-07` **重启后 queued 任务原样保留**；前置：库中有 1 条 `queued`、1 条 `running` 任务，记录两条任务的 `attempt` 与 `task_id` 事件条数；动作：重启服务，等待 10 秒；观察：`queued` 任务保持 `queued` 原样，不重排、不补写事件，随后由调度消费进入 `running`；原 `running` 任务变 `interrupted`；
     判据：重启后 10 秒内原 `queued` 任务状态为 `running`、`attempt` 与重启前相同、其 `task_id` 的事件条数增量为 0 或仅 1 条 `task.updated`；原 `running` 任务状态为 `interrupted`，两条任务之外无新增任务；断言：`scripts/ac/AC-TASK-006-07.mjs` case `负路径-重启恢复`；证据：脚本 JSON + 重启日志；判定：自动。
-- 现状差异：见 §8 D-03（`GET /api/tasks/{id}/runtime` 的 budget 目前硬编码 `taskTokenBudget:200000、used:0`，`chat/runtime.go:305`；预算触顶判据需真实用量，标记**待实现**）。
+- 现状差异：见 §8 D-03（`GET /api/tasks/{id}/runtime` 的 budget 仍硬编码 `taskTokenBudget:200000、remaining:200000、used:0`，`backend/internal/modules/chat/runtime.go:306`；该点未关闭，PRD-TASK-006 保留 partial）。
 
 ### 4.3 L2 · 复杂度与归属
 
@@ -133,11 +133,11 @@
 <a id="prd-task-004"></a>
 
 - 优先级：P0
-- 实现状态：`unimplemented`
+- 实现状态：`partial`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M10](../../../docs/m10-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：C0–C4 已写入 docs/task-complexity.md，但无实现、无测试。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前剩余缺口：实现已落地（`backend/internal/core/task/complexity.go`、`backend/internal/modules/tasks/plan.go`、`backend/internal/modules/chat/loop.go:584-604`、`frontend/src/components/library.tsx:536-590`）；AC-TASK-004-01 仍在 `scripts/ac/AC-TASK-004-01.mjs:18-27` 直接用请求体 `multiRound`/`crossDomain` flag 建方案，没有走 `/api/chat` 的分级路径；缺少的断言是 AC-TASK-004-01 的 5 次请求应由 `/api/chat` 对话文本触达分级，而不是直接调用 `/task-plans` 并预置 flag；C4 无对话集成测试（`backend/internal/modules/chat/task_t02_test.go:486,532` 只覆盖 C2/C3）。
+> **partial**：实现已落地，但 C3/C4 经 `/api/chat` 的分级证据缺失；不得按已签收对外宣称。
 
 - 目标行为：每次请求落一个 C0–C4 复杂度等级；C0 不建任务、不建会话，C1 只 fork 临时 Worker、不建正式任务与会话，C2 在当前会话建 1 个任务并先给方案、等确认，C3 确认后父级建 1 个子会话并在子会话内建任务、父级任务数 0，C4 确认后父级建 3–4 个子会话、父级任务数 0；确认入口是父会话消息流里的方案卡，确认前一律不建任务行、不建子会话、不产生产物，确认后才执行；用户拒绝时任务 0 条、子会话 0 个、产物 0 条；确认超时后仍停在等待态，不自动放行；分级与确认都有记录可查。
 - AC：
@@ -154,11 +154,11 @@
 <a id="prd-task-005"></a>
 
 - 优先级：P0
-- 实现状态：`unimplemented`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M1](../../../docs/m1-contract.md) / [M10](../../../docs/m10-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：父会话只维护 childSessionIds、子会话内建 Task 的规则已定，但未实现/未验证。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前剩余缺口：无；4 条 AC 全部通过（81 条断言，R5 批次），子会话归属投影由 `backend/internal/modules/tasks/child_sessions.go:16-81` 实现。
+> **implemented**：4 条 AC 通过；归属校验见 tasks/http.go:228-230。
 
 - 目标行为：在子会话里创建的任务归属子会话，`sessionId` 指向子会话；父会话的任务组不混入子会话任务；跨会话读取默认拒绝；父会话归档不影响子会话任务行。
 - AC：
@@ -185,14 +185,14 @@
 
 | PRD | 功能点 | 状态 | 说明 |
 |---|---|---|---|
-| `PRD-TASK-001` | 任务生命周期与执行组 | `partial` | 部分；后端 tasks 路由存在，前端无独立执行组视图；AC 已改写为可判定。 |
-| `PRD-TASK-002` | 任务概览与进度 | `partial` | 部分；概览已有部分展示；进度刷新链路未验证；AC 已改写为可判定。 |
-| `PRD-TASK-003` | 长任务异步与开始/结束消息 | `unimplemented` | 设计；仅有 m19 契约；单任务开始/结束消息未实现（见 §8 D-01）。 |
-| `PRD-TASK-006` | 取消·重试·预算·恢复 | `partial` | 部分；后端有 cancel/retry/runtime；前端入口与真实预算未做。 |
-| `PRD-TASK-004` | 复杂度分级与确认门禁 | `unimplemented` | 设计；C0–C4 已写入 docs/task-complexity.md，无实现、无测试。 |
-| `PRD-TASK-005` | 子会话与任务归属 | `unimplemented` | 设计；父会话只维护 childSessionIds，未实现/未验证。 |
+| `PRD-TASK-001` | 任务生命周期与执行组 | `implemented` | 6 条 AC 通过（96 条断言）；前端执行组与跨会话 404 均通过。 |
+| `PRD-TASK-002` | 任务概览与进度 | `implemented` | 4 条 AC 通过（61 条断言）；5 秒内 DOM 进度更新且不刷新。 |
+| `PRD-TASK-003` | 长任务异步与开始/结束消息 | `implemented` | 6 条 AC 通过（114 条断言）；开始/结束消息见 notice.go:18-127。 |
+| `PRD-TASK-006` | 取消·重试·预算·恢复 | `partial` | 7 条 AC 通过（88 条断言）；runtime 端点仍硬编码预算（D-03）。 |
+| `PRD-TASK-004` | 复杂度分级与确认门禁 | `partial` | 实现落地；004-01 仍用请求体 flag 建方案，C4 无对话证据。 |
+| `PRD-TASK-005` | 子会话与任务归属 | `implemented` | 4 条 AC 通过（81 条断言）；子会话归属见 child_sessions.go:16-81。 |
 
-**未实现项（unimplemented）**：`PRD-TASK-003` 长任务异步与开始/结束消息、`PRD-TASK-004` 复杂度分级与确认门禁、`PRD-TASK-005` 子会话与任务归属。
+**未实现项（unimplemented）**：无。`PRD-TASK-004` 与 `PRD-TASK-006` 仍为 `partial`，缺口见各自“当前剩余缺口”。
 
 > 说明：`implemented` 只表示“有验收/可运行实现”的现状摘要；不等于本 spec 的 AC 已全部重跑。所有执行证据见测试计划的“当前证据”列。
 
@@ -200,18 +200,18 @@
 
 - 依赖：`TASK` 的能力必须与现有 FE/COMP/契约一致；冲突时以本 spec 的产品行为为准，并开变更包修正。
 - 风险：旧 `docs/tasks/frontend.md` 与后端能力面不一致；本 spec 不把“后端有接口”当“前端可用”。
-- 待确认：未实现项的排期与 owner（PRD-TASK-003、PRD-TASK-004、PRD-TASK-005）。
+- 待确认：partial 项的收尾排期与 owner（PRD-TASK-004 的 C3/C4 对话分级断言、PRD-TASK-006 的 `/runtime` 预算接线）。
 - 证据：测试计划 [`../../test/P2-TASK/test-plan.md`](../../test/P2-TASK/test-plan.md)；未执行项一律 `missing`。
 
 ## 8. 现状差异与裁决
 
-**现状差异（产品要求与代码现状冲突，均标 待实现）**
+**现状差异（2026-11-27 复核：D-01、D-02、D-04、D-05 已关闭；D-03 未关闭；D-06 见下）**
 
-- `D-01` TASK-003 开始消息未实现、结束消息只覆盖工作流任务：`backend/internal/modules/tasks/real_executor.go:62-122` 只在终态调 `reportWorkflowTaskText`，`workflow.go:447-450` 在 `task.WorkflowID == ""` 时直接返回；有 workflow 的任务经 `eventlog.TypeTaskReport` 由 `backend/internal/modules/chat/workflow_reports.go:36-56` 写成 `messages` 行（`role=agent`、`category=progress`、`task_id` 有值，消息 id 即 `reportMessageId`）。产品要求单任务同样有开始与结束消息，**待实现**。
-- `D-02` TASK-002 进度刷新链路未验证：`GET /api/sessions/{id}/spec-projection` 按 `taskLimit` 生成 ETag（`backend/internal/modules/chat/spec_projection.go:146-160`），任务 `progress` 变化是否使前端重取未确认；`spec_projection.go` 的任务分组只返回摘要，不含 `progress` 的逐任务值。产品要求 5 秒内可见，**待实现/待核**。
-- `D-03` TASK-006 预算未接真实用量：`backend/internal/modules/chat/runtime.go:305` 固定返回 `{"taskTokenBudget":200000,"remaining":200000,"used":0}`。预算触顶判据需要真实累计值，**待实现**。
-- `D-04` TASK-001 跨会话读任务无归属校验：`backend/internal/modules/tasks/http.go` 的 `GET /api/tasks/{id}` 只按 id 查询，不校验 `sessionId`。产品要求跨会话 404，**待实现**。
-- `D-05` TASK-006 重试对运行中任务无守卫：`backend/internal/modules/tasks/service.go:385-414` 对 `running` 任务也直接取消并重开 attempt。产品是否允许"运行中直接重试"未裁决，判据暂只覆盖 failed/cancelled，**待实现/待裁决**。
+- `D-01` TASK-003 开始消息与结束消息：**已关闭（2026-11-27 复核）**。开始消息由 `backend/internal/modules/tasks/notice.go:18-72` 的 `beginTaskNotice` 在 `queued/pending → running` 时用 CAS 写入（`role=agent`、`category=progress`、`task_id`，并把 `reportMessageId` 指向它）；结束消息由同文件 `:75-119` 的 `finalizeTask` 在终态用 CAS 写入（含状态、结论、产物名与 `endMessageId`）。`AC-TASK-003-02/03/04/05` 已 pass，证据分别为 `.tmp/ac/AC-TASK-003-02.json`、`-03.json`、`-04.json`、`-05.json`。
+- `D-02` TASK-002 进度刷新链路：**已关闭（2026-11-27 复核）**。`AC-TASK-002-03` 在 5 秒窗口内轮询 DOM 与接口，断言进度更新且页面不刷新（证据 `.tmp/ac/AC-TASK-002-03.json`，12 条断言）；ETag 是否触发重取不再是未验证项。
+- `D-03` TASK-006 预算未接真实用量：**未关闭（2026-11-27 复核）**。`backend/internal/modules/chat/runtime.go:306` 仍固定返回 `{"taskTokenBudget":200000,"remaining":200000,"used":0}`；任务详情与执行器的预算已接真实用量，但 `/runtime` 端点没有，故 `PRD-TASK-006` 保持 `partial`。
+- `D-04` TASK-001 跨会话读任务无归属校验：**已关闭（2026-11-27 复核）**。`backend/internal/modules/tasks/http.go:228-230,309-310` 对 `task.SessionID != sessionID` 返回 404 `task_not_found`「任务不存在」；`AC-TASK-001-06` 已 pass（证据 `.tmp/ac/AC-TASK-001-06.json`，13 条断言）。
+- `D-05` TASK-006 重试对运行中任务无守卫：**已关闭（2026-11-27 复核）**。`backend/internal/modules/tasks/conv.go:1596-1598` 的 `RetryConv` 只允许 `failed/cancelled/interrupted`，运行中返回 409；原条目引用的 `service.go:385-414` 是旧位置。`AC-TASK-006-02` 已 pass（证据 `.tmp/ac/AC-TASK-006-02.json`，8 条断言）。
 - `D-06` TASK-001/003 任务没有独立 HTTP 创建入口：任务只在 agent 循环里创建（`backend/internal/modules/chat/loop.go:562`、`chat/runtime.go:490`），没有 `POST /api/tasks`。因此"发起任务"的 AC 一律以会话内触发为前提，前端不能直接调接口建任务。
 
 **已裁决（2026-11-22）**
