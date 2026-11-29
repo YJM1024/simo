@@ -1,12 +1,25 @@
 package tasks
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
 	coretask "simo/internal/core/task"
 )
+
+type sessionTaskExecutor interface {
+	TaskExecutorOverride(context.Context, string) (string, error)
+}
+
+type taskExecutorSelectionKey struct{}
+
+type taskExecutorSelection struct {
+	taskID, executor string
+	err              error
+}
 
 func envPositiveInt(key string, fallback int) int {
 	raw := strings.TrimSpace(os.Getenv(key))
@@ -32,6 +45,59 @@ func configuredExecutorAgentID() string {
 		return value
 	}
 	return "agent:" + value
+}
+
+// Resolve copies of task rows. Persisting an inherited value would turn a
+// session default into an explicit task override.
+func (m *Module) resolveTaskExecutor(ctx context.Context, task coretask.Task) (string, error) {
+	if selection, ok := ctx.Value(taskExecutorSelectionKey{}).(taskExecutorSelection); ok && selection.taskID == task.ID {
+		return selection.executor, selection.err
+	}
+	if task.ExecutorAgentID != "" {
+		return task.ExecutorAgentID, nil
+	}
+	if sessions, ok := m.sessions.(sessionTaskExecutor); ok {
+		executor, err := sessions.TaskExecutorOverride(ctx, task.SessionID)
+		if err != nil {
+			return "", fmt.Errorf("读取会话任务执行者失败: %w", err)
+		}
+		if executor != "" {
+			return executor, nil
+		}
+	}
+	return configuredExecutorAgentID(), nil
+}
+
+// Older projections still render a deployment default if a Spec read is
+// unavailable. Dispatch uses the strict resolver and fails before model I/O.
+func (m *Module) taskExecutor(ctx context.Context, task coretask.Task) string {
+	executor, err := m.resolveTaskExecutor(ctx, task)
+	if err != nil {
+		m.log.Warn("读取会话任务执行者失败", "sessionId", task.SessionID, "err", err)
+		return configuredExecutorAgentID()
+	}
+	return executor
+}
+
+func (m *Module) assignTaskExecutors(ctx context.Context, tasks []coretask.Task) {
+	bySession := make(map[string]string)
+	for i := range tasks {
+		if tasks[i].ExecutorAgentID != "" {
+			continue
+		}
+		sessionID := tasks[i].SessionID
+		executor, ok := bySession[sessionID]
+		if !ok {
+			executor = m.taskExecutor(ctx, tasks[i])
+			bySession[sessionID] = executor
+		}
+		tasks[i].ExecutorAgentID = executor
+	}
+}
+
+func (m *Module) decorateTask(ctx context.Context, task *coretask.Task) {
+	task.ExecutorAgentID = m.taskExecutor(ctx, *task)
+	decorateTask(task)
 }
 
 func decorateWorkflow(workflow *coretask.Workflow) {

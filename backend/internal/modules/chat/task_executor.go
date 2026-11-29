@@ -46,7 +46,7 @@ func (m *Module) executeTask(ctx context.Context, request coretask.ExecutionRequ
 3) 工具调用受 M9 权限沙盒约束；需要审批时会返回 PENDING_APPROVAL，此时不要编造成功。
 4) 简单分析/整理任务优先直接完成，不要为了探索而启动 pwsh；不要过度使用工具；失败如实说明。
 5) 任务产物由系统自动保存；除非任务明确要求修改/写出文件或执行系统命令，否则不要调用 write/edit/pwsh；只读资料整理直接用 read/glob/grep。`
-	owner := request.Task.ExecutorAgentID
+	owner := strings.TrimPrefix(request.Task.ExecutorAgentID, "agent:")
 	if owner == "" {
 		owner = m.sessionOwnerAgentID(ctx, request.Task.SessionID)
 	}
@@ -350,7 +350,7 @@ func (m *Module) taskExecutionContext(ctx context.Context, request coretask.Exec
 		}
 	}
 	if m.memory != nil {
-		owner := request.Task.ExecutorAgentID
+		owner := strings.TrimPrefix(request.Task.ExecutorAgentID, "agent:")
 		if owner == "" {
 			owner = m.sessionOwnerAgentID(ctx, request.Task.SessionID)
 		}

@@ -73,7 +73,7 @@ func TestUnitSol30MemoryInvalidCandidates(t *testing.T) {
 	t.Run("missing retract target records ignored attempt", func(t *testing.T) {
 		tx, mock := sol30MockTx(t)
 		m := &Module{}
-		sol30Query(mock, "FROM memory_items WHERE id = ?", "missing").WillReturnRows(sol30Rows(sol30ItemCols))
+		sol30Query(mock, "AND i.id=?", "global", "agent:simo", "simo", "normal", "missing").WillReturnRows(sol30Rows(sol30ItemCols))
 		sol30Exec(mock, "INSERT INTO memory_candidates", &sol30ID{prefix: "cand"}, "retract", "fact", "global", "", "conversation", "inferred", .8, "null", 0, "ignored", "", "", sqlmock.AnyArg())
 		var got corememory.SubmitResult
 		err := m.submitCandidateTx(t.Context(), tx, corememory.Candidate{Mode: " RETRACT ", TargetID: "missing"}, &got)
@@ -116,7 +116,7 @@ func TestUnitSol30MemoryRetractionPreservesOriginalProvenance(t *testing.T) {
 	tx, mock := sol30MockTx(t)
 	a := sqlmock.AnyArg()
 	scope := "domain:archive"
-	sol30Query(mock, "FROM memory_items WHERE id = ?", "old").WillReturnRows(sol30Rows(sol30ItemCols).
+	sol30Query(mock, "AND i.id=?", scope, "agent:simo", "simo", "normal", "old").WillReturnRows(sol30Rows(sol30ItemCols).
 		AddRow(sol30LegacyItem("old", "fact", scope, "delivery", "旧交付日期", "active", 5)...))
 	sol30ExpectLegacyHistory(mock, "fact", scope, "旧交付日期")
 	sol30Exec(mock, "UPDATE memory_items SET", "fact", scope, "delivery", "旧交付日期", "user", "inferred", .7, "retracted", 3, 5, 0, `["raw-1"]`, `[]`, 100, a, "old")
@@ -126,10 +126,10 @@ func TestUnitSol30MemoryRetractionPreservesOriginalProvenance(t *testing.T) {
 	sol30Exec(mock, "DELETE FROM memory_fts_v3 WHERE memory_id=?", "old")
 	sol30Exec(mock, "UPDATE pyramid_nodes SET status='stale',invalid_at=? WHERE level=0", a, "old")
 	sol30ExpectPyramidEmpty(mock, "old")
-	sol30Exec(mock, "INSERT INTO memory_candidates", &sol30ID{prefix: "cand"}, "retract", "fact", "global", "", "tool", "system_verified", .8, "null", 0, "retracted", "old", "", a)
+	sol30Exec(mock, "INSERT INTO memory_candidates", &sol30ID{prefix: "cand"}, "retract", "fact", scope, "", "tool", "system_verified", .8, "null", 0, "retracted", "old", "", a)
 
 	var got corememory.SubmitResult
-	err := (&Module{}).submitCandidateTx(t.Context(), tx, corememory.Candidate{TargetID: "old", Mode: "retract", Source: "tool", Authority: "system_verified"}, &got)
+	err := (&Module{}).submitCandidateTx(t.Context(), tx, corememory.Candidate{TargetID: "old", Scope: scope, Mode: "retract", Source: "tool", Authority: "system_verified"}, &got)
 	item := got.Item
 	if err != nil || got.Outcome != "retracted" || item.ID != "old" || item.Status != "retracted" || item.Version != 3 ||
 		item.Source != "user" || item.Authority != "inferred" || item.Scope != scope || !reflect.DeepEqual(item.Refs, []string{"raw-1"}) {

@@ -16,7 +16,7 @@ import (
 
 // Persist the claim before invoking the M20 action. A process interruption may
 // leave an uncertain outcome; a replay must not execute that side effect again.
-func (m *Module) runViewWriteOnce(w http.ResponseWriter, r *http.Request, sessionID, pageID, name string, args map[string]any, run func(http.ResponseWriter)) {
+func (m *Module) runViewWriteOnce(w http.ResponseWriter, r *http.Request, sessionID, pageID, name string, args map[string]any, run func(http.ResponseWriter) bool) {
 	encoded, err := json.Marshal(args)
 	if err != nil {
 		httpserver.WriteError(w, 400, "不可序列化的动作参数")
@@ -71,7 +71,7 @@ func (m *Module) runViewWriteOnce(w http.ResponseWriter, r *http.Request, sessio
 		return
 	}
 	reply := httptest.NewRecorder()
-	run(reply)
+	discardReceipt := run(reply)
 	body := reply.Body.String()
 	// A disconnected browser cannot cancel recording an already completed action.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
@@ -84,10 +84,11 @@ func (m *Module) runViewWriteOnce(w http.ResponseWriter, r *http.Request, sessio
 				} `json:"error"`
 			}
 			_ = json.Unmarshal(reply.Body.Bytes(), &response)
-			if response.Error.ApprovalID == "" {
-				_, err := tx.ExecContext(ctx, `DELETE FROM view_action_receipts WHERE id=?`, key)
-				return err
-			}
+			discardReceipt = response.Error.ApprovalID == ""
+		}
+		if discardReceipt {
+			_, err := tx.ExecContext(ctx, `DELETE FROM view_action_receipts WHERE id=?`, key)
+			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE view_action_receipts SET response_status=?,response_json=? WHERE id=?`, reply.Code, body, key)
 		return err

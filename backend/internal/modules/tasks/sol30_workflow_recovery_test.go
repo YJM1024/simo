@@ -34,9 +34,12 @@ func TestUnitWorkflowRecoveryResumesOnlyPreviouslyQueuedAttempt(t *testing.T) {
 		u.mock.ExpectCommit()
 		u.workflowRead(flow, "running", members...)
 		u.workflowRead(flow, "running", members...)
-		u.workflowRead(flow, "running", members...)
-		u.mock.ExpectQuery("SELECT COUNT.*FROM tasks WHERE status IN").WithoutArgs().
-			WillReturnRows(unitRows("count", []driver.Value{1}))
+		u.mock.ExpectQuery("SELECT COUNT.*FROM tasks WHERE status IN.*json_each").WithArgs("{}").
+			WillReturnRows(unitRows("count", []driver.Value{0}))
+		u.mock.ExpectBegin()
+		u.mock.ExpectExec("UPDATE tasks SET status='queued'.*attempt=. AND status=..*EXISTS.*workflows").
+			WithArgs(a, queued.ID, queued.Attempt, queued.Status, flow, flow).WillReturnResult(sqlmock.NewResult(0, 1))
+		u.mock.ExpectCommit()
 		u.workflowRead(flow, "running", members...)
 
 		u.recoverWorkflows()

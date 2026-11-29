@@ -654,6 +654,9 @@ func scoreItem(item corememory.Item, rank float64, now int64, fromFTS bool) *cor
 // ---- item/candidate helpers ----
 
 func findTargetTx(ctx context.Context, tx *sql.Tx, c corememory.Candidate, mode string) (*corememory.Item, error) {
+	if mode == "retract" {
+		return findRetractionTargetTx(ctx, tx, c)
+	}
 	if c.TargetID != "" {
 		row := tx.QueryRowContext(ctx, itemSelect+` WHERE id = ?`, c.TargetID)
 		item, err := scanItemRow(row)
@@ -689,6 +692,43 @@ func findTargetTx(ctx context.Context, tx *sql.Tx, c corememory.Candidate, mode 
 		return nil, err
 	}
 	_ = mode
+	return &item, nil
+}
+
+func findRetractionTargetTx(ctx context.Context, tx *sql.Tx, c corememory.Candidate) (*corememory.Item, error) {
+	owner := candidateOwner(c)
+	// An old item without a V3 projection retains the defaults used by the
+	// legacy migration. If both projections exist, their write scopes must agree.
+	targets := `SELECT i.id FROM memory_items i LEFT JOIN memories m ON m.id=i.id
+		WHERE i.scope=? AND i.status<>'retracted' AND COALESCE(m.legacy_scope,i.scope)=i.scope
+		AND COALESCE(m.status,i.status)<>'retracted'
+		AND COALESCE(m.owner_agent,'agent:simo') IN (?,?)
+		AND COALESCE(m.sensitivity,'normal')=?`
+	args := []any{c.Scope, owner, strings.TrimPrefix(owner, "agent:"), candidateSensitivity(c)}
+	if c.TargetID != "" {
+		targets += " AND i.id=?"
+		args = append(args, c.TargetID)
+	} else if c.Key != "" {
+		targets += ` AND i.status='active' AND COALESCE(m.status,i.status)='active'
+			AND i.kind=? AND i.key=? ORDER BY i.updated_at DESC,i.created_at DESC LIMIT 1`
+		args = append(args, c.Kind, c.Key)
+	} else {
+		if c.Content == "" {
+			return nil, nil
+		}
+		targets += ` AND i.status='active' AND COALESCE(m.status,i.status)='active'
+			AND i.content=? AND COALESCE(m.content,i.content)=i.content
+			AND COALESCE(m.assertion,'fact')=? LIMIT 2`
+		args = append(args, c.Content, candidateAssertion(c))
+		targets = "SELECT CASE WHEN COUNT(*)=1 THEN MIN(id) END FROM (" + targets + ")"
+	}
+	item, err := scanItemRow(tx.QueryRowContext(ctx, itemSelect+" WHERE id=("+targets+")", args...))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	return &item, nil
 }
 

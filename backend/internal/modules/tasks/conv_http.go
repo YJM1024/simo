@@ -230,7 +230,7 @@ func (m *Module) handleConvRetry(w http.ResponseWriter, r *http.Request) {
 		writeConvError(w, err)
 		return
 	}
-	decorateTask(&task)
+	m.decorateTask(r.Context(), &task)
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "task": task, "attempt": attempt, "resetStepCount": reset,
 	})
@@ -257,7 +257,7 @@ func (m *Module) handleConvConfirmation(w http.ResponseWriter, r *http.Request) 
 		writeConvError(w, err)
 		return
 	}
-	decorateTask(&task)
+	m.decorateTask(r.Context(), &task)
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "task": task, "stepId": stepID, "decision": input.Decision,
 	})
@@ -286,7 +286,7 @@ func (m *Module) handleConvResume(w http.ResponseWriter, r *http.Request) {
 		writeConvError(w, err)
 		return
 	}
-	decorateTask(&task)
+	m.decorateTask(r.Context(), &task)
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "task": task, "resumedStepId": resumedStepID,
 	})

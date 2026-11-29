@@ -265,7 +265,7 @@ func (m *Module) recoverInterrupted() {
 			m.log.Error("恢复任务状态失败", "taskId", task.ID, "err", err)
 			continue
 		}
-		m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 		m.emitProgress(ctx, task)
 		m.insertRecoveryAction("task", task.ID, "marked_interrupted", `{"reason":"execution cannot be resumed"}`)
 		if task.WorkflowID != "" {
@@ -335,15 +335,6 @@ func (m *Module) recoverWorkflows() {
 			case <-time.After(600 * time.Millisecond):
 			}
 			for _, id := range ids {
-				wf, err := m.GetWorkflow(ctx, id)
-				if err != nil || wf.Status != workflowRunning {
-					continue
-				}
-				for _, task := range wf.Tasks {
-					if task.Status == coretask.StatusQueued {
-						m.startAttempt(task.ID, task.Attempt)
-					}
-				}
 				m.startReadyTasks(id)
 			}
 		}(m.ctx, resume)
@@ -407,9 +398,10 @@ func (m *Module) Create(ctx context.Context, input coretask.NewTask) (coretask.T
 	}); err != nil {
 		return coretask.Task{}, fmt.Errorf("创建任务失败: %w", err)
 	}
-	m.emit(ctx, eventlog.TypeTaskCreated, taskEvent(task, "", ""))
+	task.ExecutorAgentID = m.taskExecutor(ctx, task)
+	m.emit(ctx, eventlog.TypeTaskCreated, m.taskEvent(ctx, task, "", ""))
 	// 立即补一条 queued 的 task.updated，保证前端/WSE 在 task.created 后能拿到 phases/progress。
-	m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	m.emitProgress(ctx, task)
 	m.startAttempt(task.ID, task.Attempt)
 	return task, nil
@@ -437,7 +429,12 @@ func (m *Module) List(ctx context.Context, sessionID string) ([]coretask.Task, e
 		}
 		out = append(out, task)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	_ = rows.Close()
+	m.assignTaskExecutors(ctx, out)
+	return out, nil
 }
 
 // Get 返回任务详情（含 artifacts）。
@@ -451,6 +448,7 @@ func (m *Module) Get(ctx context.Context, id string) (coretask.Task, error) {
 		return coretask.Task{}, err
 	}
 	task.Artifacts = artifacts
+	task.ExecutorAgentID = m.taskExecutor(ctx, task)
 	return task, nil
 }
 
@@ -474,6 +472,7 @@ func (m *Module) Cancel(ctx context.Context, id string) (coretask.Task, error) {
 	}
 	if task.Status == coretask.StatusDone || task.Status == coretask.StatusFailed ||
 		task.Status == coretask.StatusCancelled || task.Status == coretask.StatusInterrupted {
+		task.ExecutorAgentID = m.taskExecutor(ctx, task)
 		return task, nil
 	}
 	m.stopAttemptWithin(id, task.Attempt, time.Now().Add(5*time.Second))
@@ -481,6 +480,9 @@ func (m *Module) Cancel(ctx context.Context, id string) (coretask.Task, error) {
 	if err == nil && changed && task.WorkflowID != "" {
 		m.reportWorkflowTask(task, coretask.StatusCancelled, task.Summary)
 		m.onWorkflowTaskFinished(task)
+	}
+	if err == nil {
+		task.ExecutorAgentID = m.taskExecutor(ctx, task)
 	}
 	return task, err
 }
@@ -500,8 +502,12 @@ func (m *Module) Retry(ctx context.Context, id string) (coretask.Task, error) {
 	if err != nil {
 		return coretask.Task{}, err
 	}
-	m.startAttempt(task.ID, task.Attempt)
-	return m.getTask(ctx, id)
+	m.startRetriedTask(task)
+	task, err = m.getTask(ctx, id)
+	if err == nil {
+		task.ExecutorAgentID = m.taskExecutor(ctx, task)
+	}
+	return task, err
 }
 
 func (m *Module) startAttempt(id string, attempt int) {
@@ -554,7 +560,7 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 	if !m.beginTaskNotice(ctx, &task, 2) {
 		return
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	m.emitProgress(ctx, task)
 	m.insertTaskCheckpoint(task, "dispatch")
 
@@ -585,7 +591,7 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 			task.Summary = fmt.Sprintf("任务超出步数预算（%d 步）", maxSteps)
 			task.UpdatedAt = time.Now().UnixMilli()
 			if m.saveExecution(ctx, &task, 0, nil, false) {
-				m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+				m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 			}
 			return
 		}
@@ -595,7 +601,7 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 		if !m.saveExecution(ctx, &task, i+1, nil, false) {
 			return
 		}
-		m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, step.PhaseID, step.ID))
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, step.PhaseID, step.ID))
 		m.emitProgress(ctx, task)
 		select {
 		case <-time.After(stepDelay):
@@ -615,7 +621,7 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 		if !m.saveExecution(ctx, &task, i+1, nil, false) {
 			return
 		}
-		m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, step.PhaseID, step.ID))
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, step.PhaseID, step.ID))
 		m.emitProgress(ctx, task)
 
 	}
@@ -635,7 +641,7 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 		if !m.saveExecution(ctx, &task, 0, nil, !retrying) {
 			return
 		}
-		m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 		if task.WorkflowID != "" {
 			m.reportWorkflowTask(task, coretask.StatusFailed, task.Summary)
 			if retrying {
@@ -659,7 +665,7 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 	if !m.saveExecution(ctx, &task, 0, &task.Summary, true) {
 		return
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	m.emitProgress(ctx, task)
 	m.notifyDependents(ctx, task.ID)
 	m.retriggerEach(ctx, task)
@@ -674,7 +680,7 @@ func (m *Module) saveAndEmit(ctx context.Context, task coretask.Task, phaseID, s
 		m.log.Error("保存任务失败", "err", err, "taskId", task.ID)
 		return false
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, phaseID, stepID))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, phaseID, stepID))
 	m.emitProgress(ctx, task)
 	if task.Status == coretask.StatusDone {
 		m.finalizeTask(ctx, &task)
@@ -768,6 +774,16 @@ func (m *Module) emitProgress(ctx context.Context, task coretask.Task) {
 		"progress":    task.Progress,
 		"updatedAtMs": task.UpdatedAt,
 	})
+}
+
+func (m *Module) taskEvent(ctx context.Context, task coretask.Task, phaseID, stepID string) map[string]any {
+	executor, err := m.resolveTaskExecutor(ctx, task)
+	task.ExecutorAgentID = executor
+	payload := taskEvent(task, phaseID, stepID)
+	if err != nil {
+		delete(payload, "executorAgentId")
+	}
+	return payload
 }
 
 func taskEvent(task coretask.Task, phaseID, stepID string) map[string]any {

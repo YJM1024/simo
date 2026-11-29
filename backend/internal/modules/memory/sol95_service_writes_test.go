@@ -55,6 +55,13 @@ func TestUnitSol95SubmitCommitsReceiptWithDerivedIndexesOrReturnsNoSuccess(t *te
 	}
 }
 
+func sol95ExpectExistingWriteTarget(mock sqlmock.Sqlmock, mode, kind string) *sqlmock.ExpectedQuery {
+	if mode == "retract" {
+		return sol30Query(mock, "AND i.kind=? AND i.key=?", "global", "agent:simo", "simo", "normal", kind, "slot")
+	}
+	return sol30Query(mock, "WHERE status = 'active' AND scope = ? AND kind = ? AND key = ?", "global", kind, "slot")
+}
+
 func TestUnitSol95SubmitRequiresHistoryBeforeReplacingExistingEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, mode, authority, newContent string
@@ -77,7 +84,7 @@ func TestUnitSol95SubmitRequiresHistoryBeforeReplacingExistingEvidence(t *testin
 				oldContent = "展品用途是演示"
 			}
 			mock.ExpectBegin()
-			sol30Query(mock, "WHERE status = 'active' AND scope = ? AND kind = ? AND key = ?", "global", tc.kind, "slot").
+			sol95ExpectExistingWriteTarget(mock, tc.mode, tc.kind).
 				WillReturnRows(sol30Rows(sol30ItemCols).
 					AddRow(sol30LegacyItem("old", tc.kind, "global", "slot", oldContent, "active", 5)...))
 			sol95FailExec(mock, "INSERT INTO memory_item_history", down, "old", tc.kind, "global", oldContent,
@@ -162,7 +169,7 @@ func TestUnitSol95SubmitRollsBackWhenUpdatingLegacyVersionFails(t *testing.T) {
 			m, mock, _ := sol95Module(t)
 			mock.ExpectBegin()
 			down := errors.New("legacy version unavailable")
-			sol30Query(mock, "WHERE status = 'active' AND scope = ? AND kind = ? AND key = ?", "global", tc.kind, "slot").
+			sol95ExpectExistingWriteTarget(mock, tc.mode, tc.kind).
 				WillReturnRows(sol30Rows(sol30ItemCols).AddRow(sol30LegacyItem("old", tc.kind, "global", "slot", tc.oldText, "active", 5)...))
 			sol30ExpectLegacyHistory(mock, tc.kind, "global", tc.oldText)
 			text := tc.oldText

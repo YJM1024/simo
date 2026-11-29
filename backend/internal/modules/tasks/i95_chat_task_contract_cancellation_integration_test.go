@@ -1,0 +1,532 @@
+package tasks
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"simo/internal/core/eventlog"
+	"simo/internal/core/module"
+	"simo/internal/core/store"
+	coretask "simo/internal/core/task"
+	"simo/internal/modules/chat"
+	"simo/internal/modules/sessions"
+	platformlog "simo/internal/platform/log"
+	"simo/internal/platform/sqlite"
+	"simo/internal/platform/workspace"
+)
+
+type i95ContractCancellationGate struct {
+	taskStorage
+	started, resume chan struct{}
+	paused          atomic.Bool
+	blockOrdering   bool
+}
+
+type i95BeforeTaskCommitKey struct{}
+type i95AfterTaskCommitKey struct{}
+
+func (g *i95ContractCancellationGate) wait(ctx context.Context) error {
+	close(g.started)
+	select {
+	case <-g.resume:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (g *i95ContractCancellationGate) Write(ctx context.Context, write func(*sql.Tx) error) error {
+	if ctx.Value(i95BeforeTaskCommitKey{}) == true && g.paused.CompareAndSwap(false, true) {
+		if err := g.wait(ctx); err != nil {
+			return err
+		}
+	}
+	err := g.taskStorage.Write(ctx, write)
+	if err == nil && ctx.Value(i95AfterTaskCommitKey{}) == true && g.paused.CompareAndSwap(false, true) {
+		return g.wait(ctx)
+	}
+	return err
+}
+
+func (g *i95ContractCancellationGate) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if g.blockOrdering && strings.Contains(query, "SELECT id FROM tasks WHERE id IN") && g.paused.CompareAndSwap(false, true) {
+		if err := g.wait(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return g.taskStorage.Query(ctx, query, args...)
+}
+
+func i95ContractCancellationSite(t *testing.T, blockOrdering bool) (*sqlite.DB, *Module, *sessions.Module, *http.ServeMux, *i95ContractCancellationGate) {
+	t.Helper()
+	ctx := t.Context()
+	home := t.TempDir()
+	db, err := sqlite.Open(filepath.Join(home, "contract.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	policy, err := workspace.New(home, filepath.Join(home, "workspace"), filepath.Join(home, "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, logger := store.New(db), platformlog.Discard()
+	events := eventlog.New(st)
+	worker := New(st, events, logger, policy)
+	worker.StartDelay = time.Hour
+	gate := &i95ContractCancellationGate{taskStorage: worker.store, started: make(chan struct{}), resume: make(chan struct{}), blockOrdering: blockOrdering}
+	worker.store = gate
+	sessionSvc := sessions.New(st, logger, sessions.Options{Events: events, Workspace: policy, Tasks: worker})
+	worker.SetSessions(sessionSvc)
+	chatSvc := chat.New(st, events, nil, worker, nil, policy, logger, chat.Options{Sessions: sessionSvc, Spec: sessionSvc})
+	if err := db.Migrate(ctx, "core/eventlog", eventlog.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	for _, service := range []module.Module{sessionSvc, chatSvc, worker} {
+		if err := db.Migrate(ctx, service.ID(), service.Migrations()); err != nil {
+			t.Fatal(err)
+		}
+		service.Register(mux)
+	}
+	if err := worker.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := worker.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	return db, worker, sessionSvc, mux, gate
+}
+
+func TestIntegrationI95ContractConcurrentCancelDoesNotCancelANewerAttempt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, worker, sessionSvc, mux, gate := i95ContractCancellationSite(t, true)
+	release := sync.OnceFunc(func() { close(gate.resume) })
+	defer release()
+	owner, err := sessionSvc.Create(ctx, "main", "Confirm the latest cancellation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, jsonBody string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(jsonBody)))
+		return recorder
+	}
+	decode := func(response *httptest.ResponseRecorder, status int, data any) {
+		t.Helper()
+		if response.Code != status {
+			t.Fatalf("status %d, expected %d: %s", response.Code, status, response.Body)
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := "/api/sessions/" + owner.ID + "/tasks"
+	var batch coretask.BatchCreateResult
+	decode(do("POST", base, `{"tasks":[{"title":"Close the selected statement"}]}`), 201, &batch)
+	if len(batch.Tasks) != 1 {
+		t.Fatal(batch)
+	}
+	id := batch.Tasks[0].ID
+	path := base + "/" + id
+	paused := make(chan *httptest.ResponseRecorder, 1)
+	go func() { paused <- do("POST", path+"/cancel", "") }()
+	select {
+	case <-gate.started:
+	case <-ctx.Done():
+		t.Fatal("the first cancellation did not reach the stored attempt lookup")
+	}
+	type cancellation struct {
+		Task      coretask.Task
+		Cancelled []string
+		Changed   bool
+	}
+	var cancelled cancellation
+	decode(do("POST", path+"/cancel", ""), 200, &cancelled)
+	if !cancelled.Changed || len(cancelled.Cancelled) != 1 || cancelled.Cancelled[0] != id || cancelled.Task.Attempt != 1 || cancelled.Task.EndMessageID == "" {
+		t.Fatal(cancelled)
+	}
+	var retry struct{ Task coretask.Task }
+	decode(do("POST", path+"/retry", ""), 200, &retry)
+	if retry.Task.ID != id || retry.Task.Attempt != 2 || retry.Task.Status != coretask.StatusQueued || retry.Task.EndMessageID != "" {
+		t.Fatal(retry)
+	}
+	release()
+	var outdated cancellation
+	select {
+	case response := <-paused:
+		decode(response, 200, &outdated)
+	case <-ctx.Done():
+		t.Fatal("original cancellation could not read the newer attempt")
+	}
+	if outdated.Changed || len(outdated.Cancelled) != 0 || outdated.Task.ID != id || outdated.Task.Attempt != 2 || outdated.Task.Status != coretask.StatusQueued {
+		t.Fatalf("older browser canceled work that was never selected: %+v", outdated)
+	}
+	var receipts int
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress'`, id).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("expected one historical cancellation notice: %d (%v)", receipts, err)
+	}
+	if stored, err := worker.Get(ctx, id); err != nil || stored.Attempt != 2 || stored.Status != coretask.StatusQueued || stored.EndMessageID != "" {
+		t.Fatalf("old request altered the retried task: %+v (%v)", stored, err)
+	}
+}
+
+func TestIntegrationI95ContractLateConfirmationCannotOverrideACommittedCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, worker, sessionSvc, mux, gate := i95ContractCancellationSite(t, false)
+	release := sync.OnceFunc(func() { close(gate.resume) })
+	defer release()
+	owner, err := sessionSvc.Create(ctx, "main", "Confirm the previously queued review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(reqCtx context.Context, path, raw string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		incoming := httptest.NewRequestWithContext(reqCtx, "POST", path, strings.NewReader(raw))
+		incoming.RemoteAddr = "127.0.0.1:50000"
+		mux.ServeHTTP(recorder, incoming)
+		return recorder
+	}
+	base := "/api/sessions/" + owner.ID + "/tasks"
+	created := request(ctx, base, `{"mode":"plan","tasks":[{"title":"Review the late submission","steps":["Read submission","Sign decision"]}]}`)
+	var batch coretask.BatchCreateResult
+	if err := json.Unmarshal(created.Body.Bytes(), &batch); err != nil || created.Code != 201 || len(batch.Tasks) != 1 {
+		t.Fatalf("no created task: %d %s (%v)", created.Code, created.Body, err)
+	}
+	task := batch.Tasks[0]
+	if err := db.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET status='running',waiting_reason='confirmation',waiting_since=9 WHERE id=?", task.ID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE task_steps SET status='running' WHERE task_id=? AND seq=1", task.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := base + "/" + task.ID + "/confirmation"
+	confirmed := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		confirmed <- request(context.WithValue(ctx, i95BeforeTaskCommitKey{}, true), path, `{"decision":"confirm"}`)
+	}()
+	select {
+	case <-gate.started:
+	case <-ctx.Done():
+		t.Fatal("confirmation could not reach the transaction gate")
+	}
+	refused := request(ctx, path, `{"decision":"cancel"}`)
+	var cancelled struct{ Task coretask.Task }
+	if err := json.Unmarshal(refused.Body.Bytes(), &cancelled); err != nil || refused.Code != 200 || cancelled.Task.EndMessageID == "" || cancelled.Task.Outcome != "cancelled_by_user" {
+		t.Fatalf("operator cancellation did not reach a durable decision: %d %s (%v)", refused.Code, refused.Body, err)
+	}
+	release()
+	select {
+	case outdated := <-confirmed:
+		var data map[string]any
+		if err := json.Unmarshal(outdated.Body.Bytes(), &data); err != nil || outdated.Code != 409 || data["code"] != "task_state_conflict" {
+			t.Fatalf("late confirmation did not recheck its decision: %d %s (%v)", outdated.Code, outdated.Body, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("late confirmation did not return")
+	}
+	after, err := worker.ConvTaskDetail(ctx, owner.ID, task.ID, 1, 0)
+	if err != nil || after.Task.Attempt != 1 || after.Task.Status != coretask.StatusFailed || after.Task.EndMessageID != cancelled.Task.EndMessageID ||
+		len(after.Steps) != 2 || after.Steps[0].Status != "failed" || after.Steps[1].Status != "pending" {
+		t.Fatalf("late confirmation altered the original result: %+v (%v)", after, err)
+	}
+	var receipts int
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress'`, task.ID).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("expected exactly one confirmation terminal notice: %d (%v)", receipts, err)
+	}
+}
+
+func TestIntegrationI95ContractCommittedBatchRemainsReplayableWhenItsFirstResponseCannotBeRead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, _, sessionSvc, mux, gate := i95ContractCancellationSite(t, false)
+	release := sync.OnceFunc(func() { close(gate.resume) })
+	defer release()
+	owner, err := sessionSvc.Create(ctx, "main", "Restore the missing batch acknowledgement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/sessions/" + owner.ID + "/tasks"
+	const body = `{"mode":"plan","clientMutationId":"persisted-ack","tasks":[{"title":"Confirm stored totals"}]}`
+	submit := func(reqCtx context.Context) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequestWithContext(reqCtx, "POST", base, strings.NewReader(body)))
+		return rec
+	}
+	response := make(chan *httptest.ResponseRecorder, 1)
+	go func() { response <- submit(context.WithValue(ctx, i95AfterTaskCommitKey{}, true)) }()
+	select {
+	case <-gate.started:
+	case <-ctx.Done():
+		t.Fatal("batch did not reach its durable receipt before responding")
+	}
+	var batchID, messageID, taskID string
+	if err := db.QueryRow(ctx, `SELECT b.id,b.message_id,t.id FROM task_batches b JOIN tasks t ON t.batch_id=b.id
+		WHERE b.session_id=? AND b.client_mutation_id='persisted-ack'`, owner.ID).Scan(&batchID, &messageID, &taskID); err != nil {
+		t.Fatal(err)
+	}
+	rename := func(statement string) {
+		t.Helper()
+		if err := db.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, statement)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("ALTER TABLE tasks RENAME TO temporarily_unreadable_batch_response")
+	release()
+	select {
+	case first := <-response:
+		var data map[string]any
+		if err := json.Unmarshal(first.Body.Bytes(), &data); err != nil || first.Code != 500 || data["batchId"] != nil || data["tasks"] != nil {
+			t.Fatalf("unreadable first result returned partial state: %d %s (%v)", first.Code, first.Body, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("initial batch response did not finish")
+	}
+	rename("ALTER TABLE temporarily_unreadable_batch_response RENAME TO tasks")
+	repeated := submit(ctx)
+	var recovered coretask.BatchCreateResult
+	if err := json.Unmarshal(repeated.Body.Bytes(), &recovered); err != nil || repeated.Code != 201 || !recovered.Idempotent ||
+		recovered.BatchID != batchID || recovered.MessageID != messageID || len(recovered.Tasks) != 1 || recovered.Tasks[0].ID != taskID {
+		t.Fatalf("same browser request received a different batch: %d %s (%v)", repeated.Code, repeated.Body, err)
+	}
+	var notices int
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.id')=?`, eventlog.TypeMessageCreated, messageID).Scan(&notices); err != nil || notices != 1 {
+		t.Fatalf("batch acknowledgement was published %d times (%v)", notices, err)
+	}
+}
+
+func TestIntegrationI95ContractCommittedCancellationCanBeReadBackAfterTemporaryStorageLoss(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, _, sessionSvc, mux, gate := i95ContractCancellationSite(t, false)
+	release := sync.OnceFunc(func() { close(gate.resume) })
+	defer release()
+	owner, err := sessionSvc.Create(ctx, "main", "Restore a missing cancellation acknowledgement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(reqCtx context.Context, path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequestWithContext(reqCtx, "POST", path, strings.NewReader(body)))
+		return rec
+	}
+	base := "/api/sessions/" + owner.ID + "/tasks"
+	initial := post(ctx, base, `{"tasks":[{"title":"Cancel the approved review"}]}`)
+	var batch coretask.BatchCreateResult
+	if err := json.Unmarshal(initial.Body.Bytes(), &batch); err != nil || initial.Code != 201 || len(batch.Tasks) != 1 {
+		t.Fatalf("creation returned %d %s (%v)", initial.Code, initial.Body, err)
+	}
+	item := batch.Tasks[0]
+	path := base + "/" + item.ID + "/cancel"
+	response := make(chan *httptest.ResponseRecorder, 1)
+	go func() { response <- post(context.WithValue(ctx, i95AfterTaskCommitKey{}, true), path, "") }()
+	select {
+	case <-gate.started:
+	case <-ctx.Done():
+		t.Fatal("cancellation did not commit before its response")
+	}
+	var resultingMessage string
+	if err := db.QueryRow(ctx, "SELECT end_message_id FROM tasks WHERE id=? AND status='cancelled'", item.ID).Scan(&resultingMessage); err != nil || resultingMessage == "" {
+		t.Fatalf("no durable cancellation: %q (%v)", resultingMessage, err)
+	}
+	exec := func(statement string) {
+		t.Helper()
+		if err := db.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, statement)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("ALTER TABLE tasks RENAME TO temporarily_unreadable_cancellation_response")
+	release()
+	select {
+	case initial := <-response:
+		var data map[string]any
+		if err := json.Unmarshal(initial.Body.Bytes(), &data); err != nil || initial.Code != 500 || data["cancelled"] != nil {
+			t.Fatalf("unknown readback advertised a cancellation result: %d %s (%v)", initial.Code, initial.Body, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("cancellation response did not return")
+	}
+	exec("ALTER TABLE temporarily_unreadable_cancellation_response RENAME TO tasks")
+	repeated := post(ctx, path, "")
+	var visible struct {
+		Task      coretask.Task
+		Cancelled []string
+		Changed   bool
+	}
+	if err := json.Unmarshal(repeated.Body.Bytes(), &visible); err != nil || repeated.Code != 200 || visible.Changed || len(visible.Cancelled) != 0 ||
+		visible.Task.ID != item.ID || visible.Task.Status != coretask.StatusCancelled || visible.Task.EndMessageID != resultingMessage {
+		t.Fatalf("retry did not return the original terminal task: %d %s (%v)", repeated.Code, repeated.Body, err)
+	}
+	var messages int
+	if err := db.QueryRow(ctx, "SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress'", item.ID).Scan(&messages); err != nil || messages != 1 {
+		t.Fatalf("cancellation replay created %d notices (%v)", messages, err)
+	}
+}
+
+func TestIntegrationI95ContractConcurrentTaskRetryPreservesOneNewAttempt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, _, sessionSvc, mux, gate := i95ContractCancellationSite(t, false)
+	release := sync.OnceFunc(func() { close(gate.resume) })
+	defer release()
+	owner, err := sessionSvc.Create(ctx, "main", "Continue a canceled report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(reqCtx context.Context, path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequestWithContext(reqCtx, "POST", path, strings.NewReader(body)))
+		return rec
+	}
+	base := "/api/sessions/" + owner.ID + "/tasks"
+	created := post(ctx, base, `{"tasks":[{"title":"Review corrected validation"}]}`)
+	var batch coretask.BatchCreateResult
+	if err := json.Unmarshal(created.Body.Bytes(), &batch); err != nil || created.Code != 201 || len(batch.Tasks) != 1 {
+		t.Fatalf("creation returned %d %s (%v)", created.Code, created.Body, err)
+	}
+	taskID := batch.Tasks[0].ID
+	path := base + "/" + taskID
+	if stopped := post(ctx, path+"/cancel", ""); stopped.Code != 200 {
+		t.Fatalf("cancellation returned %d: %s", stopped.Code, stopped.Body)
+	}
+	waiting := make(chan *httptest.ResponseRecorder, 1)
+	go func() { waiting <- post(context.WithValue(ctx, i95BeforeTaskCommitKey{}, true), path+"/retry", "") }()
+	select {
+	case <-gate.started:
+	case <-ctx.Done():
+		t.Fatal("first retry did not reach the original attempt reservation")
+	}
+	other := post(ctx, path+"/retry", "")
+	var result struct {
+		Task    coretask.Task
+		Attempt int
+	}
+	if err := json.Unmarshal(other.Body.Bytes(), &result); err != nil || other.Code != 200 || result.Attempt != 2 || result.Task.ID != taskID || result.Task.Status != coretask.StatusQueued {
+		t.Fatalf("other browser did not create exactly one new attempt: %d %s (%v)", other.Code, other.Body, err)
+	}
+	release()
+	select {
+	case refused := <-waiting:
+		var data map[string]any
+		if err := json.Unmarshal(refused.Body.Bytes(), &data); err != nil || refused.Code != 409 || data["code"] != "task_state_conflict" {
+			t.Fatalf("stale retry produced an unexpected result: %d %s (%v)", refused.Code, refused.Body, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("first retry did not finish")
+	}
+	var attempt, receipts int
+	var status string
+	if err := db.QueryRow(ctx, `SELECT attempt,status,(SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress') FROM tasks WHERE id=?`,
+		taskID, taskID).Scan(&attempt, &status, &receipts); err != nil || attempt != 2 || status != coretask.StatusQueued || receipts != 1 {
+		t.Fatalf("concurrent retries changed the persisted attempt or prior cancellation: %d %s notices=%d (%v)", attempt, status, receipts, err)
+	}
+}
+
+func TestIntegrationI95ContractCommittedConfirmationRemainsReadableAfterLegacyMirrorFault(t *testing.T) {
+	for _, fixture := range []string{"task snapshot", "old step JSON", "step rows"} {
+		t.Run(fixture, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			db, worker, sessionSvc, mux, gate := i95ContractCancellationSite(t, false)
+			release := sync.OnceFunc(func() { close(gate.resume) })
+			defer release()
+			owner, err := sessionSvc.Create(ctx, "main", "Read the original decision receipt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			post := func(reqCtx context.Context, path, raw string) *httptest.ResponseRecorder {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequestWithContext(reqCtx, "POST", path, strings.NewReader(raw))
+				req.RemoteAddr = "127.0.0.1:50000"
+				mux.ServeHTTP(rec, req)
+				return rec
+			}
+			base := "/api/sessions/" + owner.ID + "/tasks"
+			started := post(ctx, base, `{"mode":"plan","tasks":[{"title":"Cancel one outdated review","steps":["Open receipt"]}]}`)
+			var batch coretask.BatchCreateResult
+			if err := json.Unmarshal(started.Body.Bytes(), &batch); err != nil || started.Code != 201 || len(batch.Tasks) != 1 {
+				t.Fatalf("task creation returned %d %s (%v)", started.Code, started.Body, err)
+			}
+			item := batch.Tasks[0]
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if err := db.Write(ctx, func(tx *sql.Tx) error {
+					_, err := tx.ExecContext(ctx, query, args...)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec("UPDATE tasks SET status='running',waiting_reason='confirmation' WHERE id=?", item.ID)
+			exec("UPDATE task_steps SET status='running' WHERE task_id=?", item.ID)
+			path := base + "/" + item.ID + "/confirmation"
+			reply := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				reply <- post(context.WithValue(ctx, i95AfterTaskCommitKey{}, true), path, `{"decision":"cancel"}`)
+			}()
+			select {
+			case <-gate.started:
+			case <-ctx.Done():
+				t.Fatal("operator decision did not reach the durability point")
+			}
+			var messageID, originalSnapshot string
+			if err := db.QueryRow(ctx, "SELECT end_message_id,steps FROM tasks WHERE id=? AND status='failed'", item.ID).Scan(&messageID, &originalSnapshot); err != nil || messageID == "" {
+				t.Fatalf("no primary decision or receipt: %q (%v)", messageID, err)
+			}
+			restore := func() {}
+			switch fixture {
+			case "task snapshot":
+				exec("ALTER TABLE tasks RENAME TO unavailable_legacy_task_snapshot")
+				restore = func() { exec("ALTER TABLE unavailable_legacy_task_snapshot RENAME TO tasks") }
+			case "old step JSON":
+				exec("UPDATE tasks SET steps='unreadable legacy step blob' WHERE id=?", item.ID)
+				restore = func() { exec("UPDATE tasks SET steps=? WHERE id=?", originalSnapshot, item.ID) }
+			case "step rows":
+				exec("ALTER TABLE task_steps RENAME TO unavailable_legacy_steps")
+				restore = func() { exec("ALTER TABLE unavailable_legacy_steps RENAME TO task_steps") }
+			}
+			release()
+			select {
+			case final := <-reply:
+				var response struct{ Task coretask.Task }
+				if err := json.Unmarshal(final.Body.Bytes(), &response); err != nil || final.Code != 200 || response.Task.ID != item.ID ||
+					response.Task.EndMessageID != messageID || response.Task.Outcome != "cancelled_by_user" {
+					t.Fatalf("legacy compatibility read changed the committed outcome: %d %s (%v)", final.Code, final.Body, err)
+				}
+			case <-ctx.Done():
+				t.Fatal("confirmation did not finish after legacy recovery fault")
+			}
+			restore()
+			final, err := worker.ConvTaskDetail(ctx, owner.ID, item.ID, 1, 0)
+			if err != nil || final.Task.EndMessageID != messageID || len(final.Steps) != 1 || final.Steps[0].ID != item.Steps[0].ID || final.Steps[0].Status != "failed" {
+				t.Fatalf("restored task did not still have its committed primary step: %+v (%v)", final, err)
+			}
+			var notices int
+			if err := db.QueryRow(ctx, "SELECT COUNT(*) FROM messages WHERE id=? AND task_id=? AND category='progress'", messageID, item.ID).Scan(&notices); err != nil || notices != 1 {
+				t.Fatalf("committed decision yielded %d receipts (%v)", notices, err)
+			}
+		})
+	}
+}

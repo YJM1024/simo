@@ -307,7 +307,7 @@ func (m *Module) ConfirmTaskPlan(ctx context.Context, sessionID, planID string) 
 			"task_count": len(plan.TaskIDs), "child_session_count": len(plan.ChildSessionIDs),
 		})
 		for _, task := range createdTasks {
-			m.emit(ctx, eventlog.TypeTaskCreated, taskEvent(task, "", ""))
+			m.emit(ctx, eventlog.TypeTaskCreated, m.taskEvent(ctx, task, "", ""))
 		}
 		// 确认即执行：派生任务走与批量创建相同的入队路径，否则 queued 只在启动恢复时被消费，任务会一直停在 pending（DEC-43）。
 		for _, task := range createdTasks {

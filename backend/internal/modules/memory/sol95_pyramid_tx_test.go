@@ -110,7 +110,7 @@ func TestUnitSol95RetractionRollsBackIfDerivedStateCannotBeCleared(t *testing.T)
 			a := sqlmock.AnyArg()
 			down := errors.New("derived retraction failed")
 			mock.ExpectBegin()
-			sol30Query(mock, "FROM memory_items WHERE id = ?", "old").WillReturnRows(sol30Rows(sol30ItemCols).
+			sol30Query(mock, "AND i.id=?", scope, "agent:simo", "simo", "normal", "old").WillReturnRows(sol30Rows(sol30ItemCols).
 				AddRow(sol30LegacyItem("old", "fact", scope, "color", content, "active", 5)...))
 			sol30ExpectLegacyHistory(mock, "fact", scope, content)
 			sol30Exec(mock, "UPDATE memory_items SET", "fact", scope, "color", content, "user", "inferred", .7,
@@ -136,7 +136,7 @@ func TestUnitSol95RetractionRollsBackIfDerivedStateCannotBeCleared(t *testing.T)
 			}
 			mock.ExpectRollback()
 
-			got, err := m.Submit(t.Context(), corememory.Candidate{Mode: "retract", TargetID: "old"})
+			got, err := m.Submit(t.Context(), corememory.Candidate{Mode: "retract", Scope: scope, TargetID: "old"})
 			if !errors.Is(err, down) || got.Item.ID != "" || got.Outcome != "" {
 				t.Fatalf("partially retracted evidence %#v, %v", got, err)
 			}

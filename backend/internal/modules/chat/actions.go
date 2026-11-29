@@ -220,8 +220,8 @@ func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": map[string]any{"code": "DENIED_NEVER", "message": "never 策略拒绝执行"}})
 		return
 	}
-	run := func(response http.ResponseWriter) {
-		m.executeAllowedHTTPAction(response, r, def, sessionID, args, source, viewPageID)
+	run := func(response http.ResponseWriter) bool {
+		return m.executeAllowedHTTPAction(response, r, def, sessionID, args, source, viewPageID)
 	}
 	if viewPageID != "" && !def.ReadOnly && !dryRun {
 		m.runViewWriteOnce(w, r, sessionID, viewPageID, name, args, run)
@@ -230,26 +230,33 @@ func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
 	run(w)
 }
 
-func (m *Module) executeAllowedHTTPAction(w http.ResponseWriter, r *http.Request, def coreaction.Definition, sessionID string, args map[string]any, source any, viewPageID string) {
+// executeAllowedHTTPAction reports whether approval failed before insertion and the action may be retried.
+func (m *Module) executeAllowedHTTPAction(w http.ResponseWriter, r *http.Request, def coreaction.Definition, sessionID string, args map[string]any, source any, viewPageID string) bool {
 	name := def.Name
 	if def.Risk == "R3" {
 		if m.hasSessionGrant(r.Context(), sessionID, coreaction.ToolName(name), args) {
 			data, err := m.executeAction(localDecisionContext(r), sessionID, name, args)
 			if err != nil {
 				m.writeActionError(w, err)
-				return
+				return false
 			}
 			m.auditEvent(r.Context(), eventlog.TypeActionExecuted, map[string]any{"action": name, "sessionId": sessionID, "risk": def.Risk, "source": source})
 			httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "action": name, "data": data})
-			return
+			return false
 		}
 		approval, err := m.createApproval(r.Context(), sessionID, coreaction.ToolName(name), args, def.Risk, m.currentPermissions(sessionID).Sandbox)
 		if err != nil {
-			httpserver.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": map[string]any{"code": "APPROVAL_REQUIRED", "message": "该动作需要审批", "risk": def.Risk}})
-			return
+			message := "暂时无法保存审批，请在审批列表核对"
+			var writeErr *approvalWriteError
+			retry := errors.As(err, &writeErr) && !writeErr.inserted
+			if retry {
+				message = "暂时无法保存审批，请稍后重试"
+			}
+			httpserver.WriteJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": map[string]any{"code": "APPROVAL_UNAVAILABLE", "message": message, "risk": def.Risk}})
+			return retry
 		}
 		httpserver.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": map[string]any{"code": "APPROVAL_REQUIRED", "message": "该动作需要审批", "risk": def.Risk, "approvalId": approval.ID}})
-		return
+		return false
 	}
 	var data any
 	var err error
@@ -257,17 +264,18 @@ func (m *Module) executeAllowedHTTPAction(w http.ResponseWriter, r *http.Request
 		data, err = m.viewData(r.Context(), sessionID, viewPageID, map[string]any{"action": name, "args": args})
 		if err != nil {
 			m.writeViewError(w, err)
-			return
+			return false
 		}
 	} else {
 		data, err = m.executeAction(localDecisionContext(r), sessionID, name, args)
 	}
 	if err != nil {
 		m.writeActionError(w, err)
-		return
+		return false
 	}
 	m.auditEvent(r.Context(), eventlog.TypeActionExecuted, map[string]any{"action": name, "sessionId": sessionID, "risk": def.Risk, "source": source})
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "action": name, "data": data})
+	return false
 }
 
 func (m *Module) writeActionError(w http.ResponseWriter, err error) {

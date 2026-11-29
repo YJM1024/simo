@@ -161,7 +161,7 @@ func TestIntegrationMemoryRetractingOpinionKeepsOriginalSource(t *testing.T) {
 	c := corememory.Candidate{Scope: "domain:tasting", Content: "夏季宜用白茶", Type: "semantic", Assertion: "opinion", AttributedTo: "主品评员", OwnerAgent: "agent:tea", EntityRefs: []string{"ent-drink"}, Refs: []string{"msg-review"}}
 	item := contractSubmit(t, m, c, "accepted")
 	initial := contractGet(t, m, "/api/memory/items/"+item.ID)
-	contractSubmit(t, m, corememory.Candidate{Scope: c.Scope, TargetID: item.ID, Mode: "retract"}, "retracted")
+	contractSubmit(t, m, corememory.Candidate{Scope: c.Scope, TargetID: item.ID, Mode: "retract", OwnerAgent: c.OwnerAgent}, "retracted")
 	final := contractGet(t, m, "/api/memory/items/"+item.ID)
 	a, b := initial["item"].(map[string]any), final["item"].(map[string]any)
 	if b["status"] != "retracted" {

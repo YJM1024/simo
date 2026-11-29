@@ -11,6 +11,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	coresession "simo/internal/core/session"
+	corespec "simo/internal/core/spec"
 	coretask "simo/internal/core/task"
 	"simo/internal/platform/llm"
 )
@@ -21,7 +22,7 @@ func TestUnitAppArchiveKeepsChildTaskReadableInItsOwnSession(t *testing.T) {
 	open, mock := sol95AppStorage(t)
 	sol95Schema(mock, "core/eventlog", 1)
 	for range 2 {
-		sol95Schema(mock, "sessions", 6)
+		sol95Schema(mock, "sessions", 7)
 		sol95Schema(mock, "tasks", 14)
 	}
 	a, err := buildAppWithDatabaseOpener(t.Context(), cfg, slog.New(slog.DiscardHandler), llm.NewMock(), open)
@@ -43,6 +44,8 @@ func TestUnitAppArchiveKeepsChildTaskReadableInItsOwnSession(t *testing.T) {
 		query("FROM task_artifacts WHERE task_id = ?").WithArgs(taskID).
 			WillReturnRows(rows("id task_id name mime size created_at delivery_kind storage_scope workspace_rel_path").
 				AddRow("delivery", taskID, "对账.csv", "text/csv", 20, 35, "user_delivery", "legacy_artifacts", ""))
+		query("SELECT executor_agent_id FROM specs WHERE session_id=? AND executor_configured=1").WithArgs(childID).
+			WillReturnRows(rows("executor_agent_id").AddRow(corespec.ExecutorTaskNPC))
 		query("SELECT parent_id, id FROM sessions WHERE parent_id IN").WithArgs(childID).WillReturnRows(rows("parent_id id"))
 		query("FROM task_steps WHERE task_id = ?").WithArgs(taskID).WillReturnRows(rows("id"))
 		query("SELECT step_id, COUNT(*) FROM task_traces").WithArgs(taskID).WillReturnRows(rows("step_id count"))
@@ -101,6 +104,7 @@ func TestUnitAppArchiveKeepsChildTaskReadableInItsOwnSession(t *testing.T) {
 	after := readTask()
 	if before.Status != coretask.StatusDone || after.Status != before.Status || after.ID != taskID ||
 		after.SessionID != childID || after.Progress != before.Progress || after.EndMessageID != before.EndMessageID ||
+		before.ExecutorAgentID != corespec.ExecutorTaskNPC || after.ExecutorAgentID != before.ExecutorAgentID ||
 		len(after.Artifacts) != 1 || after.Artifacts[0].ID != "delivery" {
 		t.Fatalf("archiving parent changed child task: before %+v, after %+v", before, after)
 	}

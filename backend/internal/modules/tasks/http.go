@@ -223,7 +223,7 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 		m.writeTaskError(w, err)
 		return
 	}
-	decorateTask(&task)
+	m.decorateTask(r.Context(), &task)
 	m.decorateChildSessionsOne(r.Context(), &task)
 	payload := map[string]any{"ok": true, "task": task, "displayStatus": displayStatus(task.Status)}
 	// 新字段：步骤、轨迹、上下文与预算；旧客户端不读这些键也不受影响。

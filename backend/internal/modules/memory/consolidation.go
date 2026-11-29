@@ -474,7 +474,7 @@ func classifyConsolidationText(text string) (string, string) {
 	case strings.Contains(text, "必须") || strings.Contains(text, "不要") || strings.Contains(text, "规则") || strings.Contains(text, "约定"):
 		return "norm", "rule"
 	case strings.Contains(text, "喜欢") || strings.Contains(text, "偏好") || strings.Contains(text, "习惯"):
-		return "semantic", "preference"
+		return "norm", "preference"
 	case strings.Contains(text, "完成") || strings.Contains(text, "交付") || strings.Contains(text, "进展"):
 		return "working", "progress"
 	default:

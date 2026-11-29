@@ -154,5 +154,33 @@ func migrations() []sqlite.Migration {
 				return nil
 			},
 		},
+		{Version: 7, Name: "preserve explicit per-session task executor selection", Up: migrateExplicitTaskExecutor},
 	}
+}
+
+func migrateExplicitTaskExecutor(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE specs ADD COLUMN executor_configured INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return err
+	}
+	// A non-default legacy executor must have been selected explicitly.
+	if _, err := tx.ExecContext(ctx, `UPDATE specs SET executor_configured=1 WHERE executor_agent_id IN ('agent:simo','simo')`); err != nil {
+		return err
+	}
+	var auditAvailable bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='events')`).Scan(&auditAvailable); err != nil || !auditAvailable {
+		return err
+	}
+	// An explicit NPC is distinguishable from the schema default only when the
+	// earlier executor change left an audit record. Other spec edits are irrelevant.
+	_, err := tx.ExecContext(ctx, `WITH spec_updates AS (
+		SELECT CASE WHEN json_valid(payload) THEN payload ELSE '{}' END AS change
+		FROM events WHERE type='spec.updated'
+	)
+	UPDATE specs SET executor_configured=1
+	WHERE executor_agent_id IN ('agent:task-npc','task-npc') AND id IN (
+		SELECT json_extract(change,'$.specId') FROM spec_updates, json_each(change,'$.changed')
+		WHERE json_type(change,'$.changed')='array' AND json_each.value='executorAgentId'
+		AND json_extract(change,'$.executorAgentId') IN ('agent:task-npc','task-npc')
+	)`)
+	return err
 }

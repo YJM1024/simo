@@ -123,11 +123,12 @@ func (m *Module) CreateWorkflow(ctx context.Context, input coretask.NewWorkflow)
 	}); err != nil {
 		return coretask.Workflow{}, err
 	}
+	m.assignTaskExecutors(ctx, tasks)
 	workflow.Tasks = tasks
 	m.emitWorkflow(workflow, eventlog.TypeWorkflowCreated)
 	for _, task := range tasks {
-		m.emit(ctx, eventlog.TypeTaskCreated, taskEvent(task, "", ""))
-		m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+		m.emit(ctx, eventlog.TypeTaskCreated, m.taskEvent(ctx, task, "", ""))
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	}
 	m.startReadyTasks(workflow.ID)
 	return workflow, nil
@@ -227,6 +228,7 @@ func (m *Module) workflowTasks(ctx context.Context, workflowID string) ([]coreta
 		}
 		out[i].Artifacts = artifacts
 	}
+	m.assignTaskExecutors(ctx, out)
 	return out, nil
 }
 
@@ -403,7 +405,7 @@ func (m *Module) updateWorkflow(ctx context.Context, id, status, summary string)
 // The finishing workflow schedules its own dependents after recording its result.
 func (m *Module) scheduleWaitingWorkflows(ctx context.Context, completedWorkflow string) {
 	rows, err := m.store.Query(ctx, `SELECT id FROM workflows w WHERE status='running' AND id<>?
-		AND EXISTS (SELECT 1 FROM tasks t WHERE t.workflow_id=w.id AND t.status='pending')
+		AND EXISTS (SELECT 1 FROM tasks t WHERE t.workflow_id=w.id AND t.status IN ('pending','queued') AND t.waiting_reason='')
 		ORDER BY created_at,rowid`, completedWorkflow)
 	if err != nil {
 		m.log.Warn("查询等待执行的工作流失败", "err", err)
@@ -429,6 +431,14 @@ func (m *Module) scheduleWaitingWorkflows(ctx context.Context, completedWorkflow
 	}
 }
 
+func (m *Module) startRetriedTask(task coretask.Task) {
+	if task.WorkflowID != "" {
+		m.startReadyTasks(task.WorkflowID)
+		return
+	}
+	m.startAttempt(task.ID, task.Attempt)
+}
+
 func (m *Module) startReadyTasks(workflowID string) {
 	m.wfMu.Lock()
 	defer m.wfMu.Unlock()
@@ -437,16 +447,29 @@ func (m *Module) startReadyTasks(workflowID string) {
 		return
 	}
 	tasks := wf.Tasks
+	// A durable queued retry may have been accepted while its workflow was
+	// paused. Only a queued generation with a live worker has reserved a slot.
+	m.mu.Lock()
+	live := make(map[string]int, len(m.active))
+	for id, handle := range m.active {
+		live[id] = handle.attempt
+	}
+	m.mu.Unlock()
 	byID := make(map[string]coretask.Task, len(tasks))
 	running := 0
 	for _, task := range tasks {
 		byID[task.ID] = task
-		if task.Status == coretask.StatusRunning || task.Status == coretask.StatusQueued {
+		generation, reserved := live[task.ID]
+		if task.Status == coretask.StatusRunning || task.Status == coretask.StatusQueued && reserved && generation == task.Attempt {
 			running++
 		}
 	}
 	var globalRunning int
-	if err := m.store.QueryRow(context.Background(), `SELECT COUNT(*) FROM tasks WHERE status IN ('running','queued')`).Scan(&globalRunning); err != nil {
+	active, _ := json.Marshal(live)
+	if err := m.store.QueryRow(context.Background(), `SELECT COUNT(*) FROM tasks WHERE status IN ('running','queued')
+		AND (status='running' OR workflow_id='' OR EXISTS (
+			SELECT 1 FROM json_each(?) worker WHERE worker.key=tasks.id AND worker.value=tasks.attempt
+		))`, string(active)).Scan(&globalRunning); err != nil {
 		m.log.Warn("读取任务并发数失败", "workflowId", workflowID, "err", err)
 		return
 	}
@@ -464,7 +487,9 @@ func (m *Module) startReadyTasks(workflowID string) {
 		if slots <= 0 || started >= slots {
 			break
 		}
-		if task.Status != coretask.StatusPending {
+		generation, reserved := live[task.ID]
+		if task.WaitingReason != "" || (task.Status != coretask.StatusPending &&
+			(task.Status != coretask.StatusQueued || reserved && generation == task.Attempt)) {
 			continue
 		}
 		ready := true
@@ -478,15 +503,16 @@ func (m *Module) startReadyTasks(workflowID string) {
 		if !ready {
 			continue
 		}
+		previousStatus := task.Status
 		task.Status = coretask.StatusQueued
 		task.UpdatedAt = time.Now().UnixMilli()
 		var claimed int64
 		ctx := context.Background()
 		if err := m.store.Write(ctx, func(tx *sql.Tx) error {
 			result, err := tx.ExecContext(ctx, `UPDATE tasks SET status='queued', updated_at=?
-				WHERE id=? AND attempt=? AND status='pending' AND workflow_id=?
+				WHERE id=? AND attempt=? AND status=? AND workflow_id=? AND waiting_reason=''
 				AND EXISTS(SELECT 1 FROM workflows WHERE id=? AND status='running')`,
-				task.UpdatedAt, task.ID, task.Attempt, workflowID, workflowID)
+				task.UpdatedAt, task.ID, task.Attempt, previousStatus, workflowID, workflowID)
 			if err != nil {
 				return err
 			}
@@ -495,7 +521,9 @@ func (m *Module) startReadyTasks(workflowID string) {
 		}); err != nil || claimed == 0 {
 			continue
 		}
-		m.emit(context.Background(), eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+		if previousStatus == coretask.StatusPending {
+			m.emit(context.Background(), eventlog.TypeTaskUpdated, m.taskEvent(context.Background(), task, "", ""))
+		}
 		m.startAttempt(task.ID, task.Attempt)
 		started++
 	}
@@ -602,7 +630,7 @@ func (m *Module) onWorkflowTaskFinished(task coretask.Task) {
 			return
 		}
 		for _, member := range blocked {
-			m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(member, "", ""))
+			m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, member, "", ""))
 		}
 	}
 	m.startReadyTasks(task.WorkflowID)
@@ -613,14 +641,19 @@ func (m *Module) reportWorkflowTask(task coretask.Task, status, summary string) 
 }
 
 func (m *Module) reportWorkflowTaskText(task coretask.Task, status, summary, natural string) {
+	m.publishWorkflowTaskReport(context.Background(), task, status, summary, natural)
+}
+
+func (m *Module) publishWorkflowTaskReport(ctx context.Context, task coretask.Task, status, summary, natural string) {
 	if task.WorkflowID == "" {
 		return
 	}
-	wf, err := m.GetWorkflow(context.Background(), task.WorkflowID)
+	ctx = context.WithoutCancel(ctx)
+	wf, err := m.GetWorkflow(ctx, task.WorkflowID)
 	if err != nil {
 		return
 	}
-	artifacts, _ := m.taskDeliverables(context.Background(), task.ID)
+	artifacts, _ := m.taskDeliverables(ctx, task.ID)
 	var b strings.Builder
 	if strings.TrimSpace(natural) != "" {
 		b.WriteString(strings.TrimSpace(natural))
@@ -673,18 +706,18 @@ func (m *Module) reportWorkflowTaskText(task coretask.Task, status, summary, nat
 		reportID = "msg-" + randomHex(8)
 	}
 	var current bool
-	err = m.store.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM tasks
+	err = m.store.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tasks
 		WHERE id=? AND attempt=? AND status=? AND waiting_reason=?)`,
 		task.ID, task.Attempt, task.Status, task.WaitingReason).Scan(&current)
 	if err != nil || !current {
 		return
 	}
-	m.emit(context.Background(), eventlog.TypeTaskReport, map[string]any{
+	m.emit(ctx, eventlog.TypeTaskReport, map[string]any{
 		"reportId": reportID, "taskId": task.ID, "workflowId": task.WorkflowID,
 		"sessionId": task.SessionID, "title": task.Title, "status": status,
 		"text": b.String(), "artifacts": artifacts,
 	})
-	m.emit(context.Background(), eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 }
 
 func (m *Module) retryWorkflowTask(task coretask.Task) {
@@ -722,7 +755,7 @@ func (m *Module) retryWorkflowTask(task coretask.Task) {
 	}); err != nil {
 		return
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	m.startReadyTasks(task.WorkflowID)
 }
 

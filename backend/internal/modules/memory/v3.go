@@ -30,6 +30,11 @@ func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidat
 
 func (m *Module) syncV3WithSourcesTx(ctx context.Context, tx *sql.Tx, c corememory.Candidate, item corememory.Item, now int64, previousCanonical []string) error {
 	itemType := candidateType(c)
+	subType := c.Kind
+	isPreference := itemType == "norm" && strings.TrimSpace(c.SubType) == corememory.KindPreference
+	if isPreference {
+		subType = corememory.KindPreference
+	}
 	owner := firstNonEmpty(strings.TrimSpace(c.OwnerAgent), "agent:simo")
 	assertion := candidateAssertion(c)
 	factKey := strings.TrimSpace(c.FactKey)
@@ -58,6 +63,19 @@ func (m *Module) syncV3WithSourcesTx(ctx context.Context, tx *sql.Tx, c corememo
 		status = corememory.StatusActive
 	}
 	sensitivity := candidateSensitivity(c)
+	if isPreference && item.Version > 1 {
+		// A pre-fix consolidation may have promoted this preference to an automatic fact.
+		// Retire that active pointer and retain the original slot and dispute history.
+		if _, err := tx.ExecContext(ctx, `UPDATE entity_facts AS f SET active_memory_id='',updated_at=?
+			WHERE f.predicate='legacy' AND f.qualifier_json='{}' AND EXISTS (
+				SELECT 1 FROM memories m WHERE m.id=? AND m.type='semantic' AND m.sub_type='fact' AND m.assertion='fact'
+				AND m.fact_key=? AND m.fact_subject=? AND m.legacy_scope=? AND m.owner_agent=? AND m.sensitivity=?
+				AND (f.active_memory_id,f.fact_key,f.subject_entity,f.legacy_scope,f.owner_agent,f.sensitivity) =
+					(m.id,m.fact_key,m.fact_subject,m.legacy_scope,m.owner_agent,m.sensitivity))`,
+			now, item.ID, "legacy|"+contentHash(item.Content), factSubject(c, item.Scope), item.Scope, candidateOwner(c), sensitivity); err != nil {
+			return err
+		}
+	}
 	rawRefs := mustJSON(c.Refs)
 	if previousCanonical != nil {
 		rawRefs = mustJSON(item.Refs)
@@ -96,7 +114,7 @@ func (m *Module) syncV3WithSourcesTx(ctx context.Context, tx *sql.Tx, c corememo
 			content_hash=excluded.content_hash, canonical_missing=0,
 			legacy_kind=excluded.legacy_kind, legacy_scope=excluded.legacy_scope,
 			conflict_with_json=excluded.conflict_with_json, updated_at=excluded.updated_at,fact_subject=excluded.fact_subject`,
-		item.ID, itemType, c.Kind, owner, assertion, strings.TrimSpace(c.AttributedTo), factKey,
+		item.ID, itemType, subType, owner, assertion, strings.TrimSpace(c.AttributedTo), factKey,
 		item.Content, canonicalRefs, rawRefs, item.Source, item.Authority, item.Confidence, status,
 		item.Version, layer, item.Importance, item.Strength, item.UpdatedAt, item.CreatedAt, 0,
 		sensitivity, "v0.3", contentHash(item.Content), 0, item.Kind, item.Scope, conflicts,

@@ -332,7 +332,7 @@ func TestUnitSol30ActionWorkflowGrantOrApproval(t *testing.T) {
 		{name: "grant runs the requested workflow", grant: true, expectedStatus: 200},
 		{name: "grant surfaces workflow failure", grant: true, fail: true, expectedStatus: 500},
 		{name: "missing grant requests approval", expectedStatus: 409},
-		{name: "approval persistence failure still blocks execution", approvalError: true, expectedStatus: 409},
+		{name: "approval persistence failure still blocks execution", approvalError: true, expectedStatus: 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := unitLoop(t)
@@ -383,7 +383,11 @@ func TestUnitSol30ActionWorkflowGrantOrApproval(t *testing.T) {
 				}
 				return
 			}
-			data := sol30ErrorCode(t, payload, "APPROVAL_REQUIRED")
+			code := "APPROVAL_REQUIRED"
+			if tc.approvalError {
+				code = "APPROVAL_UNAVAILABLE"
+			}
+			data := sol30ErrorCode(t, payload, code)
 			approvalID, _ := data["approvalId"].(string)
 			if (!tc.approvalError && !strings.HasPrefix(approvalID, "appr")) ||
 				(tc.approvalError && approvalID != "") || data["risk"] != "R3" ||

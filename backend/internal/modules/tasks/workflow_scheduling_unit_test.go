@@ -41,7 +41,7 @@ func TestUnitWorkflowSchedulesOnlyReadyTasksWithinLimits(t *testing.T) {
 				return
 			}
 			u.workflowRead("flow", "running", items...)
-			count := u.mock.ExpectQuery("SELECT COUNT.*FROM tasks WHERE status IN")
+			count := u.mock.ExpectQuery("SELECT COUNT.*FROM tasks WHERE status IN.*json_each").WithArgs("{}")
 			if name == "unknown capacity" {
 				count.WillReturnError(errors.New("busy"))
 				u.startReadyTasks("flow")
@@ -56,7 +56,7 @@ func TestUnitWorkflowSchedulesOnlyReadyTasksWithinLimits(t *testing.T) {
 			if name != "full" {
 				for _, task := range items[3:] {
 					u.mock.ExpectBegin()
-					q := u.mock.ExpectExec("UPDATE tasks SET status='queued'.*attempt=. AND status='pending'.*EXISTS.*workflows").WithArgs(sqlmock.AnyArg(), task.ID, 1, "flow", "flow")
+					q := u.mock.ExpectExec("UPDATE tasks SET status='queued'.*attempt=. AND status=..*EXISTS.*workflows").WithArgs(sqlmock.AnyArg(), task.ID, 1, task.Status, "flow", "flow")
 					if name == "write rejected" {
 						q.WillReturnError(errors.New("busy"))
 						u.mock.ExpectRollback()

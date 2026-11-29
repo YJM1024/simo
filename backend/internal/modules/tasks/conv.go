@@ -713,7 +713,7 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 	}
 	// 事件顺序：全部 task.created 按 orderIndex，再逐步 task.step，最后 message.created。
 	for i := range built {
-		m.emit(ctx, eventlog.TypeTaskCreated, m.taskEventV2(built[i], nil))
+		m.emit(ctx, eventlog.TypeTaskCreated, m.taskEventV2(ctx, built[i], nil))
 	}
 	for i := range built {
 		steps, _ := m.loadSteps(ctx, built[i].ID)
@@ -759,7 +759,7 @@ func (m *Module) leaveWaiting(ctx context.Context, taskID string) (coretask.Task
 	if err := m.saveTask(ctx, task); err != nil {
 		return coretask.Task{}, err
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"waitingReason"}))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"waitingReason"}))
 	return task, nil
 }
 
@@ -775,10 +775,17 @@ func (m *Module) tasksByBatch(ctx context.Context, batchID string) ([]coretask.T
 		if err != nil {
 			return nil, err
 		}
-		decorateTask(&task)
 		out = append(out, task)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	_ = rows.Close()
+	m.assignTaskExecutors(ctx, out)
+	for i := range out {
+		decorateTask(&out[i])
+	}
+	return out, nil
 }
 
 // sessionTaskCounts 统计会话内全部任务（按展示态）。
@@ -801,8 +808,8 @@ func (m *Module) sessionTaskCounts(ctx context.Context, sessionID string) (map[s
 	return counts, rows.Err()
 }
 
-func (m *Module) taskEventV2(task coretask.Task, changed []string) map[string]any {
-	payload := taskEvent(task, "", "")
+func (m *Module) taskEventV2(ctx context.Context, task coretask.Task, changed []string) map[string]any {
+	payload := m.taskEvent(ctx, task, "", "")
 	payload["displayStatus"] = displayStatus(task.Status)
 	payload["mode"] = task.Mode
 	payload["batchId"] = task.BatchID
@@ -942,15 +949,19 @@ func (m *Module) ListConvTasks(ctx context.Context, sessionID string, filter Lis
 		if err != nil {
 			return nil, false, "", err
 		}
-		decorateTask(&task)
 		out = append(out, task)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, "", err
 	}
+	_ = rows.Close()
 	hasMore := len(out) > filter.Limit
 	if hasMore {
 		out = out[:filter.Limit]
+	}
+	m.assignTaskExecutors(ctx, out)
+	for i := range out {
+		decorateTask(&out[i])
 	}
 	// PRD-TASK-005：列表里的每条任务带上所在会话的直接子会话，父层据此显示「含 N 个子会话」。
 	m.decorateChildSessions(ctx, out)
@@ -1052,7 +1063,7 @@ func (m *Module) ConvTaskDetail(ctx context.Context, sessionID, taskID string, t
 		// 跨会话一律 404，且不返回任何正文。
 		return ConvDetail{}, errTaskNotFound()
 	}
-	decorateTask(&task)
+	m.decorateTask(ctx, &task)
 	// PRD-TASK-005：详情同样带直接子会话，父层「含 N 个子会话」与列表口径一致。
 	m.decorateChildSessionsOne(ctx, &task)
 	steps, err := m.loadSteps(ctx, task.ID)
@@ -1320,6 +1331,7 @@ func (m *Module) CancelScope(ctx context.Context, taskID, scope string) (coretas
 		return coretask.Task{}, nil, false, err
 	}
 	if isTerminalStatus(task.Status) {
+		m.decorateTask(ctx, &task)
 		return task, nil, false, nil
 	}
 	targets := []string{task.ID}
@@ -1368,7 +1380,7 @@ func (m *Module) CancelScope(ctx context.Context, taskID, scope string) (coretas
 	if err != nil {
 		return coretask.Task{}, nil, false, err
 	}
-	decorateTask(&updated)
+	m.decorateTask(ctx, &updated)
 	return updated, cancelled, len(cancelled) > 0 || interrupted > 0, nil
 }
 
@@ -1519,8 +1531,8 @@ func (m *Module) stopTaskWithOutcome(ctx context.Context, id string, attempt int
 	if status == coretask.StatusInterrupted {
 		_, _ = m.appendTrace(ctx, task, stepID, "interrupt", "", reason)
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status"}))
-	m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(task, nil))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status"}))
+	m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(ctx, task, nil))
 	m.emitProgress(ctx, task)
 	m.publishTaskCompletion(ctx, task, notice)
 	return task, true, nil
@@ -1576,7 +1588,7 @@ func (m *Module) RetryConv(ctx context.Context, taskID string) (coretask.Task, i
 	if err != nil {
 		return coretask.Task{}, 0, 0, err
 	}
-	m.startAttempt(task.ID, task.Attempt)
+	m.startRetriedTask(task)
 	m.retryDownstreamConv(ctx, task.ID)
 	return task, task.Attempt, reset, nil
 }
@@ -1616,7 +1628,7 @@ func (m *Module) requeueAttempt(ctx context.Context, id string, previous int) (c
 	if err != nil {
 		return coretask.Task{}, 0, err
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status", "attempt", "progress"}))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "attempt", "progress"}))
 	m.emitProgress(ctx, task)
 	return task, reset, nil
 }
@@ -1646,7 +1658,7 @@ func (m *Module) retryDownstreamConv(ctx context.Context, taskID string) {
 		if err != nil {
 			continue
 		}
-		m.startAttempt(retried.ID, retried.Attempt)
+		m.startRetriedTask(retried)
 	}
 }
 
@@ -1712,8 +1724,8 @@ func (m *Module) confirmConv(ctx context.Context, taskID string, input Confirmat
 			return coretask.Task{}, "", err
 		}
 		_ = m.mirrorSteps(ctx, task.ID)
-		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status", "waitingReason"}))
-		m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(task, nil))
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "waitingReason"}))
+		m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(ctx, task, nil))
 		return task, currentStepID, nil
 	}
 	// confirm：清等待，继续执行。trigger_count 只记依赖放行与资源恢复，
@@ -1732,7 +1744,7 @@ func (m *Module) confirmConv(ctx context.Context, taskID string, input Confirmat
 			m.emitStepEvent(ctx, task, step)
 		}
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status", "waitingReason"}))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "waitingReason"}))
 	m.mu.Lock()
 	active := m.active[task.ID]
 	m.mu.Unlock()
@@ -1836,7 +1848,7 @@ func (m *Module) ResumeConv(ctx context.Context, taskID, reason string) (coretas
 	if err != nil {
 		return coretask.Task{}, "", err
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status", "waitingReason"}))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "waitingReason"}))
 	m.startAttempt(task.ID, task.Attempt)
 	return task, resumed, nil
 }
@@ -2333,7 +2345,7 @@ func (m *Module) triggerConvAttempt(ctx context.Context, observed coretask.Task,
 		return
 	}
 	if claimed {
-		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, changed))
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, changed))
 		m.startAttempt(task.ID, task.Attempt)
 	}
 }

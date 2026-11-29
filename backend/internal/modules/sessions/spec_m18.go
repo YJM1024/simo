@@ -142,12 +142,34 @@ func (m *Module) SetExecutorAgent(ctx context.Context, sessionID, agentID string
 		"executorAgentId": agentID, "version": spec.Version + 1,
 	}
 	if err := m.writeSpecAudit(ctx, eventlog.TypeSpecUpdated, payload, func(tx *sql.Tx) error {
-		return requireSpecUpdate(tx.ExecContext(ctx, `UPDATE specs SET executor_agent_id = ?, version = version + 1, updated_at = ?
+		return requireSpecUpdate(tx.ExecContext(ctx, `UPDATE specs SET executor_agent_id = ?, version = version + 1, updated_at = ?,
+			executor_configured = 1
 			WHERE session_id = ? AND version = ?`, agentID, time.Now().UnixMilli(), sessionID, spec.Version))
 	}); err != nil {
 		return corespec.Spec{}, err
 	}
 	return m.getSpecBySession(ctx, sessionID)
+}
+
+// TaskExecutorOverride returns the session's explicit setting. An ordinary
+// default Spec does not override the deployment's task executor configuration.
+func (m *Module) TaskExecutorOverride(ctx context.Context, sessionID string) (string, error) {
+	var executor string
+	err := m.store.QueryRow(ctx, `SELECT executor_agent_id FROM specs WHERE session_id=? AND executor_configured=1`, sessionID).Scan(&executor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch executor {
+	case "simo", corespec.ExecutorSimo:
+		return corespec.ExecutorSimo, nil
+	case "task-npc", corespec.ExecutorTaskNPC:
+		return corespec.ExecutorTaskNPC, nil
+	default:
+		return "", nil
+	}
 }
 
 // ContextForTurn 返回内部注入块（只在模型上下文中使用，不进入用户消息）。

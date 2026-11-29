@@ -198,7 +198,7 @@ func buildAppWithDatabaseOpener(ctx context.Context, cfg config.Config, logger *
 			PythonPath:       cfg.Tools.Python,
 			ScriptsDir:       cfg.Tools.Scripts,
 			MockMode:         cfg.ModelMode == config.ModelMock,
-			Memory:           memoryMod,
+			Memory:           sessionOpts.Memory,
 			Sessions:         sessionsMod,
 			Spec:             sessionsMod,
 			Debug:            cfg.Debug,

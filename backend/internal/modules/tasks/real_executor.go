@@ -35,10 +35,12 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 	if err != nil || task.Attempt != attempt || task.WaitingReason != "" || isTerminalStatus(task.Status) {
 		return
 	}
+	executor, executorErr := m.resolveTaskExecutor(ctx, task)
+	ctx = context.WithValue(ctx, taskExecutorSelectionKey{}, taskExecutorSelection{task.ID, executor, executorErr})
 	if !m.beginTaskNotice(ctx, &task, 5) {
 		return
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	m.emitProgress(ctx, task)
 	m.insertTaskCheckpoint(task, "dispatch")
 	// 真实执行分支同时维护 task_steps：执行期间有且只有当前步是 running，
@@ -53,6 +55,7 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 		MaxSteps:  budgetInt(budget, "maxSteps", defaultBudgetSteps) - budgetInt(budget, "usedSteps", 0),
 		MaxTokens: budgetInt(budget, "maxTokens", defaultBudgetTokens) - budgetInt(budget, "usedTokens", 0),
 	}
+	request.Task.ExecutorAgentID = executor
 	if task.WorkflowID != "" {
 		tasks, _ := m.workflowTasks(ctx, task.WorkflowID)
 		taskByID := make(map[string]coretask.Task, len(tasks))
@@ -73,14 +76,16 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 		m.recordToolAction(ctx, task, tool, text)
 	}
 	var result coretask.ExecutionResult
-	var execErr error
-	if request.MaxSteps <= 0 || request.MaxTokens <= 0 {
-		result.Budget = true
-		result.Summary = "任务预算已用完，等待追加预算"
-	} else if traced, ok := m.executor.(tracedTaskExecutor); ok {
-		result, execErr = traced.ExecuteTaskWithTrace(ctx, request, onAction)
-	} else {
-		result, execErr = m.executor.ExecuteTask(ctx, request)
+	execErr := executorErr
+	if execErr == nil {
+		if request.MaxSteps <= 0 || request.MaxTokens <= 0 {
+			result.Budget = true
+			result.Summary = "任务预算已用完，等待追加预算"
+		} else if traced, ok := m.executor.(tracedTaskExecutor); ok {
+			result, execErr = traced.ExecuteTaskWithTrace(ctx, request, onAction)
+		} else {
+			result, execErr = m.executor.ExecuteTask(ctx, request)
+		}
 	}
 	if ctx.Err() != nil {
 		return
@@ -98,14 +103,13 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 		if !m.saveExecution(ctx, &task, 0, nil, task.WorkflowID == "" || task.Attempt > 2) {
 			return
 		}
-		m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 		m.emitProgress(ctx, task)
 		if task.WorkflowID != "" {
+			m.publishWorkflowTaskReport(ctx, task, coretask.StatusFailed, task.Summary, "")
 			if task.Attempt <= 2 {
-				m.reportWorkflowTaskText(task, coretask.StatusFailed, task.Summary, "")
 				m.retryWorkflowTask(task)
 			} else {
-				m.reportWorkflowTaskText(task, coretask.StatusFailed, task.Summary, "")
 				m.onWorkflowTaskFinished(task)
 			}
 		}
@@ -129,10 +133,10 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 		if !m.saveExecution(ctx, &task, 0, nil, false) {
 			return
 		}
-		m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 		m.emitProgress(ctx, task)
 		if task.WorkflowID != "" {
-			m.reportWorkflowTaskText(task, coretask.StatusBlocked, task.Summary, result.Report)
+			m.publishWorkflowTaskReport(ctx, task, coretask.StatusBlocked, task.Summary, result.Report)
 			_, _ = m.PauseWorkflow(ctx, task.WorkflowID)
 		}
 		return
@@ -151,10 +155,10 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 		if !m.saveExecution(ctx, &task, 0, nil, false) {
 			return
 		}
-		m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 		m.emitProgress(ctx, task)
 		if task.WorkflowID != "" {
-			m.reportWorkflowTaskText(task, coretask.StatusBlocked, task.Summary, result.Report)
+			m.publishWorkflowTaskReport(ctx, task, coretask.StatusBlocked, task.Summary, result.Report)
 			_, _ = m.PauseWorkflow(ctx, task.WorkflowID)
 		}
 		return
@@ -187,12 +191,12 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 			m.emitStepEvent(ctx, task, step)
 		}
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	m.emitProgress(ctx, task)
 	m.notifyDependents(ctx, task.ID)
 	m.retriggerEach(ctx, task)
 	if task.WorkflowID != "" {
-		m.reportWorkflowTaskText(task, coretask.StatusDone, task.Summary, result.Report)
+		m.publishWorkflowTaskReport(ctx, task, coretask.StatusDone, task.Summary, result.Report)
 		m.onWorkflowTaskFinished(task)
 	}
 }
@@ -277,9 +281,9 @@ func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq
 					failed.FinishedAt = clock.NowUnixMilli()
 					failed.UpdatedAt = failed.FinishedAt
 					if m.saveExecution(ctx, &failed, 0, nil, true) {
-						m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(failed, "", ""))
+						m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, failed, "", ""))
 						m.emitProgress(ctx, failed)
-						m.reportWorkflowTask(failed, coretask.StatusFailed, failed.Summary)
+						m.publishWorkflowTaskReport(ctx, failed, coretask.StatusFailed, failed.Summary, "")
 						if failed.WorkflowID != "" {
 							m.onWorkflowTaskFinished(failed)
 						}

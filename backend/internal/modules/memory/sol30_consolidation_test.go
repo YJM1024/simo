@@ -97,7 +97,7 @@ func TestUnitSol30ConsolidationAuditIsIdempotentAndReportsFailures(t *testing.T)
 				lookup.WillReturnError(failed)
 			default:
 				lookup.WillReturnRows(rows)
-				sol30Query(mock, "FROM memory_items WHERE id = ?", "missing").WillReturnRows(sol30Rows(sol30ItemCols))
+				sol30Query(mock, "AND i.id=?", candidate.Scope, "agent:simo", "simo", "normal", "missing").WillReturnRows(sol30Rows(sol30ItemCols))
 				sol30Exec(mock, "INSERT INTO memory_candidates", &sol30ID{prefix: "cand"}, "retract", "fact", "domain:session-project", "", "conversation", "inferred", .8, `["raw:r1","session:project"]`, 0, "ignored", "", "", sqlmock.AnyArg())
 				write := mock.ExpectExec("INSERT INTO memory_writeback_audit").
 					WithArgs(&sol30ID{prefix: "waudit"}, job, session, agent, target, "", hash, "ignored", `["raw:r1","session:project"]`, 902)

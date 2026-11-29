@@ -142,7 +142,7 @@ func (m *Module) publishTaskCompletion(ctx context.Context, task coretask.Task, 
 		"role": "agent", "text": text, "category": "progress",
 		"taskId": task.ID, "workflowId": task.WorkflowID, "at": task.UpdatedAt, "status": "done",
 	})
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"endMessageId"}))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"endMessageId"}))
 	m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
 }
 
