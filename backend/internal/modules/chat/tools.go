@@ -8,13 +8,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1111,6 +1108,7 @@ func (m *Module) toolPwsh(ctx context.Context, args map[string]any) string {
 	timedOut := false
 	select {
 	case <-waitCh:
+		timedOut = runCtx.Err() != nil
 	case <-runCtx.Done():
 		timedOut = true
 		cmd.StopTree()
@@ -1219,6 +1217,7 @@ func (m *Module) toolRunPython(ctx context.Context, sessionID string, args map[s
 	timedOut := false
 	select {
 	case <-waitCh:
+		timedOut = runCtx.Err() != nil
 	case <-runCtx.Done():
 		timedOut = true
 		cmd.StopTree()
@@ -1290,21 +1289,6 @@ func sandboxEnvironment(home string) []string {
 	}
 	env = append(env, "SIMO_SHELL=1")
 	return env
-}
-
-func killProcessTree(pid int) {
-	if pid <= 0 {
-		return
-	}
-	if runtime.GOOS == "windows" {
-		cmd := exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F")
-		hideWindow(cmd)
-		_ = cmd.Run()
-		return
-	}
-	cmd := exec.Command("kill", "-TERM", "-"+strconv.Itoa(pid))
-	hideWindow(cmd)
-	_ = cmd.Run()
 }
 
 func normalizeWorkspaceToolPath(rel string) string {

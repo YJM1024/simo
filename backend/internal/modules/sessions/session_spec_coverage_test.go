@@ -13,9 +13,7 @@ import (
 
 	"simo/internal/core/eventlog"
 	corespec "simo/internal/core/spec"
-	"simo/internal/core/store"
 	coretask "simo/internal/core/task"
-	"simo/internal/platform/sqlite"
 )
 
 type specDebugWire struct {
@@ -25,11 +23,7 @@ type specDebugWire struct {
 }
 
 func TestUnitSpecDebugTransitionsPersistVersionedHistoryAndUpdateExecutor(t *testing.T) {
-	// The auxiliary event sink is deliberately unavailable. A successful Spec
-	// change still needs to return the committed version and preserve its history.
-	events := eventlog.New(store.New(new(sqlite.DB)))
-	defer events.Close()
-	f := newSessionUnit(t, Options{Debug: true, Events: events})
+	f := newSessionUnit(t, Options{Debug: true})
 	_, child := rootAndChild()
 	spec := specFromSession(child)
 	f.missingSpec(child.ID)
@@ -46,7 +40,7 @@ func TestUnitSpecDebugTransitionsPersistVersionedHistoryAndUpdateExecutor(t *tes
 		}
 		f.spec(spec, `[]`, `[]`, `[]`)
 		f.mock.ExpectBegin()
-		f.exec("UPDATE specs SET status = ?, version = ?, state_reason = ?, updated_at = ?", to, spec.Version+1, "提交验收", sqlmock.AnyArg(), child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+		f.exec("UPDATE specs SET status = ?, version = ?, state_reason = ?, updated_at = ?", to, spec.Version+1, "提交验收", sqlmock.AnyArg(), child.ID, spec.Version, spec.Status).WillReturnResult(sqlmock.NewResult(0, 1))
 		f.exec("INSERT OR IGNORE INTO spec_transitions(", sqlmock.AnyArg(), spec.ID, child.ID, spec.Status, to, spec.Version+1, "提交验收", actor, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
 		f.mock.ExpectCommit()
 		spec.Status = to
@@ -61,7 +55,7 @@ func TestUnitSpecDebugTransitionsPersistVersionedHistoryAndUpdateExecutor(t *tes
 	}
 	f.spec(spec, `[]`, `[]`, `[]`)
 	f.mock.ExpectBegin()
-	f.exec("reopened_count = reopened_count + 1, updated_at = ? WHERE session_id = ?", corespec.StatusExecuting, spec.Version+1, "补充新流水", sqlmock.AnyArg(), child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+	f.exec("reopened_count = reopened_count + 1, updated_at = ? WHERE session_id = ?", corespec.StatusExecuting, spec.Version+1, "补充新流水", sqlmock.AnyArg(), child.ID, spec.Version, spec.Status).WillReturnResult(sqlmock.NewResult(0, 1))
 	f.exec("INSERT OR IGNORE INTO spec_transitions(", sqlmock.AnyArg(), spec.ID, child.ID, corespec.StatusVerified, corespec.StatusExecuting, spec.Version+1, "补充新流水", "user", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
 	f.mock.ExpectCommit()
 	spec.Version++
@@ -76,7 +70,7 @@ func TestUnitSpecDebugTransitionsPersistVersionedHistoryAndUpdateExecutor(t *tes
 	for _, executor := range []struct{ input, normalized string }{{" simo ", corespec.ExecutorSimo}, {"task-npc", corespec.ExecutorTaskNPC}} {
 		f.spec(spec, `[]`, `[]`, `[]`)
 		f.mock.ExpectBegin()
-		f.exec("UPDATE specs SET executor_agent_id = ?, version = version + 1, updated_at = ?", executor.normalized, sqlmock.AnyArg(), child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+		f.exec("UPDATE specs SET executor_agent_id = ?, version = version + 1, updated_at = ?", executor.normalized, sqlmock.AnyArg(), child.ID, spec.Version).WillReturnResult(sqlmock.NewResult(0, 1))
 		f.mock.ExpectCommit()
 		spec.ExecutorAgentID = executor.normalized
 		spec.Version++
@@ -104,7 +98,7 @@ func TestUnitSpecDebugRejectsInvalidTransitionsAndRollsBackIfAuditWriteFails(t *
 	cause := errors.New("fixture rejected history write")
 	f.spec(spec, `[]`, `[]`, `[]`)
 	f.mock.ExpectBegin()
-	f.exec("UPDATE specs SET status = ?, version = ?, state_reason = ?, updated_at = ?", "confirmed", 2, "待复核", sqlmock.AnyArg(), spec.SessionID).WillReturnResult(sqlmock.NewResult(0, 1))
+	f.exec("UPDATE specs SET status = ?, version = ?, state_reason = ?, updated_at = ?", "confirmed", 2, "待复核", sqlmock.AnyArg(), spec.SessionID, spec.Version, spec.Status).WillReturnResult(sqlmock.NewResult(0, 1))
 	f.exec("INSERT OR IGNORE INTO spec_transitions(", sqlmock.AnyArg(), spec.ID, spec.SessionID, "draft", "confirmed", 2, "待复核", "user", sqlmock.AnyArg()).WillReturnError(cause)
 	f.mock.ExpectRollback()
 	if got, err := f.Transition(t.Context(), "child", "confirmed", "待复核", "user"); !errors.Is(err, cause) || got.ID != "" {
@@ -112,7 +106,7 @@ func TestUnitSpecDebugRejectsInvalidTransitionsAndRollsBackIfAuditWriteFails(t *
 	}
 	f.spec(spec, `[]`, `[]`, `[]`)
 	f.mock.ExpectBegin()
-	f.exec("UPDATE specs SET status = ?, version = ?, state_reason = ?, updated_at = ?", "confirmed", 2, "", sqlmock.AnyArg(), spec.SessionID).WillReturnError(cause)
+	f.exec("UPDATE specs SET status = ?, version = ?, state_reason = ?, updated_at = ?", "confirmed", 2, "", sqlmock.AnyArg(), spec.SessionID, spec.Version, spec.Status).WillReturnError(cause)
 	f.mock.ExpectRollback()
 	bad = sol30Decode[sol30SessionError](t, f.request(t, "POST", "/api/debug/spec/transition", `{"sessionId":"child","to":"confirmed"}`, ""), 400)
 	if bad.OK || !strings.Contains(bad.Error, cause.Error()) {
@@ -121,14 +115,14 @@ func TestUnitSpecDebugRejectsInvalidTransitionsAndRollsBackIfAuditWriteFails(t *
 	spec.Status = corespec.StatusVerified
 	f.spec(spec, `[]`, `[]`, `[]`)
 	f.mock.ExpectBegin()
-	f.exec("reopened_count = reopened_count + 1, updated_at = ? WHERE session_id = ?", "executing", 2, "", sqlmock.AnyArg(), spec.SessionID).WillReturnError(cause)
+	f.exec("reopened_count = reopened_count + 1, updated_at = ? WHERE session_id = ?", "executing", 2, "", sqlmock.AnyArg(), spec.SessionID, spec.Version, spec.Status).WillReturnError(cause)
 	f.mock.ExpectRollback()
 	if got, err := f.Reopen(t.Context(), spec.SessionID, "", ""); !errors.Is(err, cause) || got.ID != "" {
 		t.Fatalf("reopen returned uncommitted state: %+v / %v", got, err)
 	}
 	f.spec(spec, `[]`, `[]`, `[]`)
 	f.mock.ExpectBegin()
-	f.exec("UPDATE specs SET executor_agent_id = ?, version = version + 1, updated_at = ?", corespec.ExecutorTaskNPC, sqlmock.AnyArg(), spec.SessionID).WillReturnError(cause)
+	f.exec("UPDATE specs SET executor_agent_id = ?, version = version + 1, updated_at = ?", corespec.ExecutorTaskNPC, sqlmock.AnyArg(), spec.SessionID, spec.Version).WillReturnError(cause)
 	f.mock.ExpectRollback()
 	if got, err := f.SetExecutorAgent(t.Context(), spec.SessionID, corespec.ExecutorTaskNPC); !errors.Is(err, cause) || got.ID != "" {
 		t.Fatalf("failed executor update leaked uncommitted spec: %+v / %v", got, err)

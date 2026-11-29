@@ -63,10 +63,14 @@ func TestUnitSol95ChatMigrationVersionsAndDatabaseBoundaries(t *testing.T) {
 		{25, []string{"messages ADD COLUMN reasoning_content TEXT NOT NULL DEFAULT ''"}},
 		{27, []string{"#CREATE TABLE view_action_receipts.*request_hash TEXT NOT NULL.*response_status INTEGER NOT NULL DEFAULT 0"}},
 		{28, []string{"#ALTER TABLE messages ADD COLUMN sequence INTEGER; UPDATE messages SET sequence = rowid; CREATE UNIQUE INDEX idx_messages_sequence.*CREATE TRIGGER assign_message_sequence AFTER INSERT ON messages.*WHEN NEW.sequence IS NULL"}},
+		{29, []string{`#CREATE TABLE IF NOT EXISTS schedule_receipts.*REFERENCES schedules\(id\) ON DELETE CASCADE.*PRIMARY KEY \(schedule_id, due_at\)`,
+			"idx_schedule_receipts_pending ON schedule_receipts(created_at, message_id) WHERE published=0",
+			`#CREATE TABLE IF NOT EXISTS schedule_run_intents.*FOREIGN KEY \(schedule_id, due_at\)`,
+			"INSERT INTO schedule_run_intents (schedule_id,due_at,run_at,worker_id)"}},
 	}
 	m := New(nil, nil, nil, nil, nil, nil, nil, Options{})
 	migrations := m.Migrations()
-	if len(migrations) != 28 || m.ID() != "chat" || !reflect.DeepEqual(m.DependsOn(), []string{"sessions"}) {
+	if len(migrations) != 30 || m.ID() != "chat" || !reflect.DeepEqual(m.DependsOn(), []string{"sessions"}) {
 		t.Fatalf("chat migration registration does not match module identity and dependencies")
 	}
 	for i, m := range migrations {
@@ -133,7 +137,7 @@ func TestUnitSol95ChatMetricsBackfillUsesOriginalReplyIdentity(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 		wantSession := "owner"
 		wantAt := int64(135)
-		prompt, completion, reasoning, total, model := 4, 5, 2, 11, "provider"
+		prompt, completion, reasoning, total, model := 4, 5, 2, 3, "provider"
 		message := f.sql.ExpectQuery("SELECT session_id, at FROM messages").WithArgs(id)
 		if id == "orphan" {
 			message.WillReturnError(sql.ErrNoRows)

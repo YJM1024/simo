@@ -137,6 +137,7 @@ func (m *Module) startScheduler(parent context.Context) {
 			return
 		case <-m.scheduleClock().After(750 * time.Millisecond):
 		}
+		m.retryScheduleReceipts(ctx)
 		m.recoverSchedules(ctx)
 	}()
 }
@@ -163,6 +164,7 @@ func (m *Module) runScheduleTicks(ctx context.Context, ticks <-chan time.Time) {
 			if !ok {
 				return
 			}
+			m.retryScheduleReceipts(ctx)
 			m.runDueSchedules(ctx)
 		}
 	}
@@ -189,7 +191,9 @@ func (m *Module) runDueSchedules(ctx context.Context) {
 			continue
 		}
 		due := schedule.NextRunAt
-		m.fireSchedule(schedule, due, false)
+		if err := m.fireSchedule(schedule, due, false); err != nil {
+			m.log.Warn("定时投递领取失败，将等待重试", "scheduleId", schedule.ID, "err", err)
+		}
 	}
 }
 
@@ -221,7 +225,9 @@ func (m *Module) recoverSchedules(ctx context.Context) {
 		if schedule.NextRunAt <= now {
 			due := schedule.NextRunAt
 			// 停机错过：只补最近一次；后续 next 从当前时间重算。
-			m.fireSchedule(schedule, due, false)
+			if err := m.fireSchedule(schedule, due, false); err != nil {
+				m.log.Warn("定时投递领取失败，将等待重试", "scheduleId", schedule.ID, "err", err)
+			}
 		}
 	}
 }
@@ -358,20 +364,23 @@ func (m *Module) updateSchedule(ctx context.Context, id string, input scheduleIn
 		s.NextRunAt = 0
 	}
 	s.UpdatedAt = m.scheduleClock().Now().UnixMilli()
-	if err := m.saveSchedule(ctx, s); err != nil {
+	if err := m.saveSchedule(ctx, &s); err != nil {
 		return Schedule{}, err
 	}
 	normalizeScheduleView(&s)
 	return s, nil
 }
 
-func (m *Module) saveSchedule(ctx context.Context, s Schedule) error {
+func (m *Module) saveSchedule(ctx context.Context, s *Schedule) error {
 	return m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE schedules SET title = ?, trigger_type = ?, trigger_expr = ?,
-			timezone = ?, prompt = ?, enabled = ?, next_run_at = ?, last_run_at = ?, last_status = ?,
-			run_count = ?, updated_at = ? WHERE id = ?`,
+		err := tx.QueryRowContext(ctx, `UPDATE schedules SET title = ?, trigger_type = ?, trigger_expr = ?,
+			timezone = ?, prompt = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?
+			RETURNING last_run_at, last_status, run_count`,
 			s.Title, s.Trigger.Type, s.Trigger.Expr, s.Trigger.Timezone, s.Prompt, boolInt(s.Enabled),
-			s.NextRunAt, s.LastRunAt, s.LastStatus, s.RunCount, s.UpdatedAt, s.ID)
+			s.NextRunAt, s.UpdatedAt, s.ID).Scan(&s.LastRunAt, &s.LastStatus, &s.RunCount)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errScheduleNotFound
+		}
 		return err
 	})
 }
@@ -385,37 +394,51 @@ func (m *Module) setScheduleNext(id string, next int64) error {
 }
 
 // fireSchedule 执行一次投递；scheduleId+dueAt 幂等，重复调用直接跳过。
-func (m *Module) fireSchedule(s Schedule, due int64, manual bool) {
-	claimed := false
-	_ = m.store.Write(context.Background(), func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(context.Background(), `INSERT OR IGNORE INTO schedule_fires(
-			schedule_id, due_at, created_at) VALUES (?, ?, ?)`, s.ID, due, m.scheduleClock().Now().UnixMilli())
-		if err != nil {
-			return err
-		}
-		n, _ := res.RowsAffected()
-		claimed = n > 0
+func (m *Module) fireSchedule(s Schedule, due int64, manual bool) error {
+	if !manual && m.schedulePauseWritePending(s) {
 		return nil
-	})
-	if !claimed {
-		return
 	}
+	ctx := context.Background()
+	now := m.scheduleClock().Now().UnixMilli()
 	next := s.NextRunAt
-	enabledExpr := "CASE WHEN trigger_type = 'once' THEN 0 ELSE enabled END"
 	if !manual {
 		next = 0
 		if s.Enabled && s.Trigger.Type != scheduleOnce {
-			next = m.computeNext(s, m.scheduleClock().Now().UnixMilli())
+			next = m.computeNext(s, now)
 		}
 	}
-	_ = m.store.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(context.Background(), `UPDATE schedules SET last_run_at = ?,
+	claimed := false
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO schedule_fires(
+			schedule_id, due_at, created_at) VALUES (?, ?, ?)`, s.ID, due, now)
+		if err != nil {
+			return err
+		}
+		count, err := res.RowsAffected()
+		if err != nil || count == 0 {
+			return err
+		}
+		err = tx.QueryRowContext(ctx, `UPDATE schedules SET last_run_at = MAX(?, last_run_at + 1),
 			last_status = 'running', run_count = run_count + 1, next_run_at = ?,
-			enabled = `+enabledExpr+`, updated_at = ? WHERE id = ?`,
-			m.scheduleClock().Now().UnixMilli(), next, m.scheduleClock().Now().UnixMilli(), s.ID)
+			enabled = CASE WHEN trigger_type = 'once' THEN 0 ELSE enabled END, updated_at = ?
+			WHERE id = ? AND (? OR (enabled=1 AND next_run_at=?))
+			RETURNING last_run_at`, now, next, now, s.ID, manual, due).Scan(&s.LastRunAt)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO schedule_run_intents (schedule_id,due_at,run_at,worker_id)
+			VALUES (?,?,?,?)`, s.ID, due, s.LastRunAt, m.scheduleWorkerID())
+		claimed = err == nil
 		return err
 	})
+	if !manual && errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil || !claimed {
+		return err
+	}
 	go m.deliverSchedule(s, due, manual)
+	return nil
 }
 
 func (m *Module) deliverSchedule(s Schedule, due int64, manual bool) {
@@ -437,7 +460,7 @@ func (m *Module) deliverSchedule(s Schedule, due int64, manual bool) {
 		clock.Sleep(500 * time.Millisecond)
 	}
 	if err != nil {
-		m.finishSchedule(s.ID, "failed", "定时任务投递失败（已重试 2 次）："+err.Error())
+		m.queueScheduleReceipt(s, due, "定时任务投递失败（已重试 2 次）："+err.Error(), false)
 		return
 	}
 	deadline := clock.Now().Add(45 * time.Second)
@@ -445,56 +468,22 @@ func (m *Module) deliverSchedule(s Schedule, due int64, manual bool) {
 	for clock.Now().Before(deadline) {
 		// 无人应答的审批：暂停 schedule 并汇报（fail-closed）。
 		if id := m.pendingApprovalForSession(s.SessionID, startedAt); id != "" {
-			m.pauseScheduleAfterApproval(s, id)
+			m.queueScheduleReceipt(s, due, fmt.Sprintf(
+				"定时任务「%s」需要审批（approvalId=%s），当前无人应答，已自动暂停；处理后可在定时任务中重新启用或立即运行。",
+				s.Title, id), true)
 			return
 		}
 		if !m.sessionTurnActive(s.SessionID) && clock.Now().After(graceUntil) {
-			m.finishSchedule(s.ID, "done", "")
+			m.finishSchedule(s, due, "done")
 			return
 		}
 		clock.Sleep(250 * time.Millisecond)
 	}
-	m.finishSchedule(s.ID, "failed", "")
+	m.finishSchedule(s, due, "failed")
 }
 
-func (m *Module) finishSchedule(id, status, report string) {
-	// 先落汇报消息，再更新状态：调用方/测试以 status=failed 作为“本轮已结束”的
-	// 观察点，若先写状态再 append 消息，会在两者之间看到“任务失败但没有汇报”的
-	// 瞬时窗口（CI 上已复现）。
-	if report != "" {
-		s, err := m.getSchedule(context.Background(), id)
-		if err == nil {
-			m.appendScheduleMessage(s.SessionID, report)
-		}
-	}
-	_ = m.store.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(context.Background(), `UPDATE schedules SET last_status = ?, updated_at = ? WHERE id = ?`,
-			status, m.scheduleClock().Now().UnixMilli(), id)
-		return err
-	})
-}
-
-func (m *Module) pauseScheduleAfterApproval(s Schedule, approvalID string) {
-	// 先写汇报消息，再用一条 UPDATE 同时落 enabled/nextRun/status。
-	// 这样当调用方观察到 last_status=failed 时，汇报已经存在且 enabled 已为 0，
-	// 不会出现“失败但未暂停/无汇报”的中间态。
-	m.appendScheduleMessage(s.SessionID, fmt.Sprintf("定时任务「%s」需要审批（approvalId=%s），当前无人应答，已自动暂停；处理后可在定时任务中重新启用或立即运行。", s.Title, approvalID))
-	_ = m.store.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(context.Background(), `UPDATE schedules SET enabled = 0, next_run_at = 0,
-			last_status = 'failed', updated_at = ? WHERE id = ?`, m.scheduleClock().Now().UnixMilli(), s.ID)
-		return err
-	})
-}
-
-func (m *Module) appendScheduleMessage(sessionID, text string) {
-	msg := Message{ID: newID("msg"), SessionID: sessionID, Role: RoleAgent, Text: text,
-		At: m.scheduleClock().Now().UnixMilli(), Status: StatusDone, Attachments: []Attachment{},
-		Category: CategoryProgress, SessionPath: m.sessionPath(context.Background(), sessionID),
-		AgentID: m.sessionOwnerAgentID(context.Background(), sessionID)}
-	_ = m.createMessage(context.Background(), msg)
-	if m.events != nil {
-		_, _ = m.events.Append(context.Background(), "message.created", msg)
-	}
+func (m *Module) finishSchedule(s Schedule, due int64, status string) {
+	m.queueScheduleOutcome(scheduleReceipt{scheduleID: s.ID, dueAt: due, runAt: s.LastRunAt, status: status})
 }
 
 func (m *Module) pendingApprovalForSession(sessionID string, since int64) string {
@@ -591,7 +580,11 @@ func (m *Module) handleScheduleRunNow(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	m.fireSchedule(s, m.scheduleClock().Now().UnixMilli(), true)
+	if err := m.fireSchedule(s, m.scheduleClock().Now().UnixMilli(), true); err != nil {
+		m.log.Warn("无法领取手动定时投递", "scheduleId", s.ID, "err", err)
+		httpserver.WriteError(w, http.StatusServiceUnavailable, "暂时无法领取定时任务，请稍后重试")
+		return
+	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "scheduleId": s.ID})
 }
 

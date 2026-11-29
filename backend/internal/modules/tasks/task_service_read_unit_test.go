@@ -248,3 +248,13 @@ func TestUnitLegacyCreationEmitsQueuedStateOnlyAfterAllStepsPersist(t *testing.T
 		})
 	}
 }
+
+func TestUnitTaskUpdateEventCarriesStoredProgressTimestamp(t *testing.T) {
+	task := unitTaskRow("replayed-progress", coretask.StatusRunning)
+	task.Attempt, task.Progress, task.UpdatedAt = 3, 40, 750
+	payload := taskEvent(task, "phase", "step")
+	if payload["id"] != task.ID || payload["sessionId"] != task.SessionID || payload["attempt"] != task.Attempt ||
+		payload["progress"] != task.Progress || payload["updatedAtMs"] != task.UpdatedAt {
+		t.Fatalf("task event does not identify the stored progress snapshot: %+v", payload)
+	}
+}

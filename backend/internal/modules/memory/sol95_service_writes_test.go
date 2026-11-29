@@ -101,8 +101,14 @@ func TestUnitSol95SubmitPreservesDisagreementForExplicitFactReplacement(t *testi
 			a := sqlmock.AnyArg()
 			newID := &sol30ID{prefix: "mem"}
 			conflictID := &sol30ID{prefix: "conf"}
-			const scope, entity, key, factKey = "domain:exhibit", "ent-domain-exhibit", "color", "poster|color|{}"
+			const scope, entity, key = "domain:exhibit", "ent-domain-exhibit", "color"
 			const oldContent, newContent = "展板是红色", "展板是蓝色"
+			candidateFactKey := ""
+			factKey := "legacy|" + contentHash(newContent)
+			if tc.mode == "replace" {
+				candidateFactKey = "poster|color|{}"
+				factKey = candidateFactKey
+			}
 			sol30Query(mock, "WHERE status = 'active' AND scope = ? AND kind = ? AND key = ?", scope, "fact", key).
 				WillReturnRows(sol30Rows(sol30ItemCols).AddRow(sol30LegacyItem("old", "fact", scope, key, oldContent, "active", 5)...))
 			sol30ExpectLegacyHistory(mock, "fact", scope, oldContent)
@@ -119,18 +125,18 @@ func TestUnitSol95SubmitPreservesDisagreementForExplicitFactReplacement(t *testi
 			sol30Exec(mock, "INSERT OR IGNORE INTO canonical_units", "can-blue", "can-blue", newContent, `["raw-2"]`, a)
 			sol30Exec(mock, "INSERT INTO memories", newID, "semantic", "fact", "agent:simo", "fact", "", factKey, newContent,
 				`["can-blue"]`, `["raw-2"]`, "user", tc.authority, .8, "disputed", 1, 1, 5, 0, a, a, 0,
-				"normal", "v0.3", a, 0, "fact", scope, `["old"]`, a, a)
+				"normal", "v0.3", a, 0, "fact", scope, `["old"]`, a, a, entity)
 			sol30Exec(mock, "INSERT OR IGNORE INTO entities", entity, entity, entity, "agent:simo", a, a)
 			sol30Exec(mock, "INSERT OR IGNORE INTO memory_entities", newID, entity)
-			sol30Exec(mock, "INSERT INTO entity_facts", factKey, entity, "", a, sol30ConflictLink{newID}, a)
+			sol30Exec(mock, "INSERT INTO entity_facts", factKey, entity, "", a, sol30ConflictLink{newID}, a, scope, "agent:simo", "normal")
 			sol30ExpectV3Index(mock, newID, entity, newContent, 1)
-			sol30Exec(mock, "INSERT OR IGNORE INTO conflicts", a, newID, "old", a, a)
 			sol30ExpectPyramidEmpty(mock, newID)
+			sol30Exec(mock, "INSERT INTO conflicts", conflictID, "old", newID, "legacy conflict", a, a)
 			sol30Exec(mock, "INSERT INTO memory_candidates", &sol30ID{prefix: "cand"}, tc.op, "fact", scope, newContent, "user", tc.authority, .8,
 				`["raw-2"]`, 0, "disputed", newID, conflictID, a)
 			mock.ExpectCommit()
 
-			got, err := m.Submit(t.Context(), corememory.Candidate{Kind: "fact", Scope: scope, Key: key, FactKey: factKey,
+			got, err := m.Submit(t.Context(), corememory.Candidate{Kind: "fact", Scope: scope, Key: key, FactKey: candidateFactKey,
 				Content: newContent, Mode: tc.mode, Source: "user", Authority: tc.authority, Refs: []string{"raw-2"},
 				CanonicalRefs: []string{"can-blue"}})
 			if err != nil || got.Outcome != "disputed" || got.ConflictID != conflictID.value ||

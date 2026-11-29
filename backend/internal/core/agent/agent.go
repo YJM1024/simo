@@ -1,6 +1,8 @@
 // Package agent 提供内置智能体目录；sessions/chat 通过它校验负责人和展示头像。
 package agent
 
+import "slices"
+
 // Info 是智能体目录项。
 type Info struct {
 	ID      string   `json:"id"`
@@ -46,8 +48,10 @@ var builtins = []Info{
 
 // List 返回目录副本。
 func List() []Info {
-	out := make([]Info, len(builtins))
-	copy(out, builtins)
+	out := slices.Clone(builtins)
+	for i := range out {
+		out[i].Tools = slices.Clone(out[i].Tools)
+	}
 	return out
 }
 
@@ -65,6 +69,7 @@ func Exists(id string) bool {
 func Find(id string) (Info, bool) {
 	for _, item := range builtins {
 		if item.ID == id {
+			item.Tools = slices.Clone(item.Tools)
 			return item, true
 		}
 	}

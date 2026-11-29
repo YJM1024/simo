@@ -58,7 +58,7 @@ func TestUnitSol95RecallGraphStopsOnEdgeBudgetAndOmitsUncitedLinks(t *testing.T)
 		AddRow("root", "related", "over-budget", "m2", 1, .8, "over-budget")).RowsWillBeClosed()
 	got := m.expandRecallGraph(t.Context(), []string{"root", "next-root"}, map[string]float64{"root": 1}, map[string]string{},
 		map[string]any{"maxEdges": 1}, recallVisibility{where: gate})
-	if !reflect.DeepEqual(got.warnings, []string{"edge_budget"}) || len(got.paths) != 1 ||
+	if got.edgeVisits != 1 || !reflect.DeepEqual(got.warnings, []string{"edge_budget"}) || len(got.paths) != 1 ||
 		!reflect.DeepEqual(got.paths[0].Entities, []string{"root", "included"}) ||
 		!reflect.DeepEqual(got.paths[0].Cite, []string{"[mem:m1@1]"}) {
 		t.Fatalf("limited graph returned %#v", got)

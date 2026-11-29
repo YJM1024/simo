@@ -1355,7 +1355,7 @@ function PendingPlanTimeout({ createdAt }: { createdAt: number }) {
   return now >= timeoutAt ? <em>待确认超时</em> : null
 }
 
-export function OverviewContent({ session, projection, loading, error = '', onRetry, onTaskClick, onArtifactOpen, counts, onJumpTasks, onJumpDeliverables, childSessions = [], onOpenChildSession, followups }: {
+export function OverviewContent({ session, projection, loading, error = '', onRetry, onTaskClick, onArtifactOpen, counts, deliverablesCount, onJumpTasks, onJumpDeliverables, childSessions = [], onOpenChildSession, followups }: {
   session: Session | null
   projection: import('../types').SessionSpecProjection | null
   loading: boolean
@@ -1363,7 +1363,8 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
   onRetry?: () => void
   onTaskClick?: (task: { id: string; title: string; messageId?: string }) => void
   onArtifactOpen?: (id: string) => void
-  counts?: TaskCounts
+  counts?: TaskCounts | null
+  deliverablesCount?: number | null
   followups?: React.ReactNode
   /** 概览块里的「还有 N 个」跳到任务标签。 */
   onJumpTasks?: (firstHiddenId?: string) => void
@@ -1397,14 +1398,15 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
   const doneTotal = projection?.tasks.done.total ?? 0
   const runningTotal = projection?.tasks.running.total ?? 0
   const pendingTotal = projection?.tasks.pending.total ?? 0
-  const taskCounts: TaskCounts = counts ?? { all: doneTotal + runningTotal + pendingTotal, done: doneTotal, running: runningTotal, pending: pendingTotal, failed: 0 }
-  const overviewTasks: Array<{ id: string; title: string; state: string; messageId?: string }> = [
+  const taskCounts = counts === undefined && projection && projection.taskItems !== null
+    ? { all: doneTotal + runningTotal + pendingTotal, done: doneTotal, running: runningTotal, pending: pendingTotal, failed: 0 } : counts
+  const overviewTasks = projection?.taskItems === undefined ? [
     ...(projection?.tasks.running.items ?? []),
     ...(projection?.tasks.pending.items ?? []),
     ...(projection?.tasks.done.items ?? []),
-  ]
+  ] : (projection.taskItems ?? [])
   const visibleTasks = overviewTasks.slice(0, 2)
-  const moreTasks = Math.max(0, taskCounts.all - visibleTasks.length)
+  const moreTasks = Math.max(0, (taskCounts?.all ?? 0) - visibleTasks.length)
   // 子会话入口的数量只认投影（后端按 sessions.parent_id 实时聚合）；id 用来在只有一个子会话时直接进入。
   const childSessionCount = projection?.childSessionCount ?? 0
   const childSessionIds = projection?.childSessionIds ?? []
@@ -1412,9 +1414,9 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
     if (targetId) onOpenChildSession?.(targetId)
   }
   const deliverables = projection?.deliverables.items ?? []
-  const deliverablesTotal = projection?.deliverables.total ?? deliverables.length
+  const deliverablesTotal = deliverablesCount === undefined ? projection?.deliverables.total : deliverablesCount
   const visibleDeliverables = deliverables.slice(0, 2)
-  const moreDeliverables = Math.max(0, deliverablesTotal - visibleDeliverables.length)
+  const moreDeliverables = Math.max(0, (deliverablesTotal ?? 0) - visibleDeliverables.length)
   const collapsed = (block: string): boolean => collapsedBlocks.includes(block)
   const blockHead = (block: string, title: string, meta?: React.ReactNode): React.ReactNode => (
     <button type="button" className="insp-block-head" aria-expanded={!collapsed(block)} aria-controls={`insp-block-${block}`} onClick={() => toggleBlock(block)}>
@@ -1439,10 +1441,11 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
             {!collapsed('input') && <div className="insp-block-body" id="insp-block-input"><p className="insp-text">{projection.constraints.length || projection.inputs.length ? [...projection.constraints, ...projection.inputs].join(' · ') : '暂无输入约束。'}</p></div>}
           </section>
           <section className="insp-block" data-block="tasks">
-            {blockHead('tasks', '任务', `${taskCounts.all}`)}
+            {blockHead('tasks', '任务', taskCounts?.all ?? '—')}
             {!collapsed('tasks') && (
               <div className="insp-block-body" id="insp-block-tasks">
-                <p className="insp-task-counts">{taskCounts.running} 进行中 / {taskCounts.pending} 未开始 / {taskCounts.done} 已完成 / {taskCounts.failed} 失败</p>
+                {taskCounts ? <p className="insp-task-counts">{taskCounts.running} 进行中 / {taskCounts.pending} 未开始 / {taskCounts.done} 已完成 / {taskCounts.failed} 失败</p>
+                  : <p className="insp-text">任务数量暂不可用</p>}
                 {visibleTasks.map((task) => (
                   <button key={task.id} type="button" className="exec-row" data-task-id={task.id} onClick={() => onTaskClick?.({ id: task.id, title: task.title, messageId: task.messageId })}>
                     <span className={`exec-dot ${task.state}`} aria-hidden="true" />
@@ -1450,7 +1453,7 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
                     <span className="exec-time">{task.state === 'done' ? '已完成' : task.state === 'running' ? '进行中' : task.state === 'failed' ? '失败' : '未开始'}</span>
                   </button>
                 ))}
-                {visibleTasks.length === 0 && taskCounts.all === 0 && <p className="insp-text">本会话还没有任务。</p>}
+                {visibleTasks.length === 0 && taskCounts?.all === 0 && <p className="insp-text">本会话还没有任务。</p>}
                 {moreTasks > 0 && <button type="button" className="insp-more" onClick={() => onJumpTasks?.(overviewTasks[visibleTasks.length]?.id)}>还有 {moreTasks} 个</button>}
                 {followups}
                 {childSessionCount > 0 && (
@@ -1488,7 +1491,7 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
             )}
           </section>
           <section className="insp-block" data-block="deliverables">
-            {blockHead('deliverables', '交付物', `${deliverablesTotal}`)}
+            {blockHead('deliverables', '交付物', deliverablesTotal ?? '—')}
             {!collapsed('deliverables') && (
               <div className="insp-block-body" id="insp-block-deliverables">
                 {visibleDeliverables.map((artifact) => (
@@ -1498,7 +1501,7 @@ export function OverviewContent({ session, projection, loading, error = '', onRe
                     <span className="exec-time">打开</span>
                   </button>
                 ))}
-                {visibleDeliverables.length === 0 && <p className="insp-text">暂无交付物。</p>}
+                {visibleDeliverables.length === 0 && (deliverablesTotal === 0 ? <p className="insp-text">暂无交付物。</p> : <p className="insp-text">交付物预览暂不可用</p>)}
                 {moreDeliverables > 0 && <button type="button" className="insp-more" onClick={onJumpDeliverables}>还有 {moreDeliverables} 个</button>}
               </div>
             )}
@@ -1519,7 +1522,7 @@ export function OverviewPanel(props: React.ComponentProps<typeof OverviewContent
 }
 
 type RightPanelProps = React.ComponentProps<typeof OverviewContent> & {
-  counts?: TaskCounts
+  counts?: TaskCounts | null
   /** 当前会话本身是子会话时，任务详情标明来源（父层视角下看到的是子会话的任务）。 */
   sourceSessionTitle?: string
   tasks?: TaskView[]
@@ -1542,7 +1545,7 @@ type RightPanelProps = React.ComponentProps<typeof OverviewContent> & {
   deliverablesError?: string
   deliverablesHasMore?: boolean
   deliverablesTotal?: number
-  deliverablesFileCount?: number
+  deliverablesFileCount?: number | null
   onLoadMoreDeliverables?: () => void
   onRetryDeliverables?: () => void
   onOpenTaskById?: (taskId: string) => void
@@ -1569,6 +1572,7 @@ type RightPanelProps = React.ComponentProps<typeof OverviewContent> & {
   onResumeDetail?: () => void
   resumeBusy?: boolean
   resumeNotice?: string
+  resumeError?: string
   onCloseGraph?: () => void
   onRetryGraph?: () => void
   /** 任务标签的分组视图按需补取本会话投影。 */
@@ -1638,7 +1642,7 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
   }
   const selectTab = (key: RightTab): void => {
     // 零任务态：任务标签 aria-disabled，点击不切标签（F-CONV-009-04）。
-    if (key === 'tasks' && (counts?.all ?? 0) === 0 && !props.tasksLoading) return
+    if (key === 'tasks' && countsAll === 0 && !props.tasksLoading) return
     const drawer = isDrawerRange()
     if (drawer) {
       setDrawerOpen(true)
@@ -1661,8 +1665,10 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
   const visualCollapsed = collapsedNow && !drawerOpen
   const panelHidden = visualCollapsed
   const panelExpanded = !visualCollapsed
-  const countsAll = counts?.all ?? 0
-  const countsRunning = counts?.running ?? 0
+  const legacyGroups = props.projection && props.projection.taskItems !== null ? props.projection.tasks : null
+  const countsAll = counts?.all ?? (counts === undefined && legacyGroups
+    ? legacyGroups.pending.total + legacyGroups.running.total + legacyGroups.done.total : undefined)
+  const countsRunning = counts?.running ?? (counts === undefined ? legacyGroups?.running.total : undefined)
   const closeDrawer = (): void => setDrawerOpen(false)
   const mode: 'overlay' | 'drawer' = props.detailMode ?? (drawerRange ? 'drawer' : 'overlay')
   const tabTitle = RIGHT_TABS.find((item) => item.key === activeTab)?.label ?? '概览'
@@ -1686,7 +1692,7 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
               type="button"
               data-tab={item.key}
               className={active ? 'active' : undefined}
-              aria-label={item.key === 'tasks' ? (badgeLabel(countsRunning) ?? '任务，0 个进行中') : item.label}
+              aria-label={item.key === 'tasks' ? (countsRunning === undefined ? '任务' : badgeLabel(countsRunning)) : item.label}
               aria-current={active ? 'page' : undefined}
               aria-expanded={active ? panelExpanded : undefined}
               aria-controls={active ? 'insp-panel' : undefined}
@@ -1695,7 +1701,7 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
               onClick={() => selectTab(item.key)}
             >
               <span aria-hidden="true">{item.icon}</span>
-              {item.key === 'tasks' && <TaskBadge count={countsRunning} />}
+              {item.key === 'tasks' && countsRunning !== undefined && <TaskBadge count={countsRunning} />}
             </button>
           )
         })}
@@ -1706,7 +1712,7 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
       <div className="insp-panel" hidden={panelHidden}>
         <div className="insp-head" hidden={panelHidden}>
           <b>{tabTitle}</b>
-          <span>{activeTab === 'tasks' ? `${countsAll} 个任务` : activeTab === 'deliverables' && !showFiles ? `${props.deliverablesFileCount ?? 0} 个文件` : activeTab === 'overview' && session ? '会话投影' : ''}</span>
+          <span>{activeTab === 'tasks' ? (countsAll === undefined ? '—' : `${countsAll} 个任务`) : activeTab === 'deliverables' && !showFiles ? (props.deliverablesFileCount == null ? '—' : `${props.deliverablesFileCount} 个文件`) : activeTab === 'overview' && session ? '会话投影' : ''}</span>
           {activeTab === 'tasks' && <button type="button" className="btn sm task-group-toggle" aria-pressed={groupedTasks} onClick={() => setGroupedTasks((current) => !current)}>{groupedTasks ? '返回任务列表' : '按执行状态分组'}</button>}
           {drawerMode && <button type="button" className="insp-drawer-close" aria-label="关闭右栏" onClick={closeDrawer}>×</button>}
           <button type="button" className="insp-collapse" aria-label={visualCollapsed ? '展开右栏' : '收起右栏'} aria-expanded={!visualCollapsed} aria-controls="insp-panel" onClick={() => { if (drawerRange) { setDrawerOpen(false); setCollapsed(true); return } setCollapsed(!collapsedNow) }}>{visualCollapsed ? '«' : '»'}</button>
@@ -1723,6 +1729,7 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
               onTaskClick={props.onTaskClick}
               onArtifactOpen={props.onArtifactOpen}
               counts={counts}
+              deliverablesCount={props.deliverablesFileCount}
               onJumpTasks={props.onJumpToTasks ?? (() => props.onTabChange?.('tasks'))}
               onJumpDeliverables={() => props.onTabChange?.('deliverables')}
               childSessions={props.childSessions}
@@ -1776,7 +1783,7 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
               loading={props.deliverablesLoading ?? false}
               error={props.deliverablesError ?? ''}
               total={props.deliverablesTotal ?? 0}
-              fileCount={props.deliverablesFileCount ?? 0}
+              fileCount={props.deliverablesFileCount ?? undefined}
               hasMore={props.deliverablesHasMore ?? false}
               onOpenTask={props.onOpenTaskById}
               onOpenFile={props.onOpenFile}
@@ -1788,7 +1795,7 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
           )}
         </div>
         <div className="insp-foot" hidden={panelHidden}>
-          <span>任务 {countsAll} · 交付物 {props.deliverablesFileCount ?? 0}</span>
+          <span>任务 {countsAll ?? '—'} · 交付物 {props.deliverablesFileCount ?? '—'}</span>
         </div>
       </div>
       {(props.detailTaskId || props.detail || props.detailTask) && (
@@ -1809,6 +1816,7 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
           onResume={props.onResumeDetail}
           resumeBusy={props.resumeBusy ?? false}
           resumeNotice={props.resumeNotice ?? ''}
+          resumeError={props.resumeError ?? ''}
           sourceSessionTitle={props.sourceSessionTitle}
         />
       )}

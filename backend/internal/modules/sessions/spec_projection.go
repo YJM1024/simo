@@ -82,6 +82,9 @@ type specProjection struct {
 	Constraints []specEntryView `json:"constraints"`
 	Inputs      []specEntryView `json:"inputs"`
 	Tasks       specTaskGroups  `json:"tasks"`
+	// TaskItems is the flat preview in display order, with taskLimit applied per group.
+	// A nil value indicates that the task source was unavailable.
+	TaskItems *[]specTaskView `json:"taskItems"`
 	// PRD-TASK-005：父层「含 N 个子会话」入口的数量与 id 直接取 sessions.parent_id 的实时聚合。
 	// 这两个字段只描述直接子会话，不代表子会话里的任务；子会话任务不计入上面的 Tasks 各组。
 	ChildSessionCount    int                            `json:"childSessionCount"`
@@ -224,10 +227,14 @@ func (m *Module) buildSpecProjection(ctx context.Context, session Session, limit
 		Running: specGroup[specTaskView]{Items: []specTaskView{}},
 		Pending: specGroup[specTaskView]{Items: []specTaskView{}},
 	}
+	taskItems := make([]specTaskView, 0)
+	tasksAvailable := true
 	taskMessageIDs := m.taskMessageIDs(ctx, session.ID)
 	if m.tasks != nil {
 		list, listErr := m.tasks.List(ctx, session.ID)
-		if listErr == nil {
+		if listErr != nil {
+			tasksAvailable = false
+		} else {
 			for _, task := range list {
 				state := projectionTaskState(task.Status)
 				item := specTaskView{ID: task.ID, Title: task.Title, State: state, UpdatedAt: task.UpdatedAt,
@@ -255,6 +262,9 @@ func (m *Module) buildSpecProjection(ctx context.Context, session Session, limit
 	tasks.Done.HasMore = tasks.Done.Total > len(tasks.Done.Items)
 	tasks.Running.HasMore = tasks.Running.Total > len(tasks.Running.Items)
 	tasks.Pending.HasMore = tasks.Pending.Total > len(tasks.Pending.Items)
+	taskItems = append(taskItems, tasks.Running.Items...)
+	taskItems = append(taskItems, tasks.Pending.Items...)
+	taskItems = append(taskItems, tasks.Done.Items...)
 
 	deliverables := specGroup[specDeliverableView]{Items: []specDeliverableView{}}
 	if lister, ok := m.tasks.(deliveryArtifactLister); ok {
@@ -336,6 +346,9 @@ func (m *Module) buildSpecProjection(ctx context.Context, session Session, limit
 		},
 	}
 	// The plans table is optional for installations running only the sessions module.
+	if tasksAvailable {
+		projection.TaskItems = &taskItems
+	}
 	if tableExists(ctx, m.store, "task_plans") {
 		var oldest sql.NullInt64
 		err := m.store.QueryRow(ctx, `SELECT MIN(created_at) FROM task_plans

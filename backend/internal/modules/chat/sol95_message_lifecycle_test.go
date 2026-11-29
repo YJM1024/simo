@@ -62,24 +62,30 @@ type watchdogCloseStore struct {
 
 func (s *watchdogCloseStore) Write(ctx context.Context, write func(*sql.Tx) error) error {
 	err := s.chatStore.Write(ctx, write)
-	if s.writes.Add(1) == 4 {
+	if s.writes.Add(1) == 2 {
 		close(s.done)
 	}
 	return err
 }
 
 func expectWatchdogTimeout(f loopFixture, turn *activeTurn, old, label, reason string) {
-	f.sql.ExpectQuery(regexp.QuoteMeta("SELECT text FROM messages WHERE id=?")).WithArgs(turn.ReplyID).
+	expectWatchdogWrite(f, turn, old, label, reason)
+	f.sql.ExpectCommit()
+	f.write("INSERT OR IGNORE INTO turn_metrics")
+}
+
+func expectWatchdogWrite(f loopFixture, turn *activeTurn, old, label, reason string) {
+	f.sql.ExpectBegin()
+	f.sql.ExpectQuery(regexp.QuoteMeta("SELECT text FROM messages WHERE id=? AND status='streaming'")).WithArgs(turn.ReplyID).
 		WillReturnRows(sqlmock.NewRows([]string{"text"}).AddRow(old))
 	finalText := label + " 你可以重新发送消息。"
 	if strings.TrimSpace(old) != "" {
 		finalText = strings.TrimRight(old, " \n") + "\n\n[" + label + "]"
 	}
-	f.write("UPDATE messages SET status='failed',text=", finalText, sqlmock.AnyArg(), turn.ReplyID)
-	f.write("UPDATE turns SET status", "timeout", sqlmock.AnyArg(), turn.ID)
-	f.write("INSERT OR IGNORE INTO turn_metrics")
-	f.write("INSERT INTO recovery_actions", sqlmock.AnyArg(), f.m.runtimeNow().UnixMilli(), "message", turn.ReplyID,
-		"streaming_timeout", `{"reason":"`+reason+`","text":"`+label+`"}`)
+	f.record("UPDATE messages SET status='failed',text=", finalText, sqlmock.AnyArg(), turn.ReplyID)
+	f.record("UPDATE turns SET status", "timeout", sqlmock.AnyArg(), turn.ID)
+	f.record("INSERT INTO recovery_actions", sqlmock.AnyArg(), sqlmock.AnyArg(), turn.ReplyID,
+		`{"reason":"`+reason+`","text":"`+label+`"}`)
 }
 
 func TestUnitSol95WatchdogUsesIdleAndTotalTimeAndFinalizesOnce(t *testing.T) {
@@ -105,6 +111,7 @@ func TestUnitSol95WatchdogUsesIdleAndTotalTimeAndFinalizesOnce(t *testing.T) {
 			f.m.active["already-finished"].setTimeoutReason("reply_idle_timeout")
 			storage := &watchdogCloseStore{chatStore: f.m.store, done: make(chan struct{})}
 			f.m.store = storage
+			f.events.store = storage
 			expectWatchdogTimeout(f, socket, tc.text, tc.label, tc.reason)
 
 			f.m.checkTurnWatchdogAt(1000)
@@ -115,7 +122,7 @@ func TestUnitSol95WatchdogUsesIdleAndTotalTimeAndFinalizesOnce(t *testing.T) {
 			f.m.failTimedOut(socket, tc.reason)
 			f.m.checkTurnWatchdogAt(1100)
 			if !reflect.DeepEqual(f.events.kinds(), []string{eventlog.TypeReplyDone, eventlog.TypeMessageDone}) ||
-				storage.writes.Load() != 4 {
+				storage.writes.Load() != 2 {
 				t.Fatalf("timeout duplicated recovery or final events: writes=%d events=%v", storage.writes.Load(), f.events.kinds())
 			}
 			for _, ev := range f.events.entries {
@@ -222,19 +229,31 @@ func TestUnitSol95TaskReportConsumerPublishesOneScopedMessage(t *testing.T) {
 	f := unitLoop(t)
 	f.m.sessions = &sol30SessionPort{rows: []coreSession.Session{{ID: "s", Title: "Review", OwnerAgentID: "reviewer"}}}
 	const raw = `{"reportId":"report","taskId":"task","workflowId":"flow","sessionId":"s","title":"Report","text":"检查结束","status":"done"}`
-	for _, affected := range []int64{1, 0} {
+	for _, outcome := range []string{"commit fails", "reports once", "already stored"} {
+		affected := int64(1)
+		if outcome == "already stored" {
+			affected = 0
+		}
 		f.sql.ExpectBegin()
-		f.sql.ExpectExec("INSERT OR IGNORE INTO messages").WithArgs("report", "s", RoleAgent, "检查结束",
+		f.sql.ExpectExec("INSERT INTO messages").WithArgs("report", "s", RoleAgent, "检查结束",
 			sqlmock.AnyArg(), StatusDone, "task", "flow", CategoryProgress).
 			WillReturnResult(sqlmock.NewResult(0, affected))
-		f.sql.ExpectCommit()
+		switch outcome {
+		case "commit fails":
+			f.sql.ExpectCommit().WillReturnError(errors.New("report transaction unavailable"))
+		case "already stored":
+			f.sql.ExpectRollback()
+		default:
+			f.sql.ExpectCommit()
+		}
 	}
-	f.writeError("INSERT OR IGNORE INTO messages")
+	f.writeError("INSERT INTO messages")
+
 	in := make(chan eventlog.Event, 7)
 	in <- scriptedMessageEvent(eventlog.TypeTaskCreated, raw)
 	in <- scriptedMessageEvent(eventlog.TypeTaskReport, `{"reportId":`)
 	in <- scriptedMessageEvent(eventlog.TypeTaskReport, `{"reportId":"report","sessionId":"s","text":"  "}`)
-	for range 3 {
+	for range 4 {
 		in <- scriptedMessageEvent(eventlog.TypeTaskReport, raw)
 	}
 	close(in)

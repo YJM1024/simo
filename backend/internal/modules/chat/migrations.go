@@ -571,11 +571,7 @@ func migrations() []sqlite.Migration {
 						sessionID = "main"
 						messageAt = item.at
 					}
-					total := item.payload.Usage.TotalTokens
-					sum := item.payload.Usage.PromptTokens + item.payload.Usage.CompletionTokens + item.payload.Usage.ReasoningTokens
-					if total < sum {
-						total = sum
-					}
+					total := countedModelTokens(item.payload.Usage.TotalTokens, item.payload.Usage.PromptTokens, item.payload.Usage.CompletionTokens)
 					if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO turn_metrics(
 						turn_id, session_id, reply_id, status, started_at, first_token_at, finished_at,
 						ttft_ms, duration_ms, prompt_tokens, completion_tokens, reasoning_tokens, total_tokens,
@@ -682,5 +678,10 @@ func migrations() []sqlite.Migration {
 				return err
 			},
 		},
+		{
+			Version: 29, Name: "scheduled delivery intents and receipts",
+			Up: migrateScheduleDelivery,
+		},
+		{Version: 30, Name: "correct historical reasoning token totals", Up: repairLegacyTokenTotals},
 	}
 }

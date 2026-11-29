@@ -774,7 +774,8 @@ func taskEvent(task coretask.Task, phaseID, stepID string) map[string]any {
 	payload := map[string]any{
 		"id": task.ID, "sessionId": task.SessionID, "title": task.Title, "status": task.Status,
 		"attempt": task.Attempt, "progress": task.Progress,
-		"phases": task.Phases, "steps": task.Steps,
+		"updatedAtMs": task.UpdatedAt,
+		"phases":      task.Phases, "steps": task.Steps,
 		"summary": task.Summary, "outcome": task.Outcome,
 		"workflowId": task.WorkflowID, "dependsOn": task.DependsOn,
 		"orderIndex": task.OrderIndex, "reportMessageId": task.ReportMessageID,

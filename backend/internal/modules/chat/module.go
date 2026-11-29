@@ -100,9 +100,10 @@ type Module struct {
 	debugMu     sync.Mutex
 	lastRequest *debugLLMRequest
 
-	mu     sync.Mutex
-	active map[string]*activeTurn
-	wg     sync.WaitGroup
+	mu              sync.Mutex
+	active          map[string]*activeTurn
+	pendingTimeouts map[string]*activeTurn
+	wg              sync.WaitGroup
 
 	perms *permissionState
 	reads *readGuard
@@ -118,10 +119,11 @@ type Module struct {
 	unreadCancel context.CancelFunc
 	unreadUnsub  func()
 
-	schedCancel context.CancelFunc
-	schedWG     sync.WaitGroup
-	schedClock  scheduleClock
-	schedTurn   func(context.Context, string, string) error
+	schedCancel      context.CancelFunc
+	schedWG          sync.WaitGroup
+	schedClock       scheduleClock
+	schedTurn        func(context.Context, string, string) error
+	scheduleReceipts scheduleReceiptQueue
 
 	runtimeStarted time.Time
 	runtimeMu      sync.RWMutex

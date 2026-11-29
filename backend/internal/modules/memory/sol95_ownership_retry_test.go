@@ -2,6 +2,7 @@ package memory
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"reflect"
 	"testing"
@@ -46,7 +47,7 @@ func TestUnitSol95OwnerSwitchRollsBackIncompleteGraphAndReusesRelationOnRetry(t 
 	}
 }
 
-func TestUnitSol95LegacyReplayAfterV3LookupFailureMergesOriginalIDOnce(t *testing.T) {
+func TestUnitSol95LegacyReplayAfterV3WriteFailureMergesOriginalIDOnce(t *testing.T) {
 	m, mock, _ := sol95Module(t)
 	const (
 		id      = "old"
@@ -64,21 +65,20 @@ func TestUnitSol95LegacyReplayAfterV3LookupFailureMergesOriginalIDOnce(t *testin
 			"active", 3, 6, 0, `["raw-1"]`, `[]`, 100, a, id)
 		sol30ExpectLegacyIndex(mock, id, content)
 		sol30Exec(mock, "INSERT OR IGNORE INTO canonical_units", "can-original", "can-original", content, `["raw-1"]`, a)
-		factRead := sol30Query(mock, "WHERE type='semantic' AND status='active' AND fact_key=? AND id<>? LIMIT 1", factKey, id)
+		v3Args := []driver.Value{id, "semantic", "fact", "agent:simo", "fact", "", factKey, content, `["can-original"]`,
+			`["raw-1"]`, "user", "inferred", .7, "active", 3, 1, 6, 0, a, 100, 0, "normal", "v0.3", a, 0, "fact", "global", `[]`, 100, a, "ent-global"}
 		if retry {
-			factRead.WillReturnRows(sol30Rows("id content"))
-			sol30Exec(mock, "INSERT INTO memories", id, "semantic", "fact", "agent:simo", "fact", "", factKey, content, `["can-original"]`,
-				`["raw-1"]`, "user", "inferred", .7, "active", 3, 1, 6, 0, a, 100, 0, "normal", "v0.3", a, 0, "fact", "global", `[]`, 100, a)
+			sol30Exec(mock, "INSERT INTO memories", v3Args...)
 			sol30Exec(mock, "INSERT OR IGNORE INTO entities", "ent-global", "ent-global", "ent-global", "agent:simo", a, a)
 			sol30Exec(mock, "INSERT OR IGNORE INTO memory_entities", id, "ent-global")
-			sol30Exec(mock, "INSERT INTO entity_facts", factKey, "ent-global", id, a, `[]`, a)
+			sol30Exec(mock, "INSERT INTO entity_facts", factKey, "ent-global", id, a, `[]`, a, "global", "agent:simo", "normal")
 			sol30ExpectV3Index(mock, id, "ent-global", content, 3)
 			sol30ExpectPyramidEmpty(mock, id)
 			sol30Exec(mock, "INSERT INTO memory_candidates", &sol30ID{prefix: "cand"}, "add", "fact", "global", content,
 				"conversation", "inferred", .6, `["raw-1"]`, 0, "merged", id, "", a)
 			mock.ExpectCommit()
 		} else {
-			factRead.WillReturnError(down)
+			sol95FailExec(mock, "INSERT INTO memories", down, v3Args...)
 			mock.ExpectRollback()
 		}
 		got, err := m.Submit(t.Context(), corememory.Candidate{TargetID: id, Kind: "fact", Content: content,

@@ -97,6 +97,12 @@ const (
 	TypeTeamTriggerFired     = "team.trigger.fired"
 	TypeTeamTriggerFailed    = "team.trigger.failed"
 	TypeTeamDeliverableReady = "team.deliverable.ready"
+
+	TypeApprovalExpired        = "approval.expired"
+	TypeSpecStateChanged       = "spec.state_changed"
+	TypeSpecTransitionRejected = "spec.transition_rejected"
+	TypeSpecReopened           = "spec.reopened"
+	TypeSpecUpdated            = "spec.updated"
 )
 
 var persistedTypes = map[string]struct{}{
@@ -158,6 +164,12 @@ var persistedTypes = map[string]struct{}{
 	TypeTeamTriggerFired:     {},
 	TypeTeamTriggerFailed:    {},
 	TypeTeamDeliverableReady: {},
+
+	TypeApprovalExpired:        {},
+	TypeSpecStateChanged:       {},
+	TypeSpecTransitionRejected: {},
+	TypeSpecReopened:           {},
+	TypeSpecUpdated:            {},
 }
 
 // ErrUnknownEventType 表示事件类型不在契约内。

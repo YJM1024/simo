@@ -83,7 +83,7 @@ func TestUnitSol95MemoryMigrationsDeclareCorePersistenceAndBackfillContracts(t *
 		}
 		records[change.Version] = recorder
 	}
-	if len(versions) < 7 || !reflect.DeepEqual(versions[:7], []int{1, 2, 3, 4, 5, 6, 7}) {
+	if len(versions) < 8 || !reflect.DeepEqual(versions[:8], []int{1, 2, 3, 4, 5, 6, 7, 8}) {
 		t.Fatalf("installed schema versions %v", versions)
 	}
 	for _, tc := range []struct {
@@ -104,6 +104,8 @@ func TestUnitSol95MemoryMigrationsDeclareCorePersistenceAndBackfillContracts(t *
 		{5, "consolidation audit keeps source references", []string{"CREATE TABLE IF NOT EXISTS memory_writeback_audit", "target TEXT", "source_json TEXT"}},
 		{6, "vector identity includes document kind", []string{"CREATE TABLE IF NOT EXISTS recall_vectors", "PRIMARY KEY(kind, ref_id)"}},
 		{6, "term document frequency is persisted", []string{"CREATE TABLE IF NOT EXISTS recall_vector_terms", "term TEXT PRIMARY KEY", "df INTEGER"}},
+		{8, "active facts are unique only in the same write scope and subject", []string{"CREATE UNIQUE INDEX idx_memories_fact_unique", "fact_key,fact_subject,legacy_scope,owner_agent,sensitivity", "assertion='fact' AND status='active'"}},
+		{8, "an assertion retry has one durable receipt", []string{"CREATE UNIQUE INDEX idx_memory_candidate_key", "candidate_key<>''"}},
 	} {
 		if records[tc.version].position(tc.parts...) < 0 {
 			t.Errorf("migration v%d missing invariant %q", tc.version, tc.invariant)

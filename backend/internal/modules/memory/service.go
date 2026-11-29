@@ -72,6 +72,9 @@ func (m *Module) submitCandidateTx(ctx context.Context, tx *sql.Tx, c corememory
 	}
 	c.Mode = mode
 	now := time.Now().UnixMilli()
+	if mode == "assert" && c.TargetID == "" && strings.TrimSpace(c.FactKey) != "" && candidateType(c) == "semantic" && candidateAssertion(c) == "fact" {
+		return m.submitFactAssertionTx(ctx, tx, c, result, now)
+	}
 	existing, err := findTargetTx(ctx, tx, c, mode)
 	if err != nil {
 		return err
@@ -209,6 +212,11 @@ func (m *Module) submitCandidateTx(ctx context.Context, tx *sql.Tx, c corememory
 	}
 	if result.Item.ID != "" && result.Outcome != "retracted" {
 		if err := m.syncV3Tx(ctx, tx, c, result.Item, now); err != nil {
+			return err
+		}
+	}
+	if result.ConflictID != "" {
+		if err := writeV3FactConflict(ctx, tx, result.ConflictID, result.Item.ConflictWith[0], result.Item.ID, "legacy conflict", now); err != nil {
 			return err
 		}
 	}

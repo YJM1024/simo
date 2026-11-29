@@ -106,6 +106,10 @@ func TestUnitSpecProjectionKeepsTaskGroupsDirectChildrenAndPublicReferences(t *t
 			t.Errorf("task group %s missed scope, public message, or limit: %+v", tc.state, tc.got)
 		}
 	}
+	wantFlat := slices.Concat(got.Tasks.Running.Items, got.Tasks.Pending.Items, got.Tasks.Done.Items)
+	if got.TaskItems == nil || !slices.Equal(*got.TaskItems, wantFlat) {
+		t.Fatalf("flat preview does not match grouped items in display order: %+v / %+v", got.TaskItems, wantFlat)
+	}
 	if got.ChildSessionCount != 2 || !slices.Equal(got.ChildSessionIDs, []string{"child", "another"}) {
 		t.Errorf("direct children not reflected: %+v", got.ChildSessionIDs)
 	}
@@ -167,6 +171,9 @@ func TestUnitArchivedOrLegacyProjectionDegradesOptionalSourcesAndKeepsCollection
 	}
 	if got.Tasks.Done.Items == nil || got.Tasks.Running.Items == nil || got.Tasks.Pending.Items == nil || got.Deliverables.Items == nil || got.ChildSessionIDs == nil || got.PendingConfirmations.Items == nil || got.Constraints == nil || got.Tasks.Pending.Total != 0 {
 		t.Fatalf("optional failures should leave empty public collections: %+v", got)
+	}
+	if got.TaskItems != nil || !strings.Contains(res.Body.String(), `"taskItems":null`) {
+		t.Fatalf("unavailable task source was published as a known empty preview: %s", res.Body)
 	}
 	root.Archived = 0
 	f.find(root.ID, root)

@@ -169,6 +169,7 @@ func TestUnitSol30MemoryConflictPersistedAsReciprocalAlternatives(t *testing.T) 
 	sol30ExpectLegacyIndex(mock, newID, newText)
 	sol30Exec(mock, "INSERT INTO memory_conflicts", conflictID, "old", newID, "semantic", a)
 	sol30ExpectV3Preference(mock, newID, scope, newText, "conversation", "user_confirmed", "disputed", 1, 5, .8, "null", []string{"old"})
+	sol30Exec(mock, "INSERT INTO conflicts", conflictID, "old", newID, "legacy conflict", a, a)
 	sol30Exec(mock, "INSERT INTO memory_candidates", &sol30ID{prefix: "cand"}, "update", "preference", scope, newText, "conversation", "user_confirmed", .8, "null", 0, "disputed", newID, conflictID, a)
 
 	var got corememory.SubmitResult
@@ -184,13 +185,10 @@ func sol30ExpectV3Preference(mock sqlmock.Sqlmock, id driver.Value, scope, conte
 	entity := "ent-" + strings.ReplaceAll(scope, ":", "-")
 	conflictJSON, _ := json.Marshal(conflicts)
 	sol30Exec(mock, "INSERT OR IGNORE INTO canonical_units", a, a, content, rawRefs, a)
-	sol30Exec(mock, "INSERT INTO memories", id, "norm", "preference", "agent:simo", "fact", "", "", content, a, rawRefs, source, authority, confidence, status, version, 1, importance, 0, a, a, 0, "normal", "v0.3", a, 0, "preference", scope, string(conflictJSON), a, a)
+	sol30Exec(mock, "INSERT INTO memories", id, "norm", "preference", "agent:simo", "fact", "", "", content, a, rawRefs, source, authority, confidence, status, version, 1, importance, 0, a, a, 0, "normal", "v0.3", a, 0, "preference", scope, string(conflictJSON), a, a, "")
 	sol30Exec(mock, "INSERT OR IGNORE INTO entities", entity, entity, entity, "agent:simo", a, a)
 	sol30Exec(mock, "INSERT OR IGNORE INTO memory_entities", id, entity)
 	sol30ExpectV3Index(mock, id, entity, content, version)
-	for _, other := range conflicts {
-		sol30Exec(mock, "INSERT OR IGNORE INTO conflicts", a, id, other, a, a)
-	}
 	sol30ExpectPyramidEmpty(mock, id)
 }
 
@@ -289,8 +287,9 @@ func TestUnitSol30MemoryHigherAuthorityRetiresPreviousFact(t *testing.T) {
 	tx, mock := sol30MockTx(t)
 	a := sqlmock.AnyArg()
 	id := &sol30ID{prefix: "mem"}
-	const scope, entity, key, factKey = "domain:project", "ent-domain-project", "shipping date", "shipping|date|{}"
+	const scope, entity, key = "domain:project", "ent-domain-project", "shipping date"
 	const stale, confirmed = "原定周二发货", "确定周五发货"
+	factKey := "legacy|" + contentHash(confirmed)
 
 	sol30Query(mock, "WHERE status = 'active' AND scope = ? AND kind = ? AND key = ?", scope, "fact", key).
 		WillReturnRows(sol30Rows(sol30ItemCols).AddRow(sol30LegacyItem("old", "fact", scope, key, stale, "active", 5)...))
@@ -306,19 +305,17 @@ func TestUnitSol30MemoryHigherAuthorityRetiresPreviousFact(t *testing.T) {
 	sol30Exec(mock, "INSERT INTO memory_items", id, "fact", scope, key, confirmed, "user", "user_confirmed", .95, "active", 1, 5, 0, `["raw-2"]`, "null", a, a, a)
 	sol30ExpectLegacyIndex(mock, id, confirmed)
 	sol30Exec(mock, "INSERT OR IGNORE INTO canonical_units", "can-confirmed", "can-confirmed", confirmed, `["raw-2"]`, a)
-	sol30Query(mock, "WHERE type='semantic' AND status='active' AND fact_key=? AND id<>? LIMIT 1", factKey, id).
-		WillReturnRows(sol30Rows("id content"))
-	sol30Exec(mock, "INSERT INTO memories", id, "semantic", "fact", "agent:simo", "fact", "", factKey, confirmed, `["can-confirmed"]`, `["raw-2"]`, "user", "user_confirmed", .95, "active", 1, 1, 5, 0, a, a, 0, "normal", "v0.3", a, 0, "fact", scope, "null", a, a)
+	sol30Exec(mock, "INSERT INTO memories", id, "semantic", "fact", "agent:simo", "fact", "", factKey, confirmed, `["can-confirmed"]`, `["raw-2"]`, "user", "user_confirmed", .95, "active", 1, 1, 5, 0, a, a, 0, "normal", "v0.3", a, 0, "fact", scope, "null", a, a, entity)
 	sol30Exec(mock, "INSERT OR IGNORE INTO entities", entity, entity, entity, "agent:simo", a, a)
 	sol30Exec(mock, "INSERT OR IGNORE INTO memory_entities", id, entity)
-	sol30Exec(mock, "INSERT INTO entity_facts", factKey, entity, id, a, `[]`, a)
+	sol30Exec(mock, "INSERT INTO entity_facts", factKey, entity, id, a, `[]`, a, scope, "agent:simo", "normal")
 	sol30ExpectV3Index(mock, id, entity, confirmed, 1)
 	sol30ExpectPyramidEmpty(mock, id)
 	sol30Exec(mock, "INSERT INTO memory_candidates", &sol30ID{prefix: "cand"}, "add", "fact", scope, confirmed, "user", "user_confirmed", .95, `["raw-2"]`, 0, "accepted", id, "", a)
 
 	var got corememory.SubmitResult
 	err := (&Module{}).submitCandidateTx(t.Context(), tx, corememory.Candidate{Kind: "fact", Scope: scope, Key: key,
-		FactKey: factKey, Content: confirmed, CanonicalRefs: []string{"can-confirmed"}, Refs: []string{"raw-2"},
+		Content: confirmed, CanonicalRefs: []string{"can-confirmed"}, Refs: []string{"raw-2"},
 		Authority: " USER_CONFIRMED ", Source: " USER ", Confidence: .95}, &got)
 	if err != nil || got.Outcome != "accepted" || got.ConflictID != "" || got.Item.ID != id.value || got.Item.ID == "old" ||
 		got.Item.Status != "active" || got.Item.Version != 1 || got.Item.Authority != "user_confirmed" || got.Item.Content != confirmed {

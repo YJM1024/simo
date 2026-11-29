@@ -300,6 +300,7 @@ func TestUnitSol95TeamMessageChecksMembershipAndBroadcastsOnlyOnce(t *testing.T)
 	if result, err := f.m.sendTeamMessage(t.Context(), team, from, to, content, ""); err == nil || result != nil || len(f.events.entries) != 0 {
 		t.Fatalf("non-member received internal data: %v (%v), events=%v", result, err, f.events.kinds())
 	}
+	var first map[string]any
 	for _, replay := range []bool{false, true} {
 		count(2)
 		id := &sol30GeneratedID{prefix: "tmsg-"}
@@ -309,24 +310,36 @@ func TestUnitSol95TeamMessageChecksMembershipAndBroadcastsOnlyOnce(t *testing.T)
 			affected = 0
 		}
 		f.sql.ExpectBegin()
-		f.sql.ExpectExec("INSERT OR IGNORE INTO team_messages").WithArgs(id, team, from, to,
+		f.sql.ExpectExec("INSERT INTO team_messages").WithArgs(id, team, from, to,
 			`{"content":"Check evidence"}`, id, key, sqlmock.AnyArg(), sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(0, affected))
-		f.sql.ExpectCommit()
-		f.sql.ExpectQuery("SELECT COUNT.*FROM team_messages").WithArgs(key).
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		if replay {
+			f.sql.ExpectRollback()
+			f.sql.ExpectQuery("SELECT id, created_at, status FROM team_messages").
+				WithArgs(key, team, from, to, `{"content":"Check evidence"}`).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "status"}).AddRow(first["id"], first["createdAt"], "delivered"))
+		} else {
+			f.sql.ExpectCommit()
+		}
 		result, err := f.m.sendTeamMessage(t.Context(), " team-1 ", " review ", " build ", " Check evidence ", "")
 		if err != nil || result["status"] != "delivered" || result["toSessionId"] != to ||
 			result["content"] != content || !strings.HasPrefix(key.data, "teammsg:team-1:review:build:") ||
 			!reflect.DeepEqual(f.events.kinds(), []string{eventlog.TypeTeamMessageDelivered}) {
 			t.Fatalf("internal message did not stay scoped or emitted duplicate delivery: %v (%v), events=%v", result, err, f.events.kinds())
 		}
-		if !replay && (result["id"] != id.id || f.events.entries[0].data.(map[string]any)["messageId"] != id.id) {
-			t.Fatalf("first message id does not match journal: %v", result)
+		if replay {
+			if !reflect.DeepEqual(first, result) {
+				t.Fatalf("replay lost original persisted delivery: first=%v, replay=%v", first, result)
+			}
+		} else {
+			first = result
+			if result["id"] != id.id || f.events.entries[0].data.(map[string]any)["messageId"] != id.id {
+				t.Fatalf("first message id does not match journal: %v", result)
+			}
 		}
 	}
 	count(2)
-	f.writeError("INSERT OR IGNORE INTO team_messages")
+	f.writeError("INSERT INTO team_messages")
 	if result, err := f.m.sendTeamMessage(t.Context(), team, from, to, content, "external-id"); err == nil || result != nil || len(f.events.entries) != 1 {
 		t.Fatalf("failed internal message published delivered: %v (%v)", result, err)
 	}

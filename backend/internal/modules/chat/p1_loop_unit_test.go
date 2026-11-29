@@ -887,11 +887,7 @@ func TestUnitP1LoopTimeoutAndPersistenceFailures(t *testing.T) {
 			}
 			switch stage {
 			case "preflight", "after provider failure", "after result", "stream text", "finish", "fail":
-				f.sql.ExpectQuery("SELECT text FROM messages WHERE id").WithArgs("reply").WillReturnRows(sqlmock.NewRows([]string{"text"}).AddRow("旧进度"))
-				f.write("UPDATE messages SET status='failed'")
-				f.write("UPDATE turns SET status", "timeout", sqlmock.AnyArg(), "turn")
-				f.write("INSERT OR IGNORE INTO turn_metrics")
-				f.write("INSERT.*recovery_actions")
+				expectWatchdogTimeout(f, a, "旧进度", "回复超时：长时间没有新内容，已自动中止。", "reply_idle_timeout")
 				switch stage {
 				case "preflight", "after provider failure", "after result":
 					f.m.runTurn(a, Message{}, DecisionEnvelope{Kind: DecisionAnswer}, "问题")

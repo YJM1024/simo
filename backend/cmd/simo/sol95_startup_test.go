@@ -19,6 +19,8 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"simo/internal/core/module"
+	"simo/internal/modules/memory"
+	"simo/internal/modules/tasks"
 	"simo/internal/platform/config"
 	"simo/internal/platform/llm"
 	"simo/internal/platform/sqlite"
@@ -138,9 +140,11 @@ func TestUnitAppCompositionRegistersOnlyConfiguredModulesAndKeepsReadinessSepara
 	cfg.ModelMode = config.ModelReal
 	open, mock := sol95AppStorage(t)
 	sol95Schema(mock, "core/eventlog", 1)
+	taskMigrations := (&tasks.Module{}).Migrations()
+	memoryMigrations := (&memory.Module{}).Migrations()
 	for range 2 {
-		sol95Schema(mock, "tasks", 14)
-		sol95Schema(mock, "memory", 7)
+		sol95Schema(mock, "tasks", taskMigrations[len(taskMigrations)-1].Version)
+		sol95Schema(mock, "memory", memoryMigrations[len(memoryMigrations)-1].Version)
 	}
 	a, err := buildAppWithDatabaseOpener(t.Context(), cfg, slog.New(slog.DiscardHandler), llm.NewMock(), open)
 	if err != nil {

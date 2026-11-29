@@ -14,6 +14,10 @@ interface Job {
   id: string; status: string; reason?: string; createdCount: number; mergedCount: number; conflictCount: number
 }
 interface Jobs { jobs: Job[]; enabled: boolean; threshold: number }
+interface ConsolidationResult {
+  job: Job
+  data?: { warnings?: string[]; idempotent?: boolean }
+}
 interface IndexStatus {
   schemaVersion: number; readModel: string; legacyItems: number; items: number; missingItems: number; unmigratedItems: number
   indexedItems: number; lastRebuiltAt: number; vectorEnabled: boolean; vectorDocuments: number
@@ -93,10 +97,11 @@ function Maintenance<Data, Result>({ path, action, apply, summary, children, dis
 }
 
 export function ConsolidationView({ sessionId }: { sessionId: string }) {
-  return <Maintenance<Jobs, { job: Job }> path={memoryPath('consolidation', { sessionId })} action="巩固本会话"
+  return <Maintenance<Jobs, ConsolidationResult> path={memoryPath('consolidation', { sessionId })} action="巩固本会话"
     disabled={data => !data.enabled}
     apply={() => request('/api/maintenance/memory/consolidate', { method: 'POST', body: JSON.stringify({ sessionId }) })}
-    summary={({ job }) => '巩固处理结果 · ' + statusTitle(job.status)}>{data => <>
+    summary={({ job, data }) => data?.idempotent || data?.warnings?.includes('no_new_messages')
+      ? '本会话没有新消息可巩固。' : '巩固处理结果 · ' + statusTitle(job.status)}>{data => <>
         <p>本会话自动巩固{data.enabled ? '已启用' : '已关闭'} · 消息阈值 {data.threshold}</p>
         {data.jobs.length ? <ul>{data.jobs.map(job => <li key={job.id}>
           <strong>{statusTitle(job.status)}</strong> · 新增 {job.createdCount} · 合并 {job.mergedCount} · 争议 {job.conflictCount}

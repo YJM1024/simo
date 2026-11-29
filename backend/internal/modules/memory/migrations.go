@@ -453,5 +453,10 @@ func migrations() []sqlite.Migration {
 				return nil
 			},
 		},
+		{
+			Version: 8,
+			Name:    "isolate fact slots by subject and write scope",
+			Up:      migrateFactSlots,
+		},
 	}
 }

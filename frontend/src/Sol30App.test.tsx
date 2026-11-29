@@ -843,3 +843,150 @@ it('待确认超时随时钟呈现，折叠与子会话入口按当前会话独�
   await select('tax')
   expect(screen.getByRole('complementary', { name: '会话右栏' })).toHaveAttribute('data-collapsed', 'true')
 })
+
+it('返回底部广播最新本会话消息并持久化，远端较新游标不倒退也不回声', async () => {
+  const talks = await import('./tabsync')
+  await openApp()
+  const incoming = vi.mocked(talks.useTabSync).mock.calls.at(-1)![0]
+  const scroller = document.querySelector<HTMLElement>('.conversation-scroll')!
+  Object.defineProperties(scroller, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } })
+  scroller.scrollTop = 100
+  fireEvent.scroll(scroller)
+  vi.mocked(talks.publishTabSync).mockClear()
+  vi.mocked(api.markSessionRead).mockClear()
+  const newer = { id: 'newer', sessionId: 'main', role: 'agent' as const, text: '可见新回执', at: at + 700, status: 'done' as const }
+  await act(async () => { socket('main').onMessageCreated?.(newer) })
+  expect(talks.publishTabSync).not.toHaveBeenCalled()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /回到底部/ })) })
+  const reads = () => vi.mocked(talks.publishTabSync).mock.calls.map(([message]) => message).filter((message) => message.type === 'read_cursor_changed')
+  expect(reads()).toEqual([expect.objectContaining({ sessionId: 'main', at: newer.at })])
+  expect(api.markSessionRead).toHaveBeenCalledExactlyOnceWith('main')
+  act(() => {
+    incoming({ type: 'read_cursor_changed', sessionId: 'main', at: at + 900, opId: 'legacy-peer-read' })
+    incoming({ type: 'read_cursor_changed', sessionId: 'main', at: at + 750, tabId: 'peer', opId: 'older-peer-read' })
+  })
+  await act(async () => { socket('main').onMessageCreated?.({ ...newer, id: 'after', at: at + 800 }) })
+  expect(reads()).toHaveLength(1)
+  await act(async () => { socket('main').onMessageCreated?.({ ...newer, id: 'newest', at: at + 1000 }) })
+  expect(reads().map((message) => message.at)).toEqual([at + 700, at + 1000])
+})
+
+it('详情恢复失败时保留原暂停步骤并提示原因，重试成功后清除错误并显示实际步骤', async () => {
+  const waiting = task('resume', '核对月末台账', 'main', { status: 'running', displayStatus: 'running', waitingReason: 'resource', progress: 25 })
+  const step = { id: 'resume-step', seq: 2, title: '核对原单', status: 'running', traceCount: 0 }
+  vi.mocked(api.listSessionTasks).mockResolvedValue(taskPage([waiting]))
+  vi.mocked(api.getTaskDetail).mockResolvedValue(taskDetail(waiting, { steps: [step] }))
+  vi.mocked(api.resumeTask).mockRejectedValueOnce(new Error('服务暂不能恢复')).mockResolvedValue({ resumedStepId: step.id })
+  await openApp()
+  await act(async () => { fireEvent.click(inspector().getByRole('button', { name: /任务，1 个进行中/ })) })
+  await act(async () => { fireEvent.click(inspector().getByRole('button', { name: /^核对月末台账/ })) })
+  const dialog = within(screen.getByRole('dialog', { name: '任务详情' }))
+  const resume = () => dialog.getByRole('button', { name: '恢复任务' })
+  await act(async () => { fireEvent.click(resume()) })
+  expect(dialog.getByRole('alert')).toHaveTextContent('服务暂不能恢复')
+  expect(dialog.getByText(/恢复后从第 2 步「核对原单」继续/)).toBeVisible()
+  expect(resume()).toBeEnabled()
+  await act(async () => { fireEvent.click(resume()) })
+  expect(dialog.queryByRole('alert')).toBeNull()
+  expect(dialog.getByText('已从第 2 步「核对原单」继续')).toBeVisible()
+  expect(vi.mocked(api.resumeTask).mock.calls.map(([owner, id]) => [owner, id])).toEqual([['main', 'resume'], ['main', 'resume']])
+})
+
+it('任务与交付物待取或读取失败显示未知，确认读取为空才显示真实零', async () => {
+  const first = deferred<TaskListPayload>()
+  const files = deferred<Awaited<ReturnType<typeof api.getSessionDeliverables>>>()
+  const value = projection('main')
+  value.taskItems = []
+  vi.mocked(api.getSpecProjection).mockResolvedValue({ projection: value, notModified: false })
+  vi.mocked(api.listSessionTasks).mockReturnValueOnce(first.promise)
+  vi.mocked(api.getSessionDeliverables).mockReturnValueOnce(files.promise)
+  await openApp()
+  const footer = () => document.querySelector('.insp-foot')!
+  expect(footer()).toHaveTextContent('任务 — · 交付物 —')
+  expect(inspector().queryByText('本会话还没有任务。')).toBeNull()
+  await act(async () => { first.reject(new Error('首取任务暂不可用')); files.resolve({ groups: [], total: 0, fileCount: 0, hasMore: false }) })
+  expect(footer()).toHaveTextContent('任务 — · 交付物 0')
+  await advance(4000)
+  expect(footer()).toHaveTextContent('任务 0 · 交付物 0')
+  expect(inspector().getByText('本会话还没有任务。')).toBeVisible()
+  expect(inspector().getByRole('button', { name: '任务，0 个进行中' })).toHaveAttribute('aria-disabled', 'true')
+})
+
+it('实时在线漏帧时四秒补取进度，单次请求在途去重且较新的实时结果胜过旧快照', async () => {
+  const running = task('timed', '逐项对账', 'main', { status: 'running', displayStatus: 'running', progress: 10, updatedAt: at })
+  const responses = [deferred<TaskListPayload>(), deferred<TaskListPayload>()]
+  const polls: AbortSignal[] = []
+  vi.mocked(api.listSessionTasks).mockImplementation(async (_id, _query, signal) => {
+    if (!signal) return taskPage([running])
+    polls.push(signal)
+    return responses[polls.length - 1].promise
+  })
+  await openApp()
+  await act(async () => { fireEvent.click(inspector().getByRole('button', { name: /任务，1 个进行中/ })) })
+  const card = () => inspector().getByRole('button', { name: /^逐项对账/ })
+  expect(card()).toHaveTextContent('10%')
+  const source = socket('main')
+  act(() => source.onStatus('open'))
+  await advance(3999)
+  expect(polls).toHaveLength(0)
+  await advance(1)
+  expect(polls).toHaveLength(1)
+  await advance(4000)
+  expect(polls).toHaveLength(1)
+  await act(async () => { responses[0].resolve(taskPage([{ ...running, updatedAt: at + 1, progress: 40 }, { ...running, updatedAt: at + 1, progress: 40 }])) })
+  expect(card()).toHaveTextContent('40%')
+  expect(inspector().getAllByRole('button', { name: /^逐项对账/ })).toHaveLength(1)
+  await advance(4000)
+  expect(polls).toHaveLength(2)
+  await act(async () => {
+    source.onEvent?.({ type: 'task.progress', id: 'timed', eventId: 81, data: { sessionId: 'main', progress: 55, updatedAtMs: at + 3 } })
+    source.onEvent?.({ type: 'task.progress', id: 'timed', eventId: 81, data: { sessionId: 'main', progress: 99, updatedAtMs: at + 3 } })
+    responses[1].resolve(taskPage([{ ...running, updatedAt: at + 2, progress: 45 }]))
+  })
+  expect(card()).toHaveTextContent('55%')
+})
+
+it('兜底任务读取失败保留可见值，切换会话取消在途读取并忽略迟到结果', async () => {
+  const running = task('old', '旧会话计算', 'main', { status: 'running', displayStatus: 'running', progress: 10 })
+  const fresh = task('new', '当前核对', 'child', { status: 'running', displayStatus: 'running', progress: 20 })
+  const held = deferred<TaskListPayload>()
+  let attempts = 0
+  let childPolls = 0
+  let pendingSignal: AbortSignal | undefined
+  vi.mocked(api.listSessionTasks).mockImplementation(async (id, _query, signal) => {
+    if (id === 'child') { if (signal) childPolls++; return taskPage([fresh]) }
+    if (!signal) return taskPage([running])
+    if (++attempts === 1) throw new Error('后台网络断开')
+    pendingSignal = signal
+    return held.promise
+  })
+  await openApp()
+  await act(async () => { fireEvent.click(inspector().getByRole('button', { name: /任务，1 个进行中/ })) })
+  await advance(4000)
+  expect(inspector().getByRole('button', { name: /^旧会话计算/ })).toHaveTextContent('10%')
+  expect(inspector().queryByRole('alert')).toBeNull()
+  await advance(4000)
+  expect(pendingSignal?.aborted).toBe(false)
+  await select('child')
+  expect(pendingSignal?.aborted).toBe(true)
+  await act(async () => { held.resolve(taskPage([{ ...running, progress: 99 }])) })
+  expect(inspector().queryByRole('button', { name: /^旧会话计算/ })).toBeNull()
+  expect(inspector().getByRole('button', { name: /^当前核对/ })).toHaveTextContent('20%')
+  await advance(4001)
+  expect(attempts).toBe(2)
+  expect(childPolls).toBe(1)
+})
+
+
+it('投影、任务和交付物三源均失败时右栏保持未知，不生成空态或零计数', async () => {
+  vi.mocked(api.getSpecProjection).mockRejectedValue(new Error('投影暂不可用'))
+  vi.mocked(api.listSessionTasks).mockRejectedValue(new Error('任务暂不可用'))
+  vi.mocked(api.getSessionDeliverables).mockRejectedValue(new Error('交付物暂不可用'))
+  await openApp()
+  expect(inspector().getByRole('alert')).toHaveTextContent('投影暂不可用')
+  expect(document.querySelector('.insp-foot')).toHaveTextContent('任务 — · 交付物 —')
+  expect(inspector().queryByText(/本会话还没有任务|暂无交付物|0 个进行中/)).toBeNull()
+  fireEvent.click(inspector().getByRole('button', { name: '任务' }))
+  expect(inspector().getByRole('alert')).toHaveTextContent('任务加载失败')
+  expect(inspector().queryByText(/^全部 0$/)).toBeNull()
+})

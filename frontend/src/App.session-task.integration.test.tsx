@@ -498,7 +498,7 @@ it('未在右栏分页中的消息任务仍可打开；后来找不到任务时�
   openSession('child')
   fireEvent.click(await screen.findByRole('button', { name: '查看任务：未分页的任务' }))
   const dialog = within(await screen.findByRole('dialog', { name: '任务详情' }))
-  expect(await dialog.findByRole('alert')).toHaveTextContent('任务不存在或不属于当前会话')
+  expect(await dialog.findByRole('alert')).toHaveTextContent('任务不存在')
   restored = true
   fireEvent.click(dialog.getByRole('button', { name: '重试' }))
   expect(await dialog.findByRole('heading', { name: '未分页的任务' })).toBeVisible()

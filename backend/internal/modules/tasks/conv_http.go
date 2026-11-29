@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	coresession "simo/internal/core/session"
 	coretask "simo/internal/core/task"
 	"simo/internal/platform/httpserver"
 )
@@ -132,10 +133,25 @@ func (m *Module) writeConvList(w http.ResponseWriter, r *http.Request, sessionID
 }
 
 func (m *Module) handleConvGet(w http.ResponseWriter, r *http.Request) {
-	sessionID, err := m.ensureSession(r)
-	if err != nil {
-		writeConvError(w, err)
+	w.Header().Add("Vary", "Accept")
+	sessionID := strings.TrimSpace(r.PathValue("id"))
+	if sessionID == "" {
+		writeTaskDetailNotFound(w, r)
 		return
+	}
+	if m.sessions != nil {
+		if _, err := m.sessions.Get(r.Context(), sessionID); err != nil {
+			if errors.Is(err, coresession.ErrNotFound) {
+				if prefersStructuredTaskError(r.Header.Values("Accept")) {
+					writeTaskDetailNotFound(w, r)
+				} else {
+					httpserver.WriteErrorCode(w, http.StatusNotFound, "task_not_found", "会话不存在")
+				}
+			} else {
+				writeConvError(w, err)
+			}
+			return
+		}
 	}
 	traceLimit := 0
 	if raw := strings.TrimSpace(r.URL.Query().Get("traceLimit")); raw != "" {
@@ -157,6 +173,11 @@ func (m *Module) handleConvGet(w http.ResponseWriter, r *http.Request) {
 	}
 	detail, err := m.ConvTaskDetail(r.Context(), sessionID, strings.TrimSpace(r.PathValue("taskId")), traceLimit, traceBefore)
 	if err != nil {
+		var convErr *ConvError
+		if errors.As(err, &convErr) && convErr.Code == "task_not_found" {
+			writeTaskDetailNotFound(w, r)
+			return
+		}
 		writeConvError(w, err)
 		return
 	}

@@ -25,10 +25,7 @@ func (m *Module) recordTurnMetrics(active *activeTurn, status string) {
 		prompt := active.promptTokens.Load()
 		completion := active.completionTokens.Load()
 		reasoning := active.reasoningTokens.Load()
-		total := active.totalTokens.Load()
-		if prompt+completion+reasoning > total {
-			total = prompt + completion + reasoning
-		}
+		total := countedModelTokens(active.totalTokens.Load(), prompt, completion)
 		ctx := context.Background()
 		var model string
 		if name := active.model.Load(); name != nil {

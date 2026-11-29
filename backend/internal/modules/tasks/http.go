@@ -1,10 +1,13 @@
 package tasks
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	coretask "simo/internal/core/task"
@@ -191,6 +194,7 @@ func (m *Module) handleWorkflowCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", "Accept")
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	// 旧路由兼容：P2 起必须带 sessionId 查询参数，缺参 400、跨会话 404。
 	// 旧调用方仍可继续用本路由，但需要补上 ?sessionId=<会话>；新代码应改用
@@ -200,14 +204,23 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteErrorCode(w, http.StatusBadRequest, "task_session_required", "缺少会话参数")
 		return
 	}
-	task, err := m.Get(r.Context(), taskID)
+	task, err := m.getTask(r.Context(), taskID)
+	if errors.Is(err, ErrNotFound) {
+		writeTaskDetailNotFound(w, r)
+		return
+	}
 	if err != nil {
 		m.writeTaskError(w, err)
 		return
 	}
 	if task.SessionID != sessionID {
 		// 与 ConvTaskDetail 一致：跨会话不暴露任务是否存在。
-		httpserver.WriteErrorCode(w, http.StatusNotFound, "task_not_found", "任务不存在")
+		writeTaskDetailNotFound(w, r)
+		return
+	}
+	task.Artifacts, err = m.ListArtifacts(r.Context(), taskID)
+	if err != nil {
+		m.writeTaskError(w, err)
 		return
 	}
 	decorateTask(&task)
@@ -226,6 +239,47 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 	payload["budget"] = m.budgetFor(task)
 	httpserver.WriteJSON(w, http.StatusOK, payload)
+}
+
+const taskDetailMediaType = "application/vnd.simo.task-detail+json"
+
+func writeTaskDetailNotFound(w http.ResponseWriter, r *http.Request) {
+	const code, message = "task_not_found", "任务不存在"
+	if prefersStructuredTaskError(r.Header.Values("Accept")) {
+		w.Header().Set("Content-Type", taskDetailMediaType+"; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": false, "code": code, "error": map[string]string{"code": code, "message": message},
+		})
+		return
+	}
+	httpserver.WriteErrorCode(w, http.StatusNotFound, code, message)
+}
+
+func prefersStructuredTaskError(accept []string) bool {
+	var structured, legacy float64
+	for _, line := range accept {
+		for _, entry := range strings.Split(line, ",") {
+			mediaType, parameters, err := mime.ParseMediaType(strings.TrimSpace(entry))
+			if err != nil {
+				continue
+			}
+			quality := 1.0
+			if q, ok := parameters["q"]; ok {
+				quality, err = strconv.ParseFloat(q, 64)
+				if err != nil || !(quality >= 0 && quality <= 1) {
+					continue
+				}
+			}
+			switch mediaType {
+			case taskDetailMediaType:
+				structured = max(structured, quality)
+			case "application/json":
+				legacy = max(legacy, quality)
+			}
+		}
+	}
+	return structured > 0 && structured >= legacy
 }
 
 func (m *Module) handleCancel(w http.ResponseWriter, r *http.Request) {

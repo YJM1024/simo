@@ -226,11 +226,20 @@ func TestUnitSol95RuntimeExpiryEmitsOnlyAfterSuccessfulStatusWrite(t *testing.T)
 	now := f.m.runtimeNow().UnixMilli()
 	f.sql.ExpectQuery("SELECT id, session_id FROM approvals").WithArgs(now).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "session"}).
-			AddRow("expire", "owner").AddRow(nil, "bad row").AddRow("write-fails", "other")).
+			AddRow("expire", "owner").AddRow(nil, "bad row").AddRow("user-resolved", "other").
+			AddRow("commit-fails", "other").AddRow("write-fails", "other")).
 		RowsWillBeClosed()
-	f.write("SET status = 'expired'", now, "expire")
+	f.write("SET status = 'expired'", now, "expire", now)
 	f.write("INSERT INTO recovery_actions", sqlmock.AnyArg(), now, "session", "owner", "superseded_approval",
 		`{"approvalId":"expire","reason":"approval timeout"}`)
+	f.sql.ExpectBegin()
+	f.sql.ExpectExec("SET status = 'expired'").WithArgs(now, "user-resolved", now).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	f.sql.ExpectCommit()
+	f.sql.ExpectBegin()
+	f.sql.ExpectExec("SET status = 'expired'").WithArgs(now, "commit-fails", now).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	f.sql.ExpectCommit().WillReturnError(errors.New("commit failed"))
 	f.writeError("SET status = 'expired'")
 	f.m.expireApprovals()
 	if len(f.events.entries) != 1 || f.events.entries[0].typ != "approval.expired" {
@@ -283,7 +292,7 @@ func TestUnitSol95WorkflowAdmissionRecordsPartialAndStallRecovery(t *testing.T) 
 			f.m.taskSvc = port
 			now := int64(20000)
 			state := sol30JSON(t, map[string]any{"workflowId": "wf-1", "status": tc.state, "reason": tc.reason})
-			f.write("INSERT OR IGNORE INTO runtime_checkpoints", "ckpt-20000", "workflow", "wf-1", 1, now,
+			f.write("INSERT INTO runtime_checkpoints", &sol30GeneratedID{prefix: "ckpt-"}, "workflow", "wf-1", 1, now,
 				state, tc.checkpoint, now)
 			f.write("INSERT INTO recovery_actions", sqlmock.AnyArg(), now, "workflow", "wf-1", tc.recovery,
 				sol30JSON(t, map[string]any{"reason": tc.detail}))
@@ -327,7 +336,7 @@ func TestUnitSol95RuntimeTracksMockEffectsWithStableReceipt(t *testing.T) {
 	f.m.taskSvc = port
 	now := int64(20000)
 	f.write("INSERT OR IGNORE INTO tool_effects", "effect-owner-dup", "owner", "mock-task", "mock-task", now)
-	f.write("INSERT OR IGNORE INTO runtime_checkpoints", "ckpt-20000", "task", "mock-task", 1, now,
+	f.write("INSERT INTO runtime_checkpoints", &sol30GeneratedID{prefix: "ckpt-"}, "task", "mock-task", 1, now,
 		`{"resumePoint":"next_step","taskId":"mock-task"}`, "dispatch", now)
 	f.m.recordMockEffectDup(t.Context(), "owner")
 	if len(port.taskCreates) != 1 || port.taskCreates[0].SessionID != "owner" || port.taskCreates[0].Kind != "mock" {

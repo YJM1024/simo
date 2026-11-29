@@ -100,7 +100,8 @@ type activeTurn struct {
 	metricsOnce      sync.Once
 	timeoutMu        sync.Mutex
 	timeoutReason    string
-	timeoutOnce      sync.Once
+	timeoutCommitMu  sync.Mutex
+	timeoutCommitted bool
 }
 
 func (a *activeTurn) touch() {

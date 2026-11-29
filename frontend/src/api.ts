@@ -43,17 +43,17 @@ const STORAGE_STATUS_LABEL: Record<string, string> = {
  * 任务接口的错误分流（契约 CT-CONV-519）：404 只表示任务不存在或不属于当前会话，
  * 403 表示路径/工具/子进程越权，409 分状态冲突与幂等占位；网络错误由 send 以 status 0 抛出。
  */
-async function readTaskBody<T>(response: Response): Promise<T> {
+async function readTaskBody<T>(response: Response, detail = false): Promise<T> {
   if (response.ok) return readBody<T>(response)
   const text = await response.text().catch(() => '')
   let code = ''
   let currentStatus = ''
   try {
-    const body = JSON.parse(text) as { code?: string; currentStatus?: string }
-    code = body.code ?? ''
+    const body = JSON.parse(text) as { code?: string; currentStatus?: string; error?: string | { code?: string } }
+    code = body.code ?? (typeof body.error === 'object' ? body.error?.code : undefined) ?? ''
     currentStatus = body.currentStatus ?? ''
   } catch { /* not json */ }
-  if (response.status === 404) throw new ApiError('任务不存在或不属于当前会话', 404, code || 'task_not_found')
+  if (response.status === 404) throw new ApiError(detail ? '任务不存在' : '任务不存在或不属于当前会话', 404, code || 'task_not_found')
   if (response.status === 403) throw new ApiError('没有权限执行该任务操作', 403, code || 'permission_denied')
   if (response.status === 409) {
     if (code === 'task_state_conflict') {
@@ -491,22 +491,24 @@ import type { DeliverablesPayload, TaskDetailPayload, TaskGraphPayload, TaskList
 
 export interface TaskQuery { status?: string; mode?: string; batchId?: string; limit?: number; before?: string }
 
-export function listSessionTasks(sessionId: string, query: TaskQuery = {}): Promise<TaskListPayload> {
+export function listSessionTasks(sessionId: string, query: TaskQuery = {}, signal?: AbortSignal): Promise<TaskListPayload> {
   const params = new URLSearchParams()
   if (query.status) params.set('status', query.status)
   if (query.mode) params.set('mode', query.mode)
   if (query.batchId) params.set('batchId', query.batchId)
   params.set('limit', String(query.limit ?? 50))
   if (query.before) params.set('before', query.before)
-  return request(`/api/sessions/${encodeURIComponent(sessionId)}/tasks?${params.toString()}`)
+  return request(`/api/sessions/${encodeURIComponent(sessionId)}/tasks?${params.toString()}`, signal ? { signal } : undefined)
 }
 
-export async function getTaskDetail(sessionId: string, taskId: string, opts: { traceLimit?: number; traceBefore?: string } = {}): Promise<TaskDetailPayload> {
+export async function getTaskDetail(sessionId: string, taskId: string, opts: { traceLimit?: number; traceBefore?: string; signal?: AbortSignal } = {}): Promise<TaskDetailPayload> {
   const params = new URLSearchParams()
   params.set('traceLimit', String(opts.traceLimit ?? 200))
   if (opts.traceBefore) params.set('traceBefore', opts.traceBefore)
-  const response = await send(`/api/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}?${params.toString()}`)
-  return readTaskBody<TaskDetailPayload>(response)
+  const response = await send(`/api/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}?${params.toString()}`, {
+    headers: { Accept: 'application/vnd.simo.task-detail+json, application/json;q=0.5' }, signal: opts.signal,
+  })
+  return readTaskBody<TaskDetailPayload>(response, true)
 }
 
 export async function getTaskGraph(sessionId: string, opts: { batchId?: string } = {}): Promise<TaskGraphPayload> {

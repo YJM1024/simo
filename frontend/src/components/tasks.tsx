@@ -85,8 +85,8 @@ export function TaskBadge({ count, className = '' }: { count: number; className?
   return <span className={`insp-badge${className ? ` ${className}` : ''}`} aria-hidden="true">{text}</span>
 }
 
-export function TaskFilterBar({ filter, counts, onChange }: { filter: TaskFilter; counts: TaskCounts; onChange: (filter: TaskFilter) => void }): React.ReactNode {
-  const countOf = (key: TaskFilter): number => (key === 'all' ? counts.all : counts[key])
+export function TaskFilterBar({ filter, counts, onChange }: { filter: TaskFilter; counts: TaskCounts | null; onChange: (filter: TaskFilter) => void }): React.ReactNode {
+  const countOf = (key: TaskFilter): number | string => counts?.[key] ?? '—'
   return (
     <div className="task-filter" role="group" aria-label="任务筛选">
       {TASK_FILTERS.map((key) => (
@@ -102,7 +102,7 @@ const EMPTY_COUNTS: TaskCounts = { all: 0, pending: 0, running: 0, failed: 0, do
 
 export function TasksTab({ tasks, counts = EMPTY_COUNTS, filter, loading, error = '', hasMore = false, jumpTaskId, filterHost, onFilterChange, onOpenTask, onChangeTask, onLoadMore, onRetry }: {
   tasks: TaskView[]
-  counts?: TaskCounts
+  counts?: TaskCounts | null
   filter: TaskFilter
   loading: boolean
   error?: string
@@ -514,7 +514,7 @@ function fallbackDetail(task: TaskView): TaskDetailPayload {
   return { task, steps, traces: [], tracesHasMore: false, deliverables: [] }
 }
 
-export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = null, loading, error = '', mode = 'overlay', collapsed = false, jumpStepId = null, onClose, onRetry, onLoadEarlier, onOpenFile, onResume, resumeBusy = false, resumeNotice = '', sourceSessionTitle = '' }: {
+export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = null, loading, error = '', mode = 'overlay', collapsed = false, jumpStepId = null, onClose, onRetry, onLoadEarlier, onOpenFile, onResume, resumeBusy = false, resumeNotice = '', resumeError = '', sourceSessionTitle = '' }: {
   open: boolean
   detail: TaskDetailPayload | null
   fallbackTask?: TaskView | null
@@ -532,6 +532,7 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
   resumeBusy?: boolean
   /** 恢复成功后的落点提示，例如「已从第 3 步「整理资料」继续」。 */
   resumeNotice?: string
+  resumeError?: string
   /** PRD-TASK-005：任务来自子会话时，详情标明来源；空串表示会话本身就是任务的归属会话。 */
   sourceSessionTitle?: string
 }): React.ReactNode {
@@ -755,6 +756,7 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
                   {resumeBusy ? '恢复中…' : '恢复任务'}
                 </button>
               )}
+              {resumeError && <p className="task-detail-error-reason" role="alert">{resumeError}</p>}
             </div>
           )}
           {resumeNotice && <p className="task-resume-notice" role="status">{resumeNotice}</p>}

@@ -188,7 +188,7 @@ func TestUnitLegacyTaskScopeRejectsMissingAndForeignOwnersBeforeChanges(t *testi
 		{"foreign detail", "GET", "", "elsewhere", 404, "task_not_found"},
 		{"foreign cancellation", "POST", "/cancel", "elsewhere", 404, "task_not_found"},
 		{"foreign retry", "POST", "/retry", "elsewhere", 404, "task_not_found"},
-		{"missing detail", "GET", "", "owner", 404, "not_found"},
+		{"missing detail", "GET", "", "owner", 404, "task_not_found"},
 		{"missing scoped cancellation", "POST", "/cancel", "owner", 404, "not_found"},
 		{"unavailable scoped retry", "POST", "/retry", "offline", 500, "internal"},
 	} {
@@ -196,7 +196,11 @@ func TestUnitLegacyTaskScopeRejectsMissingAndForeignOwnersBeforeChanges(t *testi
 			u := taskUnitFixture(t)
 			switch tc.owner {
 			case "elsewhere":
-				sol30ExpectTaskDetail(u, unitTaskRow("target", coretask.StatusRunning))
+				if tc.method == http.MethodGet {
+					u.readTask(unitTaskRow("target", coretask.StatusRunning))
+				} else {
+					sol30ExpectTaskDetail(u, unitTaskRow("target", coretask.StatusRunning))
+				}
 			case "owner":
 				u.mock.ExpectQuery("FROM tasks WHERE id").WithArgs("target").WillReturnError(sql.ErrNoRows)
 			case "offline":
@@ -301,5 +305,67 @@ func TestUnitLegacyTaskRetryReturnsTheNewAttemptAfterTheResetCommits(t *testing.
 	if len(events) != 2 || events[0].kind != eventlog.TypeTaskUpdated || events[0].payload["attempt"] != 3 ||
 		events[1].kind != eventlog.TypeTaskProgress || events[1].payload["taskId"] != failed.ID || events[1].payload["progress"] != 0 {
 		t.Fatalf("retry events = %+v", events)
+	}
+}
+
+func TestUnitTaskDetailDoesNotDistinguishForeignAndMissingTasks(t *testing.T) {
+	for _, path := range []string{"/api/tasks/target?sessionId=elsewhere", "/api/sessions/elsewhere/tasks/target"} {
+		for _, tc := range []struct {
+			name, accept string
+			structured   bool
+		}{
+			{"legacy default", "", false},
+			{"preferred structured", taskDetailMediaType + "; charset=utf-8, application/json;q=0.5", true},
+			{"unacceptable structured", taskDetailMediaType + ";q=0, application/json", false},
+			{"preferred legacy", taskDetailMediaType + ";q=0.4, application/json", false},
+		} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				var missingBody string
+				for _, state := range []string{"missing", "other owner", "database unavailable"} {
+					u := taskUnitFixture(t)
+					switch state {
+					case "missing":
+						u.mock.ExpectQuery("FROM tasks WHERE id").WithArgs("target").WillReturnError(sql.ErrNoRows)
+					case "other owner":
+						task := unitTaskRow("target", coretask.StatusRunning)
+						task.Title = "外部会话秘密标题"
+						u.readTask(task)
+					case "database unavailable":
+						u.mock.ExpectQuery("FROM tasks WHERE id").WithArgs("target").WillReturnError(errors.New("private database detail"))
+					}
+					mux := http.NewServeMux()
+					u.Module.Register(mux)
+					req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+					req.Header.Set("Accept", tc.accept)
+					got := httptest.NewRecorder()
+					mux.ServeHTTP(got, req)
+					body := got.Body.String()
+					if got.Header().Get("Vary") != "Accept" || strings.Contains(body, "秘密标题") || strings.Contains(body, "private database detail") {
+						t.Fatalf("scope or negotiation leaked: %d %v %s", got.Code, got.Header(), body)
+					}
+					if state == "database unavailable" {
+						if got.Code != 500 || strings.Contains(body, "task_not_found") {
+							t.Fatalf("failure disguised as missing task: %d %s", got.Code, body)
+						}
+						continue
+					}
+					if got.Code != 404 || !strings.Contains(body, `"code":"task_not_found"`) {
+						t.Fatalf("unexpected unavailable task receipt: %d %s", got.Code, body)
+					}
+					if tc.structured {
+						if !strings.HasPrefix(got.Header().Get("Content-Type"), taskDetailMediaType) || !strings.Contains(body, `"message":"任务不存在"`) {
+							t.Fatalf("structured receipt missing: %v %s", got.Header(), body)
+						}
+					} else if !strings.Contains(body, `"error":"任务不存在"`) {
+						t.Fatalf("legacy string changed: %s", body)
+					}
+					if state == "missing" {
+						missingBody = body
+					} else if body != missingBody {
+						t.Fatalf("different receipts disclosed existence: %q versus %q", missingBody, body)
+					}
+				}
+			})
+		}
 	}
 }

@@ -100,14 +100,33 @@ export class TaskEventLog {
 
 /** `task.created` / `task.updated` / `task.progress` / `task.report` 的可合并字段。 */
 export function mergeTaskView(task: TaskView, event: TaskEvent): TaskView {
+  if (typeof task.attempt === 'number' && typeof event.attempt === 'number' && event.attempt < task.attempt) return task
+  const laterAttempt = typeof task.attempt === 'number' && typeof event.attempt === 'number' && event.attempt > task.attempt
+  const updatedAt = typeof event.updatedAtMs === 'number' ? event.updatedAtMs : event.updatedAt
+  if (!laterAttempt && typeof updatedAt === 'number' && updatedAt < task.updatedAt) return task
+  if (!laterAttempt && typeof updatedAt !== 'number') {
+    const terminal = (status: unknown): boolean => ['done', 'failed', 'cancelled', 'interrupted'].includes(String(status))
+    if ((typeof task.progress === 'number' && typeof event.progress === 'number' && event.progress < task.progress) ||
+        (terminal(task.status) && typeof event.status === 'string' && !terminal(event.status))) return task
+  }
   const next: TaskView = { ...task }
   for (const key of ['status', 'displayStatus', 'waitingReason', 'progress', 'attempt', 'triggerCount', 'failReason', 'renderType'] as const) {
     const value = event[key as keyof TaskEvent]
     if (value !== undefined) (next as unknown as Record<string, unknown>)[key] = value
   }
   if (typeof event.title === 'string') next.title = event.title
-  if (typeof event.updatedAt === 'number') next.updatedAt = event.updatedAt
+  if (typeof updatedAt === 'number') next.updatedAt = updatedAt
   return next
+}
+
+export function preferTaskSnapshot(current: TaskView | undefined, incoming: TaskView, liveChanged: boolean): TaskView {
+  if (!current || current.id !== incoming.id || current.sessionId !== incoming.sessionId) return incoming
+  if (typeof current.attempt === 'number' && typeof incoming.attempt === 'number' && current.attempt !== incoming.attempt) {
+    return current.attempt > incoming.attempt ? current : incoming
+  }
+  // A live event received during the read wins ties, including older servers without an event timestamp.
+  if (incoming.updatedAt < current.updatedAt || (liveChanged && incoming.updatedAt === current.updatedAt)) return current
+  return incoming
 }
 
 /** `task.step` 合并到步骤：只改 status / traceCount / 失败原因，不重建步骤。 */

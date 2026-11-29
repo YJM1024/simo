@@ -173,6 +173,8 @@ export interface SessionSpecProjection {
   constraints: string[]
   inputs: string[]
   tasks: { done: SpecTaskGroup; running: SpecTaskGroup; pending: SpecTaskGroup }
+  /** 平铺预览。null 表示任务来源不可用，undefined 兼容旧服务。 */
+  taskItems?: SpecTaskItem[] | null
   /** PRD-TASK-005：直接子会话数量，父层「含 N 个子会话」入口用它；子会话任务不计入上面各组。 */
   childSessionCount?: number
   /** 直接子会话 id，顺序与 GET /api/sessions/{id}/children 一致。 */

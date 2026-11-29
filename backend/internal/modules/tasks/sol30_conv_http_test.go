@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"simo/internal/core/eventlog"
+	coresession "simo/internal/core/session"
 	coretask "simo/internal/core/task"
 )
 
@@ -297,13 +299,31 @@ func TestUnitSessionTaskHTTPRequiresKnownSessionBeforeEndpointWork(t *testing.T)
 	} {
 		t.Run(tc.method+tc.path, func(t *testing.T) {
 			u := taskUnitFixture(t)
-			u.SetSessions(planReadScope{})
+			u.SetSessions(detailSessionScope{err: coresession.ErrNotFound})
 			got := sol30HTTP[sol30TaskResponse](t, u.Module, tc.method, "/api/sessions/unknown"+tc.path, "{", 404)
 			if got.OK || got.Code != "task_not_found" || got.Error != "会话不存在" || got.Task != nil {
 				t.Fatalf("unknown session = %+v", got)
 			}
 			u.quiet(t)
 		})
+	}
+}
+
+type detailSessionScope struct {
+	coresession.Service
+	err error
+}
+
+func (s detailSessionScope) Get(context.Context, string) (coresession.Session, error) {
+	return coresession.Session{}, s.err
+}
+
+func TestUnitTaskDetailSessionStoreFailureIsNotTaskNotFound(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.SetSessions(detailSessionScope{err: errors.New("private session database failure")})
+	got := sol30HTTP[sol30TaskResponse](t, u.Module, "GET", "/api/sessions/owner/tasks/work", "", 500)
+	if got.OK || got.Code != "internal" || got.Error != "任务操作失败" || got.Task != nil {
+		t.Fatalf("session store error disguised as a task miss: %+v", got)
 	}
 }
 

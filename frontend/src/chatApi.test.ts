@@ -89,7 +89,7 @@ it('目标投影以会话和 taskLimit 分键，读取未命中、304命中与�
 })
 
 it.each([
-  [404, '', undefined, '任务不存在或不属于当前会话'],
+  [404, '', undefined, '任务不存在'],
   [403, 'permission_denied', undefined, '没有权限执行该任务操作'],
   [409, 'task_state_conflict', 'failed', '任务状态已变化（当前失败），请刷新后重试'],
   [409, 'task_state_conflict', 'new-status', '任务状态已变化，请刷新后重试'],

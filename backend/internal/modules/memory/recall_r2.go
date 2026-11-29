@@ -154,12 +154,12 @@ func (m *Module) expandRecallGraph(ctx context.Context, seeds []string, scores m
 				if to == "" || sourceItem == "" || confidence < 0.2 || visibility.entities[to] {
 					continue
 				}
-				out.edgeVisits++
-				if out.edgeVisits > maxEdges {
+				if out.edgeVisits >= maxEdges {
 					edgeLimitHit = true
 					out.warnings = append(out.warnings, "edge_budget")
 					break
 				}
+				out.edgeVisits++
 				edge := RecallEdge{From: from, RelType: relType, To: to, SourceItem: sourceItem,
 					SourceVersion: sourceVersion, Confidence: confidence}
 				srcScore := scores[src]

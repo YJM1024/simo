@@ -147,9 +147,8 @@ func TestUnitSol95ActionTeamMessageAcknowledgesDurableDeliveryOnly(t *testing.T)
 	countRows := func(n int) *sqlmock.Rows { return sqlmock.NewRows([]string{"count"}).AddRow(n) }
 	f.sql.ExpectQuery("SELECT COUNT").WithArgs("team-1", "lead", "child").WillReturnRows(countRows(2))
 	id := &sol30GeneratedID{prefix: "tmsg-"}
-	f.write("INSERT OR IGNORE INTO team_messages", id, "team-1", "lead", "child", `{"content":"please review"}`, id, "request-8",
+	f.write("INSERT INTO team_messages", id, "team-1", "lead", "child", `{"content":"please review"}`, id, "request-8",
 		sqlmock.AnyArg(), sqlmock.AnyArg())
-	f.sql.ExpectQuery("SELECT COUNT").WithArgs("request-8").WillReturnRows(countRows(1))
 	out := sol30Object(t, sol30Request(t, f.m, "POST", path, body, "", 200)["data"])
 	if out["id"] != id.id || out["status"] != "delivered" || out["content"] != "please review" ||
 		!reflect.DeepEqual(f.events.kinds(), []string{eventlog.TypeTeamMessageDelivered, eventlog.TypeActionExecuted}) {

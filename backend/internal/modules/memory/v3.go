@@ -25,71 +25,44 @@ func contentHash(text string) string {
 
 // syncV3Tx 双写 v0.3 主表；与旧 memory_items 同一事务。
 func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidate, item corememory.Item, now int64) error {
-	itemType := strings.TrimSpace(c.Type)
-	if itemType == "" {
-		switch c.Kind {
-		case "experience":
-			itemType = "procedural"
-		case "progress":
-			itemType = "working"
-		case "preference", "decision":
-			itemType = "norm"
-		default:
-			itemType = "semantic"
-		}
-	}
-	owner := strings.TrimSpace(c.OwnerAgent)
-	if owner == "" {
-		owner = "agent:simo"
-	}
-	assertion := strings.TrimSpace(c.Assertion)
-	if assertion == "" {
-		assertion = "fact"
-	}
+	return m.syncV3WithSourcesTx(ctx, tx, c, item, now, nil)
+}
+
+func (m *Module) syncV3WithSourcesTx(ctx context.Context, tx *sql.Tx, c corememory.Candidate, item corememory.Item, now int64, previousCanonical []string) error {
+	itemType := candidateType(c)
+	owner := firstNonEmpty(strings.TrimSpace(c.OwnerAgent), "agent:simo")
+	assertion := candidateAssertion(c)
 	factKey := strings.TrimSpace(c.FactKey)
 	if factKey == "" && itemType == "semantic" && assertion == "fact" {
 		factKey = "legacy|" + contentHash(item.Content)
 	}
-	refs := c.CanonicalRefs
-	if len(refs) == 0 {
-		refs = []string{canonicalIDFor(item.Content, c.Refs)}
+	subject := ""
+	if itemType == "semantic" && assertion == "fact" && factKey != "" {
+		subject = factSubject(c, item.Scope)
+		owner = candidateOwner(c)
 	}
+	sourceText := item.Content
+	if previousCanonical != nil {
+		sourceText = c.Content
+	}
+	refs := candidateCanonicalRefs(c, sourceText)
 	canonicalID := refs[0]
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO canonical_units(
 		id, canonical_key, canonical_text, raw_refs_json, frame_json, intent, status, canonicalizer_version, created_at)
 		VALUES (?, ?, ?, ?, '{}', 'assert', 'ok', 'v0.3', ?)`,
-		canonicalID, canonicalID, item.Content, mustJSON(c.Refs), now); err != nil {
+		canonicalID, canonicalID, sourceText, mustJSON(c.Refs), now); err != nil {
 		return err
 	}
 	status := item.Status
 	if status == "" {
 		status = corememory.StatusActive
 	}
-	if factKey != "" && status == corememory.StatusActive {
-		var existingID, existingContent string
-		err := tx.QueryRowContext(ctx, `SELECT id, content FROM memories
-			WHERE type='semantic' AND status='active' AND fact_key=? AND id<>? LIMIT 1`, factKey, item.ID).
-			Scan(&existingID, &existingContent)
-		if err != nil && err != sql.ErrNoRows {
-			return err
-		}
-		if err == nil && normalizeText(existingContent) != normalizeText(item.Content) {
-			status = corememory.StatusDisputed
-			conflictID := newID("conf")
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conflicts(
-				id, type, memory_a, memory_b, status, ask_policy, reason, created_at, updated_at)
-				VALUES (?, 'fact_contradiction', ?, ?, 'open', 'defer', '同 factKey 不同值', ?, ?)`,
-				conflictID, existingID, item.ID, now, now); err != nil {
-				return err
-			}
-			item.ConflictWith = appendUnique(item.ConflictWith, existingID)
-		}
-	}
-	sensitivity := strings.TrimSpace(c.Sensitivity)
-	if sensitivity == "" {
-		sensitivity = "normal"
-	}
+	sensitivity := candidateSensitivity(c)
 	rawRefs := mustJSON(c.Refs)
+	if previousCanonical != nil {
+		rawRefs = mustJSON(item.Refs)
+		refs = appendUniqueStrings(previousCanonical, refs...)
+	}
 	canonicalRefs := mustJSON(refs)
 	conflicts := mustJSON(item.ConflictWith)
 	layer := item.Layer
@@ -109,8 +82,8 @@ func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidat
 		id,type,sub_type,owner_agent,assertion,attributed_to,fact_key,content,canonical_refs_json,
 		raw_refs_json,source,authority,confidence,status,version,layer,importance,strength,last_used_at,
 		valid_from,valid_until,sensitivity,canonicalizer_version,content_hash,canonical_missing,
-		legacy_kind,legacy_scope,conflict_with_json,created_at,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		legacy_kind,legacy_scope,conflict_with_json,created_at,updated_at,fact_subject)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			type=excluded.type, sub_type=excluded.sub_type, owner_agent=excluded.owner_agent,
 			assertion=excluded.assertion, attributed_to=excluded.attributed_to, fact_key=excluded.fact_key,
@@ -122,12 +95,12 @@ func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidat
 			sensitivity=excluded.sensitivity, canonicalizer_version=excluded.canonicalizer_version,
 			content_hash=excluded.content_hash, canonical_missing=0,
 			legacy_kind=excluded.legacy_kind, legacy_scope=excluded.legacy_scope,
-			conflict_with_json=excluded.conflict_with_json, updated_at=excluded.updated_at`,
+			conflict_with_json=excluded.conflict_with_json, updated_at=excluded.updated_at,fact_subject=excluded.fact_subject`,
 		item.ID, itemType, c.Kind, owner, assertion, strings.TrimSpace(c.AttributedTo), factKey,
 		item.Content, canonicalRefs, rawRefs, item.Source, item.Authority, item.Confidence, status,
 		item.Version, layer, item.Importance, item.Strength, item.UpdatedAt, item.CreatedAt, 0,
 		sensitivity, "v0.3", contentHash(item.Content), 0, item.Kind, item.Scope, conflicts,
-		item.CreatedAt, item.UpdatedAt); err != nil {
+		item.CreatedAt, item.UpdatedAt, subject); err != nil {
 		return err
 	}
 	if assertion == "opinion" && c.AttributedTo != "" {
@@ -162,7 +135,7 @@ func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidat
 			return err
 		}
 	}
-	if factKey != "" {
+	if subject != "" {
 		disputed := "[]"
 		if status == corememory.StatusDisputed {
 			disputed = mustJSON([]string{item.ID})
@@ -172,12 +145,17 @@ func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidat
 			active = ""
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO entity_facts(fact_key,subject_entity,predicate,qualifier_json,
-			active_memory_id,active_since,disputed_memory_ids_json,updated_at)
-			VALUES (?, ?, 'legacy', '{}', ?, ?, ?, ?)
-			ON CONFLICT(fact_key) DO UPDATE SET
+			active_memory_id,active_since,disputed_memory_ids_json,updated_at,legacy_scope,owner_agent,sensitivity)
+			VALUES (?, ?, 'legacy', '{}', ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(fact_key,subject_entity,legacy_scope,owner_agent,sensitivity) DO UPDATE SET
 				active_memory_id=CASE WHEN excluded.active_memory_id<>'' THEN excluded.active_memory_id ELSE entity_facts.active_memory_id END,
-				disputed_memory_ids_json=excluded.disputed_memory_ids_json, updated_at=excluded.updated_at`,
-			factKey, firstEntity(entityIDs), active, now, disputed, now); err != nil {
+				active_since=CASE WHEN excluded.active_memory_id<>'' AND excluded.active_memory_id<>entity_facts.active_memory_id
+					THEN excluded.active_since ELSE entity_facts.active_since END,
+				disputed_memory_ids_json=CASE WHEN excluded.disputed_memory_ids_json='[]' OR EXISTS(
+					SELECT 1 FROM json_each(entity_facts.disputed_memory_ids_json) WHERE value=json_extract(excluded.disputed_memory_ids_json,'$[0]'))
+					THEN entity_facts.disputed_memory_ids_json ELSE json_insert(entity_facts.disputed_memory_ids_json,'$[#]',json_extract(excluded.disputed_memory_ids_json,'$[0]')) END,
+				updated_at=excluded.updated_at`,
+			factKey, subject, active, now, disputed, now, item.Scope, owner, sensitivity); err != nil {
 			return err
 		}
 	}
@@ -202,16 +180,6 @@ func (m *Module) syncV3Tx(ctx context.Context, tx *sql.Tx, c corememory.Candidat
 	if status != corememory.StatusRetracted {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts_v3(memory_id,content) VALUES (?,?)`, item.ID, item.Content); err != nil {
 			return err
-		}
-	}
-	if item.ConflictWith != nil {
-		for _, other := range item.ConflictWith {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conflicts(
-				id,type,memory_a,memory_b,status,reason,created_at,updated_at)
-				VALUES (?, 'fact_contradiction', ?, ?, 'open', 'legacy conflict', ?, ?)`,
-				"conf-"+item.ID+"-"+other, item.ID, other, now, now); err != nil {
-				return err
-			}
 		}
 	}
 	return refreshMemoryPyramid(ctx, tx, item.ID, now)

@@ -101,7 +101,8 @@ func TestIntegrationP1SessionProjectionWithoutOptionalModules(t *testing.T) {
 	res := httptest.NewRecorder()
 	mux.ServeHTTP(res, req)
 	var wire map[string]json.RawMessage
-	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &wire) != nil || wire["oldestPendingPlanAt"] != nil || wire["tasks"] == nil {
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &wire) != nil || wire["oldestPendingPlanAt"] != nil ||
+		wire["tasks"] == nil || string(wire["taskItems"]) != "[]" {
 		t.Fatalf("old schema projection: %d %s", res.Code, res.Body.String())
 	}
 	etag := res.Header().Get("ETag")

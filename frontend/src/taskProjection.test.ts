@@ -143,3 +143,14 @@ describe('任务事件顺序与投影', () => {
     expect([0, 1, 10].map(badgeLabel)).toEqual(['任务，0 个进行中', '任务，1 个进行中', '任务，9 个以上进行中'])
   })
 })
+
+it('迟到任务帧不覆盖持久进度，旧服务无时标仍区分终态与新尝试', () => {
+  const confirmed = normalizeTaskView({ id: 'verify', sessionId: 'owner', status: 'running', progress: 40, updatedAt: 400, attempt: 2 })
+  const update = (fields: Record<string, unknown>) => ({ type: 'task.updated' as const, id: 'verify', ...fields })
+  expect(mergeTaskView(confirmed, update({ progress: 30, updatedAtMs: 350, attempt: 2 }))).toBe(confirmed)
+  expect(mergeTaskView(confirmed, update({ progress: 25, attempt: 2 }))).toBe(confirmed)
+  expect(mergeTaskView(confirmed, update({ progress: 99, updatedAtMs: 500, attempt: 1 }))).toBe(confirmed)
+  const done = mergeTaskView(confirmed, update({ progress: 100, status: 'done', updatedAtMs: 500, attempt: 2 }))
+  expect(mergeTaskView(done, update({ progress: 100, status: 'running', attempt: 2 }))).toBe(done)
+  expect(mergeTaskView(done, update({ progress: 0, status: 'queued', updatedAtMs: 600, attempt: 3 }))).toMatchObject({ progress: 0, status: 'queued', attempt: 3, updatedAt: 600 })
+})

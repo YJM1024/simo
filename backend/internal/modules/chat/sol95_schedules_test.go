@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -51,6 +52,49 @@ func scheduleTestRow(s Schedule) *sqlmock.Rows {
 
 func scheduleTestGet(f loopFixture, s Schedule) *sqlmock.ExpectedQuery {
 	return f.sql.ExpectQuery("FROM schedules WHERE id =").WithArgs(s.ID).WillReturnRows(scheduleTestRow(s))
+}
+
+func expectPendingScheduleReceipts(f loopFixture) *sqlmock.ExpectedQuery {
+	f.sql.ExpectQuery("FROM schedule_run_intents intent").WithArgs(f.m.scheduleWorkerID()).
+		WillReturnRows(sqlmock.NewRows([]string{"schedule_id", "due_at", "run_at", "session_id", "title"}))
+	return f.sql.ExpectQuery("FROM schedule_receipts WHERE published=0")
+}
+
+func scheduleReceiptRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"schedule_id", "due_at", "run_at", "message_id", "session_id", "text", "created_at", "pause", "status"})
+}
+
+func expectScheduleIntent(f loopFixture, s Schedule, due, run int64) {
+	f.record("INSERT INTO schedule_run_intents", s.ID, due, run, f.m.scheduleWorkerID())
+}
+
+func expectScheduleIntentClosure(f loopFixture, s Schedule, due int64) {
+	f.record("DELETE FROM schedule_run_intents", s.ID, due, s.LastRunAt)
+}
+
+func expectScheduleReceiptStage(f loopFixture, s Schedule, due int64, id, text, at driver.Value, pause bool) *sqlmock.ExpectedExec {
+	f.sql.ExpectBegin()
+	expectScheduleIntentClosure(f, s, due)
+	return f.sql.ExpectExec("INSERT INTO schedule_receipts").WithArgs(s.ID, due, s.LastRunAt, id, s.SessionID, text, at, boolInt(pause),
+		"failed", s.ID, s.SessionID)
+}
+
+func expectScheduleReceiptPause(f loopFixture, s Schedule, at driver.Value) {
+	f.record("UPDATE schedules SET enabled=0, next_run_at=0", at, s.ID, s.LastRunAt)
+}
+
+func expectScheduleReceiptPublish(f loopFixture, s Schedule, id, text, at driver.Value, pause bool) {
+	f.sql.ExpectBegin()
+	f.record("UPDATE schedule_receipts SET published=1", id)
+	f.record("INSERT INTO messages", id, s.SessionID, RoleAgent, text, at, StatusDone, "", "", "", "", CategoryProgress, "")
+	f.record("UPDATE schedules SET last_status =", "failed", at, pause, pause, s.ID, s.LastRunAt)
+}
+
+func expectScheduleSilentCompletion(f loopFixture, s Schedule, due, at int64, status string) {
+	f.sql.ExpectBegin()
+	expectScheduleIntentClosure(f, s, due)
+	f.record("UPDATE schedules SET last_status =", status, at, s.ID, s.LastRunAt)
+	f.sql.ExpectCommit()
 }
 
 func TestUnitSol95ScheduleCalendarKeepsZoneAndRecurrence(t *testing.T) {
@@ -175,8 +219,11 @@ func TestUnitSol95ScheduleHTTPPersistsAndProjectsCRUD(t *testing.T) {
 	}
 
 	scheduleTestGet(f, schedule)
-	f.write("UPDATE schedules SET title =", "Review summary", scheduleDaily, "20:00", "UTC", "check results",
-		0, int64(0), int64(0), "pending", 0, now, id.id)
+	f.sql.ExpectBegin()
+	f.sql.ExpectQuery("UPDATE schedules SET title =").WithArgs("Review summary", scheduleDaily, "20:00", "UTC", "check results",
+		0, int64(0), now, id.id).
+		WillReturnRows(sqlmock.NewRows([]string{"last_run_at", "last_status", "run_count"}).AddRow(0, "pending", 0))
+	f.sql.ExpectCommit()
 	patch := sol30Object(t, sol30Request(t, f.m, "PATCH", path,
 		`{"title":" Review summary ","prompt":" check results ","triggerType":"daily","triggerExpr":"20:00","timezone":"UTC","enabled":false}`, "", 200)["schedule"])
 	if patch["title"] != "Review summary" || patch["triggerType"] != scheduleDaily || patch["nextRunAt"] != float64(0) || patch["enabled"] != false {
@@ -188,10 +235,14 @@ func TestUnitSol95ScheduleHTTPPersistsAndProjectsCRUD(t *testing.T) {
 	schedule.Trigger = ScheduleTrigger{Type: scheduleDaily, Expr: "20:00", Timezone: "UTC"}
 	scheduleTestGet(f, schedule)
 	next := time.Date(2026, time.January, 5, 20, 0, 0, 0, time.UTC).UnixMilli()
-	f.write("UPDATE schedules SET title =", schedule.Title, scheduleDaily, "20:00", "UTC", schedule.Prompt, 1,
-		next, int64(0), "pending", 0, now, id.id)
+	f.sql.ExpectBegin()
+	f.sql.ExpectQuery("UPDATE schedules SET title =").WithArgs(schedule.Title, scheduleDaily, "20:00", "UTC", schedule.Prompt, 1,
+		next, now, id.id).
+		WillReturnRows(sqlmock.NewRows([]string{"last_run_at", "last_status", "run_count"}).AddRow(now-5, "done", 1))
+	f.sql.ExpectCommit()
 	enabled := sol30Object(t, sol30Request(t, f.m, "PATCH", path, `{"enabled":true}`, "", 200)["schedule"])
-	if enabled["nextRunAt"] != float64(next) || enabled["enabled"] != true || enabled["triggerExpr"] != "20:00" {
+	if enabled["nextRunAt"] != float64(next) || enabled["enabled"] != true || enabled["triggerExpr"] != "20:00" ||
+		enabled["lastStatus"] != "done" || enabled["runCount"] != float64(1) {
 		t.Fatalf("enabling did not recompute next run: %v", enabled)
 	}
 	scheduleTestGet(f, schedule)
@@ -289,6 +340,7 @@ func TestUnitSol95ScheduleRecoversMissingRunsAndDeduplicatesClaims(t *testing.T)
 	}
 
 	dueQuery := "SELECT id FROM schedules WHERE enabled = 1 AND next_run_at > 0 AND next_run_at <="
+	expectPendingScheduleReceipts(f).WillReturnRows(scheduleReceiptRows())
 	f.sql.ExpectQuery(dueQuery).WithArgs(now).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(nil).AddRow("already-fired").AddRow("future")).RowsWillBeClosed()
 	scheduleTestGet(f, makeSchedule("already-fired", now, scheduleInterval))
@@ -316,7 +368,7 @@ type scheduleCompletionStore struct {
 
 func (s *scheduleCompletionStore) Write(ctx context.Context, write func(*sql.Tx) error) error {
 	err := s.chatStore.Write(ctx, write)
-	if s.writes.Add(1) == 3 {
+	if s.writes.Add(1) == 2 {
 		close(s.done)
 	}
 	return err
@@ -353,13 +405,19 @@ func TestUnitSol95ScheduleDispatchPreservesManualAndAutomaticSemantics(t *testin
 			} else if tc.kind == scheduleInterval {
 				next = simTime.now.Add(120 * time.Second).UnixMilli()
 			}
-			f.write("INSERT OR IGNORE INTO schedule_fires", s.ID, due, now)
-			f.write("last_status = 'running', run_count = run_count", now, next, now, s.ID)
+			f.sql.ExpectBegin()
+			f.record("INSERT OR IGNORE INTO schedule_fires", s.ID, due, now)
+			f.sql.ExpectQuery("last_status = 'running', run_count = run_count").WithArgs(now, next, now, s.ID, tc.manual, due).
+				WillReturnRows(sqlmock.NewRows([]string{"last_run_at"}).AddRow(now))
+			expectScheduleIntent(f, s, due, now)
+			f.sql.ExpectCommit()
 			for range 13 { // t=0 through t=3s, then t=3.25s produces the final observation.
 				f.sql.ExpectQuery("SELECT id FROM approvals").WithArgs(s.SessionID, now).WillReturnError(sql.ErrNoRows)
 			}
 			f.sql.ExpectQuery("SELECT id FROM approvals").WithArgs(s.SessionID, now).WillReturnError(sql.ErrNoRows)
-			f.write("UPDATE schedules SET last_status =", "done", simTime.now.Add(3250*time.Millisecond).UnixMilli(), s.ID)
+			committed := s
+			committed.LastRunAt = now
+			expectScheduleSilentCompletion(f, committed, due, simTime.now.Add(3250*time.Millisecond).UnixMilli(), "done")
 			if tc.manual {
 				resp := sol30Request(t, f.m, "POST", "/api/schedules/"+s.ID+"/run-now", "", "", 200)
 				if resp["ok"] != true || resp["scheduleId"] != s.ID {
@@ -392,11 +450,12 @@ func TestUnitSol95ScheduleDeliveryRetriesAndPausesForApproval(t *testing.T) {
 			}
 			return errors.New("回合无法启动")
 		}
-		scheduleTestGet(f, s)
 		report := &sol30CapturedString{}
-		f.write("INSERT INTO messages", sqlmock.AnyArg(), "owner", RoleAgent, report, sqlmock.AnyArg(),
-			StatusDone, "", "", "", "", CategoryProgress, "")
-		f.write("UPDATE schedules SET last_status =", "failed", sqlmock.AnyArg(), s.ID)
+		receiptID := &sol30GeneratedID{prefix: "msg"}
+		expectScheduleReceiptStage(f, s, 0, receiptID, report, sqlmock.AnyArg(), false).WillReturnResult(sqlmock.NewResult(0, 1))
+		f.sql.ExpectCommit()
+		expectScheduleReceiptPublish(f, s, receiptID, report, sqlmock.AnyArg(), false)
+		f.sql.ExpectCommit()
 		f.m.deliverSchedule(s, 0, false)
 		if attempts != 3 || strings.Count(report.data, "已重试 2 次") != 1 ||
 			!strings.Contains(report.data, "回合无法启动") || len(f.events.entries) != 1 ||
@@ -419,9 +478,12 @@ func TestUnitSol95ScheduleDeliveryRetriesAndPausesForApproval(t *testing.T) {
 		f.sql.ExpectQuery("SELECT id FROM approvals").WithArgs("owner", now).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("appr-7"))
 		report := &sol30CapturedString{}
-		f.write("INSERT INTO messages", sqlmock.AnyArg(), "owner", RoleAgent, report, now,
-			StatusDone, "", "", "", "", CategoryProgress, "")
-		f.write("UPDATE schedules SET enabled = 0, next_run_at = 0", now, s.ID)
+		receiptID := &sol30GeneratedID{prefix: "msg"}
+		expectScheduleReceiptStage(f, s, 0, receiptID, report, now, true).WillReturnResult(sqlmock.NewResult(0, 1))
+		expectScheduleReceiptPause(f, s, now)
+		f.sql.ExpectCommit()
+		expectScheduleReceiptPublish(f, s, receiptID, report, now, true)
+		f.sql.ExpectCommit()
 		f.m.deliverSchedule(s, 0, false)
 		messages := f.events.entries
 		if attempts != 1 || len(simTime.slept) != 0 || len(messages) != 1 || messages[0].typ != eventlog.TypeMessageCreated ||
@@ -441,7 +503,7 @@ func TestUnitSol95ScheduleDeliveryRetriesAndPausesForApproval(t *testing.T) {
 		for range 180 {
 			f.sql.ExpectQuery("SELECT id FROM approvals").WithArgs(s.SessionID, now).WillReturnError(sql.ErrNoRows)
 		}
-		f.write("UPDATE schedules SET last_status =", "failed", now+45000, s.ID)
+		expectScheduleSilentCompletion(f, s, 0, now+45000, "failed")
 		f.m.deliverSchedule(s, 0, false)
 		if simTime.Now().UnixMilli() != now+45000 || !f.m.sessionTurnActive(s.SessionID) || len(f.events.entries) != 0 {
 			t.Fatalf("scheduled timeout affected active turn or emitted a success report: %+v %v", simTime, f.events.entries)
@@ -460,6 +522,7 @@ func TestUnitSol95ScheduleStartupAndStopUseParentLifetime(t *testing.T) {
 	f, simTime = unitSchedule(t)
 	simTime.after = make(chan time.Time, 1)
 	simTime.after <- simTime.now
+	expectPendingScheduleReceipts(f).WillReturnRows(scheduleReceiptRows())
 	f.sql.ExpectQuery("SELECT id FROM schedules WHERE enabled = 1").
 		WillReturnRows(sqlmock.NewRows([]string{"id"})).RowsWillBeClosed()
 	observed := make(chan struct{})
@@ -491,6 +554,7 @@ func TestUnitSol95SchedulerProductionClockRecoversAndStopsWithinParentLifetime(t
 		f := unitLoop(t)
 		observed := make(chan struct{})
 		f.m.store = scheduleObservedQuery{chatStore: f.m.store, observed: observed}
+		expectPendingScheduleReceipts(f).WillReturnRows(scheduleReceiptRows())
 		f.sql.ExpectQuery("SELECT id FROM schedules WHERE enabled = 1").
 			WillReturnRows(sqlmock.NewRows([]string{"id"})).RowsWillBeClosed()
 		ctx, cancel := context.WithCancel(t.Context())
@@ -521,11 +585,12 @@ func TestUnitSol95ScheduleProductionDispatchReportsArchivedSessionFailure(t *tes
 		f := unitLoop(t)
 		f.m.sessions = &sol30SessionPort{rows: []coreSession.Session{{ID: "owner", Title: "Closed review", Archived: 1}}}
 		s := Schedule{ID: "review", SessionID: "owner", Title: "Review due", Prompt: "检查凭证"}
-		scheduleTestGet(f, s)
 		visible := &sol30CapturedString{}
-		f.write("INSERT INTO messages", sqlmock.AnyArg(), s.SessionID, RoleAgent, visible, sqlmock.AnyArg(),
-			StatusDone, "", "", "", "", CategoryProgress, "")
-		f.write("UPDATE schedules SET last_status =", "failed", sqlmock.AnyArg(), s.ID)
+		receiptID := &sol30GeneratedID{prefix: "msg"}
+		expectScheduleReceiptStage(f, s, 0, receiptID, visible, sqlmock.AnyArg(), false).WillReturnResult(sqlmock.NewResult(0, 1))
+		f.sql.ExpectCommit()
+		expectScheduleReceiptPublish(f, s, receiptID, visible, sqlmock.AnyArg(), false)
+		f.sql.ExpectCommit()
 		f.m.deliverSchedule(s, 0, false)
 		if !strings.Contains(visible.data, "会话已归档") || !strings.Contains(visible.data, "已重试 2 次") ||
 			!reflect.DeepEqual(f.events.kinds(), []string{eventlog.TypeMessageCreated}) {

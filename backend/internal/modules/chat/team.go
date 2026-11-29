@@ -11,6 +11,7 @@ import (
 	"time"
 
 	coreagent "simo/internal/core/agent"
+	"simo/internal/core/eventlog"
 	coresession "simo/internal/core/session"
 	"simo/internal/platform/httpserver"
 )
@@ -194,35 +195,49 @@ func (m *Module) sendTeamMessage(ctx context.Context, teamID, fromSessionID, toS
 	now := time.Now().UnixMilli()
 	messageID := newID("tmsg")
 	payload, _ := json.Marshal(map[string]any{"content": content})
-	inserted := false
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO team_messages(
+	status := "delivered"
+	duplicate := errors.New("team message already delivered")
+	write := func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `INSERT INTO team_messages(
 			id,team_id,from_session_id,to_session_id,kind,payload_json,status,correlation_id,idempotency_key,created_at,delivered_at)
-			VALUES (?,?,?,?, 'direct', ?, 'delivered', ?, ?, ?, ?)`,
+			VALUES (?,?,?,?, 'direct', ?, 'delivered', ?, ?, ?, ?)
+			ON CONFLICT(idempotency_key) DO NOTHING`,
 			messageID, teamID, fromSessionID, toSessionID, string(payload), messageID, idempotencyKey, now, now)
 		if err != nil {
 			return err
 		}
-		affected, _ := result.RowsAffected()
-		inserted = affected > 0
-		return nil
-	}); err != nil {
-		return nil, err
+		affected, err := result.RowsAffected()
+		if err == nil && affected == 0 {
+			return duplicate
+		}
+		return err
 	}
-	var delivered int
-	_ = m.store.QueryRow(ctx, `SELECT COUNT(*) FROM team_messages WHERE idempotency_key=?`, idempotencyKey).Scan(&delivered)
-	if delivered == 0 {
-		return nil, fmt.Errorf("发送内部消息失败")
-	}
-	// 幂等重放不再广播一次 delivered；内部消息不进用户主窗口。
-	if inserted {
-		m.emitInternal(ctx, "team.message.delivered", map[string]any{
+	var err error
+	if m.events == nil {
+		err = m.store.Write(ctx, write)
+	} else {
+		entries := []eventlog.Entry{{Type: eventlog.TypeTeamMessageDelivered, Payload: map[string]any{
 			"teamId": teamID, "messageId": messageID, "fromSessionId": fromSessionID,
 			"toSessionId": toSessionID, "sessionId": toSessionID,
-		})
+		}}}
+		durable, commitErr := m.events.AppendWith(ctx, entries, write)
+		if len(durable) == 0 {
+			err = commitErr
+		}
+	}
+	if errors.Is(err, duplicate) {
+		err = m.store.QueryRow(ctx, `SELECT id, created_at, status FROM team_messages WHERE idempotency_key=?
+			AND team_id=? AND from_session_id=? AND to_session_id=? AND kind='direct' AND payload_json=?`,
+			idempotencyKey, teamID, fromSessionID, toSessionID, string(payload)).Scan(&messageID, &now, &status)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = &actionError{Code: "TEAM_MESSAGE_REQUEST_CONFLICT", Message: "投递标识已用于其他请求", Status: http.StatusConflict}
+		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{"id": messageID, "teamId": teamID, "fromSessionId": fromSessionID,
-		"toSessionId": toSessionID, "content": content, "status": "delivered", "createdAt": now}, nil
+		"toSessionId": toSessionID, "content": content, "status": status, "createdAt": now}, nil
 }
 
 func contentHashString(text string) string {

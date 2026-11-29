@@ -521,7 +521,7 @@ it('会话树刷新为空时取消选中项，清除任务、详情和祖先，�
   })
   await waitFor(() => expect(inspector().session).toBeNull())
   expect(screen.queryByTestId('intro')).toBeNull()
-  expect(inspector().counts).toEqual({ all: 0, pending: 0, running: 0, failed: 0, done: 0 })
+  expect(inspector().counts).toBeNull()
   expect(inspector().detail).toBeNull()
   expect(inspector().projection).toBeNull()
   expect(api.listMessages).not.toHaveBeenCalledWith('')

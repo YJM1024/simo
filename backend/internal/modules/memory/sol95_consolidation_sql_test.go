@@ -355,7 +355,7 @@ func sol95ExpectConsolidationFailure(mock sqlmock.Sqlmock, stage string, down er
 	audit := sol30Query(mock, sol95AuditRead, job, "session", hash)
 	if stage == "candidate" {
 		audit.WillReturnRows(sol30Rows("memory_id outcome"))
-		sol30Query(mock, "WHERE status = 'active' AND scope = ? AND kind = ? AND key = ?", "domain:session-p", "fact", "project|code|{}").
+		sol30Query(mock, "SELECT item_id,status,conflict_id FROM memory_candidates WHERE candidate_key=?", a).
 			WillReturnError(down)
 		return
 	}
