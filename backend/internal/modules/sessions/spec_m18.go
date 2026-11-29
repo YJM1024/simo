@@ -8,10 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"simo/internal/core/eventlog"
 	corespec "simo/internal/core/spec"
 )
 
-var ErrInvalidSpecTransition = errors.New("非法的 spec 状态迁移")
+var (
+	ErrInvalidSpecTransition = errors.New("非法的 spec 状态迁移")
+	ErrSpecVersionConflict   = errors.New("规格已更新，请刷新后重试")
+)
 
 var specTransitions = map[string]map[string]bool{
 	corespec.StatusDraft:     {corespec.StatusConfirmed: true},
@@ -50,20 +54,25 @@ func (m *Module) Transition(ctx context.Context, sessionID, to, reason, actor st
 	if err != nil {
 		return corespec.Spec{}, err
 	}
-	if !specTransitions[spec.Status][to] {
-		m.emitSpecEvent(ctx, "spec.transition_rejected", map[string]any{
-			"specId": spec.ID, "sessionId": sessionID, "from": spec.Status, "to": to, "reason": reason,
-		})
-		return corespec.Spec{}, fmt.Errorf("%w: %s -> %s", ErrInvalidSpecTransition, spec.Status, to)
-	}
 	if actor == "" {
 		actor = "system"
 	}
+	if !specTransitions[spec.Status][to] {
+		err := m.writeSpecAudit(ctx, eventlog.TypeSpecTransitionRejected, map[string]any{
+			"specId": spec.ID, "sessionId": sessionID, "from": spec.Status, "to": to,
+			"reason": reason, "version": spec.Version, "actor": actor,
+		}, nil)
+		return corespec.Spec{}, errors.Join(fmt.Errorf("%w: %s -> %s", ErrInvalidSpecTransition, spec.Status, to), err)
+	}
 	nextVersion := spec.Version + 1
 	now := time.Now().UnixMilli()
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE specs SET status = ?, version = ?, state_reason = ?, updated_at = ?
-			WHERE session_id = ?`, to, nextVersion, reason, now, sessionID); err != nil {
+	payload := map[string]any{
+		"specId": spec.ID, "sessionId": sessionID, "from": spec.Status, "to": to,
+		"reason": reason, "version": nextVersion, "actor": actor,
+	}
+	if err := m.writeSpecAudit(ctx, eventlog.TypeSpecStateChanged, payload, func(tx *sql.Tx) error {
+		if err := requireSpecUpdate(tx.ExecContext(ctx, `UPDATE specs SET status = ?, version = ?, state_reason = ?, updated_at = ?
+			WHERE session_id = ? AND version = ? AND status = ?`, to, nextVersion, reason, now, sessionID, spec.Version, spec.Status)); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO spec_transitions(
@@ -74,10 +83,6 @@ func (m *Module) Transition(ctx context.Context, sessionID, to, reason, actor st
 	}); err != nil {
 		return corespec.Spec{}, err
 	}
-	m.emitSpecEvent(ctx, "spec.state_changed", map[string]any{
-		"specId": spec.ID, "sessionId": sessionID, "from": spec.Status, "to": to,
-		"reason": reason, "version": nextVersion, "actor": actor,
-	})
 	return m.getSpecBySession(ctx, sessionID)
 }
 
@@ -95,10 +100,15 @@ func (m *Module) Reopen(ctx context.Context, sessionID, reason, actor string) (c
 	}
 	nextVersion := spec.Version + 1
 	now := time.Now().UnixMilli()
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE specs SET status = ?, version = ?, state_reason = ?,
-			reopened_count = reopened_count + 1, updated_at = ? WHERE session_id = ?`,
-			corespec.StatusExecuting, nextVersion, reason, now, sessionID); err != nil {
+	payload := map[string]any{
+		"specId": spec.ID, "sessionId": sessionID, "reason": reason,
+		"from": spec.Status, "to": corespec.StatusExecuting, "actor": actor,
+		"oldVersion": spec.Version, "newVersion": nextVersion,
+	}
+	if err := m.writeSpecAudit(ctx, eventlog.TypeSpecReopened, payload, func(tx *sql.Tx) error {
+		if err := requireSpecUpdate(tx.ExecContext(ctx, `UPDATE specs SET status = ?, version = ?, state_reason = ?,
+			reopened_count = reopened_count + 1, updated_at = ? WHERE session_id = ? AND version = ? AND status = ?`,
+			corespec.StatusExecuting, nextVersion, reason, now, sessionID, spec.Version, spec.Status)); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO spec_transitions(
@@ -109,10 +119,6 @@ func (m *Module) Reopen(ctx context.Context, sessionID, reason, actor string) (c
 	}); err != nil {
 		return corespec.Spec{}, err
 	}
-	m.emitSpecEvent(ctx, "spec.reopened", map[string]any{
-		"specId": spec.ID, "sessionId": sessionID, "reason": reason,
-		"oldVersion": spec.Version, "newVersion": nextVersion,
-	})
 	return m.getSpecBySession(ctx, sessionID)
 }
 
@@ -131,17 +137,39 @@ func (m *Module) SetExecutorAgent(ctx context.Context, sessionID, agentID string
 	if err != nil {
 		return corespec.Spec{}, err
 	}
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE specs SET executor_agent_id = ?, version = version + 1, updated_at = ?
-			WHERE session_id = ?`, agentID, time.Now().UnixMilli(), sessionID)
-		return err
+	payload := map[string]any{
+		"specId": spec.ID, "sessionId": sessionID, "changed": []string{"executorAgentId"},
+		"executorAgentId": agentID, "version": spec.Version + 1,
+	}
+	if err := m.writeSpecAudit(ctx, eventlog.TypeSpecUpdated, payload, func(tx *sql.Tx) error {
+		return requireSpecUpdate(tx.ExecContext(ctx, `UPDATE specs SET executor_agent_id = ?, version = version + 1, updated_at = ?,
+			executor_configured = 1
+			WHERE session_id = ? AND version = ?`, agentID, time.Now().UnixMilli(), sessionID, spec.Version))
 	}); err != nil {
 		return corespec.Spec{}, err
 	}
-	m.emitSpecEvent(ctx, "spec.updated", map[string]any{
-		"specId": spec.ID, "sessionId": sessionID, "changed": []string{"executorAgentId"},
-	})
 	return m.getSpecBySession(ctx, sessionID)
+}
+
+// TaskExecutorOverride returns the session's explicit setting. An ordinary
+// default Spec does not override the deployment's task executor configuration.
+func (m *Module) TaskExecutorOverride(ctx context.Context, sessionID string) (string, error) {
+	var executor string
+	err := m.store.QueryRow(ctx, `SELECT executor_agent_id FROM specs WHERE session_id=? AND executor_configured=1`, sessionID).Scan(&executor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch executor {
+	case "simo", corespec.ExecutorSimo:
+		return corespec.ExecutorSimo, nil
+	case "task-npc", corespec.ExecutorTaskNPC:
+		return corespec.ExecutorTaskNPC, nil
+	default:
+		return "", nil
+	}
 }
 
 // ContextForTurn 返回内部注入块（只在模型上下文中使用，不进入用户消息）。
@@ -179,13 +207,33 @@ func (m *Module) ContextForTurn(ctx context.Context, sessionID string) (string, 
 	return b.String(), nil
 }
 
-func (m *Module) emitSpecEvent(ctx context.Context, typ string, payload map[string]any) {
+func (m *Module) writeSpecAudit(ctx context.Context, typ string, payload map[string]any, change func(*sql.Tx) error) error {
 	if m.events == nil {
-		return
+		if change == nil {
+			return nil
+		}
+		return m.store.Write(ctx, change)
 	}
-	if _, err := m.events.Append(ctx, typ, payload); err != nil {
-		m.log.Debug("写 spec 事件失败", "err", err, "type", typ)
+	committed, err := m.events.AppendWith(ctx, []eventlog.Entry{{Type: typ, Payload: payload}}, change)
+	if err != nil && len(committed) > 0 {
+		m.log.Warn("规格与审计已提交，事件检查点写入失败", "err", err, "type", typ)
+		return nil
 	}
+	return err
+}
+
+func requireSpecUpdate(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return ErrSpecVersionConflict
+	}
+	return nil
 }
 
 func newID(prefix string) string {

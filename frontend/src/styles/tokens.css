@@ -39,6 +39,8 @@
   --r-6: 6px;
   --r-8: 8px;
   --r-10: 10px;
+  --msg-user: var(--surface);
+  --msg-assistant: var(--accent-soft);
   --msg-cat-requirement-bg: #E8ECFB;
   --msg-cat-requirement-ink: #2F4BB8;
   --msg-cat-clarification-bg: #FBF0DA;

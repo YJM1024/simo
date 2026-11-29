@@ -5,27 +5,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
-	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	coreaction "simo/internal/core/action"
 	"simo/internal/core/eventlog"
 	"simo/internal/platform/llm"
 	"simo/internal/platform/neutralize"
+	"simo/internal/platform/workspace"
 )
 
 const (
 	maxToolOutputBytes  = 64 * 1024
 	maxGlobResults      = 100
 	maxGrepMatches      = 250
+	maxGrepFileBytes    = 2 << 20
 	defaultShellTimeout = 120 * time.Second
 )
 
@@ -147,8 +150,8 @@ func toolDefinitions() []llm.Tool {
 			Type: "function",
 			Function: llm.FunctionDef{
 				Name:        "make_docx",
-				Description: "把 Markdown 生成 DOCX（python-docx），写入 artifacts；需要审批。",
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"markdown":{"type":"string"},"filename":{"type":"string"}},"required":["markdown"]}`),
+				Description: "把 Markdown 或段落块生成 DOCX（python-docx），写入 artifacts；需要审批。",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"markdown":{"type":"string"},"blocks":{"type":"array","items":{"type":"object","properties":{"type":{"enum":["paragraph","heading","bullet"]},"text":{"type":"string"},"level":{"type":"integer","minimum":1,"maximum":9}},"required":["type","text"]}},"filename":{"type":"string"}},"anyOf":[{"required":["markdown"]},{"required":["blocks"]}]}`),
 			},
 		},
 		{
@@ -171,8 +174,8 @@ func toolDefinitions() []llm.Tool {
 			Type: "function",
 			Function: llm.FunctionDef{
 				Name:        "make_image",
-				Description: "生成图片（Pillow 文本占位或处理 png_base64），写入 artifacts；需要审批。",
-				Parameters:  json.RawMessage(`{"type":"object","properties":{"prompt":{"type":"string"},"filename":{"type":"string"},"png_base64":{"type":"string"}}}`),
+				Description: "生成图片（支持文字、SVG、PNG 或 png_base64），写入 artifacts；需要审批。",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{"prompt":{"type":"string"},"filename":{"type":"string"},"png_base64":{"type":"string"},"png":{"type":"string","description":"PNG 的 base64 或 data URI"},"svg":{"type":"string","description":"完整的 SVG XML"}}}`),
 			},
 		},
 		{
@@ -430,6 +433,7 @@ func (m *Module) executeTool(ctx context.Context, sessionID string, call llm.Too
 	if auth.needsApproval && !auth.escalated && m.currentPermissions(sessionID).Approval != approvalNever &&
 		m.hasSessionGrant(ctx, sessionID, name, args) {
 		auth.needsApproval = false
+		ctx = withUserDelivery(ctx)
 	}
 	if auth.needsApproval {
 		// 审批记录保留模型请求的原始工具名（M5 write_file 兼容）；执行时再 canonicalize。
@@ -465,7 +469,7 @@ func (m *Module) auditToolCall(ctx context.Context, sessionID, tool string, args
 	case "web_search":
 		payload["query"] = stringArg(args, "query")
 	}
-	if tool == "make_pdf" || tool == "make_docx" || tool == "make_xlsx" || tool == "make_pptx" || tool == "make_image" {
+	if isFileGenerator(tool) {
 		payload["filename"] = stringArg(args, "filename")
 	}
 	m.auditEvent(ctx, eventlog.TypeToolCall, payload)
@@ -585,7 +589,24 @@ func (m *Module) runTool(ctx context.Context, sessionID, tool string, args map[s
 	}
 }
 
-func (m *Module) executeApprovedTool(tool string, args map[string]any, sandbox, sessionID string) string {
+func (m *Module) checkApprovalPolicy(sessionID, tool string, args map[string]any, sandbox string) error {
+	name := canonicalToolName(tool)
+	normalizeToolArgs(name, args)
+	auth := m.authorizeTool(sessionID, name, args)
+	if !auth.allowed || m.currentPermissions(sessionID).Approval == approvalNever || (sandbox != "" && auth.sandbox != sandbox) {
+		return errors.New("当前权限已变更，请重新申请")
+	}
+	return nil
+}
+
+func (m *Module) executeApprovedTool(tool string, args map[string]any, sandbox, sessionID, taskID string) string {
+	return m.runApprovedTool(withUserDelivery(context.WithValue(context.Background(), deliveryTaskKey{}, taskID)), tool, args, sandbox, sessionID)
+}
+
+func (m *Module) runApprovedTool(ctx context.Context, tool string, args map[string]any, sandbox, sessionID string) string {
+	if err := m.checkApprovalPolicy(sessionID, tool, args, sandbox); err != nil {
+		return "Error: " + err.Error() + " (code=denied)"
+	}
 	name := canonicalToolName(tool)
 	normalizeToolArgs(name, args)
 	if sandbox == "" {
@@ -594,7 +615,6 @@ func (m *Module) executeApprovedTool(tool string, args map[string]any, sandbox, 
 	if err := m.revalidateApproved(name, args, sandbox); err != nil {
 		return neutralize.Text(err.Error())
 	}
-	ctx := withUserDelivery(context.Background())
 	result := m.runTool(ctx, sessionID, name, args, sandbox)
 	result = m.limitToolOutput(result)
 	return neutralize.Text(result)
@@ -615,7 +635,7 @@ func (m *Module) revalidateApproved(tool string, args map[string]any, sandbox st
 	if tool == "run_python" && sandbox == sandboxReadOnly {
 		return errors.New("Error: approved run_python denied under read-only (code=sandbox_denied)")
 	}
-	if (tool == "make_pdf" || tool == "make_docx" || tool == "make_xlsx" || tool == "make_pptx" || tool == "make_image") &&
+	if isFileGenerator(tool) &&
 		sandbox == sandboxReadOnly {
 		return errors.New("Error: approved file generation denied under read-only (code=sandbox_denied)")
 	}
@@ -666,6 +686,10 @@ func (m *Module) toolGlob(args map[string]any, sandbox string) string {
 	if err != nil {
 		return fmt.Sprintf("Error: %v (code=path_denied)", err)
 	}
+	workspaceRoot, err := m.resolveToolPath(".", sandbox)
+	if err != nil {
+		return fmt.Sprintf("Error: %v (code=path_denied)", err)
+	}
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
 		return fmt.Sprintf("Error: 目录不存在: %s (code=not_found)", base)
@@ -681,7 +705,7 @@ func (m *Module) toolGlob(args map[string]any, sandbox string) string {
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(m.sandbox.Workspace, path)
+		rel, err := filepath.Rel(workspaceRoot, path)
 		if err != nil {
 			return nil
 		}
@@ -714,31 +738,105 @@ func (m *Module) toolGrep(args map[string]any, sandbox string) string {
 	if strings.TrimSpace(base) == "" {
 		base = "."
 	}
-	include := strings.TrimSpace(stringArg(args, "include"))
-	root, err := m.resolveToolPath(base, sandbox)
+	basePath, err := m.resolveToolPath(base, sandbox)
 	if err != nil {
 		return fmt.Sprintf("Error: %v (code=path_denied)", err)
 	}
+	workspaceRoot, err := m.resolveToolPath(".", sandbox)
+	if err != nil {
+		return fmt.Sprintf("Error: %v (code=path_denied)", err)
+	}
+	rootPath, configuredRoot, err := m.grepRoot(basePath, workspaceRoot, sandbox)
+	if err != nil {
+		return fmt.Sprintf("Error: %v (code=path_denied)", err)
+	}
+	start, err := filepath.Rel(rootPath, basePath)
+	if err != nil || !filepath.IsLocal(start) {
+		return fmt.Sprintf("Error: %v (code=path_denied)", workspace.ErrEscape)
+	}
+	root, err := openGrepStorage(rootPath)
+	if err != nil {
+		return "（无匹配）"
+	}
+	defer root.Close()
+	prefix, err := filepath.Rel(workspaceRoot, rootPath)
+	if err != nil {
+		// An explicitly allowed path on a different volume has no workspace-relative name.
+		prefix = "."
+	}
+	include := strings.TrimSpace(stringArg(args, "include"))
+	return searchGrepFiles(root.FS(), func(name string) (io.ReadCloser, error) {
+		file, err := workspace.OpenRegularFile(root, filepath.FromSlash(name), configuredRoot)
+		if err != nil {
+			return nil, err
+		}
+		return file, nil
+	}, filepath.ToSlash(start), filepath.ToSlash(prefix), include, re)
+}
+
+func (m *Module) grepRoot(base, workspaceRoot, sandbox string) (string, string, error) {
+	if isInsideAny(base, []string{workspaceRoot}) {
+		return workspaceRoot, m.sandbox.Workspace, nil
+	}
+	if m.sandbox.Artifacts != "" {
+		artifactRoot, err := canonicalizePath(m.sandbox.Artifacts)
+		if err != nil && sandbox != sandboxFullAccess {
+			return "", "", err
+		}
+		if err == nil && isInsideAny(base, []string{artifactRoot}) {
+			return artifactRoot, m.sandbox.Artifacts, nil
+		}
+	}
+	if sandbox == sandboxFullAccess {
+		return filepath.Dir(base), "", nil
+	}
+	return "", "", workspace.ErrEscape
+}
+
+func openGrepStorage(rootPath string) (*os.Root, error) {
+	absolute, err := filepath.Abs(rootPath)
+	if err != nil {
+		return nil, err
+	}
+	volumeRoot := filepath.VolumeName(absolute) + string(filepath.Separator)
+	relative, err := filepath.Rel(volumeRoot, absolute)
+	if err != nil {
+		return nil, err
+	}
+	return workspace.OpenStorageDir(volumeRoot, relative, false)
+}
+
+func searchGrepFiles(tree fs.FS, openFile func(string) (io.ReadCloser, error), start, prefix, include string, re *regexp.Regexp) string {
 	var out strings.Builder
 	matches := 0
-	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() {
-			if entry != nil && entry.IsDir() && entry.Name() == ".git" {
-				return filepath.SkipDir
+	_ = fs.WalkDir(tree, start, func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			if entry.Name() == ".git" {
+				return fs.SkipDir
 			}
+			return nil
+		}
+		if !entry.Type().IsRegular() && entry.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
 		if include != "" {
-			if ok, _ := filepath.Match(include, filepath.Base(path)); !ok {
+			if ok, _ := filepath.Match(include, entry.Name()); !ok {
 				return nil
 			}
 		}
-		data, err := os.ReadFile(path)
-		if err != nil || len(data) > 2<<20 {
+		file, err := openFile(name)
+		if err != nil {
 			return nil
 		}
-		rel, _ := filepath.Rel(m.sandbox.Workspace, path)
-		rel = filepath.ToSlash(rel)
+		data, err := io.ReadAll(io.LimitReader(file, maxGrepFileBytes+1))
+		file.Close()
+		if err != nil || len(data) > maxGrepFileBytes {
+			return nil
+		}
+		rel := path.Join(prefix, name)
 		for i, line := range strings.Split(string(data), "\n") {
 			if !re.MatchString(line) {
 				continue
@@ -746,7 +844,7 @@ func (m *Module) toolGrep(args map[string]any, sandbox string) string {
 			out.WriteString(fmt.Sprintf("%s:%d: %s\n", rel, i+1, truncateRunes(line, 2000)))
 			matches++
 			if matches >= maxGrepMatches {
-				return filepath.SkipAll
+				return fs.SkipAll
 			}
 		}
 		return nil
@@ -778,7 +876,9 @@ func (m *Module) toolWrite(ctx context.Context, sessionID string, args map[strin
 	}
 	m.reads.record(sessionID, abs)
 	if isUserDeliveryContext(ctx) {
-		m.registerUserDeliveryFile(ctx, sessionID, abs)
+		if err := m.registerUserDeliveryFile(ctx, sessionID, abs); err != nil {
+			return fmt.Sprintf("Error: 文件已写入，但登记交付物失败: %v (code=artifact_failed)", err)
+		}
 	}
 	return fmt.Sprintf("OK: 已写入 %s（%d 字节）", stringArg(args, "file_path"), len(content))
 }
@@ -821,7 +921,9 @@ func (m *Module) toolEdit(ctx context.Context, sessionID string, args map[string
 	}
 	m.reads.record(sessionID, abs)
 	if isUserDeliveryContext(ctx) {
-		m.registerUserDeliveryFile(ctx, sessionID, abs)
+		if err := m.registerUserDeliveryFile(ctx, sessionID, abs); err != nil {
+			return fmt.Sprintf("Error: 文件已写入，但登记交付物失败: %v (code=artifact_failed)", err)
+		}
 	}
 	return fmt.Sprintf("OK: 已编辑 %s（%d 处替换）", stringArg(args, "file_path"), count)
 }
@@ -831,10 +933,11 @@ func (m *Module) limitToolOutput(text string) string {
 		return text
 	}
 	full := []byte(text)
-	inline := full[:maxToolOutputBytes]
-	if !isValidUTF8Boundary(inline) {
-		inline = inline[:len(inline)-1]
+	cut := maxToolOutputBytes
+	for cut > 0 && !utf8.RuneStart(full[cut]) {
+		cut--
 	}
+	inline := full[:cut]
 	tail := string(full)
 	if len(tail) > 512 {
 		tail = tail[len(tail)-512:]
@@ -862,10 +965,6 @@ func (m *Module) limitToolOutput(text string) string {
 		result += "\n" + exitMarker
 	}
 	return result
-}
-
-func isValidUTF8Boundary(data []byte) bool {
-	return len(data) == 0 || strings.ToValidUTF8(string(data), "") == string(data)
 }
 
 func (m *Module) resolveToolPath(raw, sandbox string) (string, error) {
@@ -992,15 +1091,15 @@ func (m *Module) toolPwsh(ctx context.Context, args map[string]any) string {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
-	hideWindow(cmd)
-	if m.sandbox != nil {
-		cmd.Dir = m.sandbox.Workspace
-	}
-	cmd.Env = sandboxEnvironment(m.sandboxHome())
 	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	options := toolCommand{
+		executable: "powershell.exe", args: []string{"-NoProfile", "-NonInteractive", "-Command", command},
+		env: sandboxEnvironment(m.sandboxHome()), stdout: &stdout, stderr: &stderr,
+	}
+	if m.sandbox != nil {
+		options.dir = m.sandbox.Workspace
+	}
+	cmd := m.toolProcess(runCtx, options)
 	if err := cmd.Start(); err != nil {
 		return fmt.Sprintf("Error: 启动 pwsh 失败: %v (code=spawn_failed)", err)
 	}
@@ -1009,15 +1108,13 @@ func (m *Module) toolPwsh(ctx context.Context, args map[string]any) string {
 	timedOut := false
 	select {
 	case <-waitCh:
+		timedOut = runCtx.Err() != nil
 	case <-runCtx.Done():
 		timedOut = true
-		killProcessTree(cmd.Process.Pid)
+		cmd.StopTree()
 		<-waitCh
 	}
-	exitCode := 0
-	if cmd.ProcessState != nil {
-		exitCode = cmd.ProcessState.ExitCode()
-	}
+	exitCode := cmd.ExitCode()
 	if timedOut {
 		exitCode = -1
 	}
@@ -1103,15 +1200,15 @@ func (m *Module) toolRunPython(ctx context.Context, sessionID string, args map[s
 	for _, arg := range stringArgs(args["args"]) {
 		argv = append(argv, arg)
 	}
-	cmd := exec.CommandContext(runCtx, python, argv...)
-	hideWindow(cmd)
-	if m.sandbox != nil {
-		cmd.Dir = m.sandbox.Workspace
-	}
-	cmd.Env = append(sandboxEnvironment(m.sandboxHome()), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
 	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	options := toolCommand{
+		executable: python, args: argv, stdout: &stdout, stderr: &stderr,
+		env: append(sandboxEnvironment(m.sandboxHome()), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8"),
+	}
+	if m.sandbox != nil {
+		options.dir = m.sandbox.Workspace
+	}
+	cmd := m.toolProcess(runCtx, options)
 	if err := cmd.Start(); err != nil {
 		return fmt.Sprintf("Error: 启动 Python 失败: %v (code=spawn_failed)", err)
 	}
@@ -1120,15 +1217,13 @@ func (m *Module) toolRunPython(ctx context.Context, sessionID string, args map[s
 	timedOut := false
 	select {
 	case <-waitCh:
+		timedOut = runCtx.Err() != nil
 	case <-runCtx.Done():
 		timedOut = true
-		killProcessTree(cmd.Process.Pid)
+		cmd.StopTree()
 		<-waitCh
 	}
-	exitCode := 0
-	if cmd.ProcessState != nil {
-		exitCode = cmd.ProcessState.ExitCode()
-	}
+	exitCode := cmd.ExitCode()
 	if timedOut {
 		exitCode = -1
 	}
@@ -1194,21 +1289,6 @@ func sandboxEnvironment(home string) []string {
 	}
 	env = append(env, "SIMO_SHELL=1")
 	return env
-}
-
-func killProcessTree(pid int) {
-	if pid <= 0 {
-		return
-	}
-	if runtime.GOOS == "windows" {
-		cmd := exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F")
-		hideWindow(cmd)
-		_ = cmd.Run()
-		return
-	}
-	cmd := exec.Command("kill", "-TERM", "-"+strconv.Itoa(pid))
-	hideWindow(cmd)
-	_ = cmd.Run()
 }
 
 func normalizeWorkspaceToolPath(rel string) string {

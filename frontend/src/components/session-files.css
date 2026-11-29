@@ -1,0 +1,36 @@
+.delivery-views { display: flex; gap: var(--sp-4); margin-bottom: var(--sp-8); border-bottom: 1px solid var(--line-soft); }
+.delivery-views button { min-height: 32px; padding-inline: var(--sp-8); color: var(--muted); }
+.delivery-views button[aria-selected="true"] { color: var(--accent); border-bottom: 2px solid var(--accent); }
+.file-toolbar, .file-actions, .file-meta, .file-preview-heading, .attachment-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-8);
+}
+.file-toolbar { padding-bottom: var(--sp-8); }
+.file-toolbar select { border: 1px solid var(--line); border-radius: var(--r-6); padding: var(--sp-4); background: var(--surface); }
+.file-list { list-style: none; margin: 0; padding: 0; }
+.file-row { min-width: 0; padding: var(--sp-8) 0; border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+.file-approvals { padding-bottom: var(--sp-8); overflow-wrap: anywhere; }
+.file-meta { font-size: var(--font-11); color: var(--muted); }
+.file-actions a, .file-actions button, .file-preview a, .file-preview-heading button {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 32px; min-width: 32px; color: var(--accent);
+}
+.file-preview { margin-top: var(--sp-8); padding: var(--sp-8); background: var(--surface-2); border-radius: var(--r-6); }
+.file-preview-heading { justify-content: space-between; }
+.file-preview-heading strong { min-width: 0; overflow-wrap: anywhere; }
+.file-preview pre, .file-approvals pre { max-width: 100%; overflow: auto; white-space: pre; font-family: ui-monospace, monospace; }
+.file-preview pre code { font-family: inherit; }
+.file-preview img { max-width: 100%; height: auto; }
+.file-markdown { overflow-wrap: anywhere; }
+.file-markdown h1, .file-markdown h2, .file-markdown h3 { font-weight: 600; }
+.attachment-chips { font-size: var(--font-11); word-break: break-word; }
+.attachment-chips button { margin-inline-start: var(--sp-4); color: var(--muted); }
+.mobile-files { display: none; }
+@media (max-width: 47.49em) {
+  .mobile-files { display: inline-flex; }
+  .mobile-files dialog { width: min(92vw, 400px); max-height: 84dvh; margin: auto; padding: var(--sp-12); border-radius: var(--r-8); background: var(--surface); color: var(--ink); overflow: auto; }
+  .mobile-files dialog::backdrop { background: rgb(0 0 0 / 30%); }
+  .composer-left:has(.mobile-files) { display: flex; flex-wrap: wrap; }
+  .composer-left .composer-format-hint { display: none; }
+}

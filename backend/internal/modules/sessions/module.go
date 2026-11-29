@@ -8,6 +8,7 @@ package sessions
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -21,6 +22,12 @@ import (
 	"simo/internal/platform/workspace"
 )
 
+type sessionStore interface {
+	Query(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRow(context.Context, string, ...any) *sql.Row
+	Write(context.Context, func(*sql.Tx) error) error
+}
+
 // Options 是 sessions 的可选依赖（composition root 注入）。
 type Options struct {
 	Events    *eventlog.Logger
@@ -32,7 +39,7 @@ type Options struct {
 
 // Module 实现 core/module.Module。
 type Module struct {
-	store     *store.Store
+	store     sessionStore
 	log       *slog.Logger
 	events    *eventlog.Logger
 	tasks     coretask.Service
@@ -53,7 +60,10 @@ type Module struct {
 
 // New 创建会话模块；Options 可选（不传时退化为 M1 单会话）。
 func New(st *store.Store, logger *slog.Logger, options ...Options) *Module {
-	m := &Module{store: st, log: logger, drafts: make(map[string]draftSession)}
+	m := &Module{log: logger, drafts: make(map[string]draftSession)}
+	if st != nil {
+		m.store = st
+	}
 	if len(options) > 0 {
 		opt := options[0]
 		m.events = opt.Events

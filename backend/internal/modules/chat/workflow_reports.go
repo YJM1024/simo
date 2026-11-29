@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 // consumeTaskReports 把任务编排的逐任务汇报写成普通 agent 消息（M10）。
 func (m *Module) consumeTaskReports(ch <-chan eventlog.Event) {
 	defer m.eventWG.Done()
+	ctx := context.Background()
 	for ev := range ch {
 		if ev.Type != eventlog.TypeTaskReport {
 			continue
@@ -36,7 +38,7 @@ func (m *Module) consumeTaskReports(ch <-chan eventlog.Event) {
 		msg := Message{
 			ID:           payload.ReportID,
 			SessionID:    payload.SessionID,
-			SessionTitle: m.sessionTitle(context.Background(), payload.SessionID),
+			SessionTitle: m.sessionTitle(ctx, payload.SessionID),
 			Role:         RoleAgent,
 			Text:         payload.Text,
 			At:           time.Now().UnixMilli(),
@@ -45,27 +47,43 @@ func (m *Module) consumeTaskReports(ch <-chan eventlog.Event) {
 			TaskID:       payload.TaskID,
 			WorkflowID:   payload.WorkflowID,
 			Category:     CategoryProgress,
-			SessionPath:  m.sessionPath(context.Background(), payload.SessionID),
-			AgentID:      m.sessionOwnerAgentID(context.Background(), payload.SessionID),
+			SessionPath:  m.sessionPath(ctx, payload.SessionID),
+			AgentID:      m.sessionOwnerAgentID(ctx, payload.SessionID),
 		}
-		inserted := false
-		_ = m.store.Write(context.Background(), func(tx *sql.Tx) error {
-			res, err := tx.ExecContext(context.Background(), `INSERT OR IGNORE INTO messages(
-				id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', ?)`,
-				msg.ID, msg.SessionID, msg.Role, msg.Text, msg.At, msg.Status, msg.TaskID, msg.WorkflowID, msg.Category)
-			if err != nil {
-				return err
-			}
-			n, _ := res.RowsAffected()
-			inserted = n > 0
-			return nil
-		})
-		if !inserted {
-			continue
-		}
-		if m.events != nil {
-			_, _ = m.events.Append(context.Background(), eventlog.TypeMessageCreated, msg)
+		if err := m.publishTaskReport(ctx, msg); err != nil {
+			m.log.Warn("保存任务汇报失败", "reportId", msg.ID, "err", err)
 		}
 	}
+}
+
+var errTaskReportAlreadyExists = errors.New("task report already exists")
+
+func (m *Module) publishTaskReport(ctx context.Context, msg Message) error {
+	write := func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `INSERT INTO messages(
+			id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', ?) ON CONFLICT(id) DO NOTHING`,
+			msg.ID, msg.SessionID, msg.Role, msg.Text, msg.At, msg.Status, msg.TaskID, msg.WorkflowID, msg.Category)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err == nil && n == 0 {
+			return errTaskReportAlreadyExists
+		}
+		return err
+	}
+	var err error
+	if m.events == nil {
+		err = m.store.Write(ctx, write)
+	} else {
+		durable, commitErr := m.events.AppendWith(ctx, []eventlog.Entry{{Type: eventlog.TypeMessageCreated, Payload: msg}}, write)
+		if len(durable) == 0 {
+			err = commitErr
+		}
+	}
+	if errors.Is(err, errTaskReportAlreadyExists) {
+		return nil
+	}
+	return err
 }

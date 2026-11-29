@@ -20,6 +20,7 @@ type Message struct {
 	// 不对前端暴露（思考过程走 trace.reasoning 事件）。
 	ReasoningContent string            `json:"-"`
 	At               int64             `json:"at"`
+	Sequence         int64             `json:"sequence,omitempty"`
 	FinishedAt       int64             `json:"finishedAt,omitempty"`
 	Status           string            `json:"status"`
 	Attachments      []Attachment      `json:"attachments"`
@@ -84,18 +85,22 @@ const (
 )
 
 type statusPayload struct {
-	State string `json:"state"` // thinking | idle
+	SessionID   string `json:"sessionId,omitempty"`
+	SessionOnly bool   `json:"sessionOnly,omitempty"`
+	State       string `json:"state"` // thinking | idle
 }
 
 type deltaPayload struct {
-	ID    string `json:"id"`
-	Delta string `json:"delta"`
+	SessionID string `json:"sessionId,omitempty"`
+	ID        string `json:"id"`
+	Delta     string `json:"delta"`
 }
 
 type donePayload struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
-	Reason string `json:"reason,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 func newID(prefix string) string {

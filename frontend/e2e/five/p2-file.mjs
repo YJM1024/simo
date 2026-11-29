@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
+import {propose} from './model-fixture.mjs'
+
+export async function run({page,check,snapshot}) {
+  await check({id:'AC-TASK-003-03',scope:'partial',title:'使用本地模型响应，普通用户确认任务与写入后看到一个结束回执、同名公开文件，并下载真实内容',run:async()=>{
+    const {id,plan}=await propose(page,'请按三步完成验收台账：1. 汇总输入 2. 核对三项记录 3. 写文件 验收台账.md，供我核对下载。')
+    await plan.getByRole('button',{name:'确认执行'}).click()
+    const card=page.locator('.msg-task-card').filter({has:page.getByRole('button',{name:'确认',exact:true})})
+    await card.waitFor({timeout:25000})
+    const task=await card.getAttribute('data-task-id')
+    await snapshot('独立写入操作等待单次审批')
+    await card.getByRole('button',{name:'确认',exact:true}).click()
+    const messages=page.locator('.conversation-scroll .msg[data-session-id="'+id+'"][data-task-id="'+task+'"]')
+    const end=messages.filter({hasText:'任务结束'}).filter({hasText:'验收台账.md'})
+    await end.waitFor({timeout:25000})
+    assert.equal(await end.count(),1)
+    assert.match(await end.innerText(),/结论/)
+    assert.match(await end.innerText(),/产物[：:]\s*验收台账\.md/)
+    const before=await messages.evaluateAll(rows=>rows.map(row=>row.dataset.messageId))
+    await snapshot('成功结束的回执列出公开文件名')
+    await page.locator('.insp-rail button[data-tab="tasks"]').click()
+    await page.locator('button.task-card[data-task-id="'+task+'"]').click()
+    const detail=page.getByRole('dialog',{name:'任务详情'})
+    const entry=detail.locator('.task-file').filter({hasText:'验收台账.md'})
+    await entry.waitFor()
+    assert.equal(await detail.locator('.task-file').count(),1)
+    await snapshot('任务详情显示同一公开文件')
+    await detail.getByRole('button',{name:'关闭任务详情'}).click()
+    await page.locator('.insp-rail button[data-tab="deliverables"]').click()
+    const files=page.getByRole('tab',{name:'文件',exact:true})
+    await files.click()
+    const row=page.locator('aside.inspector .file-row').filter({hasText:'验收台账.md'})
+    await row.waitFor()
+    const df=page.waitForEvent('download')
+    await row.getByRole('link',{name:/下载/}).click()
+    const dl=await df
+    assert.equal(dl.suggestedFilename(),'验收台账.md')
+    assert.match(await readFile(await dl.path(),'utf8'),/三项记录已经核对/)
+    await new Promise(resolve=>setTimeout(resolve,30000))
+    assert.deepEqual(await messages.evaluateAll(rows=>rows.map(item=>item.dataset.messageId)),before)
+    await snapshot('同名台账可下载且三十秒内回执没有重复')
+    return {session:id,task,filename:dl.suggestedFilename(),messageIds:before,observationMs:30000}
+  }})
+}

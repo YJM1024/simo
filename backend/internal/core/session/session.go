@@ -1,7 +1,16 @@
 // Package session 是会话端口：chat 通过它读写会话树，不 import sessions 模块。
 package session
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrNotFound distinguishes a missing session from a backing-store failure.
+var ErrNotFound = errors.New("会话不存在")
+
+// ErrArchived identifies writes blocked by an archived session or draft parent.
+var ErrArchived = errors.New("会话已归档（只读）")
 
 // Session 是会话投影；Children 只在 tree 响应中填充。
 type Session struct {

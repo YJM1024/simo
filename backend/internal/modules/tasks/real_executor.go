@@ -2,18 +2,21 @@ package tasks
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
+	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
 	"simo/internal/platform/clock"
 )
 
 // taskApprovalReleaser 是 chat 执行器的可选能力：任务确认后放行会话内等待中的审批。
 type taskApprovalReleaser interface {
-	ReleaseTaskApprovals(ctx context.Context, sessionID string) (int, error)
+	DecideTaskApproval(ctx context.Context, tx *sql.Tx, task coretask.Task, confirm, allowToolDecision bool) (bool, error)
 }
 
 // tracedTaskExecutor 是 chat 执行器的可选能力：把成功的工具调用回传为 action 轨迹。
@@ -26,32 +29,35 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 	select {
 	case <-time.After(m.StartDelay):
 	case <-ctx.Done():
-		m.markCancelled(context.Background(), id, "服务关闭，任务取消")
 		return
 	}
-	task, err := m.getTask(context.Background(), id)
-	if err != nil || task.Attempt != attempt {
+	task, err := m.getTask(ctx, id)
+	if err != nil || task.Attempt != attempt || task.WaitingReason != "" || isTerminalStatus(task.Status) {
 		return
 	}
-	if !m.beginTaskNotice(context.Background(), &task, 5) {
+	executor, executorErr := m.resolveTaskExecutor(ctx, task)
+	ctx = context.WithValue(ctx, taskExecutorSelectionKey{}, taskExecutorSelection{task.ID, executor, executorErr})
+	if !m.beginTaskNotice(ctx, &task, 5) {
 		return
 	}
-	m.saveAndEmit(context.Background(), task, "", "")
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
+	m.emitProgress(ctx, task)
 	m.insertTaskCheckpoint(task, "dispatch")
 	// 真实执行分支同时维护 task_steps：执行期间有且只有当前步是 running，
 	// 确认后续跑时复用原来的 running 步，不再新建。
-	m.startRunningStep(context.Background(), task)
+	m.startRunningStep(ctx, &task)
 
 	budget := m.budgetFor(task)
 	request := coretask.ExecutionRequest{
 		Task:        task,
 		Description: task.Payload,
 		// 预算上限读任务自身的 budget_json（创建时由模块配置写入），不再写死。
-		MaxSteps:  budgetInt(budget, "maxSteps", defaultBudgetSteps),
-		MaxTokens: budgetInt(budget, "maxTokens", defaultBudgetTokens),
+		MaxSteps:  budgetInt(budget, "maxSteps", defaultBudgetSteps) - budgetInt(budget, "usedSteps", 0),
+		MaxTokens: budgetInt(budget, "maxTokens", defaultBudgetTokens) - budgetInt(budget, "usedTokens", 0),
 	}
+	request.Task.ExecutorAgentID = executor
 	if task.WorkflowID != "" {
-		tasks, _ := m.workflowTasks(context.Background(), task.WorkflowID)
+		tasks, _ := m.workflowTasks(ctx, task.WorkflowID)
 		taskByID := make(map[string]coretask.Task, len(tasks))
 		for _, candidate := range tasks {
 			taskByID[candidate.ID] = candidate
@@ -62,48 +68,56 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 			}
 		}
 	}
-	if artifacts, err := m.ListArtifacts(context.Background(), task.ID); err == nil {
+	if artifacts, err := m.ListArtifacts(ctx, task.ID); err == nil {
 		request.Artifacts = artifacts
 	}
 
 	onAction := func(tool, text string) {
-		m.recordToolAction(context.Background(), task, tool, text)
+		m.recordToolAction(ctx, task, tool, text)
 	}
 	var result coretask.ExecutionResult
-	var execErr error
-	if traced, ok := m.executor.(tracedTaskExecutor); ok {
-		result, execErr = traced.ExecuteTaskWithTrace(context.Background(), request, onAction)
-	} else {
-		result, execErr = m.executor.ExecuteTask(context.Background(), request)
+	execErr := executorErr
+	if execErr == nil {
+		if request.MaxSteps <= 0 || request.MaxTokens <= 0 {
+			result.Budget = true
+			result.Summary = "任务预算已用完，等待追加预算"
+		} else if traced, ok := m.executor.(tracedTaskExecutor); ok {
+			result, execErr = traced.ExecuteTaskWithTrace(ctx, request, onAction)
+		} else {
+			result, execErr = m.executor.ExecuteTask(ctx, request)
+		}
 	}
+	if ctx.Err() != nil {
+		return
+	}
+	m.recordBudgetUsage(&task, result.Steps, result.Tokens)
 	if execErr != nil {
 		task.Status = coretask.StatusFailed
 		task.Outcome = "failed"
 		reason := failureReason(result, execErr)
 		task.FailReason = reason
+		task.FinishedAt = clock.NowUnixMilli()
 		task.Summary = "任务执行失败：" + execErr.Error()
 		task.Progress = 0
 		task.UpdatedAt = clock.NowUnixMilli()
-		m.failRunningStep(context.Background(), task, reason)
-		m.recordBudgetUsage(&task, result.Steps, result.Tokens)
-		m.saveAndEmit(context.Background(), task, "", "")
+		if !m.saveExecution(ctx, &task, 0, nil, task.WorkflowID == "" || task.Attempt > 2) {
+			return
+		}
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
+		m.emitProgress(ctx, task)
 		if task.WorkflowID != "" {
+			m.publishWorkflowTaskReport(ctx, task, coretask.StatusFailed, task.Summary, "")
 			if task.Attempt <= 2 {
-				m.reportWorkflowTaskText(task, coretask.StatusFailed, task.Summary, "")
 				m.retryWorkflowTask(task)
 			} else {
-				m.finalizeTask(context.Background(), &task)
-				m.reportWorkflowTaskText(task, coretask.StatusFailed, task.Summary, "")
 				m.onWorkflowTaskFinished(task)
 			}
-		} else {
-			m.finalizeTask(context.Background(), &task)
 		}
 		return
 	}
 	// 权限拒绝不终止任务，只记 403 observe 轨迹（CT-CONV-511/512/513）。
 	for _, denied := range result.Permissions {
-		_, _ = m.recordPermissionDenied(context.Background(), task, "", denied.Tool, denied.Path, denied.Reason)
+		_, _ = m.recordPermissionDenied(ctx, task, "", denied.Tool, denied.Path, denied.Reason)
 	}
 	if result.Budget {
 		// P1-CONV-009：预算耗尽转 resource 等待，不落 blocked，也不结束执行。
@@ -116,12 +130,14 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 			task.Summary = "任务超出 token/步数预算，已暂停"
 		}
 		task.UpdatedAt = clock.NowUnixMilli()
-		// 预算触顶只累计用量，status 保持 running，交给 waitingReason=resource 表达暂停。
-		m.recordBudgetUsage(&task, result.Steps, result.Tokens)
-		m.saveAndEmit(context.Background(), task, "", "")
+		if !m.saveExecution(ctx, &task, 0, nil, false) {
+			return
+		}
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
+		m.emitProgress(ctx, task)
 		if task.WorkflowID != "" {
-			m.reportWorkflowTaskText(task, coretask.StatusBlocked, task.Summary, result.Report)
-			_, _ = m.PauseWorkflow(context.Background(), task.WorkflowID)
+			m.publishWorkflowTaskReport(ctx, task, coretask.StatusBlocked, task.Summary, result.Report)
+			_, _ = m.PauseWorkflow(ctx, task.WorkflowID)
 		}
 		return
 	}
@@ -136,17 +152,21 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 			task.Summary = "任务等待审批/用户输入，已暂停"
 		}
 		task.UpdatedAt = clock.NowUnixMilli()
-		m.recordBudgetUsage(&task, result.Steps, result.Tokens)
-		m.saveAndEmit(context.Background(), task, "", "")
+		if !m.saveExecution(ctx, &task, 0, nil, false) {
+			return
+		}
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
+		m.emitProgress(ctx, task)
 		if task.WorkflowID != "" {
-			m.reportWorkflowTaskText(task, coretask.StatusBlocked, task.Summary, result.Report)
-			_, _ = m.PauseWorkflow(context.Background(), task.WorkflowID)
+			m.publishWorkflowTaskReport(ctx, task, coretask.StatusBlocked, task.Summary, result.Report)
+			_, _ = m.PauseWorkflow(ctx, task.WorkflowID)
 		}
 		return
 	}
 
 	task.Status = coretask.StatusDone
 	task.Progress = 100
+	task.FinishedAt = clock.NowUnixMilli()
 	task.Outcome = "success"
 	task.FailReason = ""
 	task.Summary = strings.TrimSpace(result.Summary)
@@ -163,93 +183,161 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 		task.Steps[i].Status = "done"
 	}
 	task.UpdatedAt = clock.NowUnixMilli()
-	m.writeArtifactReport(task, result.Report)
-	m.completeConvSteps(context.Background(), task)
-	m.recordBudgetUsage(&task, result.Steps, result.Tokens)
-	m.saveAndEmit(context.Background(), task, "", "")
-	m.finalizeTask(context.Background(), &task)
+	if !m.saveExecution(ctx, &task, 0, &result.Report, true) {
+		return
+	}
+	if steps, err := m.loadSteps(ctx, task.ID); err == nil {
+		for _, step := range steps {
+			m.emitStepEvent(ctx, task, step)
+		}
+	}
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
+	m.emitProgress(ctx, task)
+	m.notifyDependents(ctx, task.ID)
+	m.retriggerEach(ctx, task)
 	if task.WorkflowID != "" {
-		m.reportWorkflowTaskText(task, coretask.StatusDone, task.Summary, result.Report)
+		m.publishWorkflowTaskReport(ctx, task, coretask.StatusDone, task.Summary, result.Report)
 		m.onWorkflowTaskFinished(task)
 	}
 }
 
+// saveExecution claims this transition in the writer transaction before any
+// report, artifact or dependent task is published. A late result from a cancelled
+// or superseded attempt cannot change the new owner's state.
+func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq int, report *string, final bool) bool {
+	saved := false
+	var notice string
+	var reportPath string
+	// After ownership is established, finish the short commit even if a cancellation
+	// arrives while the report is being written. Cancellation then sees the terminal row.
+	commitCtx := context.WithoutCancel(ctx)
+	err := m.store.Write(commitCtx, func(tx *sql.Tx) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var status, waiting string
+		var attempt int
+		err := tx.QueryRowContext(commitCtx, "SELECT status, attempt, waiting_reason FROM tasks WHERE id = ?", task.ID).Scan(&status, &attempt, &waiting)
+		if err != nil || attempt != task.Attempt || status != coretask.StatusRunning || waiting != "" {
+			return err
+		}
+		if stepSeq > 0 {
+			step := task.Steps[stepSeq-1]
+			// Older task rows and normalized steps can have different IDs. Their
+			// stable sequence identifies the same step in both representations.
+			if _, err := tx.ExecContext(commitCtx, `UPDATE task_steps SET status=?,
+				started_at=CASE WHEN ?='running' AND started_at=0 THEN ? ELSE started_at END,
+				finished_at=CASE WHEN ?='done' AND finished_at=0 THEN ? ELSE finished_at END
+				WHERE task_id=? AND seq=? AND status<>?`, step.Status, step.Status, task.UpdatedAt,
+				step.Status, task.UpdatedAt, task.ID, stepSeq, step.Status); err != nil {
+				return err
+			}
+		}
+		if task.Status == coretask.StatusFailed {
+			if _, err := tx.ExecContext(commitCtx, `UPDATE task_steps SET status='failed',fail_reason=?,finished_at=?
+				WHERE task_id=? AND status='running'`, task.FailReason, task.FinishedAt, task.ID); err != nil {
+				return err
+			}
+			for i := range task.Steps {
+				if task.Steps[i].Status == "running" {
+					task.Steps[i].Status = "failed"
+					markPhase(task.Phases, task.Steps[i].PhaseID, "failed")
+				}
+			}
+		}
+		if report != nil {
+			if _, err := tx.ExecContext(commitCtx, `UPDATE task_steps SET status='done',fail_reason='',finished_at=? WHERE task_id=? AND status!='done'`, task.FinishedAt, task.ID); err != nil {
+				return err
+			}
+			reportPath, err = m.writeArtifactReportTx(commitCtx, tx, *task, *report)
+			if err != nil {
+				return err
+			}
+		}
+		if err := saveTaskConvTx(commitCtx, tx, *task); err != nil {
+			return err
+		}
+		if final {
+			notice, err = finishTaskNoticeTx(commitCtx, tx, task)
+		}
+		saved = err == nil
+		return err
+	})
+	if err != nil {
+		if reportPath != "" {
+			_ = os.Remove(reportPath)
+		}
+		if ctx.Err() == nil {
+			m.log.Error("保存任务执行状态失败", "taskId", task.ID, "err", err)
+			if report != nil {
+				// The model may already have performed external work. Leave the
+				// task retryable, without rerunning it automatically.
+				failed, loadErr := m.getTask(ctx, task.ID)
+				if loadErr == nil && failed.Attempt == task.Attempt {
+					failed.Status, failed.Outcome = coretask.StatusFailed, "failed"
+					failed.BudgetJSON = task.BudgetJSON
+					failed.FailReason = truncateFailReason("保存任务报告失败：" + err.Error())
+					failed.Summary = failed.FailReason
+					failed.FinishedAt = clock.NowUnixMilli()
+					failed.UpdatedAt = failed.FinishedAt
+					if m.saveExecution(ctx, &failed, 0, nil, true) {
+						m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, failed, "", ""))
+						m.emitProgress(ctx, failed)
+						m.publishWorkflowTaskReport(ctx, failed, coretask.StatusFailed, failed.Summary, "")
+						if failed.WorkflowID != "" {
+							m.onWorkflowTaskFinished(failed)
+						}
+					}
+				}
+			}
+		}
+	}
+	if err == nil && saved {
+		m.publishTaskCompletion(commitCtx, *task, notice)
+		return true
+	}
+	return false
+}
+
 // startRunningStep 保证执行期间有且只有当前步是 running：已有 running 步（确认后续跑）
 // 保持不动，否则把第一个 pending 步置为 running。
-func (m *Module) startRunningStep(ctx context.Context, task coretask.Task) {
-	steps, err := m.loadSteps(ctx, task.ID)
-	if err != nil || len(steps) == 0 {
-		return
-	}
-	for _, step := range steps {
-		if step.Status == "running" {
-			return
-		}
-	}
-	for i := range steps {
-		if steps[i].Status != "pending" {
-			continue
-		}
-		steps[i].Status = "running"
-		steps[i].StartedAt = clock.NowUnixMilli()
-		if err := m.saveSteps(ctx, task.ID, steps); err != nil {
-			return
-		}
-		_ = m.mirrorSteps(ctx, task.ID)
-		m.emitStepEvent(ctx, task, steps[i])
-		return
-	}
-}
-
-// completeConvSteps 在任务成功时把全部步骤置 done，补上真实执行漏写的 task_steps。
-func (m *Module) completeConvSteps(ctx context.Context, task coretask.Task) {
-	steps, err := m.loadSteps(ctx, task.ID)
-	if err != nil || len(steps) == 0 {
-		return
-	}
-	now := clock.NowUnixMilli()
-	changed := false
-	for i := range steps {
-		if steps[i].Status == "done" {
-			continue
-		}
-		steps[i].Status = "done"
-		steps[i].FailReason = ""
-		steps[i].FinishedAt = now
-		changed = true
-	}
-	if !changed {
-		return
-	}
-	if err := m.saveSteps(ctx, task.ID, steps); err != nil {
-		return
-	}
-	_ = m.mirrorSteps(ctx, task.ID)
-	for _, step := range steps {
-		m.emitStepEvent(ctx, task, step)
-	}
-}
-
-// failRunningStep 在任务失败时把当前 running 步置 failed，避免步骤永远停在执行中。
-func (m *Module) failRunningStep(ctx context.Context, task coretask.Task, reason string) {
+func (m *Module) startRunningStep(ctx context.Context, task *coretask.Task) {
 	steps, err := m.loadSteps(ctx, task.ID)
 	if err != nil {
 		return
 	}
-	now := clock.NowUnixMilli()
-	for i := range steps {
-		if steps[i].Status != "running" {
-			continue
+	current := -1
+	for i, step := range steps {
+		if step.Status == "running" {
+			current = i
+			break
 		}
-		steps[i].Status = "failed"
-		steps[i].FailReason = reason
-		steps[i].FinishedAt = now
+		if current < 0 && step.Status == "pending" {
+			current = i
+		}
+	}
+	if current < 0 {
+		return
+	}
+	step := &steps[current]
+	if step.Status != "running" {
+		step.Status = "running"
+		step.StartedAt = clock.NowUnixMilli()
 		if err := m.saveSteps(ctx, task.ID, steps); err != nil {
 			return
 		}
-		_ = m.mirrorSteps(ctx, task.ID)
-		m.emitStepEvent(ctx, task, steps[i])
-		return
+		if err := m.mirrorSteps(ctx, task.ID); err != nil {
+			return
+		}
+		m.emitStepEvent(ctx, *task, *step)
+	}
+	// Subsequent budget, confirmation and failure saves use this same snapshot.
+	for i := range task.Steps {
+		if task.Steps[i].ID == step.ID {
+			task.Steps[i].Status = "running"
+			markPhase(task.Phases, task.Steps[i].PhaseID, "running")
+			break
+		}
 	}
 }
 
@@ -269,19 +357,6 @@ func (m *Module) recordToolAction(ctx context.Context, task coretask.Task, tool,
 	_, _ = m.appendTrace(ctx, task, stepID, "action", tool, text)
 }
 
-// releaseTaskApprovals 让 chat 执行器把确认前挂起的审批标记为已放行并补会话授权；
-// 执行器不支持该能力时静默跳过。
-func (m *Module) releaseTaskApprovals(ctx context.Context, task coretask.Task) error {
-	releaser, ok := m.executor.(taskApprovalReleaser)
-	if !ok {
-		return nil
-	}
-	_, err := releaser.ReleaseTaskApprovals(ctx, task.SessionID)
-	return err
-}
-
-// failureReason 把任务失败归成三类可区分的原因：工具拒绝带错误码与工具名，
-// 超时单独标出，其余归为执行器异常。结果截到 500 字，符合 fail_reason 字段上限。
 func failureReason(result coretask.ExecutionResult, err error) string {
 	if len(result.Permissions) > 0 {
 		denied := result.Permissions[0]

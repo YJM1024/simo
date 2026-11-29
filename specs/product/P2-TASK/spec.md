@@ -47,16 +47,16 @@
 - 目标行为：会话页能进入该会话的任务执行组，看到任务列表与逐任务详情（状态、进度、尝试次数），状态机械可读、空态与加载失败都有出口，跨会话任务不可见。
 - AC：
   - `AC-TASK-001-01` **主路径：会话内任务组可见**；前置：会话 S 有 3 条任务（done、running、queued 各 1）；动作：打开会话页右栏任务组，不展开；观察：默认展示 3 行，每行显示标题与状态；展开后最多展示 50 行；
-    判据：`GET /api/sessions/S/spec-projection?taskLimit=3` 返回的 `tasks` 条数与 DOM 中按任务标题文本定位的行数相等（`getByText(title)`），逐行标题与接口 `title` 一致；断言：`scripts/ac/AC-TASK-001-01.mjs` case `主路径`；证据：脚本 JSON + 走查截图；判定：自动+人工。
+    判据：`GET /api/sessions/S/spec-projection?taskLimit=3` 返回的扁平 `taskItems` 条数与 DOM 中按任务标题文本定位的行数相等（`getByText(title)`），逐行标题与接口 `title` 一致；断言：`scripts/ac/AC-TASK-001-01.mjs` case `主路径`；证据：脚本 JSON + 走查截图；判定：自动+人工。
   - `AC-TASK-001-02` **主路径：任务详情字段完整**；前置：存在任务 T（id 已知）；动作：在任务组点击 T；观察：详情面板显示 `GET /api/tasks/T` 返回的 `task.title`、`status` 文案、`progress` 数值与 `attempt` 次数；判据：接口 200 且 `ok=true`、`task` 含 `id/title/status/progress/attempt` 五字段，详情面板文本逐字段匹配；
     缺任一字段即 fail；断言：`scripts/ac/AC-TASK-001-02.mjs` case `主路径`；证据：脚本 JSON + 截图；判定：自动+人工。
   - `AC-TASK-001-03` **状态机取值封闭**；前置：构造 8 条任务，状态分别取 `pending/blocked/queued/running/done/failed/cancelled/interrupted`；动作：打开任务组；观察：8 条任务各显示一种状态文案，且两两不同；判据：接口 `status` 只落在上述 8 值集合内（越界值即 fail），DOM 状态文案去重后数量为 8；
     断言：`scripts/ac/AC-TASK-001-03.mjs` case `主路径`；证据：脚本 JSON + 截图；判定：自动+人工。
-  - `AC-TASK-001-04` **空态**；前置：会话 S0 无任何任务；动作：打开任务组；观察：显示空态文案，不显示 `0` 条任务之类的假计数；判据：`GET /api/sessions/S0/spec-projection?taskLimit=3` 返回 `tasks: []`，DOM 出现空态节点且任务行数为 0；断言：`scripts/ac/AC-TASK-001-04.mjs` case `主路径`；证据：脚本 JSON + 截图；判定：自动+人工。
+  - `AC-TASK-001-04` **空态**；前置：会话 S0 无任何任务；动作：打开任务组；观察：显示空态文案，不显示 `0` 条任务之类的假计数；判据：`GET /api/sessions/S0/spec-projection?taskLimit=3` 返回 `taskItems: []`，DOM 出现空态节点且任务行数为 0。旧 `tasks.done/running/pending` 分组结构继续供会话执行组使用。任务来源读取失败时 `taskItems: null`，不可作为空态；断言：`scripts/ac/AC-TASK-001-04.mjs` case `主路径`；证据：脚本 JSON + 截图；判定：自动+人工。
   - `AC-TASK-001-05` **加载失败可重试**；前置：把投影接口置为 500（或断网）；动作：打开任务组，点击错误态上的「重试」；观察：先出现错误态，点击后重新发起 1 次请求；判据：错误态出现时 DOM 无任务行，点击重试后同一接口请求计数由 1 变 2（容许 ±0）；断言：`scripts/ac/AC-TASK-001-05.mjs` case `负路径-接口 500`；证据：脚本 JSON + 网络日志；判定：自动。
-  - `AC-TASK-001-06` **负路径：不存在或跨会话任务不可读**；前置：任务 T2 属于会话 S2，当前会话为 S1；动作：`GET /api/tasks/T2` 与前端直接打开 T2 详情；观察：后端返回 404 且错误文案为「任务不存在」，前端显示同文案且不渲染 T2 标题；判据：HTTP 404 + `error.message="任务不存在"`，DOM 不含 T2 标题；
-    断言：`scripts/ac/AC-TASK-001-06.mjs` case `负路径-跨会话`；证据：脚本 JSON + 截图；判定：自动+人工。现状差异 D-04：**已关闭（2026-11-27 复核）**，`backend/internal/modules/tasks/http.go:228-230,309-310` 已校验归属并返回 404；本 AC 已 pass（证据 `.tmp/ac/AC-TASK-001-06.json`，13 条断言）。
-- 现状差异：见 §8 D-04，**已关闭（2026-11-27 复核）**，`tasks/http.go:228-230,309-310` 返回 404。
+  - `AC-TASK-001-06` **负路径：不存在或跨会话任务不可读**；前置：任务 T2 属于会话 S2，当前会话为 S1；动作：向 `/api/tasks/T2?sessionId=S1` 与 `/api/sessions/S1/tasks/T2` 请求详情，发送 `Accept: application/vnd.simo.task-detail+json, application/json;q=0.5`，并在前端尝试打开不可用的任务详情；观察：后端返回 404 且错误文案为「任务不存在」，前端显示同文案且不渲染 T2 标题；判据：HTTP 404 + `error.message="任务不存在"`，DOM 不含 T2 标题；
+    断言：`scripts/ac/AC-TASK-001-06.mjs` case `负路径-跨会话`；证据：脚本 JSON + 截图；判定：自动+人工。未请求结构化错误时保留旧字符串 `error`，两种格式的缺失与跨会话响应均返回相同的 404 业务码 `task_not_found`。
+- 现状差异见 §8 D-04，**已关闭（2026-11-27 复核）**。本 AC 已通过（证据 `.tmp/ac/AC-TASK-001-06.json`，13 条断言）。
 
 #### PRD-TASK-002 · 任务概览与进度
 <a id="prd-task-002"></a>
@@ -209,8 +209,8 @@
 
 - `D-01` TASK-003 开始消息与结束消息：**已关闭（2026-11-27 复核）**。开始消息由 `backend/internal/modules/tasks/notice.go:18-72` 的 `beginTaskNotice` 在 `queued/pending → running` 时用 CAS 写入（`role=agent`、`category=progress`、`task_id`，并把 `reportMessageId` 指向它）；结束消息由同文件 `:75-119` 的 `finalizeTask` 在终态用 CAS 写入（含状态、结论、产物名与 `endMessageId`）。`AC-TASK-003-02/03/04/05` 已 pass，证据分别为 `.tmp/ac/AC-TASK-003-02.json`、`-03.json`、`-04.json`、`-05.json`。
 - `D-02` TASK-002 进度刷新链路：**已关闭（2026-11-27 复核）**。`AC-TASK-002-03` 在 5 秒窗口内轮询 DOM 与接口，断言进度更新且页面不刷新（证据 `.tmp/ac/AC-TASK-002-03.json`，12 条断言）；ETag 是否触发重取不再是未验证项。
-- `D-03` TASK-006 预算未接真实用量：**未关闭（2026-11-27 复核）**。`backend/internal/modules/chat/runtime.go:306` 仍固定返回 `{"taskTokenBudget":200000,"remaining":200000,"used":0}`；任务详情与执行器的预算已接真实用量，但 `/runtime` 端点没有，故 `PRD-TASK-006` 保持 `partial`。
-- `D-04` TASK-001 跨会话读任务无归属校验：**已关闭（2026-11-27 复核）**。`backend/internal/modules/tasks/http.go:228-230,309-310` 对 `task.SessionID != sessionID` 返回 404 `task_not_found`「任务不存在」；`AC-TASK-001-06` 已 pass（证据 `.tmp/ac/AC-TASK-001-06.json`，13 条断言）。
+- `D-03` TASK-006 预算未接真实用量：**未关闭（2026-11-27 复核）**。`backend/internal/modules/chat/runtime.go:328` 仍固定返回 `{"taskTokenBudget":200000,"remaining":200000,"used":0}`；任务详情与执行器的预算已接真实用量，但 `/runtime` 端点没有，故 `PRD-TASK-006` 保持 `partial`。
+- `D-04` TASK-001 跨会话读任务：**已关闭（2026-11-27 复核）**。会话内路由与带 `sessionId` 的旧详情路由均在读取交付物前校验归属；跨会话与任务缺失统一返回 404 `task_not_found`「任务不存在」，结构化错误格式由 AC-TASK-001-06 的 Accept 选择。证据见 `.tmp/ac/AC-TASK-001-06.json`（13 条断言）。
 - `D-05` TASK-006 重试对运行中任务无守卫：**已关闭（2026-11-27 复核）**。`backend/internal/modules/tasks/conv.go:1596-1598` 的 `RetryConv` 只允许 `failed/cancelled/interrupted`，运行中返回 409；原条目引用的 `service.go:385-414` 是旧位置。`AC-TASK-006-02` 已 pass（证据 `.tmp/ac/AC-TASK-006-02.json`，8 条断言）。
 - `D-06` TASK-001/003 任务没有独立 HTTP 创建入口：任务只在 agent 循环里创建（`backend/internal/modules/chat/loop.go:562`、`chat/runtime.go:490`），没有 `POST /api/tasks`。因此"发起任务"的 AC 一律以会话内触发为前提，前端不能直接调接口建任务。
 

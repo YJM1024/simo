@@ -13,16 +13,29 @@ import (
 	"simo/internal/core/eventlog"
 	corememory "simo/internal/core/memory"
 	"simo/internal/core/module"
+	coresession "simo/internal/core/session"
 	"simo/internal/core/store"
 )
 
+type memoryStore interface {
+	Query(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRow(context.Context, string, ...any) *sql.Row
+	Write(context.Context, func(*sql.Tx) error) error
+}
+
+type memoryEvents interface {
+	Append(context.Context, string, any) (eventlog.Event, error)
+	Subscribe(context.Context) (<-chan eventlog.Event, func())
+}
+
 // Module 同时实现 core/module.Module 与 core/memory.Service。
 type Module struct {
-	store           *store.Store
-	events          *eventlog.Logger
+	store           memoryStore
+	events          memoryEvents
 	log             *slog.Logger
 	v3Read          bool
 	vectorRetriever VectorRetriever
+	sessionLookup   func(context.Context, string) (coresession.Session, error)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -43,11 +56,23 @@ func New(st *store.Store, events *eventlog.Logger, logger *slog.Logger) *Module 
 	case "0", "false", "off", "v2":
 		v3 = false
 	}
-	return &Module{store: st, events: events, log: logger, v3Read: v3, taskTitle: make(map[string]string)}
+	m := &Module{log: logger, v3Read: v3, taskTitle: make(map[string]string)}
+	if st != nil {
+		m.store = st
+	}
+	if events != nil {
+		m.events = events
+	}
+	return m
 }
 
 // SetVectorRetriever 注入 R2 向量检索实现；默认 nil 表示降级。
 func (m *Module) SetVectorRetriever(retriever VectorRetriever) { m.vectorRetriever = retriever }
+
+// SetSessionLookup supplies the persisted owner for scheduled and manual consolidation.
+func (m *Module) SetSessionLookup(lookup func(context.Context, string) (coresession.Session, error)) {
+	m.sessionLookup = lookup
+}
 
 // ID 实现 module.Module。
 func (m *Module) ID() string { return "memory" }
@@ -73,8 +98,11 @@ func (m *Module) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/memory/items", m.handleItems)
 	mux.HandleFunc("GET /api/memory/conflicts", m.handleConflicts)
 	m.registerV3(mux)
-	m.registerRecall(mux)
-	m.registerConsolidation(mux)
+	m.registerMaintenance(mux)
+	if m.debugRecallEnabled() {
+		m.registerRecall(mux)
+		m.registerConsolidation(mux)
+	}
 }
 
 // Start 订阅事件总线，用于 Task done → 候选写回。
@@ -157,9 +185,11 @@ func (m *Module) consumeEvents(ch <-chan eventlog.Event) {
 			}
 		case eventlog.TypeTaskUpdated:
 			var payload struct {
-				ID      string `json:"id"`
-				Status  string `json:"status"`
-				Summary string `json:"summary"`
+				ID       string `json:"id"`
+				Status   string `json:"status"`
+				Summary  string `json:"summary"`
+				Executor string `json:"executorAgentId"`
+				Title    string `json:"title"`
 			}
 			if err := json.Unmarshal(ev.Payload, &payload); err != nil || payload.ID == "" {
 				continue
@@ -168,7 +198,7 @@ func (m *Module) consumeEvents(ch <-chan eventlog.Event) {
 				continue
 			}
 			m.taskMu.Lock()
-			title := m.taskTitle[payload.ID]
+			title := firstNonEmpty(payload.Title, m.taskTitle[payload.ID])
 			m.taskMu.Unlock()
 			if strings.TrimSpace(title) == "" {
 				title = "后台任务"
@@ -187,6 +217,7 @@ func (m *Module) consumeEvents(ch <-chan eventlog.Event) {
 				Confidence: 0.7,
 				Importance: 6,
 				Refs:       []string{payload.ID},
+				OwnerAgent: payload.Executor,
 			})
 			if err != nil {
 				m.log.Warn("Task done 写记忆候选失败", "err", err, "taskId", payload.ID)

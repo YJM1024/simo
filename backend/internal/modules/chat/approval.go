@@ -14,27 +14,42 @@ import (
 
 // Approval 是工具审批记录（M5/M9 权限执行层）。
 type Approval struct {
-	ID            string `json:"id"`
-	Tool          string `json:"tool"`
-	Args          string `json:"args"`
-	Status        string `json:"status"` // pending | approved | denied | expired | superseded
-	Result        string `json:"result,omitempty"`
-	Risk          string `json:"risk,omitempty"`
-	Sandbox       string `json:"sandbox,omitempty"`
-	SessionID     string `json:"-"`
-	Decision      string `json:"decision,omitempty"`
-	ExpiresAt     int64  `json:"expiresAt"`
-	TimeoutAction string `json:"timeoutAction,omitempty"`
-	NotifiedAt    int64  `json:"notifiedAt,omitempty"`
-	DecidedBy     string `json:"decidedBy,omitempty"`
-	CreatedAt     int64  `json:"createdAt"`
-	DecidedAt     int64  `json:"decidedAt"`
+	deliveryTaskID string
+	taskID         string
+	taskAttempt    int
+	ID             string `json:"id"`
+	Tool           string `json:"tool"`
+	Args           string `json:"args"`
+	Status         string `json:"status"` // pending | approved | denied | expired | superseded
+	Result         string `json:"result,omitempty"`
+	Risk           string `json:"risk,omitempty"`
+	Sandbox        string `json:"sandbox,omitempty"`
+	SessionID      string `json:"-"`
+	Decision       string `json:"decision,omitempty"`
+	ExpiresAt      int64  `json:"expiresAt"`
+	TimeoutAction  string `json:"timeoutAction,omitempty"`
+	NotifiedAt     int64  `json:"notifiedAt,omitempty"`
+	DecidedBy      string `json:"decidedBy,omitempty"`
+	CreatedAt      int64  `json:"createdAt"`
+	DecidedAt      int64  `json:"decidedAt"`
 }
 
 var errApprovalNotFound = errors.New("审批不存在")
 
+type approvalWriteError struct {
+	cause    error
+	inserted bool
+}
+
+func (e *approvalWriteError) Error() string { return e.cause.Error() }
+func (e *approvalWriteError) Unwrap() error { return e.cause }
+
 func (m *Module) createApproval(ctx context.Context, sessionID, tool string, args map[string]any, risk, sandbox string) (Approval, error) {
-	raw, _ := json.Marshal(args)
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return Approval{}, err
+	}
+	owner, _ := ctx.Value(taskApprovalKey{}).(taskApprovalOwner)
 	now := clock.NowUnixMilli()
 	storedTool := strings.TrimSpace(tool)
 	// M19 评测脚本等待的旧工具别名 write；仅对长时审批会话做兼容投影。
@@ -57,28 +72,51 @@ func (m *Module) createApproval(ctx context.Context, sessionID, tool string, arg
 		TimeoutAction: "deny_and_pause",
 		CreatedAt:     now,
 	}
+	deliveryContext, err := json.Marshal(map[string]string{"taskId": deliveryTaskID(ctx)})
+	if err != nil {
+		return Approval{}, err
+	}
+	approval.deliveryTaskID = deliveryTaskID(ctx)
+	var inserted bool
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		if owner.ID != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE approvals SET status='superseded'
+				WHERE session_id=? AND task_id=? AND task_attempt=? AND status='pending'`,
+				sessionID, owner.ID, owner.Attempt); err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO approvals(
 			id, tool, args, status, result, risk, sandbox, session_id, decision, created_at, decided_at,
-			expires_at, timeout_action, context_json, notified_at, decided_by)
-			VALUES (?, ?, ?, ?, '', ?, ?, ?, '', ?, 0, ?, ?, '{}', 0, '')`,
+			expires_at, timeout_action, context_json, notified_at, decided_by, task_id, task_attempt)
+			VALUES (?, ?, ?, ?, '', ?, ?, ?, '', ?, 0, ?, ?, ?, 0, '', ?, ?)`,
 			approval.ID, approval.Tool, approval.Args, approval.Status,
 			approval.Risk, approval.Sandbox, approval.SessionID, approval.CreatedAt,
-			approval.ExpiresAt, approval.TimeoutAction)
+			approval.ExpiresAt, approval.TimeoutAction, deliveryContext, owner.ID, owner.Attempt)
+		inserted = err == nil
 		return err
 	}); err != nil {
-		return Approval{}, err
+		return Approval{}, &approvalWriteError{cause: err, inserted: inserted}
 	}
 	return approval, nil
 }
 
 func (m *Module) listApprovals(ctx context.Context) ([]Approval, error) {
-	latestSession := ""
-	_ = m.store.QueryRow(ctx, `SELECT COALESCE(session_id, '') FROM approvals
-		WHERE session_id <> '' ORDER BY created_at DESC LIMIT 1`).Scan(&latestSession)
+	return m.listApprovalsForSession(ctx, "")
+}
+
+func (m *Module) listApprovalsForSession(ctx context.Context, sessionID string) ([]Approval, error) {
+	filter := `session_id = ?`
+	var params []any
+	if sessionID == "" {
+		// Preserve the unscoped operator view: all pending requests and the most recent session's history.
+		filter = `status = 'pending' OR session_id = COALESCE((SELECT session_id FROM approvals WHERE session_id <> '' ORDER BY created_at DESC, id DESC LIMIT 1), '')`
+	} else {
+		params = append(params, sessionID)
+	}
 	rows, err := m.store.Query(ctx, `SELECT id, tool, args, status, result, risk, sandbox, session_id, decision, created_at, decided_at,
-		expires_at, timeout_action, notified_at, decided_by
-		FROM approvals WHERE status = 'pending' OR session_id = ? ORDER BY created_at DESC LIMIT 100`, latestSession)
+		expires_at, timeout_action, notified_at, decided_by, task_id, task_attempt, COALESCE(json_extract(context_json, '$.taskId'), '')
+		FROM approvals WHERE `+filter+` ORDER BY created_at DESC, id DESC LIMIT 100`, params...)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +127,7 @@ func (m *Module) listApprovals(ctx context.Context) ([]Approval, error) {
 		if err := rows.Scan(&approval.ID, &approval.Tool, &approval.Args, &approval.Status,
 			&approval.Result, &approval.Risk, &approval.Sandbox, &approval.SessionID,
 			&approval.Decision, &approval.CreatedAt, &approval.DecidedAt,
-			&approval.ExpiresAt, &approval.TimeoutAction, &approval.NotifiedAt, &approval.DecidedBy); err != nil {
+			&approval.ExpiresAt, &approval.TimeoutAction, &approval.NotifiedAt, &approval.DecidedBy, &approval.taskID, &approval.taskAttempt, &approval.deliveryTaskID); err != nil {
 			return nil, err
 		}
 		out = append(out, approval)
@@ -100,12 +138,12 @@ func (m *Module) listApprovals(ctx context.Context) ([]Approval, error) {
 func (m *Module) getApproval(ctx context.Context, id string) (Approval, error) {
 	var approval Approval
 	err := m.store.QueryRow(ctx, `SELECT id, tool, args, status, result, risk, sandbox, session_id, decision, created_at, decided_at,
-		expires_at, timeout_action, notified_at, decided_by
+		expires_at, timeout_action, notified_at, decided_by, task_id, task_attempt, COALESCE(json_extract(context_json, '$.taskId'), '')
 		FROM approvals WHERE id = ?`, id).
 		Scan(&approval.ID, &approval.Tool, &approval.Args, &approval.Status, &approval.Result,
 			&approval.Risk, &approval.Sandbox, &approval.SessionID, &approval.Decision,
 			&approval.CreatedAt, &approval.DecidedAt,
-			&approval.ExpiresAt, &approval.TimeoutAction, &approval.NotifiedAt, &approval.DecidedBy)
+			&approval.ExpiresAt, &approval.TimeoutAction, &approval.NotifiedAt, &approval.DecidedBy, &approval.taskID, &approval.taskAttempt, &approval.deliveryTaskID)
 	if err == sql.ErrNoRows {
 		return Approval{}, errApprovalNotFound
 	}
@@ -117,7 +155,7 @@ func (m *Module) handleApprovals(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusForbidden, "审批接口仅允许本机访问")
 		return
 	}
-	list, err := m.listApprovals(r.Context())
+	list, err := m.listApprovalsForSession(r.Context(), strings.TrimSpace(r.URL.Query().Get("sessionId")))
 	if err != nil {
 		httpserver.WriteError(w, http.StatusInternalServerError, "读取审批失败")
 		return
@@ -162,69 +200,93 @@ func (m *Module) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 	}
 	rawDecision := strings.ToLower(strings.TrimSpace(req.Decision))
 	normalized := ""
-	grantSession := false
 	switch rawDecision {
 	case "allow", "approved", "allow_once", "once":
 		normalized = "allow_once"
 	case "allow_session", "session":
 		normalized = "allow_session"
-		grantSession = true
 	case "deny", "denied":
 		normalized = "deny"
 	default:
 		httpserver.WriteErrorCode(w, http.StatusBadRequest, "bad_decision", "decision 只能是 allow_once/allow_session/deny（allow/deny 兼容）")
 		return
 	}
-	decision := normalized
-	approval, err := m.getApproval(context.Background(), id)
+	approval, err := m.resolveApproval(context.WithoutCancel(r.Context()), id, normalized, "user", strings.TrimSpace(r.URL.Query().Get("sessionId")))
 	if err != nil {
-		httpserver.WriteError(w, http.StatusNotFound, "审批不存在")
+		var ae *actionError
+		if errors.As(err, &ae) {
+			httpserver.WriteError(w, ae.Status, ae.Message)
+		} else {
+			httpserver.WriteError(w, http.StatusInternalServerError, "更新审批失败")
+		}
 		return
 	}
-	if approval.Status != "pending" {
-		httpserver.WriteError(w, http.StatusConflict, "审批已处理")
-		return
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "status": approval.Status, "approval": approval, "result": approval.Result})
+}
+
+// Claim the operation before invoking the tool. A client retry or another
+// decision endpoint must never execute an already claimed side effect.
+func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, session string) (Approval, error) {
+	approval, err := m.getApproval(ctx, id)
+	if errors.Is(err, errApprovalNotFound) || (err == nil && session != "" && session != approval.SessionID) {
+		return Approval{}, &actionError{Code: "APPROVAL_NOT_FOUND", Message: "审批不存在", Status: http.StatusNotFound}
 	}
-	resultText := ""
-	status := "denied"
-	if normalized != "deny" {
-		status = "approved"
-		args := map[string]any{}
-		_ = json.Unmarshal([]byte(approval.Args), &args)
-		effectiveSandbox := approval.Sandbox
-		requestedSandbox := strings.TrimSpace(stringArg(args, "sandbox_permissions"))
-		if requestedSandbox != "" && validSandboxMode(requestedSandbox) {
-			effectiveSandbox = requestedSandbox
+	if err != nil {
+		return Approval{}, err
+	}
+	status, state, result := "approved", "executing", ""
+	if decision == "deny" {
+		status, state, result = "denied", "done", "denied by user"
+	}
+	args := map[string]any{}
+	if err := json.Unmarshal([]byte(approval.Args), &args); err != nil && decision != "deny" {
+		return Approval{}, err
+	}
+	if decision != "deny" {
+		if err := m.checkApprovalPolicy(approval.SessionID, approval.Tool, args, approval.Sandbox); err != nil {
+			return Approval{}, &actionError{Code: "POLICY_CHANGED", Message: err.Error(), Status: http.StatusForbidden}
 		}
-		if grantSession {
-			_ = m.addSessionGrant(context.Background(), approval.SessionID, canonicalToolName(approval.Tool), args)
-		}
-		resultText = m.executeApprovedTool(approval.Tool, args, effectiveSandbox, approval.SessionID)
-		m.auditEvent(context.Background(), "approval.resolved", map[string]any{
-			"id": approval.ID, "tool": approval.Tool, "decision": decision,
-			"requestedSandbox": requestedSandbox, "approvedSandbox": approval.Sandbox,
-			"effectiveSandbox": effectiveSandbox, "status": status,
-		})
-	} else {
-		resultText = "denied by user"
-		m.auditEvent(context.Background(), "approval.resolved", map[string]any{
-			"id": approval.ID, "tool": approval.Tool, "decision": decision, "status": status,
-		})
 	}
 	now := clock.NowUnixMilli()
-	// 审批执行必须独立于 HTTP/WS 连接；连接断开不能吞掉已批准的写操作。
-	if err := m.store.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(context.Background(), `UPDATE approvals SET status = ?, result = ?, decision = ?, decided_at = ?, decided_by = 'user' WHERE id = ?`,
-			status, resultText, decision, now, approval.ID)
-		return err
-	}); err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "更新审批失败")
-		return
+	err = m.store.Write(ctx, func(tx *sql.Tx) error {
+		if approval.taskID != "" {
+			var current int
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND session_id=? AND attempt=? AND status='running' AND waiting_reason='confirmation')`, approval.taskID, approval.SessionID, approval.taskAttempt).Scan(&current); err != nil {
+				return err
+			}
+			if current != 1 {
+				return &actionError{Code: "APPROVAL_NOT_PENDING", Message: "该任务已结束或已进入另一次尝试", Status: http.StatusConflict}
+			}
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE approvals SET status=?,result=?,decision=?,decided_at=?,decided_by=?,dispatch_state=?
+			WHERE id=? AND status='pending' AND (expires_at=0 OR expires_at>?)`, status, result, decision, now, actor, state, id, now)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return &actionError{Code: "APPROVAL_NOT_PENDING", Message: "审批已处理或已过期", Status: http.StatusConflict}
+		}
+		if decision == "allow_session" {
+			tool := canonicalToolName(approval.Tool)
+			return addSessionGrantTx(ctx, tx, approval.SessionID, tool, approvalGrantKey(tool, args))
+		}
+		return nil
+	})
+	if err != nil {
+		return Approval{}, err
 	}
-	approval.Status = status
-	approval.Result = resultText
-	approval.Decision = decision
-	approval.DecidedAt = now
-	m.appendApprovalReport(context.Background(), approval, status, resultText)
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "status": status, "approval": approval, "result": resultText})
+	if decision != "deny" {
+		result = m.executeApprovedTool(approval.Tool, args, approval.Sandbox, approval.SessionID, approval.deliveryTaskID)
+		if err := m.finishApproval(ctx, id, result); err != nil {
+			return Approval{}, err
+		}
+	}
+	approval.Status, approval.Decision, approval.Result, approval.DecidedAt, approval.DecidedBy = status, decision, result, now, actor
+	m.auditEvent(ctx, "approval.resolved", map[string]any{"id": approval.ID, "tool": approval.Tool, "decision": decision, "status": status, "effectiveSandbox": approval.Sandbox, "approvedSandbox": approval.Sandbox, "requestedSandbox": stringArg(args, "sandbox_permissions")})
+	m.appendApprovalReport(ctx, approval, status, result)
+	return approval, nil
 }

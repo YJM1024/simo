@@ -1,0 +1,379 @@
+import assert from 'node:assert/strict'
+
+export async function run({ page, check, snapshot }) {
+  const stamp = Date.now().toString(36)
+  const title = '采购核查-' + stamp
+  const branch = '海棠差旅凭证-' + stamp
+  const greeting = '请回复“已收到”。采购核查编号为 ' + stamp
+  const lookup = id => page.locator('.session-row').filter({ has: page.locator('.session-title') }).and(page.locator('[data-session-id="' + id + '"]'))
+  const row = id => lookup(id).locator('.session-title')
+  const root = () => row('main').click()
+  const composer = page.getByRole('textbox', { name: '消息输入框' })
+  const tasksBlock = page.locator('.insp-block[data-block="tasks"]')
+  const taskRows = () => page.locator('.conversation-scroll .msg-task-card')
+  const inspector = page.locator('aside.inspector')
+  const messages = page.locator('.conversation-scroll .msg')
+  const test = (id, name, scope, action) => check({ id: 'AC-CONV-' + id, title: name, scope, run: action })
+  const selected = () => page.locator('.session-row.is-active')
+  const menu = id => lookup(id).getByRole('button', { name: '会话操作' }).click()
+  async function pick(id) {
+    await row(id).click()
+    await page.locator('.session-row.is-active[data-session-id="' + id + '"]').waitFor()
+  }
+  async function createChild() {
+    await root()
+    await page.getByRole('button', { name:'新建会话', exact:true }).first().click()
+    await page.locator('.session-row.is-active:not([data-session-id="main"])').waitFor()
+    return selected().getAttribute('data-session-id')
+  }
+  async function send(text) {
+    await composer.fill(text)
+    await page.getByRole('button', { name:'发送', exact:true }).click()
+    await page.locator('.conversation-scroll .from-user').getByText(text, { exact:true }).waitFor({ timeout:15000 })
+  }
+  async function sendAndWaitForReply(text) {
+    const replies=page.locator('.conversation-scroll .msg.from-agent:not(.msg-progress)')
+    const before=await replies.count()
+    await send(text)
+    await replies.nth(before).waitFor({timeout:30000})
+  }
+  async function parentAndStatus(id) {
+    await pick(id)
+    await inspector.locator('[data-tab="overview"]').click({ trial:true })
+    if (await inspector.getAttribute('data-tab') !== 'overview') await inspector.locator('button[data-tab="overview"]').click()
+    await tasksBlock.waitFor()
+  }
+
+  let subject, firstUser, workId
+  await test('001-01','从空主会话创建并切入工作会话，切回后不残留该消息','full',async () => {
+    subject = await createChild()
+    const borrow = page.getByRole('button',{name:/显示上级会话/})
+    await borrow.click()
+    await borrow.waitFor({state:'hidden'})
+    assert.equal(await page.locator('.conversation-scroll [data-timeline-message]').count(),0)
+    assert.equal(await composer.inputValue(),'')
+    await snapshot('空子会话查阅上级后仍无本地消息')
+    await send(greeting)
+    firstUser = await page.locator('.conversation-scroll .from-user').filter({hasText:greeting}).getAttribute('data-message-id')
+    await page.locator('.conversation-scroll .from-agent').first().waitFor({timeout:20000})
+    await page.getByRole('button',{name:'刷新会话'}).click()
+    await page.locator('.session-row[data-depth="1"][data-session-id="'+subject+'"]').waitFor()
+    await snapshot('工作会话首条消息')
+    await root()
+    await page.locator('.session-row[aria-current="page"][data-session-id="main"]').waitFor({timeout:500})
+    assert.equal(await page.locator('[data-message-id="'+firstUser+'"]').count(),0)
+    await pick(subject)
+    await page.locator('[data-message-id="'+firstUser+'"]').waitFor()
+    return {subject,firstUser}
+  })
+
+  await test('002-01','工作会话重命名、归档后输入禁用、恢复后可再次输入，刷新保留名称','partial',async () => {
+    await pick(subject)
+    await row(subject).dblclick()
+    const edit = page.getByRole('textbox',{name:'重命名会话'})
+    await edit.fill(title)
+    await edit.press('Enter')
+    await lookup(subject).getByText(title,{exact:true}).waitFor()
+    const show = page.getByRole('button',{name:'显示归档',exact:true})
+    if (await show.getAttribute('aria-pressed') === 'false') await show.click()
+    await menu(subject)
+    await lookup(subject).getByRole('button',{name:'归档',exact:true}).click()
+    await page.locator('.session-row[data-session-id="'+subject+'"][data-archived="1"]').waitFor()
+    await pick(subject)
+    assert.equal(await composer.isDisabled(), true)
+    await snapshot('归档会话只读')
+    await menu(subject)
+    await lookup(subject).getByRole('button',{name:'恢复',exact:true}).click()
+    await page.locator('.session-row[data-session-id="'+subject+'"][data-archived="0"]').waitFor()
+    await pick(subject)
+    assert.equal(await composer.isEnabled(),true)
+    await page.reload()
+    await lookup(subject).getByText(title,{exact:true}).waitFor()
+    assert.equal(await composer.isEnabled(),true)
+    return {subject,title}
+  })
+
+  await test('003-01','标题唯一命中，候选行与网站返回值逐项相同，未搜索消息正文','full',async () => {
+    const paths=[]
+    const observe=req=>paths.push(new URL(req.url()))
+    page.on('request',observe)
+    const search=page.getByRole('textbox',{name:'搜索会话'})
+    try {
+      const result=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/sessions' && new URL(r.url()).searchParams.get('q')===title)
+      await search.fill(title)
+      const body=await (await result).json()
+      await page.waitForFunction(id=>{
+        const rows=[...document.querySelectorAll('.session-row')]
+        return rows.length===1 && rows[0].dataset.sessionId===id
+      },subject)
+      assert.deepEqual(await page.locator('.session-row').evaluateAll(rows=>rows.map(r=>r.dataset.sessionId).sort()),body.sessions.map(s=>s.id).sort())
+      assert.equal(paths.filter(url=>url.pathname==='/api/sessions' && url.searchParams.get('q')===title).length,1)
+      assert.equal(paths.filter(url=>url.pathname==='/api/messages/search').length,0)
+      await snapshot('标题搜索')
+      return {title,visible:body.sessions.map(s=>s.id)}
+    } finally {page.off('request',observe); await search.fill(''); await row('main').waitFor()}
+  })
+
+  await test('001-04','置顶和取消置顶均作用于原层级的同一个工作会话','partial',async () => {
+    await menu(subject)
+    await lookup(subject).getByRole('button',{name:'置顶',exact:true}).click()
+    await menu(subject)
+    await lookup(subject).getByRole('button',{name:'取消置顶',exact:true}).click()
+    await menu(subject)
+    await lookup(subject).getByRole('button',{name:'置顶',exact:true}).waitFor()
+    assert.equal(await lookup(subject).getAttribute('data-depth'),'1')
+    await lookup(subject).getByRole('button',{name:'会话操作'}).click()
+  })
+
+  await test('003-03','显示已归档后检索其标题，页面与服务端命中同一身份，恢复后仍可检索','full',async () => {
+    const search=page.getByRole('textbox',{name:'搜索会话'})
+    const show=page.getByRole('button',{name:'显示归档',exact:true})
+    if (await show.getAttribute('aria-pressed')!=='true') await show.click()
+    await menu(subject); await lookup(subject).getByRole('button',{name:'归档',exact:true}).click()
+    await page.locator('.session-row[data-session-id="'+subject+'"][data-archived="1"]').waitFor()
+    const paths=[]
+    const observe=req=>paths.push(new URL(req.url()))
+    page.on('request',observe)
+    try {
+      const first=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/sessions' && new URL(r.url()).searchParams.get('q')===title)
+      await search.fill(title)
+      const result=await (await first).json()
+      await page.waitForFunction(id=>document.querySelectorAll('.session-row').length===1 && document.querySelector('.session-row')?.dataset.sessionId===id,subject)
+      const visible=await page.locator('.session-row').evaluateAll(rows=>rows.map(r=>r.dataset.sessionId).sort())
+      assert.deepEqual(visible,result.sessions.map(row=>row.id).sort())
+      assert.equal(paths.filter(url=>url.pathname==='/api/sessions' && url.searchParams.get('q')===title).length,1)
+      assert.equal(paths.filter(url=>url.pathname==='/api/messages/search').length,0)
+      await snapshot('归档会话按标题检索')
+    } finally {
+      page.off('request',observe); await search.fill(''); await row('main').waitFor()
+      await menu(subject); await lookup(subject).getByRole('button',{name:'恢复',exact:true}).click()
+      await pick(subject)
+    }
+  })
+
+  await test('007-02','子会话完整加载空主会话时保留本地消息，不显示错误','partial',async () => {
+    const before=await messages.count()
+    const ancestor=page.getByRole('button',{name:/显示上级会话/})
+    await ancestor.click()
+    await ancestor.waitFor({state:'hidden'})
+    assert.equal(await messages.count(),before)
+    assert.equal(await page.locator('.ancestor-hint,.err-text').count(),0)
+    await snapshot('空上级会话查询完毕')
+    await root(); await pick(subject)
+  })
+
+  await test('008-03','375px 窄屏下不横向溢出且保留输入框','partial',async () => {
+    const v=page.viewportSize()
+    try {
+      await page.setViewportSize({width:375,height:760})
+      await composer.waitFor()
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),375)
+      const fits=await composer.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight&&r.top>=0})
+      assert.equal(fits,true)
+      await snapshot('375宽度的会话输入')
+    } finally {await page.setViewportSize(v)}
+  })
+
+  await test('009-01','提交当前会话三步任务，确认后出现带任务编号的卡片并由零增至一个','full',async () => {
+    await parentAndStatus(subject)
+    const total=tasksBlock.locator('.insp-block-head span')
+    assert.equal((await total.innerText()).trim(),'0')
+    await send('请按以下三步核对采购清单。1. 整理三月账目 2. 对比预算和支出 3. 汇总差额及原因。')
+    const plan=page.locator('.msg-plan-card[data-status="pending"]').last()
+    await plan.waitFor({timeout:20000})
+    assert.match(await plan.innerText(),/0 个子会话/)
+    await snapshot('方案确认前')
+    await plan.getByRole('button',{name:'确认执行'}).click()
+    await page.locator('.msg-plan-card[data-status="confirmed"]').last().getByText(/已生成 1 个任务，关联 0 个子会话/).waitFor()
+    await taskRows().first().waitFor({timeout:5000})
+    assert.equal(await taskRows().count(),1)
+    workId=await taskRows().first().getAttribute('data-task-id')
+    assert.ok(workId)
+    await tasksBlock.locator('.insp-block-head span').getByText('1',{exact:true}).waitFor({timeout:5000})
+    assert.equal(await tasksBlock.getByText('本会话还没有任务。',{exact:true}).count(),0)
+    await snapshot('已确认且任务出现')
+    return {subject,workId}
+  })
+
+  await test('009-07','任务详情仅有一个关闭入口，保持只读','full',async () => {
+    await inspector.locator('button[data-tab="tasks"]').click()
+    await page.locator('button.task-card[data-task-id="'+workId+'"]').click()
+    const detail=page.getByLabel('任务详情',{exact:true})
+    await detail.locator('.task-detail-title').waitFor()
+    assert.equal(await detail.getByRole('button',{name:/重试|取消|编辑|删除/}).count(),0)
+    assert.equal(await detail.getByRole('button',{name:'关闭任务详情'}).count(),1)
+    await snapshot('任务详情与归属')
+    await detail.getByRole('button',{name:'关闭任务详情'}).click()
+    return {workId,session:subject}
+  })
+
+  await test('009-10','概览四节的折叠状态按会话保留，换到主会话时仍为各自默认值','full',async () => {
+    await parentAndStatus(subject)
+    const heads=inspector.locator('.insp-block-head')
+    assert.equal(await heads.count(),4)
+    const goal=inspector.locator('[data-block="goal"] .insp-block-head')
+    const files=inspector.locator('[data-block="deliverables"] .insp-block-head')
+    await goal.click()
+    await files.click()
+    await page.reload()
+    await goal.waitFor()
+    assert.equal(await goal.getAttribute('aria-expanded'),'false')
+    assert.equal(await files.getAttribute('aria-expanded'),'false')
+    await parentAndStatus('main')
+    assert.deepEqual(await heads.evaluateAll(els=>els.map(el=>el.getAttribute('aria-expanded'))),['true','true','true','true'])
+    await snapshot('根会话独立概览')
+    await pick(subject)
+  })
+
+  await test('001-05','会话树各行之和与全局汇总相同，切换不改变该汇总','full',async () => {
+    await page.getByRole('button',{name:'刷新会话'}).click()
+    const show=page.getByRole('button',{name:'显示归档',exact:true})
+    if (await show.getAttribute('aria-pressed')!=='true') await show.click()
+    const summary=await page.waitForFunction(()=>{
+      const note=document.querySelector('.quota-note')?.textContent?.match(/(\d+) 条消息/)
+      const rows=[...document.querySelectorAll('.session-row .session-count')]
+      const sum=rows.reduce((n,el)=>n+Number(el.textContent),0)
+      return note&&rows.length>=2&&sum===Number(note[1]) ? sum : false
+    },null,{timeout:8000})
+    const total=await summary.jsonValue()
+    const rootCount=await lookup('main').locator('.session-count').innerText()
+    const childCount=await lookup(subject).locator('.session-count').innerText()
+    assert.notEqual(rootCount,childCount)
+    await root()
+    assert.match(await page.locator('.quota-note').innerText(),new RegExp(total+' 条消息'))
+    await pick(subject)
+    assert.equal(await lookup(subject).locator('.session-count').innerText(),childCount)
+    return {rootCount,childCount,global:total}
+  })
+
+  await test('009-17','同一任务只在其拥有会话出现，回主会话任务图入口无可用节点','partial',async () => {
+    await parentAndStatus(subject)
+    await tasksBlock.getByText(/1 已完成/).waitFor()
+    await parentAndStatus('main')
+    assert.equal(await page.locator('.conversation-scroll [data-task-id="'+workId+'"]').count(),0)
+    assert.equal(await inspector.locator('button[data-tab="tasks"]').getAttribute('aria-disabled'),'true')
+    assert.equal(await page.getByRole('button',{name:'任务图',exact:true}).count(),0)
+    await pick(subject)
+  })
+
+  let followTarget, followTask
+  await test('011-01','普通补充不分流，独立发现由一个直属分支承接并可精确回到来源原文','full',async () => {
+    await parentAndStatus(subject)
+    const directChildren=()=>tasksBlock.evaluate(block=>Number(block.querySelector('[data-child-sessions]')?.getAttribute('data-child-sessions') || 0))
+    const before=await directChildren()
+    await sendAndWaitForReply('补充说明：汇总报告采用人民币元。')
+    await page.getByRole('button',{name:'停止',exact:true}).waitFor({state:'hidden',timeout:30000})
+    assert.equal(await directChildren(),before)
+    assert.equal(await tasksBlock.locator('[data-followup-id]').count(),0)
+    const finding='发现独立事项：'+branch+'。两份正式记录相差2万元。我授权你创建或复用子会话跟进，请保留原记录。'
+    await send(finding)
+    const sourceMessageId=await messages.and(page.locator('.from-user')).filter({hasText:finding}).getAttribute('data-message-id')
+    assert(sourceMessageId)
+    const relation=tasksBlock.locator('[data-followup-id]').filter({hasText:branch}).first()
+    await relation.waitFor({timeout:30000})
+    await relation.getByRole('button',{name:'跟进任务'}).click()
+    const detail=page.getByLabel('任务详情',{exact:true})
+    await detail.locator('.task-detail-title').waitFor({timeout:15000})
+    followTarget=await selected().getAttribute('data-session-id')
+    assert.notEqual(followTarget,subject)
+    assert.equal(await selected().getAttribute('data-depth'),'2')
+    followTask=await detail.getAttribute('data-task-id')
+    assert.ok(followTask)
+    await snapshot('独立事项由下级任务跟进')
+    await detail.getByRole('button',{name:'关闭任务详情'}).click()
+    await tasksBlock.locator('[data-followup-id]').filter({hasText:branch}).first().getByRole('button',{name:'来源消息'}).click()
+    const anchored=page.locator('.conversation-scroll [data-timeline-message]:focus')
+    await anchored.waitFor()
+    assert.equal(await selected().getAttribute('data-session-id'),subject)
+    assert.equal(await anchored.getAttribute('data-timeline-message'),sourceMessageId)
+    assert.equal(await anchored.locator('.msg-text').innerText(),finding)
+    assert.equal(await directChildren(),before+1)
+    await snapshot('直属分支回到独立事项的确切原文')
+    return {source:subject,sourceMessageId,target:followTarget,task:followTask,childrenBeforeSupplement:before,childrenAfterSupplement:before,childrenAfterFinding:before+1}
+  })
+
+  await test('007-01','按层加载上级历史，去重且不改变消息来源，切回本级后清除借阅历史','partial',async () => {
+    await pick(followTarget)
+    const ancestor=page.getByRole('button',{name:/显示上级会话/})
+    await ancestor.click()
+    const source=page.locator('.conversation-scroll .msg[data-session-id="'+subject+'"]')
+    await source.first().waitFor()
+    const ids=await source.evaluateAll(nodes=>nodes.map(n=>n.dataset.messageId))
+    assert.equal(new Set(ids).size,ids.length)
+    assert.ok(ids.includes(firstUser))
+    await snapshot('下级查看上级历史的来源归属')
+    await pick(subject); await pick(followTarget)
+    await page.locator('.session-row.is-active[data-session-id="'+followTarget+'"]').waitFor()
+    assert.equal(await source.count(),0)
+    return {owner:subject,borrower:followTarget,unique:ids.length}
+  })
+
+  await test('011-05','从跟进分支打开来源消息，保持来源归属','partial',async () => {
+    assert.ok(followTarget)
+    await parentAndStatus(followTarget)
+    const relation=tasksBlock.locator('[data-followup-id]').filter({hasText:branch}).first()
+    await relation.getByRole('button',{name:'来源消息'}).click()
+    await page.locator('.session-row.is-active[data-session-id="'+subject+'"]').waitFor()
+    const focused=page.locator('[data-timeline-message]:focus')
+    await focused.waitFor()
+    assert.match(await focused.innerText(),/两份正式记录相差2万元/)
+    await snapshot('跟进事项定位来源消息')
+  })
+
+  await test('011-03','同一凭证的后续线索交回原分支，树中仍为同一个孩子','partial',async () => {
+    assert.ok(followTarget)
+    await parentAndStatus(subject)
+    const countBefore=await page.locator('.session-row[data-depth="2"]').count()
+    const marker='MX-'+stamp
+    await send('新凭证 '+marker+' 已到，请交给“'+branch+'”子会话继续核查同一差额。我授权复用已有分支。')
+    const continued=tasksBlock.locator('[data-followup-id]').filter({hasText:marker}).first()
+    await continued.waitFor({timeout:30000})
+    await continued.getByRole('button',{name:'跟进任务'}).click()
+    const detail=page.getByLabel('任务详情',{exact:true})
+    await detail.locator('.task-detail-title').waitFor()
+    assert.equal(await selected().getAttribute('data-session-id'),followTarget)
+    const continuedTask=await detail.getAttribute('data-task-id')
+    assert.ok(continuedTask)
+    const inTaskInputs=(await detail.innerText()).includes(marker)
+    await snapshot('续办任务身份')
+    await detail.getByRole('button',{name:'关闭任务详情'}).click()
+    if (!inTaskInputs) {
+      // A live task keeps its original launch context and receives an additional progress record.
+      await page.locator('.conversation-scroll .msg[data-session-id="'+followTarget+'"][data-task-id="'+continuedTask+'"]').filter({hasText:marker}).first().waitFor()
+    }
+    assert.equal(await page.locator('.session-row[data-depth="2"]').count(),countBefore)
+    await snapshot('同一事项续办于原分支')
+    return {followTarget,continuedTask,marker,inTaskInputs}
+  })
+
+  await test('011-04','超出已有授权时在实际发起会话确认，拒绝和要求留在本会话都不新建分支','partial',async () => {
+    const local=await createChild()
+    const unapproved='新增独立事项：合同签章核验。请先确认再创建子会话。'
+    await send(unapproved)
+    const plan=page.locator('.msg-plan-card[data-status="pending"]').last()
+    await plan.waitFor({timeout:20000})
+    assert.equal(await selected().getAttribute('data-session-id'),local)
+    const before=await page.locator('.session-row').count()
+    await snapshot('发起会话等待审批')
+    await plan.getByRole('button',{name:'拒绝',exact:true}).click()
+    await page.locator('.msg-plan-card[data-status="rejected"]').last().waitFor()
+    const relation=tasksBlock.locator('[data-followup-id]').filter({hasText:'合同签章核验'}).first()
+    await relation.getByText(/已拒绝/).waitFor()
+    await sendAndWaitForReply('发现独立事项：签章补件。请留在本会话处理。')
+    await page.getByRole('button',{name:'刷新会话'}).click()
+    assert.equal(await page.locator('.session-row').count(),before)
+    assert.equal(await tasksBlock.locator('[data-followup-id]').count(),1)
+    assert.equal(await tasksBlock.getByRole('button',{name:'跟进任务'}).count(),0)
+    await snapshot('已拒绝且留在当前会话')
+    return {local, sessionCount:before}
+  })
+
+  await test('011-06','返回主会话，核对本地历史和任务仍为空','partial',async () => {
+    assert.ok(followTask && followTarget,'需要先观察到下级实际任务')
+    await parentAndStatus('main')
+    await page.getByText('开始和司墨对话',{exact:true}).waitFor()
+    assert.equal(await messages.count(),0)
+    assert.equal((await tasksBlock.locator('.insp-block-head span').innerText()).trim(),'0')
+    await snapshot('根保持零消息零任务')
+  })
+}

@@ -571,11 +571,7 @@ func migrations() []sqlite.Migration {
 						sessionID = "main"
 						messageAt = item.at
 					}
-					total := item.payload.Usage.TotalTokens
-					sum := item.payload.Usage.PromptTokens + item.payload.Usage.CompletionTokens + item.payload.Usage.ReasoningTokens
-					if total < sum {
-						total = sum
-					}
+					total := countedModelTokens(item.payload.Usage.TotalTokens, item.payload.Usage.PromptTokens, item.payload.Usage.CompletionTokens)
 					if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO turn_metrics(
 						turn_id, session_id, reply_id, status, started_at, first_token_at, finished_at,
 						ttft_ms, duration_ms, prompt_tokens, completion_tokens, reasoning_tokens, total_tokens,
@@ -650,5 +646,42 @@ func migrations() []sqlite.Migration {
 				return err
 			},
 		},
+		{
+			Version: 26,
+			Name:    "task approval ownership and single execution",
+			Up:      migrateTaskApprovals,
+		},
+		{
+			Version: 27, Name: "custom view action receipts",
+			Up: func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `CREATE TABLE view_action_receipts (
+					id TEXT PRIMARY KEY, page_id TEXT NOT NULL, request_hash TEXT NOT NULL,
+					response_status INTEGER NOT NULL DEFAULT 0,
+					response_json TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+				)`)
+				return err
+			},
+		},
+		{
+			Version: 28, Name: "durable message insertion order",
+			Up: func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `
+					ALTER TABLE messages ADD COLUMN sequence INTEGER;
+					UPDATE messages SET sequence = rowid;
+					CREATE UNIQUE INDEX idx_messages_sequence ON messages(sequence);
+					CREATE INDEX idx_messages_session_time_sequence ON messages(session_id, at, sequence);
+					CREATE TRIGGER assign_message_sequence AFTER INSERT ON messages
+					WHEN NEW.sequence IS NULL BEGIN
+						UPDATE messages SET sequence = (SELECT COALESCE(MAX(sequence), 0) + 1 FROM messages)
+						WHERE id = NEW.id;
+					END;`)
+				return err
+			},
+		},
+		{
+			Version: 29, Name: "scheduled delivery intents and receipts",
+			Up: migrateScheduleDelivery,
+		},
+		{Version: 30, Name: "correct historical reasoning token totals", Up: repairLegacyTokenTotals},
 	}
 }

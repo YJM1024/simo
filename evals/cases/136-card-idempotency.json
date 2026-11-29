@@ -9,6 +9,26 @@
     {
       "type": "http",
       "method": "POST",
+      "path": "/api/sessions",
+      "body": {
+        "title": "card-idempotency-{{runId}}",
+        "draft": false
+      },
+      "expectStatus": [
+        200,
+        201
+      ],
+      "saveAs": "created"
+    },
+    {
+      "type": "capture",
+      "from": "created.json.session",
+      "pick": "id",
+      "saveAs": "sid"
+    },
+    {
+      "type": "http",
+      "method": "POST",
       "path": "/api/actions/chat.send_card",
       "expectStatus": [
         200,
@@ -16,7 +36,7 @@
       ],
       "saveAs": "sent",
       "body": {
-        "sessionId": "{{caseSession}}",
+        "sessionId": "{{@sid}}",
         "fallbackText": "幂等确认（兜底）。",
         "schema": {
           "schemaVersion": 1,
@@ -104,7 +124,7 @@
     {
       "type": "http",
       "method": "GET",
-      "path": "/api/messages?sessionId={{caseSession}}",
+      "path": "/api/messages?sessionId={{@sid}}",
       "expectStatus": 200,
       "saveAs": "after"
     }

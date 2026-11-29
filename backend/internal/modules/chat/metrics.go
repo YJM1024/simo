@@ -1,7 +1,9 @@
 package chat
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -243,10 +245,55 @@ func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	from := today.AddDate(0, 0, -(days - 1))
 	fromMS := from.UnixMilli()
 	toMS := now.UnixMilli()
+	input, err := m.readWorkbenchMetrics(r, fromMS, toMS-1)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取工作台指标失败")
+		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, projectWorkbenchMetrics(input, rangeKey, days, from, now))
+}
+
+type workbenchMetricsInput struct {
+	turns        []metricTurnRow
+	tokens       []tokenSample
+	usageReplies map[string]bool
+	messages     []metricMessageVal
+	tasks        []metricTaskRow
+	sessions     []metricSessionVal
+}
+
+func (m *Module) readWorkbenchMetrics(r *http.Request, from, to int64) (workbenchMetricsInput, error) {
+	input := workbenchMetricsInput{usageReplies: map[string]bool{}}
+	var err error
+	if input.turns, err = m.queryMetricTurns(r, from, to); err != nil {
+		return input, err
+	}
+	if input.tokens, err = m.queryUsageSamples(r, from, to, input.usageReplies); err != nil {
+		return input, err
+	}
+	if input.messages, err = m.queryMessageMetrics(r, from, to); err != nil {
+		return input, err
+	}
+	if input.tasks, err = m.queryTaskMetrics(r, from, to); err != nil {
+		return input, err
+	}
+	input.sessions, err = m.querySessionMetrics(r, from)
+	return input, err
+}
+
+// Build every card, series, and table from the same rows and reporting window.
+func projectWorkbenchMetrics(input workbenchMetricsInput, rangeKey string, days int, from, now time.Time) metricsPayload {
+	titles := make(map[string]string, len(input.sessions))
+	for _, session := range input.sessions {
+		titles[session.id] = session.title
+	}
+	fromMS, toMS := from.UnixMilli(), now.UnixMilli()
+	loc := from.Location()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 	partialToday := now.Before(today.AddDate(0, 0, 1))
 	payload := metricsPayload{
 		Range: rangeKey, Timezone: loc.String(), From: fromMS, To: toMS,
-		GeneratedAt: time.Now().UnixMilli(), PartialToday: partialToday,
+		GeneratedAt: now.UnixMilli(), PartialToday: partialToday,
 		Window: metricsWindow{
 			Kind: rangeKey, From: from.Format(time.RFC3339), To: now.Format(time.RFC3339),
 			Timezone: loc.String(), PartialToday: partialToday,
@@ -277,20 +324,13 @@ func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 1) turn metrics：延迟/失败/Turn 数；token 作为 usage 缺失时的回填来源。
-	metricRows, err := m.queryMetricTurns(r, fromMS, toMS)
-	if err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "读取指标失败")
-		return
-	}
+
 	var ttftSamples, replySamples []int64
-	usageReplies := map[string]bool{}
-	tokenSamples, err := m.queryUsageSamples(r, fromMS, toMS, usageReplies)
-	if err != nil {
-		m.log.Error("读取 token 指标失败", "err", err)
-		httpserver.WriteError(w, http.StatusInternalServerError, "读取 token 指标失败")
-		return
-	}
-	for _, row := range metricRows {
+	dailyTTFT := make(map[string][]int64)
+	dailyDuration := make(map[string][]int64)
+	tokenSamples := workbenchTokenSamples(input.tokens, input.turns, input.usageReplies)
+
+	for _, row := range input.turns {
 		payload.Totals.Turns++
 		if row.status != "done" {
 			payload.Totals.Failures++
@@ -304,23 +344,15 @@ func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		liveLatency := row.source != "backfill"
 		if liveLatency && row.ttft > 0 {
 			ttftSamples = append(ttftSamples, row.ttft)
+			day := time.UnixMilli(row.started).In(loc).Format("2006-01-02")
+			dailyTTFT[day] = append(dailyTTFT[day], row.ttft)
 		}
 		if liveLatency {
 			replySamples = append(replySamples, row.duration)
+			day := time.UnixMilli(row.started).In(loc).Format("2006-01-02")
+			dailyDuration[day] = append(dailyDuration[day], row.duration)
 		}
-		if usageReplies[row.replyID()] {
-			continue
-		}
-		if row.prompt+row.completion+row.reasoning > 0 || row.total > 0 {
-			total := row.prompt + row.completion + row.reasoning
-			if total == 0 {
-				total = row.total
-			}
-			tokenSamples = append(tokenSamples, tokenSample{
-				at: row.started, sessionID: row.sessionID, model: row.model,
-				prompt: row.prompt, completion: row.completion, reasoning: row.reasoning, total: total,
-			})
-		}
+
 	}
 
 	// 2) token 明细分桶：usage.recorded 为权威，turn_metrics 只补没有 usage 的历史/测试数据。
@@ -340,15 +372,11 @@ func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	payload.Totals.DurP50, payload.Totals.DurP90 = percentiles(replySamples)
 
 	// 3) messages：总/角色/按天/活跃会话。
-	messageRows, err := m.queryMessageMetrics(r, fromMS, toMS)
-	if err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "读取消息指标失败")
-		return
-	}
+
 	activeSessions := map[string]bool{}
 	dayActive := map[string]map[string]bool{}
 	messagesBySession := map[string]*metricsMessageRow{}
-	for _, message := range messageRows {
+	for _, message := range input.messages {
 		payload.Totals.Messages++
 		activeSessions[message.sessionID] = true
 		if day := bucket(message.at); day != nil {
@@ -360,7 +388,7 @@ func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 		row := messagesBySession[message.sessionID]
 		if row == nil {
-			row = &metricsMessageRow{SessionID: message.sessionID, Title: m.sessionTitle(r.Context(), message.sessionID)}
+			row = &metricsMessageRow{SessionID: message.sessionID, Title: titles[message.sessionID]}
 			messagesBySession[message.sessionID] = row
 		}
 		row.Count++
@@ -377,35 +405,27 @@ func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	payload.Kpis.Messages.Count = payload.Totals.Messages
 
 	// 4) tasks：数量/质量/按会话。
-	taskRows, err := m.queryTaskMetrics(r, fromMS, toMS)
-	if err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "读取任务指标失败")
-		return
-	}
-	payload.Totals.Tasks = int64(len(taskRows))
-	taskQuality := buildTaskQuality(taskRows)
+
+	payload.Totals.Tasks = int64(len(input.tasks))
+	taskQuality := buildTaskQuality(input.tasks)
 	payload.TaskQuality = taskQuality
-	for _, task := range taskRows {
+	for _, task := range input.tasks {
 		if day := bucket(task.createdAt); day != nil {
 			day.Tasks++
 		}
 	}
 
 	// 5) sessions/topics：快照 + 窗口内新建/活跃。
-	sessionRows, err := m.querySessionMetrics(r, fromMS)
-	if err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "读取会话指标失败")
-		return
-	}
+
 	newSessions := map[string]bool{}
-	for _, session := range sessionRows {
+	for _, session := range input.sessions {
 		payload.Sessions.Total++
 		if session.archived != 0 {
 			payload.Sessions.Archived++
 		} else {
 			payload.Sessions.Active++
 		}
-		if session.createdAt >= fromMS {
+		if session.createdAt >= fromMS && session.createdAt < toMS {
 			newSessions[session.id] = true
 			if day := bucket(session.createdAt); day != nil {
 				day.NewSessions++
@@ -427,7 +447,7 @@ func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 6) tables。
-	payload.Tables = buildMetricsTables(r, m, tokenSamples, messagesBySession, sessionRows, taskRows, fromMS)
+	payload.Tables = buildMetricsTables(titles, tokenSamples, messagesBySession, input.sessions, input.tasks, fromMS)
 	payload.Tables.LatencySamples = []metricsLatencyRow{
 		{Kind: "reply", P50: payload.Totals.DurP50, P90: payload.Totals.DurP90, Sample: len(replySamples)},
 		{Kind: "ttft", P50: payload.Totals.TTFTP50, P90: payload.Totals.TTFTP90, Sample: len(ttftSamples)},
@@ -446,13 +466,17 @@ func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		"taskAttempts":   "partial",
 		"taskReopen":     "missing",
 	}
-	if len(taskRows) == 0 {
+	if len(input.tasks) == 0 {
 		payload.Availability["taskCompletion"] = "missing"
 		payload.Availability["taskAttempts"] = "missing"
 	}
 
-	fillMetricDayPercentiles(r, m, payload.Series)
-	httpserver.WriteJSON(w, http.StatusOK, payload)
+	for i := range payload.Series {
+		day := &payload.Series[i]
+		day.TTFTP50, day.TTFTP90 = percentiles(dailyTTFT[day.Date])
+		day.DurP50, day.DurP90 = percentiles(dailyDuration[day.Date])
+	}
+	return payload
 }
 
 func readyIf(ok bool) string {
@@ -488,6 +512,30 @@ func (m *Module) queryMetricTurns(r *http.Request, from, to int64) ([]metricTurn
 	return out, rows.Err()
 }
 
+// Usage events are authoritative. Older turns can retain meter data without an event.
+func workbenchTokenSamples(events []tokenSample, turns []metricTurnRow, reported map[string]bool) []tokenSample {
+	samples := events
+	for _, row := range turns {
+		if reported[row.replyID()] || (row.prompt == 0 && row.completion == 0 && row.reasoning == 0 && row.total == 0) {
+			continue
+		}
+		samples = append(samples, tokenSample{
+			at: row.started, sessionID: row.sessionID, model: row.model,
+			prompt: row.prompt, completion: row.completion, reasoning: row.reasoning,
+			total: countedModelTokens(row.total, row.prompt, row.completion),
+		})
+	}
+	return samples
+}
+
+// Reasoning is part of the provider's completion count.
+func countedModelTokens(total, prompt, completion int64) int64 {
+	if total > 0 {
+		return total
+	}
+	return prompt + completion
+}
+
 func (m *Module) queryUsageSamples(r *http.Request, from, to int64, seen map[string]bool) ([]tokenSample, error) {
 	rows, err := m.store.Query(r.Context(), `SELECT at, payload FROM events
 		WHERE type = 'usage.recorded' AND at >= ? AND at <= ? ORDER BY id ASC`, from, to)
@@ -515,6 +563,7 @@ func (m *Module) queryUsageSamples(r *http.Request, from, to int64, seen map[str
 	_ = rows.Close()
 	type payload struct {
 		ReplyID   string `json:"replyId"`
+		TaskID    string `json:"taskId"`
 		SessionID string `json:"sessionId"`
 		Usage     struct {
 			PromptTokens     int64  `json:"promptTokens"`
@@ -528,31 +577,38 @@ func (m *Module) queryUsageSamples(r *http.Request, from, to int64, seen map[str
 	cache := map[string]string{}
 	for _, event := range rawEvents {
 		var item payload
-		if json.Unmarshal(event.payload, &item) != nil {
-			continue
+		if err := json.Unmarshal(event.payload, &item); err != nil {
+			return nil, err
 		}
 		sessionID := strings.TrimSpace(item.SessionID)
-		if sessionID == "" && item.ReplyID != "" {
-			if value, ok := cache[item.ReplyID]; ok {
-				sessionID = value
+		if sessionID == "" {
+			key, query, id := "", "", ""
+			switch {
+			case item.ReplyID != "":
+				key, query, id = "reply:"+item.ReplyID, `SELECT session_id FROM messages WHERE id = ?`, item.ReplyID
+			case item.TaskID != "":
+				key, query, id = "task:"+item.TaskID, `SELECT session_id FROM tasks WHERE id = ?`, item.TaskID
+			default:
+				continue
+			}
+			if cached, ok := cache[key]; ok {
+				sessionID = cached
 			} else {
-				_ = m.store.QueryRow(r.Context(), `SELECT session_id FROM messages WHERE id = ?`, item.ReplyID).Scan(&sessionID)
-				cache[item.ReplyID] = sessionID
+				err := m.store.QueryRow(r.Context(), query, id).Scan(&sessionID)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return nil, err
+				}
+				cache[key] = sessionID
 			}
 		}
 		if sessionID == "" {
 			continue
 		}
-		prompt := item.Usage.PromptTokens
-		completion := item.Usage.CompletionTokens
-		reasoning := item.Usage.ReasoningTokens
-		if prompt+completion+reasoning == 0 && item.Usage.TotalTokens > 0 {
-			completion = item.Usage.TotalTokens
-		}
-		total := prompt + completion + reasoning
+		prompt, completion, reasoning := item.Usage.PromptTokens, item.Usage.CompletionTokens, item.Usage.ReasoningTokens
+		total := countedModelTokens(item.Usage.TotalTokens, prompt, completion)
 		out = append(out, tokenSample{at: event.at, sessionID: sessionID, model: item.Usage.Model,
 			prompt: prompt, completion: completion, reasoning: reasoning, total: total})
-		if item.ReplyID != "" {
+		if seen != nil && item.ReplyID != "" {
 			seen[item.ReplyID] = true
 		}
 	}
@@ -567,7 +623,7 @@ type metricMessageVal struct {
 
 func (m *Module) queryMessageMetrics(r *http.Request, from, to int64) ([]metricMessageVal, error) {
 	rows, err := m.store.Query(r.Context(), `SELECT session_id, role, at FROM messages
-		WHERE at >= ? AND at <= ? AND internal = 0 ORDER BY at ASC`, from, to)
+		WHERE at >= ? AND at <= ? AND internal = 0 AND role IN ('user','agent') ORDER BY at ASC`, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -644,7 +700,7 @@ func buildTaskQuality(tasks []metricTaskRow) metricsTaskQuality {
 		case "failed", "cancelled", "interrupted":
 			terminal++
 		}
-		if task.attempt > 1 {
+		if task.attempt > 1 && (task.status == "done" || task.status == "failed" || task.status == "cancelled" || task.status == "interrupted") {
 			reworked++
 		}
 	}
@@ -667,7 +723,7 @@ func ratioValue(numerator, denominator int64) *float64 {
 	return &value
 }
 
-func buildMetricsTables(r *http.Request, m *Module, tokens []tokenSample, messages map[string]*metricsMessageRow,
+func buildMetricsTables(titles map[string]string, tokens []tokenSample, messages map[string]*metricsMessageRow,
 	sessions []metricSessionVal, tasks []metricTaskRow, fromMS int64) metricsTables {
 	tables := metricsTables{
 		TokensByModel: []metricsTokenTableRow{}, TokensBySession: []metricsTokenTableRow{},
@@ -697,7 +753,7 @@ func buildMetricsTables(r *http.Request, m *Module, tokens []tokenSample, messag
 			row.Reasoning += token.reasoning
 		} else {
 			bySession[token.sessionID] = &metricsTokenTableRow{SessionID: token.sessionID,
-				Title: m.sessionTitle(r.Context(), token.sessionID), Total: token.total,
+				Title: titles[token.sessionID], Total: token.total,
 				Prompt: token.prompt, Completion: token.completion, Reasoning: token.reasoning}
 		}
 	}
@@ -732,11 +788,11 @@ func buildMetricsTables(r *http.Request, m *Module, tokens []tokenSample, messag
 	for _, task := range tasks {
 		row := taskBySession[task.sessionID]
 		if row == nil {
-			row = &metricsTaskTableRow{SessionID: task.sessionID, Title: m.sessionTitle(r.Context(), task.sessionID)}
+			row = &metricsTaskTableRow{SessionID: task.sessionID, Title: titles[task.sessionID]}
 			taskBySession[task.sessionID] = row
 		}
 		row.Total++
-		if task.attempt > 1 {
+		if task.attempt > 1 && (task.status == "done" || task.status == "failed" || task.status == "cancelled" || task.status == "interrupted") {
 			row.reworked++
 		}
 		switch task.status {
@@ -762,29 +818,6 @@ func buildMetricsTables(r *http.Request, m *Module, tokens []tokenSample, messag
 	}
 	sort.Slice(tables.TasksBySession, func(i, j int) bool { return tables.TasksBySession[i].Total > tables.TasksBySession[j].Total })
 	return tables
-}
-
-func fillMetricDayPercentiles(r *http.Request, m *Module, days []metricsDay) {
-	for i := range days {
-		rows, err := m.store.Query(r.Context(), `SELECT ttft_ms, duration_ms FROM turn_metrics
-			WHERE started_at >= ? AND started_at <= ? AND source <> 'backfill'`, days[i].Start, days[i].End)
-		if err != nil {
-			continue
-		}
-		var ttfts, durations []int64
-		for rows.Next() {
-			var ttft, duration int64
-			if rows.Scan(&ttft, &duration) == nil {
-				if ttft > 0 {
-					ttfts = append(ttfts, ttft)
-				}
-				durations = append(durations, duration)
-			}
-		}
-		_ = rows.Close()
-		days[i].TTFTP50, days[i].TTFTP90 = percentiles(ttfts)
-		days[i].DurP50, days[i].DurP90 = percentiles(durations)
-	}
 }
 
 func percentiles(values []int64) (*int64, *int64) {
@@ -815,7 +848,7 @@ func parseMetricsLocation(raw string) (*time.Location, error) {
 	if len(raw) == 6 && (raw[0] == '+' || raw[0] == '-') && raw[3] == ':' {
 		hours, err1 := strconv.Atoi(raw[1:3])
 		minutes, err2 := strconv.Atoi(raw[4:6])
-		if err1 == nil && err2 == nil && hours <= 23 && minutes <= 59 {
+		if err1 == nil && err2 == nil && raw[1] >= '0' && raw[1] <= '9' && raw[4] >= '0' && raw[4] <= '9' && hours <= 23 && minutes <= 59 {
 			offset := (hours*60 + minutes) * 60
 			if raw[0] == '-' {
 				offset = -offset

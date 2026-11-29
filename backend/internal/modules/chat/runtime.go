@@ -88,8 +88,9 @@ func (m *Module) stopRuntime() {
 }
 
 func (m *Module) expireApprovals() {
+	ctx := context.Background()
 	now := m.runtimeNow().UnixMilli()
-	rows, err := m.store.Query(context.Background(), `SELECT id, session_id FROM approvals
+	rows, err := m.store.Query(ctx, `SELECT id, session_id FROM approvals
 		WHERE status = 'pending' AND expires_at > 0 AND expires_at <= ?`, now)
 	if err != nil {
 		return
@@ -104,18 +105,23 @@ func (m *Module) expireApprovals() {
 	}
 	_ = rows.Close()
 	for _, item := range list {
-		if err := m.store.Write(context.Background(), func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(context.Background(), `UPDATE approvals
+		var changed int64
+		if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+			result, err := tx.ExecContext(ctx, `UPDATE approvals
 				SET status = 'expired', result = '', decided_by = 'timeout', decided_at = ?
-				WHERE id = ? AND status = 'pending'`, now, item.id)
+				WHERE id = ? AND status = 'pending' AND expires_at > 0 AND expires_at <= ?`, now, item.id, now)
+			if err != nil {
+				return err
+			}
+			changed, err = result.RowsAffected()
 			return err
-		}); err != nil {
+		}); err != nil || changed != 1 {
 			continue
 		}
-		m.auditEvent(context.Background(), "approval.expired", map[string]any{
+		m.auditEvent(ctx, "approval.expired", map[string]any{
 			"id": item.id, "sessionId": item.session, "decidedBy": "timeout",
 		})
-		m.insertRecoveryAction(context.Background(), "session", item.session, "superseded_approval",
+		m.insertRecoveryAction(ctx, "session", item.session, "superseded_approval",
 			map[string]any{"approvalId": item.id, "reason": "approval timeout"})
 	}
 }
@@ -174,14 +180,30 @@ func (m *Module) handleWorkflowRuntime(w http.ResponseWriter, r *http.Request) {
 		stallState = "paused"
 	}
 	next := "等待下一任务"
-	if wf.Status == "done" || wf.Status == "partial" {
-		next = "已完成"
-	} else if done < len(wf.Tasks) {
-		next = "推进剩余任务"
-	}
 	eta := "未知"
-	if done > 0 && len(wf.Tasks) > done {
-		eta = fmt.Sprintf("约 %d 分钟", (len(wf.Tasks)-done)*2)
+	switch wf.Status {
+	case "done":
+		next = "已完成"
+	case "partial":
+		reason := strings.TrimSpace(wf.StateReason)
+		if reason == "" {
+			reason = strings.TrimSpace(wf.Summary)
+		}
+		if reason == "" {
+			reason = "剩余任务未执行，未记录停止原因"
+		}
+		next = reason
+		if !strings.HasPrefix(next, "部分完成") {
+			next = "部分完成：" + reason
+		}
+		eta = ""
+	default:
+		if done < len(wf.Tasks) {
+			next = "推进剩余任务"
+			if done > 0 {
+				eta = fmt.Sprintf("约 %d 分钟", (len(wf.Tasks)-done)*2)
+			}
+		}
 	}
 	checkpoint := m.latestCheckpoint(r.Context(), "workflow", wf.ID)
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
@@ -404,7 +426,7 @@ func (m *Module) runtimeCheckpoints(ctx context.Context, sessionID string) []map
 		FROM runtime_checkpoints WHERE (scope = 'session' AND ref_id = ?) OR ref_id IN
 		(SELECT id FROM workflows WHERE session_id = ?) OR ref_id IN
 		(SELECT id FROM tasks WHERE session_id = ?)
-		ORDER BY at DESC LIMIT 20`, sessionID, sessionID, sessionID)
+		ORDER BY at DESC, attempt DESC, id LIMIT 20`, sessionID, sessionID, sessionID)
 	if err != nil {
 		return out
 	}
@@ -423,7 +445,7 @@ func (m *Module) runtimeCheckpoints(ctx context.Context, sessionID string) []map
 func (m *Module) latestCheckpoint(ctx context.Context, scope, refID string) map[string]any {
 	out := map[string]any{"id": "", "at": 0, "reason": ""}
 	row := m.store.QueryRow(ctx, `SELECT id, at, reason FROM runtime_checkpoints
-		WHERE scope = ? AND ref_id = ? ORDER BY at DESC LIMIT 1`, scope, refID)
+		WHERE scope = ? AND ref_id = ? ORDER BY at DESC, attempt DESC LIMIT 1`, scope, refID)
 	var id, reason string
 	var at int64
 	if row.Scan(&id, &at, &reason) == nil {
@@ -454,13 +476,16 @@ func (m *Module) runtimeRecoveries(ctx context.Context, sessionID string) []map[
 func (m *Module) insertRuntimeCheckpoint(ctx context.Context, scope, refID string, attempt int, reason string, state map[string]any) {
 	raw, _ := json.Marshal(state)
 	now := m.runtimeNow().UnixMilli()
-	_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO runtime_checkpoints(
+	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO runtime_checkpoints(
 			id, scope, ref_id, attempt, at, event_seq, state_json, reason, created_at)
-			VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-			fmt.Sprintf("ckpt-%d", now), scope, refID, attempt, now, string(raw), reason, now)
+			VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+			ON CONFLICT(scope, ref_id, attempt, at) DO NOTHING`,
+			newID("ckpt"), scope, refID, attempt, now, string(raw), reason, now)
 		return err
-	})
+	}); err != nil {
+		m.log.Warn("运行时检查点保存失败", "scope", scope, "refId", refID, "attempt", attempt, "err", err)
+	}
 }
 
 func (m *Module) insertRecoveryAction(ctx context.Context, scope, refID, action string, detail map[string]any) {

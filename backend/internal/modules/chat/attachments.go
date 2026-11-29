@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path"
@@ -15,7 +16,9 @@ import (
 	"time"
 	"unicode"
 
+	coresession "simo/internal/core/session"
 	"simo/internal/platform/httpserver"
+	"simo/internal/platform/workspace"
 )
 
 const (
@@ -44,6 +47,9 @@ func (m *Module) safeUploadSession(ctx context.Context, sessionID string) (strin
 		session, err := m.sessions.Get(ctx, sessionID)
 		// 未知会话允许上传：M1/M8 的 caseSession 可以是按需创建的消息命名空间；
 		// 只有已存在的会话才做归档只读检查。
+		if err != nil && !errors.Is(err, coresession.ErrNotFound) {
+			return "", fmt.Errorf("读取附件会话: %w", err)
+		}
 		if err == nil && session.Archived != 0 {
 			return "", newRequestError(codeSessionArchived, "会话已归档（只读）")
 		}
@@ -88,7 +94,7 @@ func sanitizeUploadName(raw string) string {
 		base := []rune(strings.TrimSuffix(name, ext))
 		keep := maxUploadNameRunes - len([]rune(ext))
 		if keep < 1 {
-			keep = 1
+			return string(runes[:maxUploadNameRunes])
 		}
 		if len(base) > keep {
 			base = base[:keep]
@@ -113,19 +119,49 @@ func safeMime(raw, name string) string {
 	return "application/octet-stream"
 }
 
+type uploadDirectory interface {
+	OpenFile(string, int, os.FileMode) (io.WriteCloser, error)
+	Remove(string) error
+	Close() error
+}
+
+type localUploadDirectory struct{ *os.Root }
+
+func (d localUploadDirectory) OpenFile(name string, flags int, mode os.FileMode) (io.WriteCloser, error) {
+	return d.Root.OpenFile(name, flags, mode)
+}
+
+func openLocalUploads(root, relative string) (uploadDirectory, error) {
+	opened, err := workspace.OpenStorageDir(root, relative, true)
+	if err != nil {
+		return nil, err
+	}
+	return localUploadDirectory{Root: opened}, nil
+}
+
 func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
 	sessionID, err := m.safeUploadSession(r.Context(), r.URL.Query().Get("sessionId"))
 	if err != nil {
-		m.writeRequestError(w, err)
+		var validation *requestError
+		if errors.As(err, &validation) {
+			status := http.StatusBadRequest
+			if validation.code == codeSessionArchived {
+				status = http.StatusConflict
+			}
+			httpserver.WriteStructuredError(w, status, validation.code, validation.message)
+		} else {
+			m.log.Error("读取附件会话失败", "err", err)
+			httpserver.WriteStructuredError(w, http.StatusInternalServerError, "internal", "读取会话失败")
+		}
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadRequestBytes)
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		if httpserver.IsBodyTooLarge(err) {
-			httpserver.WriteErrorCode(w, http.StatusRequestEntityTooLarge, "body_too_large", "上传请求体过大")
+			httpserver.WriteStructuredError(w, http.StatusRequestEntityTooLarge, "body_too_large", "上传请求体过大")
 			return
 		}
-		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_multipart", "不是合法 multipart/form-data")
+		httpserver.WriteStructuredError(w, http.StatusBadRequest, "invalid_multipart", "不是合法 multipart/form-data")
 		return
 	}
 	if r.MultipartForm != nil {
@@ -133,74 +169,82 @@ func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	files := r.MultipartForm.File["file"]
 	if len(files) == 0 {
-		httpserver.WriteErrorCode(w, http.StatusBadRequest, "missing_file", "缺少 file 字段")
+		httpserver.WriteStructuredError(w, http.StatusBadRequest, "missing_file", "缺少 file 字段")
 		return
 	}
 	if len(files) > maxMessageAttachments {
-		httpserver.WriteErrorCode(w, http.StatusBadRequest, "too_many_attachments", "单条消息最多 5 个附件")
+		httpserver.WriteStructuredError(w, http.StatusBadRequest, "too_many_attachments", "单条消息最多 5 个附件")
 		return
 	}
 
+	// Check the entire batch before creating any files. Multipart parsing reduces
+	// FileHeader.Filename to its basename, so also validate the supplied name.
+	for _, header := range files {
+		code, message, status := validateUploadHeader(header)
+		if code != "" {
+			httpserver.WriteStructuredError(w, status, code, message)
+			return
+		}
+	}
+	if m.sandbox == nil {
+		httpserver.WriteStructuredError(w, http.StatusInternalServerError, "internal", "附件存储不可用")
+		return
+	}
+	open := m.openUploads
+	if open == nil {
+		open = openLocalUploads
+	}
+	root, err := open(m.sandbox.Workspace, filepath.Join(uploadsRoot, sessionID))
+	if err != nil {
+		m.log.Error("打开附件目录失败", "err", err)
+		httpserver.WriteStructuredError(w, http.StatusInternalServerError, "internal", "保存附件失败")
+		return
+	}
+	defer root.Close()
 	createdAt := time.Now().UnixMilli()
 	attachments := make([]Attachment, 0, len(files))
 	savedPaths := make([]string, 0, len(files))
 	cleanup := func() {
 		for _, p := range savedPaths {
-			_ = os.Remove(p)
+			_ = root.Remove(p)
 		}
 	}
 	for _, header := range files {
-		if header.Size > maxUploadFileBytes {
-			cleanup()
-			httpserver.WriteErrorCode(w, http.StatusRequestEntityTooLarge, "file_too_large", "单文件超过 20 MiB")
-			return
-		}
 		name := sanitizeUploadName(header.Filename)
 		attID := newID("att")
-		relPath := path.Join(uploadsRoot, sessionID, attID+"-"+name)
-		absPath, err := m.sandbox.ResolveWorkspace(relPath)
-		if err != nil {
-			cleanup()
-			httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_path", "附件路径非法")
-			return
-		}
-		if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-			cleanup()
-			m.log.Error("创建 uploads 目录失败", "err", err)
-			httpserver.WriteErrorCode(w, http.StatusInternalServerError, "internal", "保存附件失败")
-			return
-		}
+		storageName := attID + "-" + name
+		relPath := path.Join(uploadsRoot, sessionID, storageName)
 		src, err := header.Open()
 		if err != nil {
 			cleanup()
-			httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_multipart", "读取上传文件失败")
+			httpserver.WriteStructuredError(w, http.StatusBadRequest, "invalid_multipart", "读取上传文件失败")
 			return
 		}
-		dst, err := os.OpenFile(absPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		dst, err := root.OpenFile(storageName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			_ = src.Close()
 			cleanup()
 			m.log.Error("创建附件文件失败", "err", err)
-			httpserver.WriteErrorCode(w, http.StatusInternalServerError, "internal", "保存附件失败")
+			httpserver.WriteStructuredError(w, http.StatusInternalServerError, "internal", "保存附件失败")
 			return
 		}
 		written, copyErr := io.Copy(dst, io.LimitReader(src, maxUploadFileBytes+1))
 		_ = src.Close()
 		closeErr := dst.Close()
 		if copyErr != nil || closeErr != nil {
-			_ = os.Remove(absPath)
+			_ = root.Remove(storageName)
 			cleanup()
 			m.log.Error("写入附件失败", "err", errors.Join(copyErr, closeErr))
-			httpserver.WriteErrorCode(w, http.StatusInternalServerError, "internal", "保存附件失败")
+			httpserver.WriteStructuredError(w, http.StatusInternalServerError, "internal", "保存附件失败")
 			return
 		}
 		if written > maxUploadFileBytes {
-			_ = os.Remove(absPath)
+			_ = root.Remove(storageName)
 			cleanup()
-			httpserver.WriteErrorCode(w, http.StatusRequestEntityTooLarge, "file_too_large", "单文件超过 20 MiB")
+			httpserver.WriteStructuredError(w, http.StatusRequestEntityTooLarge, "file_too_large", "单文件超过 20 MiB")
 			return
 		}
-		savedPaths = append(savedPaths, absPath)
+		savedPaths = append(savedPaths, storageName)
 		attachments = append(attachments, Attachment{
 			ID: attID, Name: name, Mime: safeMime(header.Header.Get("Content-Type"), name),
 			Size: written, CreatedAt: createdAt, SessionID: sessionID, RelPath: relPath,
@@ -223,7 +267,7 @@ func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		cleanup()
 		m.log.Error("写 uploads 失败", "err", err)
-		httpserver.WriteErrorCode(w, http.StatusInternalServerError, "internal", "保存附件失败")
+		httpserver.WriteStructuredError(w, http.StatusInternalServerError, "internal", "保存附件失败")
 		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "attachments": attachments})
@@ -249,10 +293,10 @@ func (m *Module) handleUploadMeta(w http.ResponseWriter, r *http.Request) {
 	att, err := m.getUpload(r.Context(), r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, errUploadNotFound) {
-			httpserver.WriteErrorCode(w, http.StatusNotFound, "upload_not_found", "附件不存在")
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "upload_not_found", "附件不存在")
 			return
 		}
-		httpserver.WriteErrorCode(w, http.StatusInternalServerError, "internal", "读取附件失败")
+		httpserver.WriteStructuredError(w, http.StatusInternalServerError, "internal", "读取附件失败")
 		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "upload": att, "attachment": att})
@@ -266,50 +310,63 @@ func (m *Module) handleUploadContent(w http.ResponseWriter, r *http.Request) {
 	att, err := m.getUpload(r.Context(), r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, errUploadNotFound) {
-			httpserver.WriteErrorCode(w, http.StatusNotFound, "upload_not_found", "附件不存在")
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "upload_not_found", "附件不存在")
 			return
 		}
-		httpserver.WriteErrorCode(w, http.StatusInternalServerError, "internal", "读取附件失败")
+		httpserver.WriteStructuredError(w, http.StatusInternalServerError, "internal", "读取附件失败")
 		return
 	}
 	if m.sandbox == nil {
-		httpserver.WriteErrorCode(w, http.StatusInternalServerError, "internal", "附件存储不可用")
+		httpserver.WriteStructuredError(w, http.StatusInternalServerError, "internal", "附件存储不可用")
 		return
 	}
-	absPath, err := m.sandbox.ResolveWorkspace(att.RelPath)
-	if err != nil || !isUnderUploadsRoot(m.sandbox.Workspace, absPath) {
-		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_path", "附件路径非法")
+	if !validPathSegment(att.SessionID) || path.Dir(att.RelPath) != path.Join(uploadsRoot, att.SessionID) || !validPathSegment(path.Base(att.RelPath)) {
+		httpserver.WriteStructuredError(w, http.StatusNotFound, "invalid_path", "附件路径非法")
 		return
 	}
-	file, err := os.Open(absPath)
+	file, err := workspace.OpenStoredFile(m.sandbox.Workspace, filepath.Join(m.sandbox.Workspace, filepath.FromSlash(att.RelPath)))
 	if err != nil {
-		httpserver.WriteErrorCode(w, http.StatusNotFound, "upload_not_found", "附件文件不存在")
+		httpserver.WriteStructuredError(w, http.StatusNotFound, "upload_not_found", "附件文件不存在")
 		return
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || info.IsDir() {
-		httpserver.WriteErrorCode(w, http.StatusNotFound, "upload_not_found", "附件文件不存在")
+	if err != nil || !info.Mode().IsRegular() {
+		httpserver.WriteStructuredError(w, http.StatusNotFound, "upload_not_found", "附件文件不存在")
 		return
 	}
-	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": att.Name})
-	if disposition == "" {
-		disposition = "attachment"
+	mode := "attachment"
+	if r.URL.Query().Get("preview") == "1" {
+		mode = "inline"
 	}
+	disposition := mime.FormatMediaType(mode, map[string]string{"filename": sanitizeUploadName(att.Name)})
 	w.Header().Set("Content-Disposition", disposition)
-	if strings.TrimSpace(att.Mime) != "" {
-		w.Header().Set("Content-Type", att.Mime)
-	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	w.Header().Set("Content-Type", safeMime("", att.Name))
 	http.ServeContent(w, r, att.Name, info.ModTime(), file)
 }
 
-func isUnderUploadsRoot(workspaceRoot, absPath string) bool {
-	root := filepath.Join(filepath.Clean(workspaceRoot), uploadsRoot)
-	rel, err := filepath.Rel(root, filepath.Clean(absPath))
-	if err != nil {
-		return false
+func validateUploadHeader(header *multipart.FileHeader) (code, message string, status int) {
+	if header.Size > maxUploadFileBytes {
+		return "file_too_large", "单文件超过 20 MiB", http.StatusRequestEntityTooLarge
 	}
-	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	if header.Size == 0 {
+		return "empty_file", "不能上传空文件", http.StatusBadRequest
+	}
+	_, params, err := mime.ParseMediaType(header.Header.Get("Content-Disposition"))
+	name := params["filename"]
+	if err != nil || !validPathSegment(name) || name != header.Filename {
+		return "invalid_path", "附件路径非法", http.StatusBadRequest
+	}
+	switch strings.ToLower(filepath.Ext(sanitizeUploadName(name))) {
+	case ".txt", ".md", ".markdown", ".log", ".csv", ".tsv", ".json", ".yaml", ".yml", ".xml", ".toml",
+		".pdf", ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt", ".odt", ".ods", ".odp", ".rtf",
+		".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".zip", ".go", ".py", ".js", ".jsx", ".ts", ".tsx", ".css", ".html", ".sql", ".c", ".h", ".cpp", ".java", ".rs":
+		return "", "", 0
+	default:
+		return "unsupported_type", "不支持该附件类型", http.StatusUnsupportedMediaType
+	}
 }
 
 func (m *Module) listUploadsByIDs(ctx context.Context, ids []string, sessionID string) ([]Attachment, error) {

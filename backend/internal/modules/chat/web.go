@@ -33,6 +33,10 @@ type webSearchResult struct {
 	Snippet string `json:"snippet"`
 }
 
+type webHostResolver interface {
+	LookupIPAddr(context.Context, string) ([]net.IPAddr, error)
+}
+
 func urlHostKey(raw string) string {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -90,7 +94,11 @@ func (m *Module) resolveFetchURL(ctx context.Context, raw string) (*url.URL, err
 	if ip := net.ParseIP(host); ip == nil {
 		lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
+		resolver := m.webResolver
+		if resolver == nil {
+			resolver = net.DefaultResolver
+		}
+		addrs, err := resolver.LookupIPAddr(lookupCtx, host)
 		if err != nil {
 			return nil, fmt.Errorf("域名解析失败 (code=network_error)")
 		}

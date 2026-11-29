@@ -30,7 +30,7 @@ func safeArtifactFilename(name string) string {
 		b.WriteRune(r)
 	}
 	safe := strings.TrimSpace(b.String())
-	if safe == "" {
+	if safe == "" || safe == "." || safe == ".." {
 		safe = "download"
 	}
 	runes := []rune(safe)

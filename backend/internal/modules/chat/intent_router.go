@@ -87,19 +87,24 @@ func (m *Module) modelRouteIntent(ctx context.Context, currentSessionID, text st
 		return routeIntentResult{}, err
 	}
 	var raw strings.Builder
-	for event := range stream {
-		switch event.Kind {
-		case llm.KindDelta:
-			raw.WriteString(event.Delta)
-		case llm.KindError:
-			if event.Err != nil {
-				return routeIntentResult{}, event.Err
+	for {
+		select {
+		case <-callCtx.Done():
+			return routeIntentResult{}, callCtx.Err()
+		case event, ok := <-stream:
+			if !ok || event.Kind == llm.KindDone {
+				return parseRouteIntentJSON(raw.String())
 			}
-		case llm.KindDone:
-			// 继续读完关闭。
+			switch event.Kind {
+			case llm.KindDelta:
+				raw.WriteString(event.Delta)
+			case llm.KindError:
+				if event.Err != nil {
+					return routeIntentResult{}, event.Err
+				}
+			}
 		}
 	}
-	return parseRouteIntentJSON(raw.String())
 }
 
 func parseRouteIntentJSON(raw string) (routeIntentResult, error) {

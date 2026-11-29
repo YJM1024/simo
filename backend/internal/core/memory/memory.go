@@ -129,10 +129,12 @@ type SubmitResult struct {
 
 // SearchRequest 是检索请求（scope 链 + 查询 + 配额）。
 type SearchRequest struct {
-	Query    string
-	Scopes   []string
-	Limit    int
-	MaxChars int
+	// SessionID selects contextual recall for an actual chat/task, using its permitted scopes.
+	SessionID, AgentID, TaskID string
+	Query                      string
+	Scopes                     []string
+	Limit                      int
+	MaxChars                   int
 }
 
 // SearchResult 是检索结果。

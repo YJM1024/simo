@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -106,12 +107,17 @@ func (m *Module) handleCardAction(w http.ResponseWriter, r *http.Request) {
 	actionID := strings.TrimSpace(r.PathValue("actionId"))
 	var body map[string]any
 	if r.Body != nil {
-		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if httpserver.IsBodyTooLarge(err) {
+			writeCardError(w, newCardError("body_too_large", "请求体过大", http.StatusRequestEntityTooLarge))
+			return
+		}
+		if err != nil || (len(strings.TrimSpace(string(raw))) > 0 && json.Unmarshal(raw, &body) != nil) {
+			writeCardError(w, newCardError("invalid_argument", "body 必须是合法的 JSON 对象", http.StatusBadRequest))
+			return
+		}
 	}
-	if body == nil {
-		body = map[string]any{}
-	}
-	result, err := m.runCardAction(r.Context(), cardID, actionID, body)
+	result, err := m.runCardAction(localDecisionContext(r), cardID, actionID, body)
 	if err != nil {
 		writeCardError(w, err)
 		return
@@ -371,10 +377,8 @@ func (m *Module) validateCardSchema(ctx context.Context, sessionID string, raw a
 }
 
 func cardHasActions(schema map[string]any) bool {
-	if actions, ok := schema["actions"].([]any); ok && len(actions) > 0 {
-		return true
-	}
-	return cardWalkActions(schema, func([]map[string]any) bool { return true })
+	// The walker returns false as soon as a callback stops the traversal.
+	return !cardWalkActions(schema, func(actions []map[string]any) bool { return len(actions) == 0 })
 }
 
 func (m *Module) validateCardActionBindings(ctx context.Context, sessionID string, schema map[string]any) error {
@@ -505,6 +509,7 @@ func (m *Module) updateCard(ctx context.Context, cardID string, body map[string]
 		return Card{}, err
 	}
 	card.Schema = schema
+	card.Title = stringArg(schema, "title")
 	card.FallbackText = fallback
 	card.Version = newVersion
 	card.Status = status
@@ -518,49 +523,15 @@ func (m *Module) runCardAction(ctx context.Context, cardID, actionID string, bod
 	if err != nil {
 		return cardActionResult{}, err
 	}
-	payload := body["payload"]
-	if payload == nil {
-		payload = body["args"]
-	}
-	if payload == nil {
-		payload = map[string]any{}
-	}
-	payloadRaw, _ := json.Marshal(payload)
-	payloadHash := hashCardPayload(payloadRaw)
-	idempotencyKey := card.ID + ":" + actionID + ":" + payloadHash
-	receiptStatus, existingResult, found := m.findCardReceipt(ctx, card.ID, actionID, payloadHash)
-	if found {
-		if receiptStatus == "processing" {
-			receiptStatus, existingResult = m.waitCardReceipt(ctx, card.ID, actionID, payloadHash)
-			if receiptStatus == "processing" {
-				return cardActionResult{}, newCardError("CARD_ACTION_IN_PROGRESS", "同一卡片动作正在处理", http.StatusConflict)
-			}
-		}
-		stored, ok := decodeCardReceipt(card.ID, actionID, existingResult)
-		if ok {
-			return stored, nil
-		}
-	}
-	if card.Status == "disabled" || card.Status == "expired" || card.Status == "submitted" {
-		return cardActionResult{}, newCardError("CARD_NOT_ACTIONABLE", "卡片已停用、过期或已提交", http.StatusConflict)
-	}
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO card_action_receipts(card_id,action_id,payload_hash,idempotency_key,
-			status,result_json,created_at,updated_at) VALUES (?,?,?,?, 'processing','{}',?,?)`,
-			card.ID, actionID, payloadHash, idempotencyKey, time.Now().UnixMilli(), time.Now().UnixMilli())
-		return err
-	}); err != nil {
-		// 并发提交时唯一键冲突：先等首请求完成，再返回同一结果；仍处理中则返回明确 in-progress。
-		receiptStatus, existingResult = m.waitCardReceipt(ctx, card.ID, actionID, payloadHash)
-		if receiptStatus == "processing" {
-			return cardActionResult{}, newCardError("CARD_ACTION_IN_PROGRESS", "同一卡片动作正在处理", http.StatusConflict)
-		}
-		if stored, ok := decodeCardReceipt(card.ID, actionID, existingResult); ok {
-			return stored, nil
-		}
-		return cardActionResult{}, err
-	}
+	inactive := card.Status == "disabled" || card.Status == "expired" || card.Status == "submitted"
 	binding, found := findCardAction(card.Schema, actionID)
+	if !found {
+		if inactive {
+			return cardActionResult{}, newCardError("CARD_NOT_ACTIONABLE", "卡片已停用、过期或已提交", http.StatusConflict)
+		}
+		return cardActionResult{}, newCardError("CARD_ACTION_UNKNOWN", "卡片不存在该 actionId", http.StatusBadRequest)
+	}
+
 	route := strings.ToLower(strings.TrimSpace(stringArg(binding, "route")))
 	if route == "" {
 		route = strings.ToLower(strings.TrimSpace(stringArg(body, "route")))
@@ -571,101 +542,203 @@ func (m *Module) runCardAction(ctx context.Context, cardID, actionID string, bod
 	if route != "agent" && route != "action" {
 		return cardActionResult{}, newCardError("CARD_ROUTE_INVALID", "route 只能是 agent/action", http.StatusBadRequest)
 	}
+	actionName := strings.TrimSpace(stringArg(binding, "action"))
+	def, known := action.Find(actionName)
+	if !known {
+		return cardActionResult{}, newCardError("CARD_ACTION_UNKNOWN", "动作不存在: "+actionName, http.StatusBadRequest)
+	}
+	if def.Disabled || boolArg(binding, "disabled") {
+		return cardActionResult{}, newCardError("CARD_ACTION_DISABLED", "卡片动作不可用", http.StatusConflict)
+	}
+	if _, provided := body["baseVersion"]; provided {
+		base, err := viewBaseVersion(body)
+		if err != nil || base != card.Version {
+			return cardActionResult{}, newCardError("CARD_BASE_CONFLICT", "baseVersion 已过期或非法", http.StatusConflict)
+		}
+	}
+
+	payload := body["payload"]
+	if payload == nil {
+		payload = body["args"]
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	payloadMap, ok := payload.(map[string]any)
+	if !ok {
+		return cardActionResult{}, newCardError("invalid_argument", "payload 必须是对象", http.StatusBadRequest)
+	}
+	args := map[string]any{}
+	if declared, ok := binding["args"].(map[string]any); ok {
+		args = deepCopyMap(declared)
+	}
+	for _, key := range []string{"sandbox_permissions", "justification"} {
+		_, declared := args[key]
+		_, supplied := payloadMap[key]
+		if declared || supplied {
+			return cardActionResult{}, newCardError("CARD_FORBIDDEN", "卡片动作不允许请求提权", http.StatusForbidden)
+		}
+	}
+	for key, value := range payloadMap {
+		args[key] = value
+	}
+	args["sessionId"] = card.SessionID
+
+	payloadRaw, err := json.Marshal(payloadMap)
+	if err != nil {
+		return cardActionResult{}, newCardError("invalid_argument", "payload 不能序列化", http.StatusBadRequest)
+	}
+	payloadHash := hashCardPayload(payloadRaw)
+	idempotencyKey := card.ID + ":" + actionID + ":" + payloadHash
+	receiptStatus, existingResult, found := m.findCardReceipt(ctx, card.ID, actionID, payloadHash)
+	if found {
+		if receiptStatus == "processing" {
+			receiptStatus, existingResult = m.waitCardReceipt(ctx, card.ID, actionID, payloadHash)
+			if receiptStatus == "processing" {
+				return cardActionResult{}, newCardError("CARD_ACTION_IN_PROGRESS", "同一卡片动作正在处理", http.StatusConflict)
+			}
+		}
+		if stored, ok := m.replayCardReceipt(ctx, card, actionID, existingResult); ok {
+			return stored, nil
+		}
+	}
+	if inactive {
+		return cardActionResult{}, newCardError("CARD_NOT_ACTIONABLE", "卡片已停用、过期或已提交", http.StatusConflict)
+	}
+
+	var needsApproval bool
+	permissions := m.currentPermissions(card.SessionID)
+	if route == "action" {
+		if def.Risk == "R4" || def.Risk == "R5" {
+			return cardActionResult{}, newCardError("DENIED_R4", "破坏性动作不能由卡片直接执行", http.StatusForbidden)
+		}
+		if (actionName == "permission.approve" || actionName == "permission.deny") && ctx.Value(localDecisionKey{}) != true {
+			return cardActionResult{}, newCardError("HUMAN_DECISION_REQUIRED", "审批决定需要用户通过本机接口提交", http.StatusForbidden)
+		}
+		needsApproval = def.Risk == "R3" || def.Confirmation == "approval"
+		if needsApproval {
+			if permissions.Approval == approvalNever {
+				return cardActionResult{}, newCardError("DENIED_NEVER", "never 策略拒绝执行", http.StatusForbidden)
+			}
+			needsApproval = !m.hasSessionGrant(ctx, card.SessionID, action.ToolName(actionName), args)
+		}
+	}
+
+	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO card_action_receipts(card_id,action_id,payload_hash,idempotency_key,
+			status,result_json,created_at,updated_at) VALUES (?,?,?,?, 'processing','{}',?,?)`,
+			card.ID, actionID, payloadHash, idempotencyKey, time.Now().UnixMilli(), time.Now().UnixMilli())
+		return err
+	}); err != nil {
+		// A concurrent request may already own the receipt. Reuse its outcome.
+		receiptStatus, existingResult = m.waitCardReceipt(ctx, card.ID, actionID, payloadHash)
+		if receiptStatus == "processing" {
+			return cardActionResult{}, newCardError("CARD_ACTION_IN_PROGRESS", "同一卡片动作正在处理", http.StatusConflict)
+		}
+		if stored, ok := m.replayCardReceipt(ctx, card, actionID, existingResult); ok {
+			return stored, nil
+		}
+		return cardActionResult{}, err
+	}
+
 	result := cardActionResult{CardID: card.ID, ActionID: actionID, Route: route, OK: true}
-	if !found && route == "agent" {
-		result.OK = false
-		result.Status = http.StatusBadRequest
-		result.Error = map[string]any{"code": "CARD_ACTION_UNKNOWN", "message": "卡片不存在该 actionId"}
-		m.finishCardReceipt(ctx, card, actionID, payloadHash, "error", result)
+	if needsApproval {
+		approval, err := m.createApproval(ctx, card.SessionID, action.ToolName(actionName), args, def.Risk, permissions.Sandbox)
+		if err != nil {
+			result.fail(http.StatusServiceUnavailable, "CARD_APPROVAL_UNAVAILABLE", "暂时无法保存审批，请在审批列表核对")
+			var writeErr *approvalWriteError
+			if errors.As(err, &writeErr) && !writeErr.inserted && m.releaseCardClaim(ctx, card.ID, actionID, payloadHash) == nil {
+				result.fail(http.StatusServiceUnavailable, "CARD_APPROVAL_UNAVAILABLE", "暂时无法保存审批，请稍后重试")
+			} else {
+				m.finishCardReceipt(ctx, card, actionID, payloadHash, "error", result)
+			}
+			return result, nil
+		}
+		result.OK, result.Status = false, http.StatusConflict
+		result.ApprovalID = approval.ID
+		result.Error = map[string]any{"code": "APPROVAL_REQUIRED", "message": "该动作需要审批", "risk": def.Risk, "approvalId": approval.ID}
+		m.finishCardReceipt(ctx, card, actionID, payloadHash, "approval_pending", result)
 		return result, nil
 	}
+
 	if route == "agent" {
-		text := cardAgentActionText(card, actionID, binding, payload)
-		msg, turnErr := m.startTurnInternal(ctx, card.SessionID, text, ClassRefine, nil, "")
-		if turnErr != nil {
-			result.OK = false
-			result.Status = http.StatusInternalServerError
-			result.Error = map[string]any{"code": "CARD_AGENT_FAILED", "message": turnErr.Error()}
+		text := cardAgentActionText(card, actionID, binding, payloadMap)
+		msg, err := m.startTurnInternal(ctx, card.SessionID, text, ClassRefine, nil, "")
+		if err != nil {
+			result.fail(http.StatusInternalServerError, "CARD_AGENT_FAILED", err.Error())
 			m.finishCardReceipt(ctx, card, actionID, payloadHash, "error", result)
 			return result, nil
 		}
 		result.Status = http.StatusAccepted
 		result.MessageID = msg.ID
-		card.Status = "submitted"
-		m.storeCardStatus(ctx, card.ID, card.Status)
-		m.emitCardUpdated(ctx, card)
-		m.finishCardReceipt(ctx, card, actionID, payloadHash, "done", result)
-		return result, nil
-	}
-	actionName := strings.TrimSpace(stringArg(binding, "action"))
-	if actionName == "" {
-		actionName = actionID
-	}
-	args := map[string]any{}
-	if rawArgs, ok := binding["args"].(map[string]any); ok {
-		args = deepCopyMap(rawArgs)
-	}
-	if payloadMap, ok := payload.(map[string]any); ok {
-		for key, value := range payloadMap {
-			args[key] = value
-		}
-	}
-	args["sessionId"] = card.SessionID
-	def, ok := action.Find(actionName)
-	if !ok {
-		result.OK = false
-		result.Status = http.StatusBadRequest
-		result.Error = map[string]any{"code": "CARD_ACTION_UNKNOWN", "message": "动作不存在: " + actionName}
-		m.finishCardReceipt(ctx, card, actionID, payloadHash, "error", result)
-		return result, nil
-	}
-	if def.Risk == "R4" || def.Risk == "R5" {
-		result.OK = false
-		result.Status = http.StatusForbidden
-		result.Error = map[string]any{"code": "DENIED_R4", "message": "破坏性动作不能由卡片直接执行"}
-		m.finishCardReceipt(ctx, card, actionID, payloadHash, "error", result)
-		return result, nil
-	}
-	if def.Risk == "R3" && m.currentPermissions(card.SessionID).Approval == approvalNever {
-		result.OK = false
-		result.Status = http.StatusForbidden
-		result.Error = map[string]any{"code": "DENIED_NEVER", "message": "never 策略拒绝执行"}
-		m.finishCardReceipt(ctx, card, actionID, payloadHash, "error", result)
-		return result, nil
-	}
-	if def.Risk == "R3" && !m.hasSessionGrant(ctx, card.SessionID, coreactionToolName(actionName), args) {
-		approval, err := m.createApproval(ctx, card.SessionID, coreactionToolName(actionName), args, def.Risk, m.currentPermissions(card.SessionID).Sandbox)
-		if err == nil {
-			result.OK = false
-			result.Status = http.StatusConflict
-			result.ApprovalID = approval.ID
-			result.Error = map[string]any{"code": "APPROVAL_REQUIRED", "message": "该动作需要审批", "risk": def.Risk, "approvalId": approval.ID}
-			m.finishCardReceipt(ctx, card, actionID, payloadHash, "approval_pending", result)
+	} else {
+		data, err := m.executeAction(ctx, card.SessionID, actionName, args)
+		if err != nil {
+			result.fail(http.StatusInternalServerError, "CARD_ACTION_FAILED", err.Error())
+			m.finishCardReceipt(ctx, card, actionID, payloadHash, "error", result)
 			return result, nil
 		}
+		result.Result = data
+		result.Status = http.StatusOK
 	}
-	data, execErr := m.executeAction(ctx, card.SessionID, actionName, args)
-	if execErr != nil {
-		result.OK = false
-		result.Status = http.StatusInternalServerError
-		result.Error = map[string]any{"code": "CARD_ACTION_FAILED", "message": execErr.Error()}
-		m.finishCardReceipt(ctx, card, actionID, payloadHash, "error", result)
-		return result, nil
-	}
-	result.Result = data
-	result.Status = http.StatusOK
+
 	card.Status = "submitted"
 	m.storeCardStatus(ctx, card.ID, card.Status)
 	m.emitCardUpdated(ctx, card)
-	m.auditEvent(ctx, "card.action", map[string]any{"cardId": card.ID, "actionId": actionID,
-		"action": actionName, "sessionId": card.SessionID, "risk": def.Risk, "source": "card"})
+	if route == "action" {
+		m.auditEvent(ctx, "card.action", map[string]any{"cardId": card.ID, "actionId": actionID,
+			"action": actionName, "sessionId": card.SessionID, "risk": def.Risk, "source": "card"})
+	}
 	m.finishCardReceipt(ctx, card, actionID, payloadHash, "done", result)
 	return result, nil
 }
 
-func coreactionToolName(name string) string { return action.ToolName(name) }
+func (r *cardActionResult) fail(status int, code, message string) {
+	r.OK, r.Status = false, status
+	r.Error = map[string]any{"code": code, "message": message}
+}
+
+func (m *Module) replayCardReceipt(ctx context.Context, card Card, actionID, raw string) (cardActionResult, bool) {
+	stored, ok := decodeCardReceipt(card.ID, actionID, raw)
+	if !ok || stored.ApprovalID == "" {
+		return stored, ok
+	}
+	var status, result, dispatch string
+	err := m.store.QueryRow(ctx, `SELECT status,result,dispatch_state FROM approvals WHERE id=? AND session_id=?`,
+		stored.ApprovalID, card.SessionID).Scan(&status, &result, &dispatch)
+	switch {
+	case err != nil:
+		stored.fail(http.StatusServiceUnavailable, "CARD_APPROVAL_UNAVAILABLE", "无法读取该次审批")
+	case status == "pending":
+	case status != "approved":
+		stored.fail(http.StatusForbidden, "CARD_APPROVAL_CLOSED", "该次审批已结束，动作未获准执行")
+	case dispatch != "done":
+		stored.fail(http.StatusConflict, "CARD_ACTION_IN_PROGRESS", "已批准，动作正在处理")
+	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(result)), "error:"):
+		stored.fail(http.StatusConflict, "CARD_ACTION_FAILED", "已批准的动作执行失败")
+	default:
+		stored.OK, stored.Status, stored.Error = true, http.StatusOK, nil
+		if err := json.Unmarshal([]byte(result), &stored.Result); err != nil {
+			stored.Result = result
+		}
+	}
+	return stored, true
+}
+
+// Only release a processing receipt when no approval INSERT succeeded.
+func (m *Module) releaseCardClaim(ctx context.Context, cardID, actionID, payloadHash string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return m.store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM card_action_receipts WHERE card_id=? AND action_id=? AND payload_hash=? AND status='processing'`,
+			cardID, actionID, payloadHash)
+		return err
+	})
+}
 
 func (m *Module) finishCardReceipt(ctx context.Context, card Card, actionID, payloadHash, status string, result cardActionResult) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	raw, _ := json.Marshal(result)
 	_ = m.store.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE card_action_receipts SET status=?,result_json=?,updated_at=?

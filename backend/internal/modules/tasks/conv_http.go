@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	coresession "simo/internal/core/session"
 	coretask "simo/internal/core/task"
 	"simo/internal/platform/httpserver"
 )
@@ -89,6 +90,10 @@ func (m *Module) handleConvList(w http.ResponseWriter, r *http.Request) {
 		writeConvError(w, err)
 		return
 	}
+	m.writeConvList(w, r, sessionID)
+}
+
+func (m *Module) writeConvList(w http.ResponseWriter, r *http.Request, sessionID string) {
 	query := r.URL.Query()
 	filter := ListFilter{
 		Mode:    strings.TrimSpace(query.Get("mode")),
@@ -111,7 +116,11 @@ func (m *Module) handleConvList(w http.ResponseWriter, r *http.Request) {
 		writeConvError(w, err)
 		return
 	}
-	counts, _ := m.sessionTaskCounts(r.Context(), sessionID)
+	counts, err := m.sessionTaskCounts(r.Context(), sessionID)
+	if err != nil {
+		writeConvError(w, err)
+		return
+	}
 	total, err := m.CountConvTasks(r.Context(), sessionID, filter)
 	if err != nil {
 		writeConvError(w, err)
@@ -124,10 +133,25 @@ func (m *Module) handleConvList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleConvGet(w http.ResponseWriter, r *http.Request) {
-	sessionID, err := m.ensureSession(r)
-	if err != nil {
-		writeConvError(w, err)
+	w.Header().Add("Vary", "Accept")
+	sessionID := strings.TrimSpace(r.PathValue("id"))
+	if sessionID == "" {
+		writeTaskDetailNotFound(w, r)
 		return
+	}
+	if m.sessions != nil {
+		if _, err := m.sessions.Get(r.Context(), sessionID); err != nil {
+			if errors.Is(err, coresession.ErrNotFound) {
+				if prefersStructuredTaskError(r.Header.Values("Accept")) {
+					writeTaskDetailNotFound(w, r)
+				} else {
+					httpserver.WriteErrorCode(w, http.StatusNotFound, "task_not_found", "会话不存在")
+				}
+			} else {
+				writeConvError(w, err)
+			}
+			return
+		}
 	}
 	traceLimit := 0
 	if raw := strings.TrimSpace(r.URL.Query().Get("traceLimit")); raw != "" {
@@ -149,6 +173,11 @@ func (m *Module) handleConvGet(w http.ResponseWriter, r *http.Request) {
 	}
 	detail, err := m.ConvTaskDetail(r.Context(), sessionID, strings.TrimSpace(r.PathValue("taskId")), traceLimit, traceBefore)
 	if err != nil {
+		var convErr *ConvError
+		if errors.As(err, &convErr) && convErr.Code == "task_not_found" {
+			writeTaskDetailNotFound(w, r)
+			return
+		}
 		writeConvError(w, err)
 		return
 	}
@@ -201,7 +230,7 @@ func (m *Module) handleConvRetry(w http.ResponseWriter, r *http.Request) {
 		writeConvError(w, err)
 		return
 	}
-	decorateTask(&task)
+	m.decorateTask(r.Context(), &task)
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "task": task, "attempt": attempt, "resetStepCount": reset,
 	})
@@ -223,12 +252,12 @@ func (m *Module) handleConvConfirmation(w http.ResponseWriter, r *http.Request) 
 		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_task_status", "请求体不是合法 JSON")
 		return
 	}
-	task, stepID, err := m.ConfirmConv(r.Context(), taskID, input)
+	task, stepID, err := m.confirmConv(r.Context(), taskID, input, httpserver.IsLoopbackRequest(r))
 	if err != nil {
 		writeConvError(w, err)
 		return
 	}
-	decorateTask(&task)
+	m.decorateTask(r.Context(), &task)
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "task": task, "stepId": stepID, "decision": input.Decision,
 	})
@@ -248,13 +277,16 @@ func (m *Module) handleConvResume(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Reason string `json:"reason"`
 	}
-	_ = m.readJSON(r, &input)
+	if err := m.readJSON(r, &input); err != nil && !errors.Is(err, io.EOF) {
+		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_argument", "请求体不是合法 JSON")
+		return
+	}
 	task, resumedStepID, err := m.ResumeConv(r.Context(), taskID, input.Reason)
 	if err != nil {
 		writeConvError(w, err)
 		return
 	}
-	decorateTask(&task)
+	m.decorateTask(r.Context(), &task)
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "task": task, "resumedStepId": resumedStepID,
 	})

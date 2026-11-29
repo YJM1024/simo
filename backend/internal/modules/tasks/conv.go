@@ -227,87 +227,81 @@ func normalizeStepStatus(status string) string {
 	}
 }
 
-// mirrorSteps 把 task_steps 投影回 tasks.steps JSON（旧客户端兼容）。
-func (m *Module) mirrorSteps(ctx context.Context, taskID string) error {
-	steps, err := m.loadSteps(ctx, taskID)
-	if err != nil {
+// All task creation paths publish the legacy and normalized step representations together.
+func insertTaskAndSteps(ctx context.Context, tx *sql.Tx, task coretask.Task) error {
+	if err := saveTaskConvTx(ctx, tx, task); err != nil {
 		return err
 	}
-	legacy := make([]coretask.Step, 0, len(steps))
-	for _, s := range steps {
-		legacy = append(legacy, coretask.Step{ID: s.ID, Title: s.Title, Status: s.Status})
+	return replaceSteps(ctx, tx, task.ID, taskStepRows(task))
+}
+
+func taskStepRows(task coretask.Task) []ConvStep {
+	steps := make([]ConvStep, 0, len(task.Steps))
+	for i, step := range task.Steps {
+		steps = append(steps, ConvStep{ID: step.ID, TaskID: task.ID, Seq: i + 1, Title: step.Title, Status: step.Status})
 	}
-	payload, _ := json.Marshal(legacy)
+	return steps
+}
+
+// mirrorSteps 把 task_steps 投影回 tasks.steps JSON（旧客户端兼容）。
+func (m *Module) mirrorSteps(ctx context.Context, taskID string) error {
 	return m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE tasks SET steps = ? WHERE id = ?`, string(payload), taskID)
+		var raw string
+		if err := tx.QueryRowContext(ctx, "SELECT steps FROM tasks WHERE id=?", taskID).Scan(&raw); err != nil {
+			return err
+		}
+		var original []coretask.Step
+		if err := json.Unmarshal([]byte(raw), &original); err != nil {
+			return err
+		}
+		phases := make(map[string]string, len(original))
+		for _, step := range original {
+			phases[step.ID] = step.PhaseID
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id,title,status FROM task_steps WHERE task_id=? ORDER BY seq`, taskID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var steps []coretask.Step
+		for rows.Next() {
+			var step coretask.Step
+			if err := rows.Scan(&step.ID, &step.Title, &step.Status); err != nil {
+				return err
+			}
+			step.PhaseID = phases[step.ID]
+			steps = append(steps, step)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(steps) == 0 {
+			return nil
+		}
+		payload, err := json.Marshal(steps)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE tasks SET steps = ? WHERE id = ?`, string(payload), taskID)
 		return err
 	})
 }
 
-// syncStepsFromTask 把内存里的步骤状态回写 task_steps（按 seq 顺序逐项对齐）。
-// mock 执行器只改 tasks.steps 这份兼容 JSON，不写规范化步骤表；这里补上同步，
-// 保证详情接口能观察到步骤推进。任务没有规范化步骤行时不做任何事，旧任务不受影响。
-func (m *Module) syncStepsFromTask(ctx context.Context, task coretask.Task) error {
-	steps, err := m.loadSteps(ctx, task.ID)
-	if err != nil || len(steps) == 0 || len(task.Steps) == 0 {
-		return err
-	}
-	n := len(steps)
-	if len(task.Steps) < n {
-		n = len(task.Steps)
-	}
-	now := time.Now().UnixMilli()
-	changed := false
-	for i := 0; i < n; i++ {
-		status := normalizeStepStatus(task.Steps[i].Status)
-		if steps[i].Status == status {
-			continue
-		}
-		steps[i].Status = status
-		switch status {
-		case "running":
-			if steps[i].StartedAt == 0 {
-				steps[i].StartedAt = now
-			}
-		case "done", "failed", "skipped":
-			if steps[i].FinishedAt == 0 {
-				steps[i].FinishedAt = now
-			}
-		}
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	return m.saveSteps(ctx, task.ID, steps)
-}
-
-func (m *Module) nextTraceSeq(ctx context.Context, taskID string) (int, error) {
-	var seq int
-	err := m.store.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM task_traces WHERE task_id = ?`, taskID).Scan(&seq)
-	if err != nil {
-		return 0, err
-	}
-	return seq + 1, nil
-}
-
 // appendTrace 写一条轨迹并落 task.trace 事件；text 超出 200 字被截断的事件版本。
 func (m *Module) appendTrace(ctx context.Context, task coretask.Task, stepID, category, tool, text string) (ConvTrace, error) {
-	seq, err := m.nextTraceSeq(ctx, task.ID)
-	if err != nil {
-		return ConvTrace{}, err
-	}
 	trace := ConvTrace{
 		ID:       "tr-" + randomHex(8),
 		TaskID:   task.ID,
 		StepID:   stepID,
-		Seq:      seq,
 		Category: category,
 		Tool:     tool,
 		Text:     text,
 		At:       time.Now().UnixMilli(),
 	}
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM task_traces WHERE task_id = ?`, task.ID).Scan(&trace.Seq); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO task_traces(id, task_id, step_id, seq, category, tool, text, at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			trace.ID, trace.TaskID, trace.StepID, trace.Seq, trace.Category, trace.Tool, trace.Text, trace.At)
@@ -591,26 +585,6 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 	}
 	input = normalized
 
-	if input.ClientMutationID != "" {
-		var batchID string
-		err := m.store.QueryRow(ctx, `SELECT id FROM task_batches WHERE session_id = ? AND client_mutation_id = ?`,
-			sessionID, input.ClientMutationID).Scan(&batchID)
-		if err == nil {
-			tasks, listErr := m.tasksByBatch(ctx, batchID)
-			if listErr != nil {
-				return BatchCreateResult{}, listErr
-			}
-			counts, _ := m.sessionTaskCounts(ctx, sessionID)
-			var messageID string
-			_ = m.store.QueryRow(ctx, `SELECT message_id FROM task_batches WHERE id = ?`, batchID).Scan(&messageID)
-			return BatchCreateResult{BatchID: batchID, Tasks: tasks, MessageID: messageID,
-				Counts: counts, Idempotent: true, Total: len(tasks)}, nil
-		}
-		if err != sql.ErrNoRows {
-			return BatchCreateResult{}, fmt.Errorf("查询幂等记录失败: %w", err)
-		}
-	}
-
 	now := time.Now().UnixMilli()
 	batchID := "batch-" + randomHex(8)
 	kind := strings.TrimSpace(input.Kind)
@@ -628,7 +602,7 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 			SessionID:   sessionID,
 			Title:       raw.Title,
 			Kind:        kind,
-			Status:      coretask.StatusPending,
+			Status:      coretask.StatusQueued,
 			Payload:     firstNonEmptyWorkflow(raw.Payload, raw.Goal, raw.Title),
 			Phases:      defaultPhases(),
 			Progress:    0,
@@ -644,6 +618,11 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 			CreatedAt:   now,
 			UpdatedAt:   now,
 			Complexity:  input.Complexity,
+		}
+		if len(raw.DependsOn) > 0 {
+			task.Status = coretask.StatusPending
+			task.WaitingReason = WaitingDependency
+			task.WaitingSince = now
 		}
 		if task.Mode == "plan" {
 			template := defaultSteps()
@@ -680,30 +659,34 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 	}
 	messageID = "msg-" + randomHex(8)
 
-	err = m.store.Write(ctx, func(tx *sql.Tx) error {
+	replay := false
+	err = m.createTasksWithDirs(ctx, func(tx *sql.Tx) ([]coretask.Task, error) {
+		if input.ClientMutationID != "" {
+			err := tx.QueryRowContext(ctx, `SELECT id,message_id FROM task_batches WHERE session_id=? AND client_mutation_id=?`, sessionID, input.ClientMutationID).Scan(&batchID, &messageID)
+			if err == nil {
+				replay = true
+				return nil, nil
+			}
+			if err != sql.ErrNoRows {
+				return nil, err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO task_batches
 			(id, session_id, client_mutation_id, task_count, message_id, created_at)
 			VALUES (?, ?, ?, ?, ?, ?)`,
 			batchID, sessionID, input.ClientMutationID, len(built), messageID, now); err != nil {
-			return err
+			return nil, err
 		}
 		for i := range built {
 			task := built[i]
-			if err := saveTaskConvTx(ctx, tx, task); err != nil {
-				return err
-			}
-			steps := make([]ConvStep, 0, len(task.Steps))
-			for j, step := range task.Steps {
-				steps = append(steps, ConvStep{ID: step.ID, TaskID: task.ID, Seq: j + 1, Title: step.Title, Status: step.Status})
-			}
-			if err := replaceSteps(ctx, tx, task.ID, steps); err != nil {
-				return err
+			if err := insertTaskAndSteps(ctx, tx, task); err != nil {
+				return nil, err
 			}
 			for _, dep := range input.Tasks[i].DependsOn {
 				depID := keyToID[strings.TrimSpace(dep)]
 				if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO task_deps(task_id, dep_id, join_mode, created_at)
 					VALUES (?, ?, ?, ?)`, task.ID, depID, input.Tasks[i].JoinMode, now); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
@@ -711,21 +694,26 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 			(id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id, finished_at, internal, batch_id)
 			VALUES (?, ?, 'agent', ?, ?, 'done', ?, '', '', '', 'task', '', ?, 0, ?)`,
 			messageID, sessionID, messageText, now, built[0].ID, now, batchID)
-		return err
+		return built, err
 	})
 	if err != nil {
 		return BatchCreateResult{}, fmt.Errorf("创建任务失败: %w", err)
 	}
 
-	// 任务目录随任务行落库后立即建好：批量创建是 chat DELEGATE 的唯一入口，
-	// 执行器与内部报告都按 code/data/output/_internal 四个区域写盘。
-	for i := range built {
-		m.ensureTaskDirs(ctx, sessionID, built[i].ID)
+	if replay {
+		saved, err := m.tasksByBatch(ctx, batchID)
+		if err != nil {
+			return BatchCreateResult{}, err
+		}
+		counts, err := m.sessionTaskCounts(ctx, sessionID)
+		if err != nil {
+			return BatchCreateResult{}, err
+		}
+		return BatchCreateResult{BatchID: batchID, Tasks: saved, MessageID: messageID, Counts: counts, Idempotent: true, Total: len(saved)}, nil
 	}
-
 	// 事件顺序：全部 task.created 按 orderIndex，再逐步 task.step，最后 message.created。
 	for i := range built {
-		m.emit(ctx, eventlog.TypeTaskCreated, m.taskEventV2(built[i], nil))
+		m.emit(ctx, eventlog.TypeTaskCreated, m.taskEventV2(ctx, built[i], nil))
 	}
 	for i := range built {
 		steps, _ := m.loadSteps(ctx, built[i].ID)
@@ -741,7 +729,7 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 
 	// 依赖不满足的任务进入 dependency 等待；其余入队执行。
 	for i := range built {
-		m.afterCreate(ctx, built[i], input.Tasks[i].DependsOn, keyToID)
+		m.afterCreate(ctx, built[i])
 	}
 	tasks, err := m.tasksByBatch(ctx, batchID)
 	if err != nil {
@@ -752,40 +740,12 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 		Counts: counts, Total: len(tasks)}, nil
 }
 
-func (m *Module) afterCreate(ctx context.Context, task coretask.Task, deps []string, keyToID map[string]string) {
-	if len(deps) > 0 {
-		for _, dep := range deps {
-			depID := keyToID[strings.TrimSpace(dep)]
-			depTask, err := m.getTask(ctx, depID)
-			if err != nil {
-				continue
-			}
-			if depTask.Status != coretask.StatusDone {
-				m.enterWaiting(ctx, task.ID, WaitingDependency)
-				return
-			}
-		}
+func (m *Module) afterCreate(ctx context.Context, task coretask.Task) {
+	if task.WaitingReason == WaitingDependency {
+		m.markDependencyReady(ctx, task.ID)
+		return
 	}
 	m.startAttempt(task.ID, task.Attempt)
-}
-
-// enterWaiting 写 waiting_reason/waiting_since 并按 displayStatus 发 task.updated。
-func (m *Module) enterWaiting(ctx context.Context, taskID, reason string) {
-	task, err := m.getTask(ctx, taskID)
-	if err != nil {
-		return
-	}
-	if task.WaitingReason == reason {
-		return
-	}
-	task.WaitingReason = reason
-	task.WaitingSince = time.Now().UnixMilli()
-	task.UpdatedAt = task.WaitingSince
-	if err := m.saveTask(ctx, task); err != nil {
-		m.log.Error("保存等待状态失败", "err", err, "taskId", taskID)
-		return
-	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status", "waitingReason"}))
 }
 
 func (m *Module) leaveWaiting(ctx context.Context, taskID string) (coretask.Task, error) {
@@ -799,7 +759,7 @@ func (m *Module) leaveWaiting(ctx context.Context, taskID string) (coretask.Task
 	if err := m.saveTask(ctx, task); err != nil {
 		return coretask.Task{}, err
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"waitingReason"}))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"waitingReason"}))
 	return task, nil
 }
 
@@ -815,10 +775,17 @@ func (m *Module) tasksByBatch(ctx context.Context, batchID string) ([]coretask.T
 		if err != nil {
 			return nil, err
 		}
-		decorateTask(&task)
 		out = append(out, task)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	_ = rows.Close()
+	m.assignTaskExecutors(ctx, out)
+	for i := range out {
+		decorateTask(&out[i])
+	}
+	return out, nil
 }
 
 // sessionTaskCounts 统计会话内全部任务（按展示态）。
@@ -841,8 +808,8 @@ func (m *Module) sessionTaskCounts(ctx context.Context, sessionID string) (map[s
 	return counts, rows.Err()
 }
 
-func (m *Module) taskEventV2(task coretask.Task, changed []string) map[string]any {
-	payload := taskEvent(task, "", "")
+func (m *Module) taskEventV2(ctx context.Context, task coretask.Task, changed []string) map[string]any {
+	payload := m.taskEvent(ctx, task, "", "")
 	payload["displayStatus"] = displayStatus(task.Status)
 	payload["mode"] = task.Mode
 	payload["batchId"] = task.BatchID
@@ -875,6 +842,7 @@ type ListFilter struct {
 
 // convTaskFilter 构造列表/计数的 WHERE 子句，保证 total 与列表用同一套筛选。
 func convTaskFilter(sessionID string, filter ListFilter) (string, []any, error) {
+	filter.Mode = strings.TrimSpace(filter.Mode)
 	statuses := make([]string, 0, len(filter.Status))
 	for _, raw := range filter.Status {
 		raw = strings.TrimSpace(raw)
@@ -981,20 +949,24 @@ func (m *Module) ListConvTasks(ctx context.Context, sessionID string, filter Lis
 		if err != nil {
 			return nil, false, "", err
 		}
-		decorateTask(&task)
 		out = append(out, task)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, "", err
 	}
+	_ = rows.Close()
 	hasMore := len(out) > filter.Limit
 	if hasMore {
 		out = out[:filter.Limit]
 	}
+	m.assignTaskExecutors(ctx, out)
+	for i := range out {
+		decorateTask(&out[i])
+	}
 	// PRD-TASK-005：列表里的每条任务带上所在会话的直接子会话，父层据此显示「含 N 个子会话」。
 	m.decorateChildSessions(ctx, out)
 	nextBefore := ""
-	if len(out) > 0 {
+	if hasMore {
 		last := out[len(out)-1]
 		nextBefore = strconv.FormatInt(last.UpdatedAt, 10) + ":" + last.ID
 	}
@@ -1091,12 +1063,16 @@ func (m *Module) ConvTaskDetail(ctx context.Context, sessionID, taskID string, t
 		// 跨会话一律 404，且不返回任何正文。
 		return ConvDetail{}, errTaskNotFound()
 	}
-	decorateTask(&task)
+	m.decorateTask(ctx, &task)
 	// PRD-TASK-005：详情同样带直接子会话，父层「含 N 个子会话」与列表口径一致。
 	m.decorateChildSessionsOne(ctx, &task)
 	steps, err := m.loadSteps(ctx, task.ID)
 	if err != nil {
 		return ConvDetail{}, err
+	}
+	if len(steps) == 0 {
+		// Previous versions stored workflow and standalone steps only on the task row.
+		steps = taskStepRows(task)
 	}
 	currentStepID := ""
 	for _, step := range steps {
@@ -1174,7 +1150,13 @@ func parseBudgetWith(raw string, fallbackSteps, fallbackTokens int) map[string]a
 		return budget
 	}
 	for key, value := range parsed {
-		budget[normalizeBudgetKey(key)] = value
+		canonical := normalizeBudgetKey(key)
+		if canonical != key {
+			if _, exists := parsed[canonical]; exists {
+				continue
+			}
+		}
+		budget[canonical] = value
 	}
 	return budget
 }
@@ -1297,41 +1279,42 @@ func normalizeBudgetKey(key string) string {
 
 // Transition 校验并落一条迁移；非法迁移返回 409。
 func (m *Module) Transition(ctx context.Context, taskID, to string, touch func(*coretask.Task)) (coretask.Task, error) {
-	task, err := m.getTask(ctx, taskID)
-	if err == ErrNotFound {
-		return coretask.Task{}, errTaskNotFound()
-	}
-	if err != nil {
-		return coretask.Task{}, err
-	}
-	if canTransition(task.Status, to) {
+	var task coretask.Task
+	var notice string
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id = ?", taskID))
+		if err == sql.ErrNoRows {
+			return errTaskNotFound()
+		}
+		if err != nil {
+			return err
+		}
+		if !canTransition(task.Status, to) {
+			return errStateConflict(task.Status)
+		}
 		task.Status = to
 		if touch != nil {
 			touch(&task)
 		}
 		task.UpdatedAt = time.Now().UnixMilli()
-		if err := m.saveTask(ctx, task); err != nil {
-			return coretask.Task{}, err
+		if err := saveTaskConvTx(ctx, tx, task); err != nil {
+			return err
 		}
-		m.finalizeTask(ctx, &task)
-		return task, nil
+		if isTerminalStatus(to) && task.EndMessageID == "" {
+			notice, err = finishTaskNoticeTx(ctx, tx, &task)
+		}
+		return err
+	})
+	if err != nil {
+		return coretask.Task{}, err
 	}
-	// running→running 只允许改 waiting_reason。
-	if task.Status == coretask.StatusRunning {
-		if touch != nil {
-			touch(&task)
-		}
-		task.UpdatedAt = time.Now().UnixMilli()
-		if err := m.saveTask(ctx, task); err != nil {
-			return coretask.Task{}, err
-		}
-		return task, nil
-	}
-	return coretask.Task{}, errStateConflict(task.Status)
+	m.publishTaskCompletion(ctx, task, notice)
+	return task, nil
 }
 
 // CancelScope 取消任务。scope=self 只取消本任务；scope=chain 按依赖关系向下游传播：
-// 已完成的下游保留结果不动，未开始的下游直接取消，进行中的下游中断并落一条中断轨迹。
+// 已完成的下游保留结果，未开始的下游保持依赖等待，进行中的下游中断并落一条中断轨迹。
 // 取消不会级联到上游，也不会把等待中的下游标成失败。
 func (m *Module) CancelScope(ctx context.Context, taskID, scope string) (coretask.Task, []string, bool, error) {
 	if scope == "" {
@@ -1348,6 +1331,7 @@ func (m *Module) CancelScope(ctx context.Context, taskID, scope string) (coretas
 		return coretask.Task{}, nil, false, err
 	}
 	if isTerminalStatus(task.Status) {
+		m.decorateTask(ctx, &task)
 		return task, nil, false, nil
 	}
 	targets := []string{task.ID}
@@ -1370,45 +1354,43 @@ func (m *Module) CancelScope(ctx context.Context, taskID, scope string) (coretas
 		if err != nil {
 			continue
 		}
+		status, reason := coretask.StatusCancelled, "已取消"
 		if id != task.ID {
-			// 下游不级联改状态：只中断已启动（running）的，未启动的保持 pending 继续等依赖，
-			// 已完成的保留结果。ct-conv-535 裁定：cancelled[] 只含目标自身。
 			if current.Status != coretask.StatusRunning {
 				continue
 			}
-			m.stopAttemptWithin(id, deadline)
-			if _, err := m.markInterruptedConv(ctx, id, "上游任务取消，执行中断"); err != nil {
-				return coretask.Task{}, nil, false, err
-			}
-			interrupted++
+			status, reason = coretask.StatusInterrupted, "上游任务取消，执行中断"
+		} else if current.Attempt != task.Attempt {
 			continue
 		}
-		m.stopAttemptWithin(id, deadline)
-		if _, err := m.markCancelledConv(ctx, id, "已取消"); err != nil {
+		m.stopAttemptWithin(id, current.Attempt, deadline)
+		_, changed, err := m.stopTaskState(ctx, id, current.Attempt, status, reason)
+		if err != nil {
 			return coretask.Task{}, nil, false, err
 		}
-		cancelled = append(cancelled, id)
+		if changed {
+			if id == task.ID {
+				cancelled = append(cancelled, id)
+			} else {
+				interrupted++
+			}
+		}
 	}
 	updated, err := m.getTask(ctx, taskID)
 	if err != nil {
 		return coretask.Task{}, nil, false, err
 	}
-	decorateTask(&updated)
+	m.decorateTask(ctx, &updated)
 	return updated, cancelled, len(cancelled) > 0 || interrupted > 0, nil
-}
-
-// stopAttempt 取消在跑的执行器并最多等 5 秒，避免取消接口被不响应的执行器拖住。
-func (m *Module) stopAttempt(id string) {
-	m.stopAttemptWithin(id, time.Now().Add(5*time.Second))
 }
 
 // stopAttemptWithin 把等待上限压到同一个截止时间：整链取消时多个执行器共享 5 秒预算，
 // 不会按目标数线性放大接口耗时。
-func (m *Module) stopAttemptWithin(id string, deadline time.Time) {
+func (m *Module) stopAttemptWithin(id string, attempt int, deadline time.Time) {
 	m.mu.Lock()
 	handle := m.active[id]
 	m.mu.Unlock()
-	if handle == nil {
+	if handle == nil || handle.attempt != attempt {
 		return
 	}
 	handle.cancel()
@@ -1481,84 +1463,79 @@ func (m *Module) orderTaskIDs(ctx context.Context, ids []string) ([]string, erro
 	return out, rows.Err()
 }
 
-// markInterruptedConv 让运行中的任务走中断流程：状态置 interrupted，运行中步骤回 pending，
-// 已完成步骤与产出保留，attempt 不增，并落一条中断轨迹。
-func (m *Module) markInterruptedConv(ctx context.Context, id, reason string) (coretask.Task, error) {
-	task, err := m.getTask(ctx, id)
-	if err != nil {
-		return coretask.Task{}, err
-	}
-	if isTerminalStatus(task.Status) {
-		return task, nil
-	}
-	now := time.Now().UnixMilli()
-	runningStep := ""
-	steps, _ := m.loadSteps(ctx, id)
-	for i := range steps {
-		if steps[i].Status == "running" {
-			runningStep = steps[i].ID
-			steps[i].Status = "pending"
-			steps[i].StartedAt = 0
-		}
-	}
-	if len(steps) > 0 {
-		if err := m.saveSteps(ctx, id, steps); err != nil {
-			return coretask.Task{}, err
-		}
-		_ = m.mirrorSteps(ctx, id)
-	}
-	task.Status = coretask.StatusInterrupted
-	task.WaitingReason = ""
-	task.WaitingSince = 0
-	task.Outcome = "interrupted"
-	task.Summary = reason
-	task.FinishedAt = now
-	task.UpdatedAt = now
-	if err := m.saveTask(ctx, task); err != nil {
-		return coretask.Task{}, err
-	}
-	_, _ = m.appendTrace(ctx, task, runningStep, "interrupt", "", reason)
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status"}))
-	m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(task, nil))
-	m.finalizeTask(ctx, &task)
-	return task, nil
+// stopTaskState commits both step representations and the terminal task row
+// together. A cancellation requested for an older attempt cannot affect a retry.
+func (m *Module) stopTaskState(ctx context.Context, id string, attempt int, status, reason string) (coretask.Task, bool, error) {
+	return m.stopTaskWithOutcome(ctx, id, attempt, status, status, reason)
 }
 
-func (m *Module) markCancelledConv(ctx context.Context, id, summary string) (coretask.Task, error) {
-	task, err := m.getTask(ctx, id)
-	if err != nil {
-		return coretask.Task{}, err
-	}
-	task.Status = coretask.StatusCancelled
-	task.Summary = summary
-	task.WaitingReason = ""
-	task.WaitingSince = 0
-	task.FinishedAt = time.Now().UnixMilli()
-	task.UpdatedAt = task.FinishedAt
-	task.Progress = 0
-	if err := m.saveTask(ctx, task); err != nil {
-		return coretask.Task{}, err
-	}
-	steps, _ := m.loadSteps(ctx, id)
-	now := task.UpdatedAt
-	for i := range steps {
-		if steps[i].Status == "running" {
-			// 回 pending 的步骤不再算已启动，与整链中断路径保持一致。
-			steps[i].StartedAt = 0
+// Partial workflows leave work that has already started to finish.
+func (m *Module) dropPendingTask(ctx context.Context, observed coretask.Task, summary string) (coretask.Task, bool, error) {
+	return m.stopTaskWithOutcome(ctx, observed.ID, observed.Attempt, coretask.StatusCancelled, "dropped", summary)
+}
+
+func (m *Module) stopTaskWithOutcome(ctx context.Context, id string, attempt int, status, outcome, reason string) (coretask.Task, bool, error) {
+	var task coretask.Task
+	changed := false
+	var stepID, notice string
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", id))
+		if err != nil || task.Attempt != attempt || isTerminalStatus(task.Status) {
+			return err
 		}
-		if steps[i].Status == "running" || steps[i].Status == "pending" {
-			steps[i].Status = "pending"
+		if outcome == "dropped" && task.Status != coretask.StatusPending && task.Status != coretask.StatusQueued {
+			return nil
 		}
-		steps[i].FinishedAt = now
+		if status == coretask.StatusInterrupted {
+			if task.Status != coretask.StatusRunning {
+				return nil
+			}
+			err = tx.QueryRowContext(ctx, "SELECT id FROM task_steps WHERE task_id=? AND status='running' ORDER BY seq LIMIT 1", id).Scan(&stepID)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+		}
+		for i := range task.Steps {
+			if task.Steps[i].Status == "running" {
+				task.Steps[i].Status = "pending"
+			}
+		}
+		for i := range task.Phases {
+			if task.Phases[i].Status == "running" {
+				task.Phases[i].Status = "pending"
+			}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE task_steps SET status='pending',started_at=0,finished_at=0
+			WHERE task_id=? AND status='running'`, id)
+		if err != nil {
+			return err
+		}
+		task.Status, task.Outcome, task.Summary = status, outcome, reason
+		task.WaitingReason, task.WaitingSince = "", 0
+		task.FinishedAt = time.Now().UnixMilli()
+		task.UpdatedAt = task.FinishedAt
+		if status == coretask.StatusCancelled {
+			task.Progress = 0
+		}
+		if err := saveTaskConvTx(ctx, tx, task); err != nil {
+			return err
+		}
+		notice, err = finishTaskNoticeTx(ctx, tx, &task)
+		changed = err == nil
+		return err
+	})
+	if err != nil || !changed {
+		return task, false, err
 	}
-	if len(steps) > 0 {
-		_ = m.saveSteps(ctx, id, steps)
-		_ = m.mirrorSteps(ctx, id)
+	if status == coretask.StatusInterrupted {
+		_, _ = m.appendTrace(ctx, task, stepID, "interrupt", "", reason)
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status"}))
-	m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(task, nil))
-	m.finalizeTask(ctx, &task)
-	return task, nil
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status"}))
+	m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(ctx, task, nil))
+	m.emitProgress(ctx, task)
+	m.publishTaskCompletion(ctx, task, notice)
+	return task, true, nil
 }
 
 func (m *Module) transitiveDeps(ctx context.Context, taskID string) ([]string, error) {
@@ -1606,65 +1583,52 @@ func (m *Module) RetryConv(ctx context.Context, taskID string) (coretask.Task, i
 	if !retryableStatus(task.Status) {
 		return coretask.Task{}, 0, 0, errStateConflict(task.Status)
 	}
-	m.stopAttempt(task.ID)
-	task, reset, err := m.requeueConv(ctx, task.ID)
+	m.stopAttemptWithin(task.ID, task.Attempt, time.Now().Add(5*time.Second))
+	task, reset, err := m.requeueAttempt(ctx, task.ID, task.Attempt)
 	if err != nil {
 		return coretask.Task{}, 0, 0, err
 	}
-	m.startAttempt(task.ID, task.Attempt)
+	m.startRetriedTask(task)
 	m.retryDownstreamConv(ctx, task.ID)
 	return task, task.Attempt, reset, nil
 }
 
-// requeueConv 把一条终态任务重置为 queued：attempt 加一、步骤全回 pending、清等待与失败信息。
-func (m *Module) requeueConv(ctx context.Context, taskID string) (coretask.Task, int, error) {
-	task, err := m.getTask(ctx, taskID)
+// requeueAttempt starts a new generation only if the observed generation still owns the row.
+func (m *Module) requeueAttempt(ctx context.Context, id string, previous int) (coretask.Task, int, error) {
+	var task coretask.Task
+	var reset int
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", id))
+		if err != nil {
+			return err
+		}
+		if task.Attempt != previous || !retryableStatus(task.Status) {
+			return errStateConflict(task.Status)
+		}
+		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM task_steps WHERE task_id=? AND status!='pending'", id).Scan(&reset); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE task_steps SET status='pending',summary='',fail_reason='',started_at=0,finished_at=0 WHERE task_id=?`, id); err != nil {
+			return err
+		}
+		task.Attempt++
+		task.Status = coretask.StatusQueued
+		task.ReportMessageID, task.EndMessageID = "", ""
+		m.resetBudgetUsage(&task, false)
+		task.Progress = 0
+		task.Summary, task.Outcome, task.FailReason = "", "", ""
+		task.WaitingReason, task.WaitingSince = "", 0
+		task.StartedAt, task.FinishedAt = 0, 0
+		task.Phases = resetPhases(task.Phases)
+		task.Steps = resetSteps(task.Steps)
+		task.UpdatedAt = time.Now().UnixMilli()
+		return saveTaskConvTx(ctx, tx, task)
+	})
 	if err != nil {
 		return coretask.Task{}, 0, err
 	}
-	steps, err := m.loadSteps(ctx, taskID)
-	if err != nil {
-		return coretask.Task{}, 0, err
-	}
-	now := time.Now().UnixMilli()
-	reset := 0
-	for i := range steps {
-		if steps[i].Status != "pending" {
-			reset++
-		}
-		steps[i].Status = "pending"
-		steps[i].Summary = ""
-		steps[i].FailReason = ""
-		steps[i].StartedAt = 0
-		steps[i].FinishedAt = 0
-	}
-	if len(steps) > 0 {
-		if err := m.saveSteps(ctx, taskID, steps); err != nil {
-			return coretask.Task{}, 0, err
-		}
-	}
-	task.Attempt++
-	task.Status = coretask.StatusQueued
-	// 新 attempt 结束时再写一条结束消息，旧的 end_message_id 不能挡住 CAS。
-	task.EndMessageID = ""
-	task.Progress = 0
-	task.Summary = ""
-	task.Outcome = ""
-	task.FailReason = ""
-	task.WaitingReason = ""
-	task.WaitingSince = 0
-	task.StartedAt = 0
-	task.FinishedAt = 0
-	task.Phases = resetPhases(task.Phases)
-	task.Steps = resetSteps(task.Steps)
-	// 新 attempt 从第一步重跑，两维用量归零；上限沿用任务原有配置。
-	m.resetBudgetUsage(&task, false)
-	task.UpdatedAt = now
-	if err := m.saveTask(ctx, task); err != nil {
-		return coretask.Task{}, 0, err
-	}
-	_ = m.mirrorSteps(ctx, taskID)
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status", "attempt", "progress"}))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "attempt", "progress"}))
 	m.emitProgress(ctx, task)
 	return task, reset, nil
 }
@@ -1689,12 +1653,12 @@ func (m *Module) retryDownstreamConv(ctx context.Context, taskID string) {
 		default:
 			continue
 		}
-		m.stopAttempt(id)
-		retried, _, err := m.requeueConv(ctx, id)
+		m.stopAttemptWithin(id, current.Attempt, time.Now().Add(5*time.Second))
+		retried, _, err := m.requeueAttempt(ctx, id, current.Attempt)
 		if err != nil {
 			continue
 		}
-		m.startAttempt(retried.ID, retried.Attempt)
+		m.startRetriedTask(retried)
 	}
 }
 
@@ -1706,6 +1670,10 @@ type ConfirmationInput struct {
 
 // ConfirmConv 处理 confirmation 等待：confirm 继续，cancel 失败收口。
 func (m *Module) ConfirmConv(ctx context.Context, taskID string, input ConfirmationInput) (coretask.Task, string, error) {
+	return m.confirmConv(ctx, taskID, input, true)
+}
+
+func (m *Module) confirmConv(ctx context.Context, taskID string, input ConfirmationInput, allowToolDecision bool) (coretask.Task, string, error) {
 	if input.Decision != "confirm" && input.Decision != "cancel" {
 		return coretask.Task{}, "", newConvError(400, "invalid_argument", "decision 只能是 confirm 或 cancel")
 	}
@@ -1722,7 +1690,10 @@ func (m *Module) ConfirmConv(ctx context.Context, taskID string, input Confirmat
 	if task.WaitingReason != WaitingConfirmation {
 		return coretask.Task{}, "", errStateConflict(task.Status)
 	}
-	steps, _ := m.loadSteps(ctx, task.ID)
+	steps, err := m.loadSteps(ctx, task.ID)
+	if err != nil {
+		return coretask.Task{}, "", err
+	}
 	currentStepID := ""
 	for _, step := range steps {
 		if step.Status == "running" {
@@ -1741,9 +1712,6 @@ func (m *Module) ConfirmConv(ctx context.Context, taskID string, input Confirmat
 				break
 			}
 		}
-		if len(steps) > 0 {
-			_ = m.saveSteps(ctx, task.ID, steps)
-		}
 		task.Status = coretask.StatusFailed
 		task.FailReason = "用户取消"
 		task.Outcome = "cancelled_by_user"
@@ -1752,55 +1720,83 @@ func (m *Module) ConfirmConv(ctx context.Context, taskID string, input Confirmat
 		task.WaitingSince = 0
 		task.FinishedAt = now
 		task.UpdatedAt = now
-		if err := m.saveTask(ctx, task); err != nil {
+		if err := m.commitTaskConfirmation(ctx, &task, steps, false, allowToolDecision); err != nil {
 			return coretask.Task{}, "", err
 		}
 		_ = m.mirrorSteps(ctx, task.ID)
-		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status", "waitingReason"}))
-		m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(task, nil))
-		m.finalizeTask(ctx, &task)
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "waitingReason"}))
+		m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(ctx, task, nil))
 		return task, currentStepID, nil
 	}
 	// confirm：清等待，继续执行。trigger_count 只记依赖放行与资源恢复，
 	// 确认放行不计入，否则 each 的“已完成前置数”会被确认次数挤占。
-	// 确认前挂起的工具审批在这里真正放行（补会话授权），执行器续跑时直接通过；
-	// 放行失败则保持等待，避免出现“已确认但工具仍被拦”的半状态。
-	if err := m.releaseTaskApprovals(ctx, task); err != nil {
-		return coretask.Task{}, "", newConvError(500, "internal", "放行待审批工具失败")
-	}
 	task.WaitingReason = ""
 	task.WaitingSince = 0
 	task.UpdatedAt = now
 	if task.Status != coretask.StatusRunning {
 		task.Status = coretask.StatusRunning
 	}
-	if err := m.saveTask(ctx, task); err != nil {
+	if err := m.commitTaskConfirmation(ctx, &task, nil, true, allowToolDecision); err != nil {
 		return coretask.Task{}, "", err
-	}
-	if currentStepID != "" {
-		for i := range steps {
-			if steps[i].ID == currentStepID && steps[i].Status == "pending" {
-				steps[i].Status = "running"
-				steps[i].StartedAt = now
-			}
-		}
-		if err := m.saveSteps(ctx, task.ID, steps); err != nil {
-			return coretask.Task{}, "", err
-		}
 	}
 	for _, step := range steps {
 		if step.ID == currentStepID {
 			m.emitStepEvent(ctx, task, step)
 		}
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status", "waitingReason"}))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "waitingReason"}))
 	m.mu.Lock()
 	active := m.active[task.ID]
 	m.mu.Unlock()
-	if active == nil {
+	if active == nil || m.executor != nil {
 		m.startAttempt(task.ID, task.Attempt)
 	}
 	return task, currentStepID, nil
+}
+
+// Persist the user's choice and the one pending tool decision in the same writer transaction.
+func (m *Module) commitTaskConfirmation(ctx context.Context, task *coretask.Task, steps []ConvStep, confirm, allowToolDecision bool) error {
+	var notice string
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		var waiting, status string
+		var attempt int
+		if err := tx.QueryRowContext(ctx, "SELECT waiting_reason, status, attempt FROM tasks WHERE id=?", task.ID).Scan(&waiting, &status, &attempt); err != nil {
+			return err
+		}
+		if waiting != WaitingConfirmation || attempt != task.Attempt {
+			return errStateConflict(status)
+		}
+		if approvals, ok := m.executor.(taskApprovalReleaser); ok {
+			settled, err := approvals.DecideTaskApproval(ctx, tx, *task, confirm, allowToolDecision)
+			if err != nil {
+				return err
+			}
+			if !settled {
+				if confirm && !allowToolDecision {
+					return newConvError(403, "local_approval_required", "工具审批仅允许本机访问")
+				}
+				return errStateConflict(status)
+			}
+		}
+		if len(steps) > 0 {
+			if err := replaceSteps(ctx, tx, task.ID, steps); err != nil {
+				return err
+			}
+		}
+		if err := saveTaskConvTx(ctx, tx, *task); err != nil {
+			return err
+		}
+		if !confirm {
+			var err error
+			notice, err = finishTaskNoticeTx(ctx, tx, task)
+			return err
+		}
+		return nil
+	})
+	if err == nil {
+		m.publishTaskCompletion(ctx, *task, notice)
+	}
+	return err
 }
 
 // ResumeConv 解除 resource 等待。
@@ -1808,60 +1804,52 @@ func (m *Module) ResumeConv(ctx context.Context, taskID, reason string) (coretas
 	if len([]rune(reason)) > 200 {
 		return coretask.Task{}, "", newConvError(400, "invalid_argument", "reason 不能超过 200 字")
 	}
-	task, err := m.getTask(ctx, taskID)
-	if err == ErrNotFound {
-		return coretask.Task{}, "", errTaskNotFound()
-	}
+	var task coretask.Task
+	var resumed string
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", taskID))
+		if err == sql.ErrNoRows {
+			return errTaskNotFound()
+		}
+		if err != nil {
+			return err
+		}
+		if task.WaitingReason != WaitingResource || isTerminalStatus(task.Status) {
+			return errStateConflict(task.Status)
+		}
+		now := time.Now().UnixMilli()
+		// 优先沿用当前步骤，旧任务可能没有规范化步骤。
+		err = tx.QueryRowContext(ctx, `SELECT id FROM task_steps WHERE task_id=? AND status IN ('running','pending','failed')
+			ORDER BY CASE WHEN status='running' THEN 0 ELSE 1 END, seq LIMIT 1`, taskID).Scan(&resumed)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if resumed != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE task_steps SET status='running', started_at=?, fail_reason='', finished_at=0
+				WHERE task_id=? AND id=? AND status<>'running'`, now, taskID, resumed); err != nil {
+				return err
+			}
+			for i := range task.Steps {
+				if task.Steps[i].ID == resumed {
+					task.Steps[i].Status = "running"
+					break
+				}
+			}
+		}
+		task.Status = coretask.StatusRunning
+		task.WaitingReason, task.WaitingSince = "", 0
+		task.Outcome = ""
+		m.resetBudgetUsage(&task, true)
+		task.TriggerCount++
+		task.UpdatedAt = now
+		return saveTaskConvTx(ctx, tx, task)
+	})
 	if err != nil {
 		return coretask.Task{}, "", err
 	}
-	if task.WaitingReason != WaitingResource {
-		return coretask.Task{}, "", errStateConflict(task.Status)
-	}
-	steps, _ := m.loadSteps(ctx, task.ID)
-	resumed := ""
-	now := time.Now().UnixMilli()
-	for i := range steps {
-		if steps[i].Status == "running" {
-			resumed = steps[i].ID
-			break
-		}
-	}
-	if resumed == "" {
-		for i := range steps {
-			if steps[i].Status == "pending" || steps[i].Status == "failed" {
-				steps[i].Status = "running"
-				steps[i].StartedAt = now
-				steps[i].FailReason = ""
-				resumed = steps[i].ID
-				break
-			}
-		}
-	}
-	if len(steps) > 0 {
-		if err := m.saveSteps(ctx, task.ID, steps); err != nil {
-			return coretask.Task{}, "", err
-		}
-	}
-	task.Status = coretask.StatusRunning
-	task.WaitingReason = ""
-	task.WaitingSince = 0
-	// 恢复计入 trigger_count（T03 卡口径）：已完成步骤原样保留，只从暂停步继续。
-	// 预算用量清零并追加一档默认窗口，否则暂停时已耗尽的预算会立刻再次触顶。
-	task.Outcome = ""
-	m.resetBudgetUsage(&task, true)
-	task.TriggerCount++
-	task.UpdatedAt = now
-	if err := m.saveTask(ctx, task); err != nil {
-		return coretask.Task{}, "", err
-	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, []string{"status", "waitingReason"}))
-	m.mu.Lock()
-	active := m.active[task.ID]
-	m.mu.Unlock()
-	if active == nil {
-		m.startAttempt(task.ID, task.Attempt)
-	}
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "waitingReason"}))
+	m.startAttempt(task.ID, task.Attempt)
 	return task, resumed, nil
 }
 
@@ -2047,8 +2035,12 @@ type DeliverablesResult struct {
 }
 
 func (m *Module) taskDeliverables(ctx context.Context, taskID string) ([]DeliverableFile, error) {
-	rows, err := m.store.Query(ctx, `SELECT id, task_id, name, mime, size, created_at FROM task_artifacts
-		WHERE task_id = ? AND delivery_kind = 'user_delivery' ORDER BY created_at ASC, id ASC`, taskID)
+	return readTaskDeliverables(ctx, taskID, m.store.Query)
+}
+
+func readTaskDeliverables(ctx context.Context, taskID string, query func(context.Context, string, ...any) (*sql.Rows, error)) ([]DeliverableFile, error) {
+	rows, err := query(ctx, `SELECT id, task_id, name, mime, size, created_at FROM task_artifacts a
+		WHERE task_id = ? AND delivery_kind = 'user_delivery' AND `+deliverableStoragePredicate+` ORDER BY created_at ASC, id ASC`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -2077,14 +2069,15 @@ func (m *Module) SessionDeliverables(ctx context.Context, sessionID, taskID stri
 	}
 	query := `SELECT a.id, a.name, a.mime, a.size, a.created_at, t.id, t.title, t.status
 		FROM tasks t LEFT JOIN task_artifacts a
-			ON a.task_id = t.id AND a.delivery_kind = 'user_delivery'
+			ON a.task_id = t.id AND a.delivery_kind = 'user_delivery' AND ` + deliverableStoragePredicate + `
 		WHERE t.session_id = ?`
 	args := []any{sessionID}
 	if taskID != "" {
 		query += ` AND t.id = ?`
 		args = append(args, taskID)
 	}
-	query += ` ORDER BY CASE WHEN a.id IS NULL THEN 1 ELSE 0 END, a.created_at ASC, t.created_at ASC, t.rowid ASC, a.rowid ASC`
+	query += ` ORDER BY MAX(a.created_at) OVER (PARTITION BY t.id) DESC NULLS LAST,
+		t.created_at DESC, t.id ASC, a.created_at ASC, a.id ASC`
 	rows, err := m.store.Query(ctx, query, args...)
 	if err != nil {
 		return DeliverablesResult{}, err
@@ -2130,11 +2123,12 @@ func (m *Module) SessionDeliverables(ctx context.Context, sessionID, taskID stri
 	for i := range groups {
 		groups[i].Count = len(groups[i].Files)
 	}
-	hasMore := len(groups) > limit
+	total := len(groups)
+	hasMore := total > limit
 	if hasMore {
 		groups = groups[:limit]
 	}
-	return DeliverablesResult{Groups: groups, Total: len(groups), FileCount: fileCount, HasMore: hasMore}, nil
+	return DeliverablesResult{Groups: groups, Total: total, FileCount: fileCount, HasMore: hasMore}, nil
 }
 
 // ---- 提醒 ----
@@ -2144,14 +2138,16 @@ func (m *Module) startReminderLoop(ctx context.Context) {
 		return
 	}
 	ticker := time.NewTicker(30 * time.Second)
+	m.wg.Add(1)
 	go func() {
+		defer m.wg.Done()
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				m.scanDeadlines(context.Background())
+				m.scanDeadlines(ctx)
 			}
 		}
 	}()
@@ -2177,11 +2173,17 @@ func (m *Module) scanDeadlines(ctx context.Context) int {
 	rows.Close()
 	emitted := 0
 	for _, task := range tasks {
+		var claimed int64
 		if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE tasks SET deadline_reminded_at = ? WHERE id = ? AND deadline_reminded_at = 0`,
-				now, task.ID)
+			result, err := tx.ExecContext(ctx, `UPDATE tasks SET deadline_reminded_at = ?
+				WHERE id = ? AND attempt = ? AND status = ? AND deadline_at = ? AND deadline_reminded_at = 0`,
+				now, task.ID, task.Attempt, task.Status, task.DeadlineAt)
+			if err != nil {
+				return err
+			}
+			claimed, err = result.RowsAffected()
 			return err
-		}); err != nil {
+		}); err != nil || claimed == 0 {
 			continue
 		}
 		m.emit(ctx, eventlog.TypeTaskReminder, map[string]any{
@@ -2269,10 +2271,14 @@ func countDoneDeps(deps []convDepState) int {
 // 已放行过（等待已清空）或正在等确认/资源的任务不因前置完成被重复启动。
 func (m *Module) markDependencyReady(ctx context.Context, taskID string) {
 	task, err := m.getTask(ctx, taskID)
-	if err != nil || isTerminalStatus(task.Status) {
+	if err != nil {
 		return
 	}
-	if task.WaitingReason != WaitingDependency {
+	if task.Status == coretask.StatusDone {
+		m.retriggerEach(ctx, task)
+		return
+	}
+	if isTerminalStatus(task.Status) || task.WaitingReason != WaitingDependency {
 		return // 没在等依赖：已放行、等确认或等资源，都不该被前置完成再次启动
 	}
 	deps, err := m.loadConvDepStates(ctx, taskID)
@@ -2301,51 +2307,54 @@ func (m *Module) markDependencyReady(ctx context.Context, taskID string) {
 }
 
 // triggerConvAttempt 清等待后启动一次执行；reset=true 表示 each 的下一轮（attempt 加一、步骤重置）。
-func (m *Module) triggerConvAttempt(ctx context.Context, task coretask.Task, reset bool, triggerDelta int, changed []string) {
-	task.WaitingReason = ""
-	task.WaitingSince = 0
-	task.TriggerCount += triggerDelta
-	if reset {
-		task.Attempt++
-		task.Status = coretask.StatusQueued
-		task.Progress = 0
-		task.Summary = ""
-		task.Outcome = ""
-		task.FailReason = ""
-		task.StartedAt = 0
-		task.FinishedAt = 0
-		task.Steps = resetSteps(task.Steps)
-		m.resetConvSteps(ctx, task.ID)
-	}
-	task.UpdatedAt = time.Now().UnixMilli()
-	if err := m.saveTask(ctx, task); err != nil {
-		m.log.Error("保存依赖唤醒状态失败", "err", err, "taskId", task.ID)
-		return
-	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(task, changed))
-	m.startAttempt(task.ID, task.Attempt)
-}
-
-// resetConvSteps 把 task_steps 的状态重置为 pending，已完成步骤的轨迹保留在 task_traces。
-func (m *Module) resetConvSteps(ctx context.Context, taskID string) {
-	steps, err := m.loadSteps(ctx, taskID)
+func (m *Module) triggerConvAttempt(ctx context.Context, observed coretask.Task, reset bool, triggerDelta int, changed []string) {
+	var task coretask.Task
+	claimed := false
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", observed.ID))
+		if err != nil {
+			return err
+		}
+		if task.Attempt != observed.Attempt || task.TriggerCount != observed.TriggerCount ||
+			task.Status != observed.Status || task.WaitingReason != observed.WaitingReason {
+			return nil // 另一次唤醒或用户操作已经推进任务。
+		}
+		task.WaitingReason, task.WaitingSince = "", 0
+		task.TriggerCount += triggerDelta
+		if reset {
+			task.Attempt++
+			task.Status = coretask.StatusQueued
+			task.Progress = 0
+			task.Summary, task.Outcome, task.FailReason = "", "", ""
+			task.ReportMessageID, task.EndMessageID = "", ""
+			task.StartedAt, task.FinishedAt = 0, 0
+			task.Phases, task.Steps = resetPhases(task.Phases), resetSteps(task.Steps)
+			m.resetBudgetUsage(&task, false)
+			if _, err := tx.ExecContext(ctx, `UPDATE task_steps SET status='pending',summary='',fail_reason='',
+				started_at=0,finished_at=0 WHERE task_id=?`, task.ID); err != nil {
+				return err
+			}
+		}
+		task.UpdatedAt = time.Now().UnixMilli()
+		claimed = true
+		return saveTaskConvTx(ctx, tx, task)
+	})
 	if err != nil {
+		m.log.Error("保存依赖唤醒状态失败", "err", err, "taskId", observed.ID)
 		return
 	}
-	for i := range steps {
-		steps[i].Status = "pending"
-		steps[i].Summary = ""
-		steps[i].FailReason = ""
-		steps[i].StartedAt = 0
-		steps[i].FinishedAt = 0
-	}
-	if err := m.saveSteps(ctx, taskID, steps); err != nil {
-		m.log.Error("重置任务步骤失败", "err", err, "taskId", taskID)
+	if claimed {
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, changed))
+		m.startAttempt(task.ID, task.Attempt)
 	}
 }
 
 // retriggerEach 在 each 任务完成后再看是否还有未消费的前置完成事件。
 func (m *Module) retriggerEach(ctx context.Context, task coretask.Task) {
+	if task.Status != coretask.StatusDone || task.EndMessageID == "" {
+		return // 让上一轮先完成并发布结束消息。
+	}
 	deps, err := m.loadConvDepStates(ctx, task.ID)
 	if err != nil || joinModeOf(deps) != "each" {
 		return

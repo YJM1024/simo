@@ -945,7 +945,21 @@ body { overflow: hidden; }
   border-radius: var(--r-10);
   box-shadow: none;
 }
+.conversation-panel .msg:is(.from-user, .from-agent) {
+  box-sizing: border-box;
+  width: calc(100% - clamp(12px, 5%, 36px));
+  text-align: start;
+}
+.conversation-panel .msg:where(.from-user) { margin-inline: 0 auto; background: var(--msg-user); }
+.conversation-panel .msg:where(.from-agent) { margin-inline: auto 0; background: var(--msg-assistant); }
 .conversation-panel .msg-avatar { margin-top: 0; }
+.insp-head .task-group-toggle { white-space: nowrap; }
+.insp-task-filters { flex: none; }
+.insp-task-filters .task-filter { position: static; margin: 0; }
+.insp-task-filters + .insp-body { padding-top: 0; }
+.task-row-actions { display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-4) 0; }
+.task-row-actions [role="alert"] { color: var(--danger); font-size: var(--font-11); }
+.task-list > [role="listitem"] > .task-card { width: 100%; }
 .conversation-panel .msg-text { max-width: none; }
 .conversation-panel .card-block {
   margin: 8px 0 0;
@@ -1337,7 +1351,7 @@ body { overflow: hidden; }
 
 /* 任务图：920 宽，高 min(620, 窗高 − 80)。 */
 .task-graph-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: var(--overlay-scrim); }
-.task-graph-dialog { display: flex; flex-direction: column; width: 920px; max-width: calc(100vw - var(--sp-48)); height: min(620px, calc(100vh - var(--sp-80))); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-panel); box-shadow: var(--shadow-pop); overflow: hidden; }
+.task-graph-dialog { display: flex; flex-direction: column; width: 920px; max-width: calc(100vw - var(--sp-48)); height: min(620px, calc(100vh - var(--space-80))); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-panel); box-shadow: var(--shadow-pop); overflow: hidden; }
 .task-graph-head { display: flex; align-items: center; gap: var(--sp-8); height: 44px; flex: none; padding: 0 var(--space-14); border-bottom: 1px solid var(--line); }
 .task-graph-head b { font-size: var(--font-13); }
 .task-graph-head span { margin-left: auto; font-size: var(--font-10); color: var(--faint); }

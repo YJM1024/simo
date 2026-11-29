@@ -23,7 +23,10 @@
           { "id": "rel-ab-{{runId}}", "from_entity": "{{a}}", "to_entity": "{{b}}", "rel_type": "located_in", "source_item": "{{ma}}", "source_version": 1, "confidence": 0.9 },
           { "id": "rel-bc-{{runId}}", "from_entity": "{{b}}", "to_entity": "{{c}}", "rel_type": "purchased_at", "source_item": "{{mb}}", "source_version": 1, "confidence": 0.9 }
         ],
-        "memoryItems": []
+        "memoryItems": [
+          { "id": "{{ma}}", "content": "Alpha城{{p}} 位于 Beta店{{p}} 所在地。", "type": "semantic", "version": 1, "status": "active" },
+          { "id": "{{mb}}", "content": "Beta店{{p}} 的购买记录注明购买地点为 Gamma物{{p}}。", "type": "semantic", "version": 1, "status": "active" }
+        ]
       }
     },
     {

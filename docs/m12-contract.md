@@ -7,10 +7,10 @@
 | 工具 | 输入 | 实现 | 风险/审批 |
 |---|---|---|---|
 | `make_pdf` | `html` 或 `markdown`, `title?`, `filename?` | 生成临时 HTML → **Chrome headless `--print-to-pdf`** → `artifacts/<session>/<name>.pdf` | 写/执行 → ask |
-| `make_docx` | `markdown` 或结构化 blocks, `filename?` | 调用自带 Python（python-docx）helper 脚本 | ask |
+| `make_docx` | `markdown` 或结构化 `blocks:[{type,text,level?}]`（paragraph、heading、bullet，heading 级别 1–9，默认 1）, `filename?` | 调用自带 Python（python-docx）helper 脚本 | ask |
 | `make_xlsx` | `sheets:[{name,rows[][]}]`, `filename?` | openpyxl helper | ask |
 | `make_pptx` | `slides:[{title,bullets[]}]`, `filename?` | python-pptx helper | ask |
-| `make_image` | `prompt`（文本绘图占位）或 `svg`/`png` 输入 | Pillow 生成/处理 | ask |
+| `make_image` | `prompt`（文本绘图占位）或 SVG 字符串 `svg` / PNG 的 base64 或 data URI（`png`、`png_base64`） | Pillow 生成/处理，SVG 通过本机 Chrome 以单张隔离图片栅格化 | ask |
 
 - 统一返回：`{ok,artifact:{id,name,mime,size,path,previewUrl,downloadUrl}}`；
 - 落盘目录：`SIMO_HOME/artifacts/<sessionId>/`；文件名净化；大小上限（PDF/图片 ≤20MB）；

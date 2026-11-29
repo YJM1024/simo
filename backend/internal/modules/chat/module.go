@@ -8,6 +8,7 @@ package chat
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -55,10 +56,24 @@ type debugLLMRequest struct {
 	Tools           []llm.Tool    `json:"tools"`
 }
 
+type chatStore interface {
+	Write(context.Context, func(*sql.Tx) error) error
+	Query(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRow(context.Context, string, ...any) *sql.Row
+}
+
+type chatEvents interface {
+	AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error)
+	Append(context.Context, string, any) (eventlog.Event, error)
+	LatestID(context.Context) (int64, error)
+	Replay(context.Context, int64) ([]eventlog.Event, error)
+	Subscribe(context.Context) (<-chan eventlog.Event, func())
+}
+
 // Module 是 chat 模块。
 type Module struct {
-	store    *store.Store
-	events   *eventlog.Logger
+	store    chatStore
+	events   chatEvents
 	provider llm.Provider
 	taskSvc  coretask.Service
 	meter    *tokenmeter.Meter
@@ -73,6 +88,9 @@ type Module struct {
 	reasoningByRole  map[string]string
 	reasoningDefault string
 	maxOutputTokens  int
+	launchTool       func(context.Context, toolCommand) toolProcess
+	openUploads      func(string, string) (uploadDirectory, error)
+	webResolver      webHostResolver
 	chromePath       string
 	pythonPath       string
 	scriptsDir       string
@@ -82,9 +100,10 @@ type Module struct {
 	debugMu     sync.Mutex
 	lastRequest *debugLLMRequest
 
-	mu     sync.Mutex
-	active map[string]*activeTurn
-	wg     sync.WaitGroup
+	mu              sync.Mutex
+	active          map[string]*activeTurn
+	pendingTimeouts map[string]*activeTurn
+	wg              sync.WaitGroup
 
 	perms *permissionState
 	reads *readGuard
@@ -100,8 +119,11 @@ type Module struct {
 	unreadCancel context.CancelFunc
 	unreadUnsub  func()
 
-	schedCancel context.CancelFunc
-	schedWG     sync.WaitGroup
+	schedCancel      context.CancelFunc
+	schedWG          sync.WaitGroup
+	schedClock       scheduleClock
+	schedTurn        func(context.Context, string, string) error
+	scheduleReceipts scheduleReceiptQueue
 
 	runtimeStarted time.Time
 	runtimeMu      sync.RWMutex
@@ -137,9 +159,7 @@ func New(
 	if maxTokens <= 0 {
 		maxTokens = 1024
 	}
-	return &Module{
-		store:            st,
-		events:           events,
+	m := &Module{
 		provider:         provider,
 		taskSvc:          taskSvc,
 		meter:            meter,
@@ -165,6 +185,13 @@ func New(
 		reads:            newReadGuard(),
 		unread:           newUnreadHub(),
 	}
+	if st != nil {
+		m.store = st
+	}
+	if events != nil {
+		m.events = events
+	}
+	return m
 }
 
 // ID 实现 module.Module。

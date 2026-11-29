@@ -1,6 +1,6 @@
 # 司墨产品追溯矩阵（TRACEABILITY）
 
-> 状态：**active**（2026-11-22 P1 收口后，同日移除 `PRD-SYNC-005`；全仓覆盖 13 covered / 37 partial / 22 gap）
+> 状态：**active**（2026-11-28 登记子会话自主跟进）。按本表 73 行统计，13 covered / 37 partial / 23 gap。
 > 核心三列：**PRD → CHANGE → TEST**；另附覆盖状态与缺口，避免“有链接=已覆盖”。
 > 产品树：[`TREE.md`](TREE.md)；ID 规则：[`ID-SPEC.md`](ID-SPEC.md)；缺口：[`SPEC-GAP.md`](SPEC-GAP.md)。
 
@@ -17,7 +17,7 @@
 
 | 域 | PRD | covered | partial | gap | 产品 spec | TEST |
 |---|---:|---:|---:|---:|---|---|
-| [`P1`](#p1) | 13 | 13 | 0 | 0 | [spec](../../specs/product/P1-CONV/spec.md) | [test](../../specs/test/P1-CONV/test-plan.md) |
+| [`P1`](#p1) | 14 | 13 | 0 | 1 | [spec](../../specs/product/P1-CONV/spec.md) | [test](../../specs/test/P1-CONV/test-plan.md) |
 | [`P2`](#p2) | 6 | 0 | 0 | 6 | [spec](../../specs/product/P2-TASK/spec.md) | [test](../../specs/test/P2-TASK/test-plan.md) |
 | [`P3`](#p3) | 5 | 0 | 4 | 1 | [spec](../../specs/product/P3-WORK/spec.md) | [test](../../specs/test/P3-WORK/test-plan.md) |
 | [`P4`](#p4) | 6 | 0 | 2 | 4 | [spec](../../specs/product/P4-FILE/spec.md) | [test](../../specs/test/P4-FILE/test-plan.md) |
@@ -27,7 +27,9 @@
 | [`P8`](#p8) | 12 | 0 | 9 | 3 | [spec](../../specs/product/P8-SET/spec.md) | [test](../../specs/test/P8-SET/test-plan.md) |
 | [`P9`](#p9) | 7 | 0 | 4 | 3 | [spec](../../specs/product/P9-TOOL/spec.md) | [test](../../specs/test/P9-TOOL/test-plan.md) |
 | [`P10`](#p10) | 6 | 0 | 5 | 1 | [spec](../../specs/product/P10-METRIC/spec.md) | [test](../../specs/test/P10-METRIC/test-plan.md) |
-| **合计** | **72** | **13** | **37** | **22** | **10/10** | **10/10** |
+| **合计** | **73** | **13** | **37** | **23** | **10/10** | **10/10** |
+
+> P1 新增 `PRD-CONV-011`，现有 14 项，13 项已覆盖、1 项待实现。P2 的六项仍登记为覆盖缺口，其中四项已实现、两项部分实现。P2 历史批次和后续实现复核见[功能树汇总](TREE.md#2-域总览)。
 
 > 说明：10 份 test-plan 原为骨架；2026-11-20 已回写 69 个前端单测、11 个 CDP E2E 与 223 个后端测试的**部分执行证据**（见 §2.1）。2026-11-23 补入 `PRD-CONV-009`（会话内任务与编排）；2026-11-26 该 PRD 交付并签发后，全仓覆盖为 **13 covered / 37 partial / 22 gap**，P1 为 **13 / 0 / 0**：P1 原有的 12 个 PRD 具备可复现证据链，全部为 covered（`CONV-005` 停止机制由 `stop_upstream_test.go` 假上游证明，`CONV-006` 由 `IME-EVIDENCE-20261122.md` 的 CDP 合成组合态补证，`CONV-008` 真机 304 由第八轮验收补齐）；33 条既有 AC = 33 pass / 0 partial。2026-11-26 `PRD-CONV-009` 完成交付并签发，26 条 AC 全部 pass（560 条断言），升 covered。其余 9 域维持原口径，不能因“用例跑过一部分”升级。
 >
@@ -37,7 +39,7 @@
 >
 > 2026-11-20 补充：P1–P4、P10 的 35 个 PRD 已建立域级 legacy 归档包 `CHG-LEGACY-P1-CONV`、`CHG-LEGACY-P2-TASK`、`CHG-LEGACY-P3-WORK`、`CHG-LEGACY-P4-FILE`、`CHG-LEGACY-P10-METRIC`；CHANGE 列保留原 FE/COMP 映射并追加包链接。legacy 包只表示“可追溯归档”，不改变 covered/partial/gap，也不代表六类产物闭环。
 
-## 2.1 执行证据（不升级 covered）
+## 2.1 截至 2026-11-26 的执行证据（历史快照）
 
 证据详情：前端 [`../testing/EVIDENCE-20261120.md`](../testing/EVIDENCE-20261120.md)、2026-11-21 回传（115/115，报告未落 docs）；后端 [`../testing/BACKEND-EVIDENCE-20261120.md`](../testing/BACKEND-EVIDENCE-20261120.md)、2026-11-21 回传（246 顶层）；E2E：[`../../specs/test/e2e/README.md`](../../specs/test/e2e/README.md) + [`../../frontend/e2e/report/cdp/audit-P1-CONV.md`](../../frontend/e2e/report/cdp/audit-P1-CONV.md)；停止机制：[`../testing/STOP-UPSTREAM-EVIDENCE-20261122.md`](../testing/STOP-UPSTREAM-EVIDENCE-20261122.md)；停止定向与幂等：[`../testing/STOP-EVIDENCE-2-20261122.md`](../testing/STOP-EVIDENCE-2-20261122.md)；IME：[`../testing/IME-EVIDENCE-20261122.md`](../testing/IME-EVIDENCE-20261122.md)；投影：[`../testing/ACCEPT-CONV-8-20261122.md`](../testing/ACCEPT-CONV-8-20261122.md)；后端全量日志：`backend/.tmp/final-backend.log`。
 
@@ -73,6 +75,7 @@
 | `PRD-SYNC-003` | 发送模式/设置跨标签同步 | [CHG-CONV-004](../../specs/changes/CHG-CONV-004/spec.md) / [FE-006](../../specs/FE-006-chat-experience/spec.md) / [COMP-composer-send-mode](../../specs/COMP-composer-send-mode/spec.md) / [CHG-LEGACY-P1-CONV](../../specs/changes/CHG-LEGACY-P1-CONV/spec.md) | [TC-P1-010](../../specs/test/P1-CONV/test-plan.md#tc-p1-010) | `covered` | 已闭环（2026-11-22）：单标签持久化 + E2E 13 多标签发送模式均 pass。 |
 | `PRD-SYNC-004` | 未读与已读游标 | [CHG-CONV-005](../../specs/changes/CHG-CONV-005/spec.md)（剩余范围） / [FE-003](../../specs/FE-003-chat-capabilities/spec.md) / [CHG-LEGACY-P1-CONV](../../specs/changes/CHG-LEGACY-P1-CONV/spec.md) | [TC-P1-011](../../specs/test/P1-CONV/test-plan.md#tc-p1-011) | `covered` | 已闭环（2026-11-22）：AC-SYNC-004-01/02/03 全 pass（未读持久化）；CHG-CONV-005 中原 SYNC-005 范围已移除。 |
 | `PRD-CONV-009` | 会话内任务与编排 | [CHG-CONV-007](../../specs/changes/CHG-CONV-007/proposal.md) | [TC-P1-CONV-009](../../specs/test/P1-CONV/test-plan.md#tc-p1-conv-009) | `covered` | 已闭环（2026-11-26）：26 条 AC 全部 pass、560 条断言，五道门禁本包全绿，真机 16/16；验收报告 [ACCEPT-CONV-007-R5](../testing/ACCEPT-CONV-007-R5-20261126.md)，复盘 [RETRO-CHG-CHG-CONV-007](../plan/RETRO-CHG-CHG-CONV-007.md)。形态以原型 `docs/design/task-prototype-v3-20261123.html` 九屏为准；任务执行器与生命周期归 P2-TASK，交付物存储与下载实现归 P4-FILE |
+| `PRD-CONV-011` | 会话负责人根据进展自动创建或复用子会话跟进 | [CHG-CONV-009](../../specs/changes/CHG-CONV-009/proposal.md) | [TC-P1-CONV-063 至 068](../../specs/test/P1-CONV/test-plan.md#followup-conv-011) | `gap` | 待实现。子会话自主判断及复用、空根与只读聚合尚无执行证据 |
 
 ### P2 · 任务与执行
 <a id="p2"></a>
@@ -201,7 +204,7 @@
 
 ## 5. Gap 清单（按域）
 
-- **P1 会话与消息**：无 PRD 级 gap，13 个 PRD 全部 covered / 0 partial。`PRD-CONV-009`（会话内任务与编排）于 2026-11-26 交付并签发，26 条 AC 全部 pass、560 条断言，验收报告 [ACCEPT-CONV-007-R5](../testing/ACCEPT-CONV-007-R5-20261126.md)。其余 12 个 PRD 维持 covered（33 条既有 AC 全 pass）。非阻塞项：`AC-CONV-008-05` 的组件级负路径（G18）仍缺断言；真实厂商 403、跨标签双 WS、断网 e2e（CONV-005）与物理输入法（CONV-006）属环境限制，不进 AC 判据。
+- **P1 会话与消息**：新增 `PRD-CONV-011` 为 gap，原 13 个 PRD 为 covered。`PRD-CONV-009`（会话内任务与编排）于 2026-11-26 交付并签发，26 条 AC 全部 pass、560 条断言，验收报告 [ACCEPT-CONV-007-R5](../testing/ACCEPT-CONV-007-R5-20261126.md)。其余 12 个 PRD 维持 covered（33 条既有 AC 全 pass）。非阻塞项：`AC-CONV-008-05` 的组件级负路径（G18）仍缺断言；真实厂商 403、跨标签双 WS、断网 e2e（CONV-005）与物理输入法（CONV-006）属环境限制，不进 AC 判据。
 - **P2 任务与执行**：`PRD-TASK-001`（implemented）、`PRD-TASK-002`（implemented）、`PRD-TASK-003`（implemented）、`PRD-TASK-005`（implemented）、`PRD-TASK-004`（partial，C3/C4 对话分级证据缺失）、`PRD-TASK-006`（partial，`/runtime` 预算未接线）
 - **P3 工作台与视图**：`PRD-WORK-005`（unimplemented）
 - **P4 文件与交付物**：`PRD-FILE-001`（partial）、`PRD-FILE-005`（partial）、`PRD-FILE-002`（partial）、`PRD-FILE-006`（partial）

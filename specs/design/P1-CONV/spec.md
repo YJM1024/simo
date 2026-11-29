@@ -264,9 +264,9 @@ placeholder 按 P1 口径改为 **"搜索会话标题…"**（现状写"搜索�
 
 ### 4.1 目标态视觉与布局
 
-中栏是"暖纸底 + 白卡列表"：底色 `--paper`，消息列 `--conversation-card-w` 720 居中（`components.css:835` 已实现），**每条消息是一张白卡**（现状已如此，见 §4.3 #1）——这是本节要明确固化的模型，因为它与 `COMP-conversation-panel` 的"透明消息 + 白底列表容器"相反。
+中栏底色为 `--paper`，消息列最大宽度为 `--conversation-card-w`（720px），整体居中。每条消息独立成卡，卡片在列内的位置和底色按消息角色确定。
 
-**单条消息卡**：`--surface` 底、1px `--line`、圆角 10、内边距 12/14、卡间距 9、**无阴影**（`DESIGN.md`：列表与卡片不用阴影）。卡片内自上而下：
+**单条消息卡**：按角色取底色、1px `--line`、圆角 10、内边距 12/14、卡间距 9、**无阴影**（`DESIGN.md`：列表与卡片不用阴影）。卡片内自上而下：
 
 | 行 | 规格 | token |
 |---|---|---|
@@ -275,7 +275,7 @@ placeholder 按 P1 口径改为 **"搜索会话标题…"**（现状写"搜索�
 | 代码块 | `--ink` 底 + `--paper` 文字、圆角 8、内边距 10/12、13px mono、横向滚动、不换行 | `--ink`、`--paper`、`--r-8` |
 | 卡片消息 | 卡中卡：白底 + 1px `--line` + 圆角 10 + 内边距 14/16（`components.css:865-871` 已实现），头像对齐卡顶 | `--r-10` |
 
-**角色区分**（按 `DESIGN.md` 的克制路线）：不做用户气泡、不给用户消息换底色；用户消息与司墨消息的差异只在 meta（"你"/"司墨"）与头像占位文字。这一点与 `docs/design-system.md` 的"用户浅灰气泡 max-width 75%"相反——按 §0 第 2 条，采用 `DESIGN.md`。
+**角色区分**。用户消息卡贴消息列左侧，底色取 `--msg-user`。司墨消息卡贴消息列右侧，底色取 `--msg-assistant`。保留「你 / 司墨」、头像和卡片内部正文的阅读方向。[产品 AC-CONV-004-01](../../product/P1-CONV/spec.md#prd-conv-004) · [契约 CT-CONV-411](../../contract/CONV/contract.md#L287)
 
 **分类标签**（`COMP-message-colors` 四类）：高 18、圆角 4、左右 6、10px、500 字重；四组 bg/ink 全部取 token（`tokens.css:42-49`）；**只渲染 agent 消息且 `category` 有值**；`internal`/未知值归 `consultation`；旧 `delivery` 归 `progress`（`library.tsx:205` 已实现）。同一消息只有一个标签。
 
@@ -297,7 +297,7 @@ placeholder 按 P1 口径改为 **"搜索会话标题…"**（现状写"搜索�
 
 | # | 现状（文件:行） | 目标态 |
 |---|---|---|
-| 1 | 中栏容器已改为透明无边框（`components.css:831-844`），每条消息是白卡（`components.css:855-862`：12/14、1px、r10、mb 9） | **保留**该模型；同时把 `COMP-conversation-panel` 的白卡/消息规则升 v2（§13 第 1 条） |
+| 1 | 中栏容器已改为透明无边框（`components.css:831-844`），每条消息是白卡（`components.css:855-862`：12/14、1px、r10、mb 9） | 保留独立卡片及间距，位置与底色按上方角色区分；同时把 `COMP-conversation-panel` 的白卡/消息规则升 v2（§13 第 1 条） |
 | 2 | 正文 14px（`components.css:5-12` body 简写 `--font-14`） | 13.5（待裁，§13 第 4 条） |
 | 3 | 代码块背景硬编码 `#101218`（`components.css:149-150`） | `--ink` 底 + `--paper` 文字（去裸 hex） |
 | 4 | 卡片标题 700 字重（`components.css:497`） | 600（`DESIGN.md`：不用 700） |
@@ -307,7 +307,7 @@ placeholder 按 P1 口径改为 **"搜索会话标题…"**（现状写"搜索�
 
 ### 4.4 可验收视觉判据
 
-- `V-CONV-004-1` 消息列宽 720±1 居中（列中心与视口中栏中心差 ≤1px）；卡间距 9±1；卡圆角 10。（AC-CONV-004-01）
+- `V-CONV-004-1` 消息列宽 720±1 居中（列中心与视口中栏中心差 ≤1px）；卡间距 9±1；卡圆角 10。1180px 和 375px 各取四对用户与司墨消息，按角色核对两侧位置和实际底色。（AC-CONV-004-01）
 - `V-CONV-004-2` 四类标签吸色与 token 一致（requirement/clarification/progress/consultation 四张截图取色一致）；用户消息**无**标签、无占位空格。（AC-CONV-004-01）
 - `V-CONV-004-3` 含 2000 字符长 URL + 宽表格 + 长代码行的会话：中栏无横向滚动条（`scrollWidth ≤ clientWidth`）。（AC-CONV-004-01）
 - `V-CONV-004-4` 流式消息光标可见且仅一处；`prefers-reduced-motion` 下不闪烁（两次截图光标位置相同）。（AC-CONV-004-01）

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -61,7 +62,7 @@ func newViewError(code, message string, status int) *viewValidationError {
 
 func viewActionError(err error) error {
 	var viewErr *viewValidationError
-	if ok := errorAs(err, &viewErr); ok {
+	if ok := errors.As(err, &viewErr); ok {
 		return &actionError{Code: viewErr.Code, Message: viewErr.Message, Status: viewErr.Status}
 	}
 	return err
@@ -93,10 +94,16 @@ func (m *Module) handleViewList(w http.ResponseWriter, r *http.Request) {
 		var id, title, statusValue string
 		var version int
 		var createdAt, updatedAt int64
-		if rows.Scan(&id, &title, &version, &statusValue, &createdAt, &updatedAt) == nil {
-			pages = append(pages, map[string]any{"id": id, "title": title, "version": version,
-				"status": statusValue, "createdAt": createdAt, "updatedAt": updatedAt})
+		if err := rows.Scan(&id, &title, &version, &statusValue, &createdAt, &updatedAt); err != nil {
+			httpserver.WriteError(w, 500, "读取视图失败")
+			return
 		}
+		pages = append(pages, map[string]any{"id": id, "title": title, "version": version,
+			"status": statusValue, "createdAt": createdAt, "updatedAt": updatedAt})
+	}
+	if err := rows.Err(); err != nil {
+		httpserver.WriteError(w, 500, "读取视图失败")
+		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "views": pages, "pages": pages, "items": pages, "total": len(pages)})
 }
@@ -123,9 +130,17 @@ func (m *Module) loadViewPage(ctx context.Context, id string) (map[string]any, s
 	return schema, sessionID, version, statusValue, nil
 }
 
+func (m *Module) requestedView(r *http.Request, id string) (map[string]any, string, int, string, error) {
+	schema, owner, version, status, err := m.loadViewPage(r.Context(), id)
+	if session := r.URL.Query().Get("sessionId"); session != "" && owner != "" && owner != session {
+		return nil, "", 0, "", newViewError("VIEW_CROSS_SESSION_DENIED", "视图属于其他会话", http.StatusForbidden)
+	}
+	return schema, owner, version, status, err
+}
+
 func (m *Module) handleViewGet(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	schema, sessionID, version, _, err := m.loadViewPage(r.Context(), id)
+	schema, sessionID, version, _, err := m.requestedView(r, id)
 	if err != nil {
 		m.writeViewError(w, err)
 		return
@@ -142,6 +157,10 @@ func (m *Module) handleViewGet(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleViewVersions(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
+	if _, _, _, _, err := m.requestedView(r, id); err != nil {
+		m.writeViewError(w, err)
+		return
+	}
 	rows, err := m.store.Query(r.Context(), `SELECT version,created_by,created_at,base_version,reason,schema_hash
 		FROM view_versions WHERE page_id=? ORDER BY version DESC`, id)
 	if err != nil {
@@ -154,16 +173,26 @@ func (m *Module) handleViewVersions(w http.ResponseWriter, r *http.Request) {
 		var version, baseVersion int
 		var createdBy, reason, hash string
 		var createdAt int64
-		if rows.Scan(&version, &createdBy, &createdAt, &baseVersion, &reason, &hash) == nil {
-			versions = append(versions, map[string]any{"version": version, "createdBy": createdBy,
-				"createdAt": createdAt, "baseVersion": baseVersion, "reason": reason, "hash": hash})
+		if err := rows.Scan(&version, &createdBy, &createdAt, &baseVersion, &reason, &hash); err != nil {
+			httpserver.WriteError(w, 500, "读取版本失败")
+			return
 		}
+		versions = append(versions, map[string]any{"version": version, "createdBy": createdBy,
+			"createdAt": createdAt, "baseVersion": baseVersion, "reason": reason, "hash": hash})
+	}
+	if err := rows.Err(); err != nil {
+		httpserver.WriteError(w, 500, "读取版本失败")
+		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "versions": versions, "total": len(versions)})
 }
 
 func (m *Module) handleViewVersionGet(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
+	if _, _, _, _, err := m.requestedView(r, id); err != nil {
+		m.writeViewError(w, err)
+		return
+	}
 	version := atoiDefaultView(r.PathValue("v"))
 	var schemaJSON string
 	var createdAt int64
@@ -171,43 +200,64 @@ func (m *Module) handleViewVersionGet(w http.ResponseWriter, r *http.Request) {
 	var baseVersion int
 	if err := m.store.QueryRow(r.Context(), `SELECT schema_json,created_at,created_by,reason,base_version
 		FROM view_versions WHERE page_id=? AND version=?`, id, version).Scan(&schemaJSON, &createdAt, &createdBy, &reason, &baseVersion); err != nil {
-		m.writeViewError(w, newViewError("VIEW_NOT_FOUND", "版本不存在", http.StatusNotFound))
+		if errors.Is(err, sql.ErrNoRows) {
+			err = newViewError("VIEW_NOT_FOUND", "版本不存在", http.StatusNotFound)
+		}
+		m.writeViewError(w, err)
 		return
 	}
 	schema := map[string]any{}
-	_ = json.Unmarshal([]byte(schemaJSON), &schema)
+	if err := json.Unmarshal([]byte(schemaJSON), &schema); err != nil {
+		httpserver.WriteError(w, 500, "无法读取版本内容")
+		return
+	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "version": version,
 		"createdBy": createdBy, "createdAt": createdAt, "reason": reason, "baseVersion": baseVersion, "schema": schema})
 }
 
 func (m *Module) handleViewRenderState(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	schema, sessionID, version, _, err := m.loadViewPage(r.Context(), id)
-	if err != nil {
-		m.writeViewError(w, err)
-		return
-	}
-	var asOfSeq int64
-	_ = m.store.QueryRow(r.Context(), `SELECT COALESCE(MAX(id),0) FROM events`).Scan(&asOfSeq)
-	blocks, _ := schema["blocks"].([]any)
-	bindings := make([]map[string]any, 0, len(blocks))
-	for _, raw := range blocks {
-		block, _ := raw.(map[string]any)
-		binding := map[string]any{"blockId": stringArg(block, "id"), "type": stringArg(block, "type"), "status": "not_bound"}
-		if data, ok := block["data"].(map[string]any); ok {
-			binding["action"] = stringArg(data, "action")
-			binding["status"] = "ready"
+	// Independent adapters may publish updates while another block is resolving.
+	// Re-read once if their event sequence or the page version has advanced.
+	for attempt := 0; attempt < 2; attempt++ {
+		schema, sessionID, version, _, err := m.requestedView(r, id)
+		if err != nil {
+			m.writeViewError(w, err)
+			return
 		}
-		bindings = append(bindings, binding)
+		var asOfSeq int64
+		if err := m.store.QueryRow(r.Context(), `SELECT COALESCE(MAX(id),0) FROM events`).Scan(&asOfSeq); err != nil {
+			httpserver.WriteError(w, 500, "读取渲染版本失败")
+			return
+		}
+		blocks, _ := schema["blocks"].([]any)
+		bindings := make([]map[string]any, 0, len(blocks))
+		for _, raw := range blocks {
+			block, _ := raw.(map[string]any)
+			bindings = append(bindings, m.resolveViewBinding(r.Context(), sessionID, id, block))
+		}
+		var stable bool
+		err = m.store.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM view_pages WHERE id=? AND current_version=? AND status='active')
+			AND NOT EXISTS(SELECT 1 FROM events WHERE id>? AND type NOT IN (?,?,?,?,?)
+				AND COALESCE(NULLIF(json_extract(payload,'$.sessionId'),''),?)=?)`,
+			id, version, asOfSeq, eventlog.TypeViewRender, eventlog.TypeViewBindingFailed, eventlog.TypeViewBindingDenied,
+			eventlog.TypeViewRendererError, eventlog.TypeActionExecuted, sessionID, sessionID).Scan(&stable)
+		if err != nil {
+			httpserver.WriteError(w, 500, "核对渲染版本失败")
+			return
+		}
+		if stable {
+			httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "pageId": id, "sessionId": sessionID,
+				"version": version, "asOfSeq": asOfSeq, "bindings": bindings, "warnings": []string{}})
+			return
+		}
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "pageId": id, "sessionId": sessionID,
-		"version": version, "asOfSeq": asOfSeq, "bindings": bindings,
-		"warnings": []string{}})
+	m.writeViewError(w, newViewError("VIEW_RENDER_CHANGED", "数据正在更新，请刷新后查看", http.StatusConflict))
 }
 
 func (m *Module) writeViewError(w http.ResponseWriter, err error) {
 	var viewErr *viewValidationError
-	if errorAs(err, &viewErr) {
+	if errors.As(err, &viewErr) {
 		httpserver.WriteJSON(w, viewErr.Status, map[string]any{"ok": false,
 			"error": map[string]any{"code": viewErr.Code, "message": viewErr.Message}})
 		return
@@ -230,131 +280,150 @@ func (m *Module) uiSetView(ctx context.Context, sessionID string, args map[strin
 		mode = "create"
 	}
 	pageID := strings.TrimSpace(stringArg(args, "pageId"))
-	baseVersion := intArg(args, "baseVersion", -1)
-	dryRun := boolArg(args, "dryRun")
+	baseVersion, err := viewBaseVersion(args)
+	if err != nil {
+		return nil, err
+	}
+	dryRun := boolArg(args, "dryRun") || boolArg(args, "dry_run")
 	createdBy := strings.TrimSpace(stringArg(args, "createdBy"))
 	if createdBy == "" {
 		createdBy = "agent"
 	}
-	var schema map[string]any
+	var fresh map[string]any
 	switch mode {
-	case "rollback":
+	case "create", "replace":
+		if args["schema"] == nil || remarshalJSON(args["schema"], &fresh) != nil || fresh == nil {
+			return nil, newViewError("VIEW_SCHEMA_INVALID", "schema 必须是对象", http.StatusBadRequest)
+		}
+		if owner := stringArg(fresh, "sessionId"); owner != "" && owner != sessionID {
+			return nil, newViewError("VIEW_CROSS_SESSION_DENIED", "schema.sessionId 与当前会话不一致", http.StatusForbidden)
+		}
 		if pageID == "" {
-			return nil, newViewError("VIEW_SCHEMA_INVALID", "pageId 不能为空", http.StatusBadRequest)
+			pageID = stringArg(fresh, "id")
 		}
-		targetVersion := intArg(args, "targetVersion", 0)
-		if targetVersion <= 0 {
-			return nil, newViewError("VIEW_SCHEMA_INVALID", "targetVersion 不合法", http.StatusBadRequest)
-		}
-		var schemaJSON string
-		if err := m.store.QueryRow(ctx, `SELECT schema_json FROM view_versions WHERE page_id=? AND version=?`, pageID, targetVersion).Scan(&schemaJSON); err != nil {
-			return nil, newViewError("VIEW_NOT_FOUND", "目标版本不存在", http.StatusNotFound)
-		}
-		if err := json.Unmarshal([]byte(schemaJSON), &schema); err != nil {
-			return nil, newViewError("VIEW_SCHEMA_INVALID", "目标版本 schema 损坏", http.StatusBadRequest)
-		}
-		if reason == "" {
-			reason = fmt.Sprintf("rollback to v%d", targetVersion)
-		}
-	case "patch":
-		if pageID == "" {
-			return nil, newViewError("VIEW_SCHEMA_INVALID", "pageId 不能为空", http.StatusBadRequest)
-		}
-		current, currentSession, _, _, err := m.loadViewPage(ctx, pageID)
-		if err != nil {
-			return nil, err
-		}
-		if currentSession != sessionID {
-			return nil, newViewError("VIEW_CROSS_SESSION_DENIED", "不能修改其他会话的视图", http.StatusForbidden)
-		}
-		patched, err := applyViewPatch(current, args["patch"])
-		if err != nil {
-			return nil, err
-		}
-		schema = patched
+	case "rollback", "patch":
 	default:
-		raw := args["schema"]
-		if raw == nil {
-			return nil, newViewError("VIEW_SCHEMA_INVALID", "schema 不能为空", http.StatusBadRequest)
-		}
-		if err := remarshalJSON(raw, &schema); err != nil {
-			return nil, newViewError("VIEW_SCHEMA_INVALID", "schema 不是合法 JSON 对象", http.StatusBadRequest)
-		}
+		return nil, newViewError("VIEW_SCHEMA_INVALID", "未知的视图保存方式", http.StatusBadRequest)
 	}
-	if pageID == "" {
-		pageID = strings.TrimSpace(stringArg(schema, "id"))
-	}
-	if pageID == "" {
-		pageID = "view-" + sessionID + "-" + fmt.Sprintf("%d", time.Now().UnixNano()%1e9)
+	if pageID == "" && mode == "create" {
+		pageID = "view-" + fmt.Sprintf("%x", time.Now().UnixNano())
 	}
 	if !viewIDPattern.MatchString(pageID) {
 		return nil, newViewError("VIEW_SCHEMA_INVALID", "pageId 不符合 view-[a-z0-9-]", http.StatusBadRequest)
 	}
-	if title := stringArg(schema, "title"); strings.TrimSpace(title) == "" {
-		return nil, newViewError("VIEW_SCHEMA_INVALID", "title 不能为空", http.StatusBadRequest)
-	}
-	schema["id"] = pageID
-	schema["sessionId"] = sessionID
-	warnings, err := m.validateView(ctx, sessionID, schema)
+
+	var result map[string]any
+	var updated map[string]any
+	err = m.store.Write(ctx, func(tx *sql.Tx) error {
+		var owner, status, oldJSON string
+		var version int
+		err := tx.QueryRowContext(ctx, `SELECT session_id,status,schema_json,current_version FROM view_pages WHERE id=?`, pageID).Scan(&owner, &status, &oldJSON, &version)
+		switch {
+		case err == sql.ErrNoRows:
+			if mode != "create" {
+				return newViewError("VIEW_NOT_FOUND", "视图不存在", http.StatusNotFound)
+			}
+		case err != nil:
+			return err
+		case owner != sessionID:
+			return newViewError("VIEW_CROSS_SESSION_DENIED", "视图属于其他会话", http.StatusForbidden)
+		case status == "deleted":
+			return newViewError("VIEW_DELETED", "视图已删除", http.StatusGone)
+		}
+		var schema map[string]any
+		switch mode {
+		case "rollback":
+			target := intArg(args, "targetVersion", 0)
+			if target < 1 {
+				return newViewError("VIEW_SCHEMA_INVALID", "targetVersion 不合法", http.StatusBadRequest)
+			}
+			var data string
+			if err := tx.QueryRowContext(ctx, `SELECT schema_json FROM view_versions WHERE page_id=? AND version=?`, pageID, target).Scan(&data); err != nil {
+				if err == sql.ErrNoRows {
+					return newViewError("VIEW_NOT_FOUND", "目标版本不存在", http.StatusNotFound)
+				}
+				return err
+			}
+			if err := json.Unmarshal([]byte(data), &schema); err != nil {
+				return err
+			}
+		case "patch":
+			patchBase := oldJSON
+			if baseVersion >= 0 && baseVersion != version {
+				if baseVersion < 1 || baseVersion != version-1 {
+					return newViewError("VIEW_BASE_CONFLICT", "baseVersion 已过期", http.StatusConflict)
+				}
+				// Retry structural edits against their original version. Applying an add
+				// or a removal to the committed result changes the patch's meaning.
+				if err := tx.QueryRowContext(ctx, `SELECT schema_json FROM view_versions WHERE page_id=? AND version=?`, pageID, baseVersion).Scan(&patchBase); err != nil {
+					return err
+				}
+			}
+			var previous map[string]any
+			if err := json.Unmarshal([]byte(patchBase), &previous); err != nil {
+				return err
+			}
+			var err error
+			schema, err = applyViewPatch(previous, args["patch"])
+			if err != nil {
+				return err
+			}
+		default:
+			schema = fresh
+		}
+		schema["id"], schema["sessionId"] = pageID, sessionID
+		warnings, err := m.validateView(ctx, sessionID, schema)
+		if err != nil {
+			return err
+		}
+		if err := validateViewPageBlocks(schema); err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(schema)
+		if err != nil {
+			return err
+		}
+		// An exact retry can observe the version it committed without appending another row.
+		replayed := baseVersion >= 0 && baseVersion == version-1
+		if oldJSON == string(encoded) && (replayed || (mode != "rollback" && (baseVersion < 0 || baseVersion == version))) {
+			result = map[string]any{"pageId": pageID, "version": version, "warnings": warnings, "idempotent": true}
+			return nil
+		}
+		if mode == "create" && version > 0 {
+			return newViewError("VIEW_BASE_CONFLICT", "视图已存在", http.StatusConflict)
+		}
+		if baseVersion >= 0 && baseVersion != version {
+			return newViewError("VIEW_BASE_CONFLICT", "baseVersion 已过期", http.StatusConflict)
+		}
+		if dryRun {
+			result = map[string]any{"pageId": pageID, "version": version, "dryRun": true, "warnings": warnings}
+			return nil
+		}
+		newVersion := version + 1
+		now := time.Now().UnixMilli()
+		hash := viewSchemaHash(schema)
+		if version == 0 {
+			_, err = tx.ExecContext(ctx, `INSERT INTO view_pages(id,session_id,title,schema_json,current_version,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,'active',?,?,?)`, pageID, sessionID, stringArg(schema, "title"), string(encoded), newVersion, createdBy, now, now)
+		} else {
+			_, err = tx.ExecContext(ctx, `UPDATE view_pages SET schema_json=?,current_version=?,title=?,updated_at=? WHERE id=? AND session_id=?`, string(encoded), newVersion, stringArg(schema, "title"), now, pageID, sessionID)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO view_versions(page_id,version,schema_json,created_by,created_at,base_version,reason,schema_hash) VALUES(?,?,?,?,?,?,?,?)`, pageID, newVersion, string(encoded), createdBy, now, version, reason, hash); err != nil {
+			return err
+		}
+		updated = map[string]any{"pageId": pageID, "sessionId": sessionID, "version": newVersion, "baseVersion": version, "mode": mode, "reason": reason, "hash": hash}
+		result = map[string]any{"pageId": pageID, "version": newVersion, "warnings": warnings, "schemaHash": hash}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if dryRun {
-		return map[string]any{"pageId": pageID, "version": 0, "dryRun": true, "warnings": warnings}, nil
+	if updated != nil && m.events != nil {
+		_, _ = m.events.Append(ctx, eventlog.TypeViewUpdated, updated)
 	}
-	// 当前版本与并发控制。
-	var currentVersion int
-	var currentStatus string
-	var existingCount int
-	_ = m.store.QueryRow(ctx, `SELECT COUNT(*) FROM view_pages WHERE id=? AND session_id=?`, pageID, sessionID).Scan(&existingCount)
-	if existingCount > 0 {
-		schemaJSONExists := ""
-		_ = m.store.QueryRow(ctx, `SELECT current_version,status,schema_json FROM view_pages WHERE id=? AND session_id=?`, pageID, sessionID).Scan(&currentVersion, &currentStatus, &schemaJSONExists)
-		if currentStatus == "deleted" {
-			return nil, newViewError("VIEW_DELETED", "视图已删除，不能修改", http.StatusGone)
-		}
-		if mode == "create" {
-			return nil, newViewError("VIEW_SCHEMA_INVALID", "视图已存在，请使用 replace 或 patch", http.StatusBadRequest)
-		}
-		if baseVersion >= 0 && baseVersion != currentVersion {
-			return nil, newViewError("VIEW_BASE_CONFLICT", "baseVersion 已过期", http.StatusConflict)
-		}
-		currentSchema := map[string]any{}
-		_ = json.Unmarshal([]byte(schemaJSONExists), &currentSchema)
-		if viewSchemaHash(currentSchema) == viewSchemaHash(schema) && mode != "rollback" {
-			return map[string]any{"pageId": pageID, "version": currentVersion, "warnings": warnings, "idempotent": true}, nil
-		}
-	} else {
-		if mode == "replace" || mode == "patch" || mode == "rollback" {
-			return nil, newViewError("VIEW_NOT_FOUND", "视图不存在", http.StatusNotFound)
-		}
-		currentVersion = 0
-	}
-	newVersion := currentVersion + 1
-	schemaJSON, _ := json.Marshal(schema)
-	hash := viewSchemaHash(schema)
-	now := time.Now().UnixMilli()
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO view_versions(page_id,version,schema_json,created_by,created_at,base_version,reason,schema_hash)
-			VALUES (?,?,?,?,?,?,?,?)`, pageID, newVersion, string(schemaJSON), createdBy, now, currentVersion, reason, hash); err != nil {
-			return err
-		}
-		if existingCount == 0 {
-			_, err := tx.ExecContext(ctx, `INSERT INTO view_pages(id,session_id,title,schema_json,current_version,status,created_by,created_at,updated_at)
-				VALUES (?,?,?,?,?, 'active',?,?,?)`, pageID, sessionID, stringArg(schema, "title"), string(schemaJSON), newVersion, createdBy, now, now)
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `UPDATE view_pages SET schema_json=?,current_version=?,title=?,status='active',updated_at=? WHERE id=? AND session_id=?`,
-			string(schemaJSON), newVersion, stringArg(schema, "title"), now, pageID, sessionID)
-		return err
-	}); err != nil {
-		return nil, err
-	}
-	_, _ = m.events.Append(ctx, eventlog.TypeViewUpdated, map[string]any{
-		"pageId": pageID, "sessionId": sessionID, "version": newVersion, "baseVersion": currentVersion,
-		"mode": mode, "reason": reason, "hash": hash,
-	})
-	return map[string]any{"pageId": pageID, "version": newVersion, "warnings": warnings, "schemaHash": hash}, nil
+	return result, nil
 }
 
 func (m *Module) uiGetView(ctx context.Context, sessionID string, args map[string]any) (map[string]any, error) {
@@ -377,24 +446,42 @@ func (m *Module) uiDeleteView(ctx context.Context, sessionID string, args map[st
 	if pageID == "" {
 		return nil, newViewError("VIEW_SCHEMA_INVALID", "pageId 不能为空", http.StatusBadRequest)
 	}
-	_, actualSession, currentVersion, _, err := m.loadViewPage(ctx, pageID)
+	base, err := viewBaseVersion(args)
 	if err != nil {
 		return nil, err
 	}
-	if actualSession != sessionID {
-		return nil, newViewError("VIEW_CROSS_SESSION_DENIED", "不能删除其他会话的视图", http.StatusForbidden)
-	}
-	now := time.Now().UnixMilli()
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE view_pages SET status='deleted',updated_at=? WHERE id=? AND session_id=?`, now, pageID, sessionID)
+	var version int
+	err = m.store.Write(ctx, func(tx *sql.Tx) error {
+		var owner, status string
+		err := tx.QueryRowContext(ctx, `SELECT session_id,current_version,status FROM view_pages WHERE id=?`, pageID).Scan(&owner, &version, &status)
+		if errors.Is(err, sql.ErrNoRows) {
+			return newViewError("VIEW_NOT_FOUND", "视图不存在", http.StatusNotFound)
+		}
+		if err != nil {
+			return err
+		}
+		if owner != sessionID {
+			return viewDenied()
+		}
+		if status == "deleted" {
+			return newViewError("VIEW_DELETED", "视图已删除", http.StatusGone)
+		}
+		if base >= 0 && base != version {
+			return newViewError("VIEW_BASE_CONFLICT", "视图已经更新", http.StatusConflict)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE view_pages SET status='deleted',updated_at=? WHERE id=?`, time.Now().UnixMilli(), pageID)
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
-	_, _ = m.events.Append(ctx, eventlog.TypeViewUpdated, map[string]any{
-		"pageId": pageID, "sessionId": sessionID, "version": currentVersion, "deleted": true,
-		"reason": stringArg(args, "reason"),
-	})
+
+	if m.events != nil {
+		_, _ = m.events.Append(ctx, eventlog.TypeViewUpdated, map[string]any{
+			"pageId": pageID, "sessionId": sessionID, "version": version, "deleted": true,
+			"reason": stringArg(args, "reason"),
+		})
+	}
 	return map[string]any{"deleted": true, "pageId": pageID}, nil
 }
 
@@ -451,7 +538,7 @@ func (m *Module) validateView(ctx context.Context, sessionID string, schema map[
 	if kind := stringArg(layout, "kind"); kind != "rows" && kind != "grid" {
 		return nil, newViewError("VIEW_SCHEMA_INVALID", "layout.kind 只能是 rows|grid", http.StatusBadRequest)
 	}
-	if cols := intArg(layout, "columns", 0); cols > 12 {
+	if cols := intArg(layout, "columns", 0); cols > 12 || cols < 0 {
 		return nil, newViewError("VIEW_LIMIT_EXCEEDED", "grid.columns 不能超过 12", http.StatusBadRequest)
 	}
 	blockIDs := map[string]bool{}
@@ -478,7 +565,23 @@ func (m *Module) validateView(ctx context.Context, sessionID string, schema map[
 		if !viewBlockTypes[blockType] {
 			return nil, newViewError("VIEW_UNKNOWN_BLOCK", "未知块类型: "+blockType, http.StatusBadRequest)
 		}
-		props, _ := block["props"].(map[string]any)
+		props, ok := block["props"].(map[string]any)
+		if _, exists := block["props"]; exists && !ok {
+			return nil, newViewError("VIEW_SCHEMA_INVALID", "props 必须是对象", http.StatusBadRequest)
+		}
+		if err := checkViewBlockLimits(blockType, props); err != nil {
+			return nil, err
+		}
+		if _, exists := block["data"]; exists {
+			if _, ok := block["data"].(map[string]any); !ok {
+				return nil, newViewError("VIEW_SCHEMA_INVALID", "data 必须是对象", http.StatusBadRequest)
+			}
+		}
+		if _, exists := block["actions"]; exists {
+			if _, ok := block["actions"].([]any); !ok {
+				return nil, newViewError("VIEW_SCHEMA_INVALID", "actions 必须是数组", http.StatusBadRequest)
+			}
+		}
 		if err := validateViewSafe(props, blockType); err != nil {
 			return nil, err
 		}
@@ -500,6 +603,11 @@ func (m *Module) validateView(ctx context.Context, sessionID string, schema map[
 		}
 		if data, ok := block["data"].(map[string]any); ok {
 			boundActionNames[stringArg(data, "action")] = true
+		}
+	}
+	if _, exists := layout["areas"]; exists {
+		if _, ok := layout["areas"].([]any); !ok {
+			return nil, newViewError("VIEW_SCHEMA_INVALID", "layout.areas 必须是数组", http.StatusBadRequest)
 		}
 	}
 	if areas, ok := layout["areas"].([]any); ok {
@@ -559,6 +667,73 @@ func (m *Module) validateView(ctx context.Context, sessionID string, schema map[
 	return warnings, nil
 }
 
+// Pages and message cards share block schemas but have different presentation budgets.
+func validateViewPageBlocks(schema map[string]any) error {
+	blocks, _ := schema["blocks"].([]any)
+	limits := map[string]int{"ask": 1, "action": 30, "image": 10, "progress": 20}
+	counts := map[string]int{}
+	for _, raw := range blocks {
+		block, _ := raw.(map[string]any)
+		kind := stringArg(block, "type")
+		if limit, ok := limits[kind]; ok {
+			counts[kind]++
+			if counts[kind] > limit {
+				return newViewError("VIEW_LIMIT_EXCEEDED", fmt.Sprintf("每个页面最多包含 %d 个 %s 块", limit, kind), http.StatusBadRequest)
+			}
+		}
+		if kind == "image" {
+			props, _ := block["props"].(map[string]any)
+			if strings.TrimSpace(stringArg(props, "alt")) == "" {
+				return newViewError("VIEW_SCHEMA_INVALID", "图片必须有替代文本", http.StatusBadRequest)
+			}
+		}
+	}
+	return nil
+}
+
+func checkViewBlockLimits(kind string, props map[string]any) error {
+	limit := func(key string, max int) error {
+		if values, ok := props[key].([]any); ok && len(values) > max {
+			return newViewError("VIEW_LIMIT_EXCEEDED", key+" 超过允许的数量", http.StatusBadRequest)
+		}
+		if n := intArg(props, key, 0); n < 0 || n > max {
+			return newViewError("VIEW_LIMIT_EXCEEDED", key+" 超过允许的范围", http.StatusBadRequest)
+		}
+		return nil
+	}
+	switch kind {
+	case "form":
+		return limit("fields", 20)
+	case "table":
+		if err := limit("columns", 12); err != nil {
+			return err
+		}
+		return limit("pageSize", 100)
+	case "timeline":
+		return limit("maxItems", 100)
+	case "ask":
+		if n := len([]rune(stringArg(props, "question"))); n > 300 {
+			return newViewError("VIEW_LIMIT_EXCEEDED", "问题过长", http.StatusBadRequest)
+		}
+		if options, ok := props["options"].([]any); ok && (len(options) < 2 || len(options) > 5) {
+			return newViewError("VIEW_LIMIT_EXCEEDED", "选项数量应为 2–5", http.StatusBadRequest)
+		}
+	case "action":
+		if len([]rune(stringArg(props, "label"))) > 40 {
+			return newViewError("VIEW_LIMIT_EXCEEDED", "操作标签过长", http.StatusBadRequest)
+		}
+	case "text":
+		if len(stringArg(props, "text")) > 8*1024 {
+			return newViewError("VIEW_LIMIT_EXCEEDED", "文本块超过 8KB", http.StatusBadRequest)
+		}
+	case "markdown":
+		if len(stringArg(props, "markdown")) > 32*1024 {
+			return newViewError("VIEW_LIMIT_EXCEEDED", "Markdown 块超过 32KB", http.StatusBadRequest)
+		}
+	}
+	return nil
+}
+
 func (m *Module) validateViewBinding(ctx context.Context, sessionID string, data map[string]any) error {
 	name := stringArg(data, "action")
 	definition, ok := action.Find(name)
@@ -568,6 +743,11 @@ func (m *Module) validateViewBinding(ctx context.Context, sessionID string, data
 	if !definition.ReadOnly {
 		return newViewError("VIEW_BINDING_INVALID", "数据绑定只能引用只读动作: "+name, http.StatusBadRequest)
 	}
+	if _, exists := data["args"]; exists {
+		if _, ok := data["args"].(map[string]any); !ok {
+			return newViewError("VIEW_BINDING_INVALID", "args 必须是对象", http.StatusBadRequest)
+		}
+	}
 	if args, ok := data["args"].(map[string]any); ok {
 		for key, raw := range args {
 			value, _ := raw.(string)
@@ -575,6 +755,41 @@ func (m *Module) validateViewBinding(ctx context.Context, sessionID string, data
 				return newViewError("VIEW_CROSS_SESSION_DENIED", "禁止绑定其他会话数据", http.StatusForbidden)
 			}
 		}
+	}
+	if raw, exists := data["refresh"]; exists {
+		refresh, ok := raw.(map[string]any)
+		if !ok {
+			return newViewError("VIEW_BINDING_INVALID", "refresh 必须是对象", http.StatusBadRequest)
+		}
+		for key, val := range refresh {
+			switch key {
+			case "on":
+				events, ok := val.([]any)
+				if !ok || len(events) == 0 {
+					return newViewError("VIEW_BINDING_INVALID", "refresh.on 必须是非空事件列表", http.StatusBadRequest)
+				}
+				for _, event := range events {
+					switch event {
+					case "view.open", "view.refresh", "ws:task.updated", "ws:workflow.updated", "ws:message.created":
+					default:
+						return newViewError("VIEW_BINDING_INVALID", "refresh.on 含有不支持的事件", http.StatusBadRequest)
+					}
+				}
+			case "maxEverySec":
+				n := intArg(refresh, key, 0)
+				if n < 1 {
+					return newViewError("VIEW_BINDING_INVALID", "maxEverySec 必须是正整数", http.StatusBadRequest)
+				}
+				if number, ok := val.(float64); ok && number != float64(n) {
+					return newViewError("VIEW_BINDING_INVALID", "maxEverySec 必须是正整数", http.StatusBadRequest)
+				}
+			default:
+				return newViewError("VIEW_UNKNOWN_FIELD", "未知刷新选项: "+key, http.StatusBadRequest)
+			}
+		}
+	}
+	if _, err := projectViewData(nil, stringArg(data, "select"), data["fields"]); err != nil {
+		return err
 	}
 	return nil
 }
@@ -593,13 +808,17 @@ func (m *Module) validateViewActions(blockType string, actions []any) error {
 		}
 		seen[id] = true
 		name := stringArg(item, "action")
-		if _, exists := action.Find(name); !exists {
+		definition, exists := action.Find(name)
+		if !exists || definition.Disabled {
 			return newViewError("VIEW_ACTION_UNKNOWN", "动作不存在: "+name, http.StatusBadRequest)
 		}
-		if allowed != nil && !allowed["*"] && !allowed[name] {
+		if !allowed["*"] && !allowed[name] {
 			return newViewError("VIEW_ACTION_NOT_ALLOWED", "块不允许该动作: "+name, http.StatusBadRequest)
 		}
 		confirm := stringArg(item, "confirm")
+		if confirm == "none" && definition.Confirmation != "none" {
+			return newViewError("VIEW_ACTION_NOT_ALLOWED", "不能降低动作的确认等级", http.StatusBadRequest)
+		}
 		if confirm != "" && confirm != "none" && confirm != "risk" && confirm != "always" {
 			return newViewError("VIEW_SCHEMA_INVALID", "confirm 只能是 none|risk|always", http.StatusBadRequest)
 		}
@@ -608,6 +827,10 @@ func (m *Module) validateViewActions(blockType string, actions []any) error {
 }
 
 func validateViewSafe(value any, blockType string) error {
+	return validateViewValue(value, blockType, "")
+}
+
+func validateViewValue(value any, blockType, path string) error {
 	switch item := value.(type) {
 	case map[string]any:
 		for key, child := range item {
@@ -616,7 +839,8 @@ func validateViewSafe(value any, blockType string) error {
 			case "html", "script", "jsx", "component", "eval", "style", "classname", "iframe", "onclick", "onload", "onerror":
 				return newViewError("VIEW_UNSAFE_CONTENT", "禁止可执行/样式字段: "+key, http.StatusBadRequest)
 			}
-			if strings.HasPrefix(lower, "on") {
+			refreshEvents := path == "blocks[].data.refresh" && key == "on"
+			if strings.HasPrefix(lower, "on") && !refreshEvents {
 				return newViewError("VIEW_UNSAFE_CONTENT", "禁止事件属性: "+key, http.StatusBadRequest)
 			}
 			if strings.EqualFold(blockType, "image") && lower == "src" {
@@ -625,13 +849,17 @@ func validateViewSafe(value any, blockType string) error {
 					return newViewError("VIEW_UNSAFE_CONTENT", "图片只允许 artifact/attachment 引用", http.StatusBadRequest)
 				}
 			}
-			if err := validateViewSafe(child, blockType); err != nil {
+			childPath := key
+			if path != "" {
+				childPath = path + "." + key
+			}
+			if err := validateViewValue(child, blockType, childPath); err != nil {
 				return err
 			}
 		}
 	case []any:
 		for _, child := range item {
-			if err := validateViewSafe(child, blockType); err != nil {
+			if err := validateViewValue(child, blockType, path+"[]"); err != nil {
 				return err
 			}
 		}
@@ -691,6 +919,7 @@ func applyViewPatch(schema map[string]any, raw any) (map[string]any, error) {
 			after := stringArg(op, "after")
 			position := len(blocks)
 			if after != "" {
+				position = -1
 				for index, raw := range blocks {
 					existing, _ := raw.(map[string]any)
 					if stringArg(existing, "id") == after {
@@ -698,6 +927,9 @@ func applyViewPatch(schema map[string]any, raw any) (map[string]any, error) {
 						break
 					}
 				}
+			}
+			if position < 0 {
+				return nil, newViewError("VIEW_SCHEMA_INVALID", "patch 前置块不存在", http.StatusBadRequest)
 			}
 			blocks = append(blocks[:position], append([]any{block}, blocks[position:]...)...)
 			out["blocks"] = blocks
@@ -721,6 +953,26 @@ func applyViewPatch(schema map[string]any, raw any) (map[string]any, error) {
 		default:
 			return nil, newViewError("VIEW_SCHEMA_INVALID", "不支持的 patch op", http.StatusBadRequest)
 		}
+	}
+	// Preserve geometry for retained blocks, and keep the layout valid after a structural patch.
+	layout, _ := out["layout"].(map[string]any)
+	if areas, ok := layout["areas"].([]any); ok {
+		previous := map[string]any{}
+		for _, raw := range areas {
+			area, _ := raw.(map[string]any)
+			previous[stringArg(area, "block")] = area
+		}
+		next := make([]any, 0, len(blocks))
+		for _, raw := range blocks {
+			b, _ := raw.(map[string]any)
+			id := stringArg(b, "id")
+			area := previous[id]
+			if area == nil {
+				area = map[string]any{"block": id}
+			}
+			next = append(next, area)
+		}
+		layout["areas"] = next
 	}
 	return out, nil
 }
@@ -756,16 +1008,16 @@ func viewSchemaHash(schema map[string]any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func boolArgView(args map[string]any, key string, fallback bool) bool {
-	if raw, ok := args[key]; ok {
-		switch value := raw.(type) {
-		case bool:
-			return value
-		case string:
-			return value == "true" || value == "1"
-		}
+func viewBaseVersion(args map[string]any) (int, error) {
+	raw, ok := args["baseVersion"]
+	if !ok {
+		return -1, nil
 	}
-	return fallback
+	base := intArg(args, "baseVersion", -1)
+	if n, isFloat := raw.(float64); base < 0 || (isFloat && n != float64(base)) {
+		return -1, newViewError("VIEW_SCHEMA_INVALID", "baseVersion 必须是非负整数", http.StatusBadRequest)
+	}
+	return base, nil
 }
 
 func atoiDefaultView(raw string) int {
@@ -774,23 +1026,4 @@ func atoiDefaultView(raw string) int {
 		return 0
 	}
 	return value
-}
-
-func errorAs(err error, target any) bool {
-	if err == nil {
-		return false
-	}
-	switch typed := target.(type) {
-	case **viewValidationError:
-		if matched, ok := err.(*viewValidationError); ok {
-			*typed = matched
-			return true
-		}
-	case **actionError:
-		if matched, ok := err.(*actionError); ok {
-			*typed = matched
-			return true
-		}
-	}
-	return false
 }

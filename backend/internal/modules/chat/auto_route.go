@@ -2,14 +2,10 @@ package chat
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
-
-	"simo/internal/core/eventlog"
 )
 
 type autoRouteCandidate struct {
@@ -179,29 +175,6 @@ func (m *Module) autoRouteChildContext(ctx context.Context, childID string) stri
 		_ = rows.Close()
 	}
 	return strings.Join(parts, " ")
-}
-
-func (m *Module) emitRouteAudit(ctx context.Context, fromSessionID, toSessionID, userMessageID, reason string) {
-	if m.events == nil {
-		return
-	}
-	_, _ = m.events.Append(ctx, eventlog.TypeMessageRouted, map[string]any{
-		"fromSessionId": fromSessionID, "toSessionId": toSessionID,
-		"userMessageId": userMessageID, "reason": reason,
-		"routedFrom": fromSessionID, "routedTo": toSessionID,
-	})
-}
-
-func (m *Module) recordMessageRoute(ctx context.Context, messageID, fromSessionID, toSessionID, reason string) {
-	if messageID == "" || fromSessionID == "" || toSessionID == "" {
-		return
-	}
-	_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO message_routes(
-			message_id,from_session_id,to_session_id,reason,created_at) VALUES (?,?,?,?,?)`,
-			messageID, fromSessionID, toSessionID, reason, time.Now().UnixMilli())
-		return err
-	})
 }
 
 func (m *Module) attachRouteFields(ctx context.Context, messages []Message) {

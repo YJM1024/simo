@@ -97,6 +97,9 @@ func runCLI(args []string) int {
 	if namespace == "ui" && len(positional) >= 2 {
 		switch positional[1] {
 		case "theme", "layout", "panel":
+			if len(positional) < 3 {
+				return cliUsageError("ui " + positional[1] + " 缺少动作")
+			}
 			actionName = positional[1] + "." + positional[2]
 			positionalStart = 3
 		default:
@@ -253,7 +256,9 @@ func cliActions(baseURL string, args []string, jsonOut bool) int {
 		}
 		_, _ = os.Stdout.Write(raw)
 		_, _ = os.Stdout.Write([]byte("\n"))
-		return 0
+		var envelope map[string]any
+		_ = json.Unmarshal(raw, &envelope)
+		return cliHTTPExit(status, envelope)
 	default:
 		return cliUsageError("actions 只支持 list/describe")
 	}

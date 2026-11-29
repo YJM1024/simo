@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	coreagent "simo/internal/core/agent"
+	"simo/internal/core/eventlog"
 	coresession "simo/internal/core/session"
 	"simo/internal/platform/httpserver"
 )
@@ -193,35 +195,49 @@ func (m *Module) sendTeamMessage(ctx context.Context, teamID, fromSessionID, toS
 	now := time.Now().UnixMilli()
 	messageID := newID("tmsg")
 	payload, _ := json.Marshal(map[string]any{"content": content})
-	inserted := false
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO team_messages(
+	status := "delivered"
+	duplicate := errors.New("team message already delivered")
+	write := func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `INSERT INTO team_messages(
 			id,team_id,from_session_id,to_session_id,kind,payload_json,status,correlation_id,idempotency_key,created_at,delivered_at)
-			VALUES (?,?,?,?, 'direct', ?, 'delivered', ?, ?, ?, ?)`,
+			VALUES (?,?,?,?, 'direct', ?, 'delivered', ?, ?, ?, ?)
+			ON CONFLICT(idempotency_key) DO NOTHING`,
 			messageID, teamID, fromSessionID, toSessionID, string(payload), messageID, idempotencyKey, now, now)
 		if err != nil {
 			return err
 		}
-		affected, _ := result.RowsAffected()
-		inserted = affected > 0
-		return nil
-	}); err != nil {
-		return nil, err
+		affected, err := result.RowsAffected()
+		if err == nil && affected == 0 {
+			return duplicate
+		}
+		return err
 	}
-	var delivered int
-	_ = m.store.QueryRow(ctx, `SELECT COUNT(*) FROM team_messages WHERE idempotency_key=?`, idempotencyKey).Scan(&delivered)
-	if delivered == 0 {
-		return nil, fmt.Errorf("发送内部消息失败")
-	}
-	// 幂等重放不再广播一次 delivered；内部消息不进用户主窗口。
-	if inserted {
-		m.emitInternal(ctx, "team.message.delivered", map[string]any{
+	var err error
+	if m.events == nil {
+		err = m.store.Write(ctx, write)
+	} else {
+		entries := []eventlog.Entry{{Type: eventlog.TypeTeamMessageDelivered, Payload: map[string]any{
 			"teamId": teamID, "messageId": messageID, "fromSessionId": fromSessionID,
 			"toSessionId": toSessionID, "sessionId": toSessionID,
-		})
+		}}}
+		durable, commitErr := m.events.AppendWith(ctx, entries, write)
+		if len(durable) == 0 {
+			err = commitErr
+		}
+	}
+	if errors.Is(err, duplicate) {
+		err = m.store.QueryRow(ctx, `SELECT id, created_at, status FROM team_messages WHERE idempotency_key=?
+			AND team_id=? AND from_session_id=? AND to_session_id=? AND kind='direct' AND payload_json=?`,
+			idempotencyKey, teamID, fromSessionID, toSessionID, string(payload)).Scan(&messageID, &now, &status)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = &actionError{Code: "TEAM_MESSAGE_REQUEST_CONFLICT", Message: "投递标识已用于其他请求", Status: http.StatusConflict}
+		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{"id": messageID, "teamId": teamID, "fromSessionId": fromSessionID,
-		"toSessionId": toSessionID, "content": content, "status": "delivered", "createdAt": now}, nil
+		"toSessionId": toSessionID, "content": content, "status": status, "createdAt": now}, nil
 }
 
 func contentHashString(text string) string {
@@ -456,92 +472,201 @@ func (m *Module) setTeamOwner(ctx context.Context, teamID, sessionID, agentID st
 	return nil
 }
 
-func (m *Module) createTeamTrigger(ctx context.Context, teamID, fromMember, toMember, content, idempotencyKey string) (map[string]any, error) {
-	now := time.Now().UnixMilli()
-	triggerID := newID("trigger")
-	if idempotencyKey == "" {
-		idempotencyKey = "trigger:" + teamID + ":" + fromMember + ":" + toMember + ":" + contentHashString(content)
+type teamTrigger struct {
+	id, team, from, to, status string
+	retries, maxRetries        int
+}
+
+type teamMemberLookup func(context.Context, string, ...any) *sql.Row
+
+// Older triggers contain either a member ID or a session ID. Resolve both
+// forms inside the owning team, with a direct member ID taking precedence.
+func teamTriggerMember(ctx context.Context, query teamMemberLookup, teamID, ref string) (string, bool, error) {
+	var sessionID string
+	var archived bool
+	err := query(ctx, `SELECT m.session_id, s.archived
+		FROM team_members m JOIN sessions s ON s.id=m.session_id
+		JOIN teams t ON t.id=m.team_id AND t.status='active'
+		WHERE m.team_id=? AND m.status='active' AND (m.id=? OR m.session_id=?)
+		ORDER BY CASE WHEN m.id=? THEN 0 ELSE 1 END LIMIT 1`, teamID, ref, ref, ref).Scan(&sessionID, &archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, &actionError{Code: "TEAM_TRIGGER_MEMBER_DENIED", Message: "投递要求同一团队的有效成员", Status: http.StatusForbidden}
 	}
+	return sessionID, archived, err
+}
+
+func teamTriggerTarget(ctx context.Context, query teamMemberLookup, trigger teamTrigger) (string, bool, error) {
+	_, archived, err := teamTriggerMember(ctx, query, trigger.team, trigger.from)
+	if err != nil {
+		return "", false, err
+	}
+	if archived {
+		return "", false, &actionError{Code: "TEAM_TRIGGER_MEMBER_DENIED", Message: "来源成员会话已归档", Status: http.StatusForbidden}
+	}
+	return teamTriggerMember(ctx, query, trigger.team, trigger.to)
+}
+
+func (m *Module) createTeamTrigger(ctx context.Context, teamID, fromMember, toMember, content, idempotencyKey string) (map[string]any, error) {
+	trigger := teamTrigger{id: newID("trigger"), team: strings.TrimSpace(teamID), from: strings.TrimSpace(fromMember), to: strings.TrimSpace(toMember)}
+	if idempotencyKey == "" {
+		idempotencyKey = "trigger:" + trigger.team + ":" + trigger.from + ":" + trigger.to + ":" + contentHashString(content)
+	}
+	now := time.Now().UnixMilli()
 	action, _ := json.Marshal(map[string]any{"content": content})
+	var actualID string
 	err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO team_triggers(id,team_id,from_member_id,to_member_id,on_event,
+		_, archived, err := teamTriggerTarget(ctx, tx.QueryRowContext, trigger)
+		if err != nil {
+			return err
+		}
+		if archived {
+			return &actionError{Code: "TEAM_TRIGGER_TARGET_ARCHIVED", Message: "目标会话已归档，请先恢复", Status: http.StatusConflict}
+		}
+		_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO team_triggers(id,team_id,from_member_id,to_member_id,on_event,
 			condition_json,action_json,status,retry_count,max_retries,idempotency_key,created_at,updated_at)
 			VALUES (?,?,?,?, 'deliverable_ready','{}',?,'active',0,2,?,?,?)`,
-			triggerID, teamID, fromMember, toMember, string(action), idempotencyKey, now, now)
+			trigger.id, trigger.team, trigger.from, trigger.to, string(action), idempotencyKey, now, now)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRowContext(ctx, `SELECT id FROM team_triggers WHERE idempotency_key=? AND team_id=?
+			AND from_member_id=? AND to_member_id=? AND action_json=?`, idempotencyKey, trigger.team, trigger.from, trigger.to, string(action)).Scan(&actualID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return &actionError{Code: "TEAM_TRIGGER_REQUEST_CONFLICT", Message: "投递标识已用于其他请求", Status: http.StatusConflict}
+		}
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	var actualID string
-	_ = m.store.QueryRow(ctx, `SELECT id FROM team_triggers WHERE idempotency_key=?`, idempotencyKey).Scan(&actualID)
-	return map[string]any{"id": actualID, "teamId": teamID, "fromMemberId": fromMember,
-		"toMemberId": toMember, "status": "active", "maxRetries": 2}, nil
+	return map[string]any{"id": actualID, "teamId": trigger.team, "fromMemberId": trigger.from,
+		"toMemberId": trigger.to, "status": "active", "maxRetries": 2}, nil
+}
+
+func (m *Module) readTeamTrigger(ctx context.Context, id string) (teamTrigger, error) {
+	trigger := teamTrigger{id: id}
+	err := m.store.QueryRow(ctx, `SELECT team_id,from_member_id,to_member_id,status,retry_count,max_retries
+		FROM team_triggers WHERE id=?`, id).Scan(&trigger.team, &trigger.from, &trigger.to, &trigger.status, &trigger.retries, &trigger.maxRetries)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = &actionError{Code: "TEAM_TRIGGER_NOT_FOUND", Message: "触发器不存在", Status: http.StatusNotFound}
+	}
+	return trigger, err
+}
+
+var errTeamTriggerClaimLost = errors.New("team trigger claim lost")
+
+func (t teamTrigger) updateAttempt(ctx context.Context, tx *sql.Tx, status string, now int64) error {
+	res, err := tx.ExecContext(ctx, `UPDATE team_triggers SET status=?,retry_count=retry_count+1,updated_at=?
+		WHERE id=? AND team_id=? AND from_member_id=? AND to_member_id=?
+		AND status=? AND retry_count=? AND retry_count<max_retries`, status, now, t.id, t.team, t.from, t.to, t.status, t.retries)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		err = errTeamTriggerClaimLost
+	}
+	return err
 }
 
 func (m *Module) fireTeamTrigger(ctx context.Context, triggerID, artifactID, summary string) (map[string]any, error) {
-	var teamID, fromMember, toMember, actionJSON, statusValue string
-	var retryCount, maxRetries int
-	if err := m.store.QueryRow(ctx, `SELECT team_id,from_member_id,to_member_id,action_json,status,retry_count,max_retries
-		FROM team_triggers WHERE id=?`, triggerID).Scan(&teamID, &fromMember, &toMember, &actionJSON, &statusValue, &retryCount, &maxRetries); err != nil {
-		return nil, fmt.Errorf("触发器不存在")
+	trigger, err := m.readTeamTrigger(ctx, triggerID)
+	if err != nil {
+		return nil, err
 	}
-	if statusValue == "fired" {
-		return map[string]any{"id": triggerID, "status": "fired", "idempotent": true}, nil
+	if trigger.status == "fired" {
+		return replayTeamTrigger(triggerID), nil
 	}
-	if retryCount >= maxRetries {
-		_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE team_triggers SET status='failed', updated_at=? WHERE id=?`, time.Now().UnixMilli(), triggerID)
-			return err
-		})
-		return nil, fmt.Errorf("触发器重试已达上限")
+	if trigger.retries >= trigger.maxRetries {
+		return nil, &actionError{Code: "TEAM_TRIGGER_RETRIES_EXHAUSTED", Message: "触发器重试已达上限", Status: http.StatusConflict}
 	}
-	var toSession string
-	_ = m.store.QueryRow(ctx, `SELECT session_id FROM team_members WHERE id=? OR session_id=? LIMIT 1`, toMember, toMember).Scan(&toSession)
-	now := time.Now().UnixMilli()
+	toSession, archived, err := teamTriggerTarget(ctx, m.store.QueryRow, trigger)
+	if err != nil {
+		return nil, err
+	}
+	if archived {
+		return m.rejectTeamTrigger(ctx, trigger, toSession, "目标会话已归档，请先恢复")
+	}
+
 	deliverableID := newID("deliv")
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO team_deliverables(id,team_id,from_member_id,to_member_id,kind,
-			artifact_id,ref_path,summary,status,created_at) VALUES (?,?,?,?, 'artifact', ?, '', ?, 'ready', ?)`,
-			deliverableID, teamID, fromMember, toMember, artifactID, summary, now)
+	write := func(ctx context.Context, tx *sql.Tx, turn TurnRecord) error {
+		currentTarget, archived, err := teamTriggerTarget(ctx, tx.QueryRowContext, trigger)
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE team_triggers SET status='fired',retry_count=retry_count+1,updated_at=? WHERE id=?`, now, triggerID)
+		if currentTarget != toSession || turn.SessionID != toSession || archived {
+			return &actionError{Code: "TEAM_TRIGGER_TARGET_CHANGED", Message: "投递目标已变更或归档", Status: http.StatusConflict}
+		}
+		if err := trigger.updateAttempt(ctx, tx, "fired", turn.StartedAt); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO team_deliverables(id,team_id,from_member_id,to_member_id,kind,
+			artifact_id,ref_path,summary,status,created_at) VALUES (?,?,?,?, 'artifact', ?, '', ?, 'ready', ?)`,
+			deliverableID, trigger.team, trigger.from, trigger.to, artifactID, summary, turn.StartedAt)
 		return err
-	}); err != nil {
+	}
+	_, err = m.startTurnInternalWithAdmission(ctx, toSession, "团队触发："+firstNonEmptyString(summary, "上游交付物已就绪"), ClassRefine, nil, "", write)
+	if err != nil {
+		if errors.Is(err, errTeamTriggerClaimLost) {
+			return m.teamTriggerAfterClaimLost(ctx, triggerID)
+		}
+		var refusal *requestError
+		if errors.As(err, &refusal) {
+			return m.rejectTeamTrigger(ctx, trigger, toSession, refusal.message)
+		}
 		return nil, err
 	}
-	started := false
-	startErr := ""
-	if toSession != "" {
-		if _, err := m.startTurnInternal(ctx, toSession, "团队触发："+firstNonEmptyString(summary, "上游交付物已就绪"), ClassRefine, nil, ""); err != nil {
-			startErr = err.Error()
-		} else {
-			started = true
-		}
-	}
+
 	m.emitInternal(ctx, "team.deliverable.ready", map[string]any{
-		"teamId": teamID, "deliverableId": deliverableID, "artifactId": artifactID,
-		"fromMemberId": fromMember, "toMemberId": toMember, "sessionId": toSession,
+		"teamId": trigger.team, "deliverableId": deliverableID, "artifactId": artifactID,
+		"fromMemberId": trigger.from, "toMemberId": trigger.to, "sessionId": toSession,
 	})
 	m.emitInternal(ctx, "team.trigger.fired", map[string]any{
-		"triggerId": triggerID, "teamId": teamID, "deliverableId": deliverableID,
-		"fromMemberId": fromMember, "toMemberId": toMember, "toSessionId": toSession,
-		"sessionId": toSession, "started": started, "startError": startErr,
+		"triggerId": trigger.id, "teamId": trigger.team, "deliverableId": deliverableID,
+		"fromMemberId": trigger.from, "toMemberId": trigger.to, "toSessionId": toSession,
+		"sessionId": toSession, "started": true, "startError": "",
 	})
-	if !started && startErr != "" {
-		m.emitInternal(ctx, "team.trigger.failed", map[string]any{
-			"triggerId": triggerID, "teamId": teamID, "toSessionId": toSession,
-			"sessionId": toSession, "reason": startErr,
-		})
-		_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE team_triggers SET status='failed',updated_at=? WHERE id=?`, time.Now().UnixMilli(), triggerID)
+	return map[string]any{"id": trigger.id, "status": "fired", "deliverableId": deliverableID,
+		"started": true, "idempotent": false}, nil
+}
+
+func (m *Module) rejectTeamTrigger(ctx context.Context, trigger teamTrigger, toSession, reason string) (map[string]any, error) {
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		currentTarget, _, err := teamTriggerTarget(ctx, tx.QueryRowContext, trigger)
+		if err != nil {
 			return err
-		})
+		}
+		if currentTarget != toSession {
+			return &actionError{Code: "TEAM_TRIGGER_TARGET_CHANGED", Message: "投递目标已变更", Status: http.StatusConflict}
+		}
+		return trigger.updateAttempt(ctx, tx, "failed", time.Now().UnixMilli())
+	})
+	if errors.Is(err, errTeamTriggerClaimLost) {
+		return m.teamTriggerAfterClaimLost(ctx, trigger.id)
 	}
-	return map[string]any{"id": triggerID, "status": "fired", "deliverableId": deliverableID,
-		"started": started, "idempotent": false}, nil
+	if err != nil {
+		return nil, err
+	}
+	m.emitInternal(ctx, "team.trigger.failed", map[string]any{
+		"triggerId": trigger.id, "teamId": trigger.team, "toSessionId": toSession,
+		"sessionId": toSession, "reason": reason,
+	})
+	return nil, &actionError{Code: "TEAM_TRIGGER_FAILED", Message: reason, Status: http.StatusConflict}
+}
+
+func (m *Module) teamTriggerAfterClaimLost(ctx context.Context, triggerID string) (map[string]any, error) {
+	trigger, err := m.readTeamTrigger(ctx, triggerID)
+	if err != nil {
+		return nil, err
+	}
+	if trigger.status == "fired" {
+		return replayTeamTrigger(triggerID), nil
+	}
+	return nil, &actionError{Code: "TEAM_TRIGGER_STATE_CHANGED", Message: "投递状态已变更，请刷新后重试", Status: http.StatusConflict}
+}
+
+func replayTeamTrigger(id string) map[string]any {
+	return map[string]any{"id": id, "status": "fired", "idempotent": true}
 }
 
 func (m *Module) handleTeamDeliverables(w http.ResponseWriter, r *http.Request) {

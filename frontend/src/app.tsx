@@ -1,6 +1,12 @@
+import {publishViewChange} from './workbench/view-events'
+import { CustomViews } from './workbench/CustomViews'
+import { WorkbenchSummary } from './workbench/WorkbenchSummary'
+import { WorkbenchDeliverables } from './components/WorkbenchDeliverables'
+import { renderFileMarkdown } from './components'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   connectEvents,
+  ApiError,
   type ChatEvents,
   archiveSession,
   confirmTaskPlan,
@@ -11,13 +17,13 @@ import {
   getTaskDetail,
   getTaskGraph,
   listSessionTasks,
+  changeTaskState,
   markSessionRead,
   resumeTask,
   rejectTaskPlan,
   unarchiveSession,
   getPermissions,
   getAllSessionMessages,
-  getDeliverables,
   getMetrics,
   getSpecProjection,
   getStats,
@@ -32,9 +38,12 @@ import {
 } from './api'
 import type { Card, DeliverableGroup, Message, PermissionState, Session, StatsBucket, StatsTotals, TaskCounts, TaskDetailPayload, TaskEvent, TaskFile, TaskGraphPayload, TaskView } from './types'
 import { publishTabSync, tabId, useTabSync, winsTabSyncTiebreak } from './tabsync'
-import { appendTrace, mergeTaskStep, mergeTaskView, TaskEventLog } from './taskEvents'
+import { compareMessages, mergeMessagePage } from './messageOrder'
+import { appendTrace, mergeTaskStep, mergeTaskView, preferTaskSnapshot, TaskEventLog } from './taskEvents'
 import { normalizeTaskDetail, normalizeTaskGraph, normalizeTaskView, normalizeTrace } from './taskData'
-import { Composer, ConversationPanel, EmptyState, ErrorState, Icon, LoadingState, MessageItem, MetricsDashboard, RightPanel, Segmented, Sidebar, StatusBar, TimelineGroups, WorkbenchChart, formatTime, formatTokens, readInspCollapsed, saveInspCollapsed, type MessageTaskInfo, type RightTab, type TaskFilter } from './components'
+import { MemoryEntry } from './memory/MemoryEntry'
+import { SessionFollowups, type FollowupLocation } from './components/SessionFollowups'
+import { Composer, ConversationPanel, EmptyState, ErrorState, Icon, MessageItem, MetricsDashboard, RightPanel, Segmented, Sidebar, StatusBar, TimelineGroups, readInspCollapsed, saveInspCollapsed, type MessageTaskInfo, type RightTab, type TaskFilter } from './components'
 
 type Page = 'chat' | 'workbench'
 
@@ -44,7 +53,7 @@ const STATS_REFRESH_THROTTLE_MS = 1000
 /** 主会话 id：没有可恢复的会话（从未选过、已删除或已归档）时的兜底。 */
 const MAIN_SESSION_ID = 'main'
 
-const EMPTY_TASK_COUNTS: TaskCounts = { all: 0, pending: 0, running: 0, failed: 0, done: 0 }
+const TASK_PROGRESS_POLL_MS = 4000
 
 /**
  * 本标签上次的 active 会话，存 localStorage 供跨标签共享同一份：
@@ -155,10 +164,14 @@ export default function App(): React.ReactNode {
   /** 只有 true 的那次 activeId 变化来自用户主动切会话；挂载恢复与会话树校正都不广播。 */
   const userActiveChangeRef = useRef(false)
   const [messages, setMessages] = useState<Message[]>([])
+  const visibleMessagesRef = useRef(messages)
+  visibleMessagesRef.current = messages
+  const lastVisibleReadRef = useRef(new Map<string, string>())
   const [ancestorMessages, setAncestorMessages] = useState<Message[]>([])
   const [ancestorLoading, setAncestorLoading] = useState(false)
   const ancestorLoadingRef = useRef(false)
   const ancestorRequestRef = useRef<Promise<void> | null>(null)
+  const ancestorScope = useRef(0)
   const [ancestorError, setAncestorError] = useState('')
   /** 403 无权读取上级：非错误态提示，用中性样式，不阻断发送。 */
   const [ancestorHint, setAncestorHint] = useState('')
@@ -166,12 +179,10 @@ export default function App(): React.ReactNode {
   const [activityAt, setActivityAt] = useState<Record<string, number>>({})
   const prependAnchorRef = useRef<{ scrollTop: number; scrollHeight: number; id: string; offset: number } | null>(null)
   const [projection, setProjection] = useState<import('./types').SessionSpecProjection | null>(null)
-  const [userDeliverables, setUserDeliverables] = useState<import('./api').UserDeliverable[]>([])
-  const [deliverablesLoading, setDeliverablesLoading] = useState(true)
-  const [deliverablesError, setDeliverablesError] = useState('')
   const [permissions, setPermissions] = useState<PermissionState | null>(null)
   const [connection, setConnection] = useState('connecting')
   const [loadingMessages, setLoadingMessages] = useState(false)
+  const messageLoadSequence = useRef(0)
   const [rightLoading, setRightLoading] = useState(false)
   const [rightError, setRightError] = useState('')
   /**
@@ -181,11 +192,14 @@ export default function App(): React.ReactNode {
   const [rightGroupError, setRightGroupError] = useState<{ group: string; message: string } | null>(null)
   /** 右栏当前已请求的 taskLimit；展开任务组补取后记 50（合同上限），切会话时归 3。 */
   const rightTaskLimitRef = useRef(3)
+  const rightLoadSeq = useRef(0)
   // ---- §17 任务域：右栏三标签的列表、详情、任务图与消息流任务卡 ----
+  const [followupRevision, setFollowupRevision] = useState(0)
+  const [followupLocation, setFollowupLocation] = useState<FollowupLocation | null>(null)
   const [rightTab, setRightTab] = useState<RightTab>('overview')
   const [rightCollapsed, setRightCollapsed] = useState(false)
   const [tasks, setTasks] = useState<TaskView[]>([])
-  const [taskCounts, setTaskCounts] = useState<TaskCounts>({ all: 0, pending: 0, running: 0, failed: 0, done: 0 })
+  const [taskCounts, setTaskCounts] = useState<TaskCounts | null>(null)
   const [tasksLoading, setTasksLoading] = useState(false)
   const [tasksError, setTasksError] = useState('')
   const [tasksHasMore, setTasksHasMore] = useState(false)
@@ -197,12 +211,19 @@ export default function App(): React.ReactNode {
   // 任务列表请求序号：切换会话与切筛选几乎同时发请求时，先发的空结果可能后到。
   // 只让最后一次请求落地，避免旧响应把新列表覆盖成空（路径 8 曾因此 8 秒看不到计划卡）。
   const taskLoadSeqRef = useRef(0)
+  const taskListInFlight = useRef<number | null>(null)
+  const taskListAppended = useRef(false)
+  const taskChangeSequence = useRef(0)
+  const taskEventRevisions = useRef(new Map<string, number>())
   /** 消息流任务卡可能落在筛选结果之外，单独累积一份 id→任务 的索引。 */
   const [taskIndex, setTaskIndex] = useState<Record<string, TaskView>>({})
   const [batchTasks, setBatchTasks] = useState<Record<string, { tasks: TaskView[]; total: number; limit: number; error?: string }>>({})
   const batchRequestedRef = useRef(new Map<string, number>())
+  const [batchRetry, setBatchRetry] = useState(0)
   const [expandedBatches, setExpandedBatches] = useState<Set<string>>(new Set())
   const [taskActionBusyId, setTaskActionBusyId] = useState('')
+  const resumeRequestRef = useRef<object | null>(null)
+  const [resumeError, setResumeError] = useState<{ taskId: string; message: string } | null>(null)
   const [taskActionError, setTaskActionError] = useState<{ taskId: string; message: string } | null>(null)
   const [planActionBusyId, setPlanActionBusyId] = useState('')
   const [planActionError, setPlanActionError] = useState<{ planId: string; message: string } | null>(null)
@@ -213,13 +234,19 @@ export default function App(): React.ReactNode {
   const [tabDeliverablesError, setTabDeliverablesError] = useState('')
   const [tabDeliverablesHasMore, setTabDeliverablesHasMore] = useState(false)
   const [tabDeliverablesTotal, setTabDeliverablesTotal] = useState(0)
-  const [tabDeliverablesFileCount, setTabDeliverablesFileCount] = useState(0)
+  const [tabDeliverablesFileCount, setTabDeliverablesFileCount] = useState<number | null>(null)
+  const deliverablesLoadSequence = useRef(0)
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
+  const currentDetailId = useRef<string | null>(null)
+  const detailLoadSequence = useRef(0)
+  const detailInFlight = useRef<number | null>(null)
+  const pendingDetailRefresh = useRef<string | null>(null)
   /** 详情打开后要对齐的步骤行：来自图节点或任务卡的跳转；null 时按任务状态落点（§17.7.5）。 */
   const [jumpStepId, setJumpStepId] = useState<string | null>(null)
   const [taskDetail, setTaskDetail] = useState<TaskDetailPayload | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState('')
+  const [detailNotFound, setDetailNotFound] = useState(false)
   const [graphOpen, setGraphOpen] = useState(false)
   const [taskGraph, setTaskGraph] = useState<TaskGraphPayload | null>(null)
   const [graphLoading, setGraphLoading] = useState(false)
@@ -246,10 +273,11 @@ export default function App(): React.ReactNode {
   const [sessionCount, setSessionCount] = useState(0)
   const [buckets, setBuckets] = useState<StatsBucket[]>([])
   const [workbenchError, setWorkbenchError] = useState('')
-  const [workbenchLoading, setWorkbenchLoading] = useState(false)
+  const [workbenchLoading, setWorkbenchLoading] = useState(true)
   const [metricsRange, setMetricsRange] = useState<'7d' | '30d'>('7d')
   const [metrics, setMetrics] = useState<import('./api').MetricsPayload | null>(null)
-  const [metricsLoading, setMetricsLoading] = useState(false)
+  const [metricsLoading, setMetricsLoading] = useState(true)
+  const [metricsRefresh, setMetricsRefresh] = useState(0)
   const [metricsError, setMetricsError] = useState('')
   const [statsRefresh, setStatsRefresh] = useState(0)
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -271,7 +299,7 @@ export default function App(): React.ReactNode {
   const syncStateRef = useRef({ readCursor: {} as Record<string, number>, lastEventId: null as number | null, clientMutationId: '' })
   /** 每个会话最近一次被应用的读游标决策，用于同 at 时按 tabId 决胜；与 active 切换同一套规则。 */
   const lastReadOpRef = useRef<Record<string, { at: number; tabId: string }>>({})
-  const pendingSendRef = useRef<{ sessionId: string; text: string; clientMutationId: string } | null>(null)
+  const pendingSendRef = useRef<{ sessionId: string; text: string; attachments?: string[]; clientMutationId: string } | null>(null)
   const mutationSeqRef = useRef(0)
   const deltaSeqRef = useRef(new Map<string, number>())
   const remoteAncestorChainRef = useRef<Record<string, string>>({})
@@ -357,9 +385,9 @@ export default function App(): React.ReactNode {
       // 只在首次成功加载时校验“刷新恢复”的会话：它可能已被删除或归档，此时回落主会话。
       restoringActiveRef.current = false
       const restored = flat.find((session) => session.id === activeIdRef.current)
-      if (!restored || restored.archived === 1) {
-        const fallback = flat.find((session) => session.id === MAIN_SESSION_ID && session.archived !== 1)
-          ?? flat.find((session) => session.archived !== 1)
+      if (!restored || Boolean(restored.archived)) {
+        const fallback = flat.find((session) => session.id === MAIN_SESSION_ID && !session.archived)
+          ?? flat.find((session) => !session.archived)
           ?? flat[0]
         if (fallback) {
           if (fallback.id !== activeIdRef.current) setActiveId(fallback.id)
@@ -403,46 +431,57 @@ export default function App(): React.ReactNode {
   const retrySearch = useCallback((): void => setSearchRetry((value) => value + 1), [])
 
   const markRead = useCallback(async (sessionId: string): Promise<void> => {
+    lastMarkReadRef.current = { sessionId, at: Date.now() }
     try {
       await markSessionRead(sessionId)
       setSessions((current) => clearUnread(current, sessionId))
     } catch (err) {
-      setOpError(`标记已读失败：${err instanceof Error ? err.message : '请稍后重试'}`)
+      if (activeIdRef.current === sessionId) setOpError(`标记已读失败：${err instanceof Error ? err.message : '请稍后重试'}`)
     }
   }, [])
 
   const loadMessages = useCallback(async (sessionId: string): Promise<void> => {
+    const sequence = ++messageLoadSequence.current
     setLoadingMessages(true)
     setError('')
     try {
       const data = await listMessages(sessionId)
-      const list = [...(data.messages ?? [])].sort((a, b) => a.at - b.at)
-      if (activeIdRef.current !== sessionId) return
-      setMessages((current) => {
-        const map = new Map(current.map((message) => [message.id, message]))
-        for (const message of list) map.set(message.id, message)
-        return [...map.values()].sort((a, b) => a.at - b.at)
-      })
+      const list = data.messages ?? []
+      if (activeIdRef.current !== sessionId || sequence !== messageLoadSequence.current) return
+      setMessages((current) => mergeMessagePage(current, list))
     } catch (err) {
-      if (activeIdRef.current === sessionId) setError(err instanceof Error ? err.message : '消息加载失败')
+      if (activeIdRef.current === sessionId && sequence === messageLoadSequence.current) setError(err instanceof Error ? err.message : '消息加载失败')
     } finally {
-      setLoadingMessages(false)
+      if (activeIdRef.current === sessionId && sequence === messageLoadSequence.current) setLoadingMessages(false)
     }
   }, [])
 
+  const publishReadCursor = useCallback((): void => {
+    const sessionId = activeIdRef.current
+    if (!sessionId || activeSessionRef.current?.draft) return
+    // Read only the current conversation. The first render after a switch may still hold the old messages.
+    const current = visibleMessagesRef.current.filter((message) => message.sessionId === sessionId)
+    const latest = current.reduce<Message | undefined>((last, message) => !last || compareMessages(last, message) <= 0 ? message : last, undefined)
+    if (!latest) return
+    const previousMessage = lastVisibleReadRef.current.get(sessionId)
+    if (latest.id !== previousMessage) {
+      lastVisibleReadRef.current.set(sessionId, latest.id)
+      // Entering already records the first visible page. Messages that arrive later while reading must also persist.
+      if (previousMessage !== undefined) void markRead(sessionId)
+    }
+    const cursor = latest.at
+    if (cursor <= (syncStateRef.current.readCursor[sessionId] ?? 0)) return
+    syncStateRef.current.readCursor[sessionId] = cursor
+    lastReadOpRef.current[sessionId] = { at: cursor, tabId }
+    publishTabSync({ type: 'read_cursor_changed', tabId, opId: `${tabId}:${Date.now()}`, at: cursor, sessionId })
+  }, [markRead])
+
   const scrollToBottom = useCallback((): void => {
     restoreScrollRef.current = null
+    stickToBottomRef.current = true
     setUnread(0)
     setAtBottom(true)
-    const sessionId = activeIdRef.current
-    const cursor = Math.max(0, ...messages.map((message) => message.at))
-    const readCursor = Math.max(syncStateRef.current.readCursor[sessionId] ?? 0, cursor)
-    syncStateRef.current.readCursor[sessionId] = readCursor
-    // 本地读游标也是一次决策：只有它按同一 tiebreak 胜过已应用的决策时才写入，避免把更大的 tabId 降级。
-    const decision = { at: readCursor, tabId }
-    const applied = lastReadOpRef.current[sessionId]
-    if (!applied || winsTabSyncTiebreak(decision, applied)) lastReadOpRef.current[sessionId] = decision
-    publishTabSync({ type: 'read_cursor_changed', tabId, opId: `${tabId}:${Date.now()}`, at: readCursor, sessionId })
+    publishReadCursor()
     if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
     scrollRafRef.current = requestAnimationFrame(() => {
       const scroller = scrollerRef.current
@@ -453,7 +492,7 @@ export default function App(): React.ReactNode {
         scrollRafRef.current = null
       })
     })
-  }, [])
+  }, [publishReadCursor])
 
   useLayoutEffect(() => {
     const anchor = prependAnchorRef.current
@@ -463,7 +502,7 @@ export default function App(): React.ReactNode {
     // 增量校正：以"当前 scrollTop"为基准，只补上目标元素位置的变化。
     // 这样连续 apply（同步一次 + rAF 一次）是幂等的：第二次算出 delta 0，不会把第一次的修正写回旧值。
     const apply = (): void => {
-      const target = anchor.id ? scroller.querySelector<HTMLElement>(`[data-message-id="${anchor.id}"]`) : null
+      const target = anchor.id ? [...scroller.querySelectorAll<HTMLElement>('[data-timeline-message]')].find(node => node.dataset.timelineMessage === anchor.id) : null
       if (target) {
         const nextTop = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top
         scroller.scrollTop += nextTop - anchor.offset
@@ -524,6 +563,7 @@ export default function App(): React.ReactNode {
     if (message.type === 'read_cursor_changed' && message.sessionId === activeIdRef.current) {
       const sessionId = message.sessionId
       const cursor = syncStateRef.current.readCursor[sessionId] ?? 0
+      if (message.at < cursor) return
       const applied = lastReadOpRef.current[sessionId] ?? { at: cursor, tabId: '' }
       // 有 tabId 的帧走与 active 切换相同的 tiebreak；旧版本帧没有 tabId（兼容分支），沿用历史行为：at >= 本地游标即接受。
       const newer = message.tabId ? winsTabSyncTiebreak({ at: message.at, tabId: message.tabId }, applied) : message.at >= cursor
@@ -537,15 +577,15 @@ export default function App(): React.ReactNode {
       const key = message.chain.join('|')
       if (remoteAncestorChainRef.current[message.sessionId] === key) return
       remoteAncestorChainRef.current[message.sessionId] = key
+      const scope = ancestorScope.current
       void (async () => {
         const incoming: Message[] = []
         for (const id of message.chain) {
           try { const data = await getAllSessionMessages(id); incoming.push(...(data.messages ?? [])) } catch { /* 单块失败不影响其他 */ }
         }
+        if (scope !== ancestorScope.current || remoteAncestorChainRef.current[message.sessionId] !== key) return
         setAncestorMessages((current) => {
-          const map = new Map(current.map((item) => [item.id, item]))
-          for (const item of incoming) map.set(item.id, item)
-          return [...map.values()].sort((a, b) => a.at - b.at)
+          return mergeMessagePage(current.filter(item => message.chain.includes(item.sessionId)), incoming)
         })
       })()
     }
@@ -554,6 +594,7 @@ export default function App(): React.ReactNode {
   const loadRight = useCallback(async (sessionId: string, taskLimit = 3, silent = false, group?: string): Promise<void> => {
     // 同一会话同一 taskLimit 已有上一份投影：先占位再用 If-None-Match 条件请求。
     // 命中 304 时服务端没有新数据，占位内容原样保留；因此这类请求从一开始就不亮骨架，也不清空右栏。
+    const seq = ++rightLoadSeq.current
     const cached = peekSpecProjection(sessionId, taskLimit)
     if (!silent) {
       if (cached) setProjection((current) => current ?? cached)
@@ -563,7 +604,7 @@ export default function App(): React.ReactNode {
     setRightError('')
     try {
       const result = await getSpecProjection(sessionId, taskLimit)
-      if (activeIdRef.current === sessionId) {
+      if (activeIdRef.current === sessionId && seq === rightLoadSeq.current) {
         // 304 时 result.projection 就是同键缓存（与当前已显示的是同一份数据），保留它即可；
         // 200 时它是服务端最新数据。两种情况都不清空、不进错误态。
         setProjection((current) => result.projection ?? current)
@@ -571,7 +612,7 @@ export default function App(): React.ReactNode {
         setRightGroupError(null)
       }
     } catch (err) {
-      if (activeIdRef.current === sessionId) {
+      if (activeIdRef.current === sessionId && seq === rightLoadSeq.current) {
         const message = err instanceof Error ? err.message : '右栏数据加载失败，可稍后刷新重试'
         // 组内补取失败不动整栏：只把错误交给触发补取的那一组，组头计数与其它组已展开内容留在原位。
         // silent=false 是首屏整栏加载，失败仍进整栏错误态。
@@ -582,7 +623,7 @@ export default function App(): React.ReactNode {
       }
     } finally {
       // 会话在请求期间被切走时，不要用旧请求的收尾把新会话的骨架关掉。
-      if (!silent && activeIdRef.current === sessionId) setRightLoading(false)
+      if (activeIdRef.current === sessionId && seq === rightLoadSeq.current) setRightLoading(false)
     }
   }, [])
 
@@ -604,52 +645,81 @@ export default function App(): React.ReactNode {
     void loadRight(activeIdRef.current, 50, true, group)
   }, [loadRight, rightGroupError])
 
-  const mergeTaskIndex = useCallback((items: TaskView[]): void => {
+  const chooseTaskSnapshot = useCallback((current: TaskView | undefined, incoming: TaskView, requestedAt: number): TaskView =>
+    preferTaskSnapshot(current, incoming, (taskEventRevisions.current.get(incoming.id) ?? 0) > requestedAt), [])
+
+  const mergeTaskIndex = useCallback((items: TaskView[], requestedAt = taskChangeSequence.current): void => {
     if (items.length === 0) return
     const normalized = items.map((task) => normalizeTaskView(task))
     setTaskIndex((current) => {
-      let changed = false
       const next = { ...current }
-      for (const task of normalized) { if (next[task.id] !== task) { next[task.id] = task; changed = true } }
+      let changed = false
+      for (const task of normalized) {
+        const fresh = chooseTaskSnapshot(next[task.id], task, requestedAt)
+        if (next[task.id] !== fresh) { next[task.id] = fresh; changed = true }
+      }
       return changed ? next : current
     })
-  }, [])
+  }, [chooseTaskSnapshot])
 
-  const loadTasks = useCallback(async (sessionId: string, filter: TaskFilter, append = false): Promise<void> => {
+  const loadTasks = useCallback(async (sessionId: string, filter: TaskFilter, append = false, signal?: AbortSignal): Promise<TaskView[] | undefined> => {
+    if (signal && taskListInFlight.current !== null) return
     const seq = ++taskLoadSeqRef.current
-    setTasksLoading(true)
-    if (!append) setTasksError('')
-    try {
-      const data = await listSessionTasks(sessionId, { status: filter === 'all' ? undefined : filter, limit: 50, before: append ? taskBeforeRef.current : undefined })
-      // 请求先后即判据：序号落后或会话已切换的响应一律丢弃，否则并发下旧筛选的空结果会覆盖新列表。
-      if (seq !== taskLoadSeqRef.current || activeIdRef.current !== sessionId) return
-      const normalized = data.tasks.map((task) => normalizeTaskView(task, sessionId))
-      setTaskCounts(data.counts)
-      setTasks((current) => append ? [...current, ...normalized.filter((task) => !current.some((item) => item.id === task.id))] : normalized)
-      setTasksHasMore(data.hasMore)
-      taskBeforeRef.current = data.nextBefore ?? undefined
-      mergeTaskIndex(normalized)
-    } catch (err) {
-      if (seq === taskLoadSeqRef.current && activeIdRef.current === sessionId) setTasksError(err instanceof Error ? err.message : '任务加载失败')
-    } finally {
-      if (seq === taskLoadSeqRef.current && activeIdRef.current === sessionId) setTasksLoading(false)
+    const requestedAt = taskChangeSequence.current
+    taskListInFlight.current = seq
+    const isCurrent = (): boolean => seq === taskLoadSeqRef.current && activeIdRef.current === sessionId && !signal?.aborted
+    if (!signal) {
+      setTasksLoading(true)
+      if (!append) setTasksError('')
     }
-  }, [mergeTaskIndex])
+    try {
+      const query = { status: filter === 'all' ? undefined : filter, limit: 50, before: append ? taskBeforeRef.current : undefined }
+      const data = await (signal ? listSessionTasks(sessionId, query, signal) : listSessionTasks(sessionId, query))
+      if (!isCurrent()) return
+      const normalized = data.tasks.map((task) => normalizeTaskView(task, sessionId)).filter((task) => task.sessionId === sessionId)
+      setTaskCounts(data.counts)
+      setTasksError('')
+      const keepTail = Boolean(signal) && taskListAppended.current && data.hasMore
+      setTasks((current) => {
+        const previous = new Map(current.map((task) => [task.id, task]))
+        const unique = new Map(normalized.map((task) => [task.id, chooseTaskSnapshot(previous.get(task.id), task, requestedAt)]))
+        if (append) return [...current, ...[...unique].filter(([id]) => !previous.has(id)).map(([, task]) => task)]
+        const tail = keepTail ? current.slice(query.limit).filter((task) => !unique.has(task.id)) : []
+        return [...unique.values(), ...tail]
+      })
+      if (!keepTail) {
+        setTasksHasMore(data.hasMore)
+        taskBeforeRef.current = data.nextBefore ?? undefined
+      }
+      taskListAppended.current = append || keepTail
+      mergeTaskIndex(normalized, requestedAt)
+      const detail = normalized.find((task) => task.id === currentDetailId.current)
+      if (detail) setTaskDetail((current) => current?.task.id === detail.id ? { ...current, task: chooseTaskSnapshot(current.task, { ...current.task, ...detail }, requestedAt) } : current)
+      return normalized
+    } catch (err) {
+      if (isCurrent() && !signal) setTasksError(err instanceof Error ? err.message : '任务加载失败')
+    } finally {
+      if (taskListInFlight.current === seq) taskListInFlight.current = null
+      if (isCurrent() && !signal) setTasksLoading(false)
+    }
+  }, [chooseTaskSnapshot, mergeTaskIndex])
 
   const loadTabDeliverables = useCallback(async (sessionId: string): Promise<void> => {
+    const sequence = ++deliverablesLoadSequence.current
+    const isCurrent = (): boolean => sequence === deliverablesLoadSequence.current && activeIdRef.current === sessionId
     setTabDeliverablesLoading(true)
     setTabDeliverablesError('')
     try {
       const data = await getSessionDeliverables(sessionId, { limit: 50 })
-      if (activeIdRef.current !== sessionId) return
+      if (!isCurrent()) return
       setDeliverableGroups(data.groups)
       setTabDeliverablesTotal(data.total)
       setTabDeliverablesFileCount(data.fileCount)
       setTabDeliverablesHasMore(data.hasMore)
     } catch (err) {
-      if (activeIdRef.current === sessionId) setTabDeliverablesError(err instanceof Error ? err.message : '交付物加载失败')
+      if (isCurrent()) setTabDeliverablesError(err instanceof Error ? err.message : '交付物加载失败')
     } finally {
-      if (activeIdRef.current === sessionId) setTabDeliverablesLoading(false)
+      if (isCurrent()) setTabDeliverablesLoading(false)
     }
   }, [])
 
@@ -658,10 +728,12 @@ export default function App(): React.ReactNode {
     if (!sessionId || tabDeliverablesLoading) return
     const files = deliverableGroups.flatMap((group) => group.files)
     const last = files[files.length - 1]
+    const sequence = ++deliverablesLoadSequence.current
+    const isCurrent = (): boolean => sequence === deliverablesLoadSequence.current && activeIdRef.current === sessionId
     setTabDeliverablesLoading(true)
     try {
       const data = await getSessionDeliverables(sessionId, { limit: 50, before: last ? String(last.createdAt) : undefined })
-      if (activeIdRef.current !== sessionId) return
+      if (!isCurrent()) return
       setDeliverableGroups((prev) => {
         const next = prev.map((group) => ({ ...group, files: [...group.files] }))
         for (const group of data.groups) {
@@ -688,21 +760,46 @@ export default function App(): React.ReactNode {
   }, [])
 
   const loadTaskDetail = useCallback(async (sessionId: string, taskId: string): Promise<void> => {
+    const sequence = ++detailLoadSequence.current
+    const requestedAt = taskChangeSequence.current
+    detailInFlight.current = sequence
+    const isCurrent = (): boolean => activeIdRef.current === sessionId && currentDetailId.current === taskId && detailLoadSequence.current === sequence
     setDetailLoading(true)
     setDetailError('')
     try {
       const raw = await getTaskDetail(sessionId, taskId)
-      if (activeIdRef.current !== sessionId) return
+      if (!isCurrent()) return
       const data = normalizeTaskDetail(raw, sessionId)
-      if (data.task.sessionId !== sessionId) return
-      setTaskDetail(data)
-      mergeTaskIndex([data.task])
+      if (data.task.sessionId !== sessionId || data.task.id !== taskId) throw new ApiError('任务不存在', 404, 'task_not_found')
+      setDetailNotFound(false)
+      setTaskDetail((current) => ({ ...data, task: chooseTaskSnapshot(current?.task, data.task, requestedAt) }))
+      mergeTaskIndex([data.task], requestedAt)
     } catch (err) {
-      if (activeIdRef.current === sessionId) setDetailError(err instanceof Error ? err.message : '任务详情加载失败')
+      if (isCurrent()) {
+        if (err instanceof ApiError && err.status === 404) {
+          setDetailNotFound(true)
+          setTaskDetail(null)
+        }
+        setDetailError(err instanceof Error ? err.message : '任务详情加载失败')
+      }
     } finally {
-      if (activeIdRef.current === sessionId) setDetailLoading(false)
+      if (detailInFlight.current === sequence) detailInFlight.current = null
+      if (isCurrent()) setDetailLoading(false)
     }
-  }, [mergeTaskIndex])
+  }, [chooseTaskSnapshot, mergeTaskIndex])
+
+  const pollTaskDetail = useCallback(async (sessionId: string, taskId: string, signal: AbortSignal): Promise<void> => {
+    if (detailInFlight.current !== null) return
+    const sequence = detailLoadSequence.current
+    const requestedAt = taskChangeSequence.current
+    try {
+      const data = normalizeTaskDetail(await getTaskDetail(sessionId, taskId, { traceLimit: 1, signal }), sessionId)
+      if (signal.aborted || activeIdRef.current !== sessionId || currentDetailId.current !== taskId ||
+          detailLoadSequence.current !== sequence || data.task.sessionId !== sessionId || data.task.id !== taskId) return
+      setTaskDetail((current) => current?.task.id === taskId ? { ...current, task: chooseTaskSnapshot(current.task, data.task, requestedAt) } : current)
+      mergeTaskIndex([data.task], requestedAt)
+    } catch { /* Keep the last good detail when a background read fails. */ }
+  }, [chooseTaskSnapshot, mergeTaskIndex])
 
   /** 打开只读详情：详情打开时不发写请求，也不改右栏边界；打开详情同时收起任务图（§17.8.3）。 */
   const openTaskDetail = useCallback((task: TaskView | string, stepId: string | null = null): void => {
@@ -711,17 +808,23 @@ export default function App(): React.ReactNode {
     const taskId = typeof task === 'string' ? task : task.id
     setGraphOpen(false)
     setJumpStepId(stepId)
+    currentDetailId.current = taskId
     setDetailTaskId(taskId)
     setTaskDetail(null)
+    setDetailNotFound(false)
+    setResumeError(null)
     setResumeNotice(null)
     void loadTaskDetail(sessionId, taskId)
   }, [loadTaskDetail])
 
   const closeTaskDetail = useCallback((): void => {
+    currentDetailId.current = null
     setDetailTaskId(null)
     setTaskDetail(null)
     setDetailError('')
+    setDetailNotFound(false)
     setJumpStepId(null)
+    setResumeError(null)
     setResumeNotice(null)
   }, [])
 
@@ -739,22 +842,27 @@ export default function App(): React.ReactNode {
   }, [])
 
   const openTaskGraph = useCallback((): void => {
-    if (taskCounts.all === 0) return
+    if (!taskCounts?.all) return
     closeTaskDetail()
     setGraphOpen(true)
     void loadTaskGraph(activeIdRef.current)
-  }, [closeTaskDetail, loadTaskGraph, taskCounts.all])
+  }, [closeTaskDetail, loadTaskGraph, taskCounts?.all])
 
   /** 筛选切换、标签切换、收起右栏都不改变角标，只重取列表与 counts（§17.3）。 */
   const refreshTasksSoon = useCallback((): void => {
+    const sessionId = activeIdRef.current
+    if (!sessionId) return
     if (taskRefreshTimer.current !== null) window.clearTimeout(taskRefreshTimer.current)
     taskRefreshTimer.current = window.setTimeout(() => {
       taskRefreshTimer.current = null
-      const sessionId = activeIdRef.current
-      if (!sessionId) return
+      if (activeIdRef.current !== sessionId) return
       void loadTasks(sessionId, taskFilterRef.current)
+      void loadRight(sessionId, rightTaskLimitRef.current, true)
+      const detailId = pendingDetailRefresh.current
+      pendingDetailRefresh.current = null
+      if (detailId && detailId === currentDetailId.current) void loadTaskDetail(sessionId, detailId)
     }, 300)
-  }, [loadTasks])
+  }, [loadTasks, loadRight, loadTaskDetail])
 
   const decideTask = useCallback(async (taskId: string, decision: 'confirm' | 'cancel'): Promise<void> => {
     const sessionId = activeIdRef.current
@@ -785,22 +893,35 @@ export default function App(): React.ReactNode {
       const plan = payload.plan
       if (plan) setMessages((current) => current.map((message) => message.taskPlan?.id === planId ? { ...message, taskPlan: plan } : message))
       refreshTasksSoon()
+      if (plan?.childSessionIds?.length) void refreshSessions()
       void loadMessages(sessionId)
     } catch (err) {
       setPlanActionError({ planId, message: err instanceof Error ? err.message : '方案操作失败' })
     } finally {
       setPlanActionBusyId('')
     }
-  }, [loadMessages, refreshTasksSoon])
+  }, [loadMessages, refreshTasksSoon, refreshSessions])
+
+  const changeListTask = useCallback(async (task: TaskView, action: 'cancel' | 'retry'): Promise<void> => {
+    const sessionId = activeIdRef.current
+    if (task.sessionId !== sessionId) return
+    await changeTaskState(sessionId, task.id, action)
+    if (activeIdRef.current === sessionId) refreshTasksSoon()
+  }, [refreshTasksSoon])
 
   const resumeTaskById = useCallback(async (taskId: string): Promise<void> => {
     const sessionId = activeIdRef.current
     if (!sessionId) return
+    const request = {}
+    resumeRequestRef.current = request
+    const isCurrent = (): boolean => resumeRequestRef.current === request && activeIdRef.current === sessionId
     setTaskActionBusyId(taskId)
     setTaskActionError(null)
+    setResumeError(null)
     setResumeNotice(null)
     try {
       const payload = await resumeTask(sessionId, taskId, '用户从任务卡恢复')
+      if (!isCurrent()) return
       const resumedStepId = payload.resumedStepId
       // resumedStepId 优先对齐详情层步骤；对不上时退到「详情层里正在跑或待跑的步骤」，
       // 再退到响应体 task.steps 里的 running 步，保证提示始终写清从哪一步继续。
@@ -822,9 +943,13 @@ export default function App(): React.ReactNode {
       refreshTasksSoon()
       if (detailTaskId === taskId) void loadTaskDetail(sessionId, taskId)
     } catch (err) {
-      setTaskActionError({ taskId, message: err instanceof Error ? err.message : '任务恢复失败' })
+      if (isCurrent()) {
+        const failure = { taskId, message: err instanceof Error ? err.message : '任务恢复失败' }
+        setTaskActionError(failure)
+        setResumeError(failure)
+      }
     } finally {
-      setTaskActionBusyId('')
+      if (isCurrent()) { resumeRequestRef.current = null; setTaskActionBusyId('') }
     }
   }, [detailTaskId, loadTaskDetail, refreshTasksSoon, taskDetail])
 
@@ -844,10 +969,10 @@ export default function App(): React.ReactNode {
   }, [tasks])
 
   /** 概览任务块「还有 N 个」：切任务标签、筛选回全部，落点是首个没在概览里显示的任务（§17.4.1）。 */
-  const jumpToTasks = useCallback((): void => {
+  const jumpToTasks = useCallback((firstHiddenId?: string): void => {
     setRightTab('tasks')
     setTaskFilter('all')
-    const target = tasks[2]?.id ?? tasks[0]?.id ?? null
+    const target = firstHiddenId ?? tasks[2]?.id ?? tasks[0]?.id ?? null
     setJumpTaskId(target)
     if (target) window.setTimeout(() => setJumpTaskId((current) => current === target ? null : current), 1200)
   }, [tasks])
@@ -860,10 +985,17 @@ export default function App(): React.ReactNode {
 
   /** WS 任务增量：按事件 id / (taskId,stepId,stepSeq) / (taskId,traceSeq) 去重后就地合并，300ms 后对账 counts。 */
   const applyTaskEvent = useCallback((event: TaskEvent): void => {
-    const verdict = taskEventLogRef.current.accept(event)
-    if (verdict.duplicate) return
     if (event.sessionId && event.sessionId !== activeIdRef.current) return
-    if (verdict.gap) refreshTasksSoon()
+    const verdict = taskEventLogRef.current.accept(event)
+    if (!verdict.applied) return
+    if (event.type === 'task.progress' || event.type === 'task.updated' || event.type === 'task.created' || event.type === 'task.report') {
+      taskEventRevisions.current.set(event.id, ++taskChangeSequence.current)
+    }
+    const terminal = event.type === 'task.updated' && (event.displayStatus === 'done' || event.displayStatus === 'failed')
+    if (verdict.gap || terminal || event.type === 'task.report') {
+      if (currentDetailId.current === event.id) pendingDetailRefresh.current = event.id
+      refreshTasksSoon()
+    }
     if (event.type === 'task.trace') {
       const trace = normalizeTrace({
         id: typeof event.traceId === 'string' ? event.traceId : undefined,
@@ -905,16 +1037,20 @@ export default function App(): React.ReactNode {
     void getStats('messages').then(applyStats).catch((err: unknown) => setStatsError(err instanceof Error ? err.message : '统计加载失败'))
   }, [loadSessions, applyStats])
 
-  useEffect(() => {
-    setDeliverablesLoading(true)
-    setDeliverablesError('')
-    void getDeliverables()
-      .then((data) => setUserDeliverables(data.deliverables ?? []))
-      .catch((err: unknown) => setDeliverablesError(err instanceof Error ? err.message : '交付物加载失败'))
-      .finally(() => setDeliverablesLoading(false))
-  }, [])
 
-  useEffect(() => {
+  // 清理上一会话的内容后再绘制新标题，同时使旧会话尚在途的祖先请求失效。
+  useLayoutEffect(() => {
+    ancestorScope.current += 1
+    deliverablesLoadSequence.current += 1
+    taskListAppended.current = false
+    if (taskRefreshTimer.current !== null) { window.clearTimeout(taskRefreshTimer.current); taskRefreshTimer.current = null }
+    pendingDetailRefresh.current = null
+    taskEventRevisions.current.clear()
+    taskLoadSeqRef.current += 1
+    taskListInFlight.current = null
+    setTabDeliverablesFileCount(null)
+    if (resumeRequestRef.current) { resumeRequestRef.current = null; setTaskActionBusyId('') }
+    remoteAncestorChainRef.current = {}
     if (!activeId) {
       // 没有选中会话（例如会话树为空）：清掉上一轮的会话内容，避免中栏/右栏继续显示已不存在的会话。
       setMessages([])
@@ -930,7 +1066,7 @@ export default function App(): React.ReactNode {
       setRightLoading(false)
       rightTaskLimitRef.current = 3
       setTasks([])
-      setTaskCounts(EMPTY_TASK_COUNTS)
+      setTaskCounts(null)
       setTasksError('')
       taskBeforeRef.current = undefined
       setDeliverableGroups([])
@@ -958,7 +1094,7 @@ export default function App(): React.ReactNode {
     rightTaskLimitRef.current = 3
     // 切换会话：筛选与标签保留，列表、详情、任务图与批次展开态全部重来（§17.4）。
     setTasks([])
-    setTaskCounts(EMPTY_TASK_COUNTS)
+    setTaskCounts(null)
     setTasksError('')
     taskBeforeRef.current = undefined
     setDeliverableGroups([])
@@ -982,12 +1118,32 @@ export default function App(): React.ReactNode {
   // 任务列表随会话与筛选重取；筛选值在会话之间保留。
   useEffect(() => {
     if (!activeId) return
-    if (activeSessionRef.current?.draft === true) { setTasks([]); setTaskCounts(EMPTY_TASK_COUNTS); return }
+    if (activeSessionRef.current?.draft === true) { setTasks([]); setTaskCounts(null); return }
     taskBeforeRef.current = undefined
     // 切换筛选后列表回顶（前端 spec §17.5.1）：滚动口是右栏内容区。
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { const scroller = document.getElementById('insp-panel'); if (scroller) scroller.scrollTop = 0 })
     void loadTasks(activeId, taskFilter)
-  }, [activeId, taskFilter, loadTasks])
+  }, [activeId, taskFilter, activeSession?.draft, loadTasks])
+
+  const needsTaskPolling = !taskCounts || taskCounts.running > 0 || taskCounts.pending > 0
+  useEffect(() => {
+    if (!activeId || activeSession?.draft || page !== 'chat' || !needsTaskPolling) return
+    const controller = new AbortController()
+    let polling = false
+    const poll = async (): Promise<void> => {
+      if (polling || controller.signal.aborted || taskRefreshTimer.current !== null || activeIdRef.current !== activeId) return
+      polling = true
+      try {
+        const taskId = currentDetailId.current
+        const snapshot = await loadTasks(activeId, taskFilter, false, controller.signal)
+        if (snapshot && !controller.signal.aborted && taskId && !snapshot.some((task) => task.id === taskId)) {
+          await pollTaskDetail(activeId, taskId, controller.signal)
+        }
+      } finally { polling = false }
+    }
+    const timer = window.setInterval(() => { void poll() }, TASK_PROGRESS_POLL_MS)
+    return () => { controller.abort(); window.clearInterval(timer) }
+  }, [activeId, activeSession?.draft, loadTasks, needsTaskPolling, page, pollTaskDetail, taskFilter])
 
 
   // 进入会话即标记已读（POST /api/sessions/{id}/read，无 body），成功后本地即时清除该会话未读点；
@@ -1002,12 +1158,19 @@ export default function App(): React.ReactNode {
     const now = Date.now()
     const last = lastMarkReadRef.current
     if (last !== null && last.sessionId === activeId && now - last.at < 1000) return
-    lastMarkReadRef.current = { sessionId: activeId, at: now }
     void markRead(activeId)
   }, [activeId, flatSessions, markRead])
 
   useEffect(() => {
     if (!activeId) return
+    let legacyRefresh: number | undefined
+    let projectionTimer: number | undefined
+    const refreshProjection = (): void => {
+      window.clearTimeout(projectionTimer)
+      projectionTimer = window.setTimeout(() => {
+        if (activeIdRef.current === activeId) void loadRight(activeId, rightTaskLimitRef.current, true)
+      }, 250)
+    }
     const events = connectEvents(activeId, {
       // since 是事件日志序号（数字），由 onCursor 从 WS 信封顶层 id 维护；消息 id 不能当游标。
       since: () => syncStateRef.current.lastEventId,
@@ -1024,11 +1187,25 @@ export default function App(): React.ReactNode {
         if (next === 'reconnecting') wasDisconnected.current = true
         if (next === 'open' && wasDisconnected.current) {
           wasDisconnected.current = false
+          publishViewChange(activeId, 'reconnected')
+          setFollowupRevision((value) => value + 1)
+          refreshTasksSoon()
+          void refreshSessions()
           void loadMessages(activeIdRef.current)
         }
       },
       onEvent: ({ type, id, eventId, data }) => {
+        publishViewChange(activeId, type, type === 'view.updated' ? id : undefined)
         // 已读事件来自其他标签页/端：刷新列表让未读点跟随服务端状态；它不带事件游标，不能写入 since
+        if (type === 'followup.updated') {
+          if (data?.sourceSessionId === activeIdRef.current || data?.childSessionId === activeIdRef.current) {
+            setFollowupRevision((value) => value + 1)
+            void loadMessages(activeIdRef.current)
+            refreshTasksSoon()
+            void refreshSessions()
+          }
+          return
+        }
         if (type === 'session_read') { void loadSessions(); return }
         // 未读广播可能连续到达（一个会话一条）：合并 300ms 刷新一次，且不动当前会话/搜索词
         if (type === 'session_unread') {
@@ -1046,6 +1223,13 @@ export default function App(): React.ReactNode {
           applyTaskEvent({ ...(data ?? {}), type: type as TaskEvent['type'], id, eventId })
           return
         }
+        if (type === 'reply.done' || type === 'message.done' || type === 'reply.retracted') refreshProjection()
+        if (type === 'reply.retracted') {
+          ignoredReplyIds.current.add(id)
+          setMessages(current => current.map(message => message.id === id
+            ? { ...message, status: 'retracted', text: '' } : message))
+          return
+        }
         const key = `${type}:${id}`
         if (eventIdsRef.current.has(key)) return
         eventIdsRef.current.add(key)
@@ -1055,13 +1239,34 @@ export default function App(): React.ReactNode {
         if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current)
         reloadTimer.current = window.setTimeout(() => { void loadMessages(activeIdRef.current) }, 300)
       },
-      onDelta: ({ id, delta, seq }) => {
-        if (ignoredReplyIds.current.has(id)) return
+      onMessageCreated: (message) => {
+        if (activeIdRef.current !== message.sessionId) return
+        setMessages((current) => {
+          const known = current.find(item => item.id === message.id)
+          if (!known) return [...current, message].sort(compareMessages)
+          // A replayed creation can supply the persisted order, but its initial body may
+          // predate a live delta or a completed reply already shown on this client.
+          if (known.sequence !== undefined || message.sequence === undefined) return current
+          return current.map(item => item.id === message.id ? { ...item, at: message.at, sequence: message.sequence } : item).sort(compareMessages)
+        })
+      },
+      onDelta: ({ id, delta, seq, sessionId }) => {
+        if (activeIdRef.current !== activeId || (sessionId && sessionId !== activeId) || ignoredReplyIds.current.has(id)) return
+        // An old server can broadcast unscoped deltas. Discover the message in this session
+        // through its scoped history before displaying any part of an unknown reply.
+        if (!sessionId && legacyRefresh === undefined) {
+          legacyRefresh = window.setTimeout(() => {
+            legacyRefresh = undefined
+            if (activeIdRef.current === activeId) void loadMessages(activeId)
+          }, 300)
+        }
         if (typeof seq === 'number') { const prev = deltaSeqRef.current.get(id) ?? -1; if (seq <= prev) return; deltaSeqRef.current.set(id, seq) }
         setMessages((current) => {
-          const index = current.findIndex((message) => message.id === id)
+          if (activeIdRef.current !== activeId) return current
+          const index = current.findIndex((message) => message.id === id && message.sessionId === activeId)
           if (index < 0) {
-            return [...current, { id, sessionId: activeIdRef.current, role: 'agent', text: delta, at: Date.now(), status: 'streaming', agentId: 'simo' }]
+            if (!sessionId) return current
+            return [...current, { id, sessionId, role: 'agent', text: delta, at: Date.now(), status: 'streaming', agentId: 'simo' }]
           }
           const existing = current[index]
           if (existing.status !== 'streaming' && existing.text.endsWith(delta)) return current
@@ -1076,11 +1281,13 @@ export default function App(): React.ReactNode {
     eventsRef.current = events
     return () => {
       events.close()
+      window.clearTimeout(projectionTimer)
+      if (legacyRefresh !== undefined) window.clearTimeout(legacyRefresh)
       eventsRef.current = null
       if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current)
       if (unreadTimer.current !== null) { window.clearTimeout(unreadTimer.current); unreadTimer.current = null }
     }
-  }, [activeId, applyTaskEvent, loadMessages, loadSessions, refreshSessions, scheduleStatsRefresh])
+  }, [activeId, applyTaskEvent, loadMessages, loadRight, loadSessions, refreshSessions, refreshTasksSoon, scheduleStatsRefresh])
 
   // 组件卸载时清掉统计节流窗口，避免定时器回调落在已卸载的组件上。
   useEffect(() => () => {
@@ -1123,12 +1330,14 @@ export default function App(): React.ReactNode {
 
   useEffect(() => {
     if (page !== 'workbench') return
+    let cancelled = false
     setWorkbenchError('')
     setWorkbenchLoading(true)
     void getStats('messages')
-      .then(applyStats)
-      .catch((err: unknown) => setWorkbenchError(err instanceof Error ? err.message : '统计加载失败'))
-      .finally(() => setWorkbenchLoading(false))
+      .then(data => { if (!cancelled) applyStats(data) })
+      .catch((err: unknown) => { if (!cancelled) setWorkbenchError(err instanceof Error ? err.message : '统计加载失败') })
+      .finally(() => { if (!cancelled) setWorkbenchLoading(false) })
+    return () => { cancelled = true }
   }, [page, applyStats, statsRefresh])
 
   useEffect(() => {
@@ -1141,10 +1350,10 @@ export default function App(): React.ReactNode {
       .catch((err: unknown) => { if (!cancelled) setMetricsError(err instanceof Error ? err.message : '指标加载失败') })
       .finally(() => { if (!cancelled) setMetricsLoading(false) })
     return () => { cancelled = true }
-  }, [page, metricsRange])
+  }, [page, metricsRange, metricsRefresh])
 
   const jumpToMessage = (index: number): void => {
-    const node = document.querySelectorAll<HTMLElement>('.conversation-scroll .msg')[index]
+    const node = document.querySelectorAll<HTMLElement>('.conversation-scroll [data-timeline-message]')[index]
     pinnedActiveRef.current = { index, until: performance.now() + 3000 }
     node?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     setActiveMessage(index)
@@ -1156,13 +1365,13 @@ export default function App(): React.ReactNode {
     const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
     stickToBottomRef.current = distance < 64
     setAtBottom(distance < 64)
-    if (distance < 64) setUnread(0)
+    if (distance < 64) { setUnread(0); publishReadCursor() }
     scrollPositionsRef.current.set(activeIdRef.current, scroller.scrollTop)
     // 跳转后的平滑滚动全程都在重算 active；钉住期内保持点击的那一条，用户滚动或超时再交还。
     const pinned = pinnedActiveRef.current
     if (pinned && performance.now() < pinned.until) return
     pinnedActiveRef.current = null
-    const nodes = [...scroller.querySelectorAll<HTMLElement>('.msg')]
+    const nodes = [...scroller.querySelectorAll<HTMLElement>('[data-timeline-message]')]
     const top = scroller.getBoundingClientRect().top + 64
     let next = 0
     nodes.forEach((node, index) => { if (node.getBoundingClientRect().top <= top) next = index })
@@ -1208,7 +1417,7 @@ export default function App(): React.ReactNode {
     setMessages((current) => current.map((message) => message.status === 'streaming' ? { ...message, status: 'stopped' } : message))
   }, [messages])
 
-  const send = async (text: string): Promise<void> => {
+  const send = async (text: string, attachments?: string[]): Promise<void> => {
     if (sendingRef.current) return
     sendingRef.current = true
     const sessionId = activeIdRef.current
@@ -1218,14 +1427,14 @@ export default function App(): React.ReactNode {
     // 同一次发送（重试/重连/失败重发）复用同一幂等键；只有新消息才生成新键。
     // 刷新后不要求跨会话保持，失败时保留 pending，成功后清除。
     const pending = pendingSendRef.current
-    const clientMutationId = pending && pending.sessionId === sessionId && pending.text === text
+    const clientMutationId = pending && pending.sessionId === sessionId && pending.text === text && JSON.stringify(pending.attachments) === JSON.stringify(attachments)
       ? pending.clientMutationId
       : `${tabId}:${Date.now()}:${++mutationSeqRef.current}`
-    pendingSendRef.current = { sessionId, text, clientMutationId }
+    pendingSendRef.current = { sessionId, text, attachments, clientMutationId }
     try {
       try {
         syncStateRef.current.clientMutationId = clientMutationId
-        await sendChat(sessionId, text, clientMutationId)
+        await sendChat(sessionId, text, clientMutationId, attachments)
       } catch (err) {
         setError(err instanceof Error ? err.message : '发送失败')
         // 继续抛给 Composer：失败时保留用户输入（与卡片动作一致，library.tsx:578-580）
@@ -1272,8 +1481,8 @@ export default function App(): React.ReactNode {
       setOpError(err instanceof Error ? err.message : (archived ? '归档失败' : '恢复失败'))
       return
     }
-    // 归档成功后刷新列表；loadSessions 自身会把失败呈现为侧栏可重试的错误态，不会卡在加载中
     await loadSessions()
+    if (activeIdRef.current === id) void loadRight(id, rightTaskLimitRef.current, true)
   }
 
   const togglePin = async (id: string, pinned: boolean): Promise<void> => {
@@ -1298,7 +1507,7 @@ export default function App(): React.ReactNode {
 
   const openArtifact = async (id: string): Promise<void> => {
     try {
-      const target = projection?.deliverables.items.find((item) => item.id === id) ?? userDeliverables.find((item) => item.id === id)
+      const target = projection?.deliverables.items.find((item) => item.id === id)
       if (target?.previewUrl) { window.open(target.previewUrl, '_blank', 'noopener,noreferrer'); return }
       if (target?.downloadUrl) { window.open(target.downloadUrl, '_blank', 'noopener,noreferrer'); return }
       const text = await getArtifactContent(id)
@@ -1313,16 +1522,17 @@ export default function App(): React.ReactNode {
     if (!nextParent) return
     if (ancestorLoadingRef.current) return ancestorRequestRef.current ?? Promise.resolve()
     ancestorLoadingRef.current = true
+    const scope = ancestorScope.current
     ancestorRequestRef.current = (async (): Promise<void> => {
     const scroller = scrollerRef.current
     if (scroller) {
       const top = scroller.getBoundingClientRect().top
-      const nodes = [...scroller.querySelectorAll<HTMLElement>('.msg')]
+      const nodes = [...scroller.querySelectorAll<HTMLElement>('[data-timeline-message]')]
       const visible = nodes.find((node) => node.getBoundingClientRect().bottom > top + 1)
       prependAnchorRef.current = {
         scrollTop: scroller.scrollTop,
         scrollHeight: scroller.scrollHeight,
-        id: visible?.dataset.messageId ?? '',
+        id: visible?.dataset.timelineMessage ?? '',
         offset: visible ? visible.getBoundingClientRect().top - top : 0,
       }
     }
@@ -1331,47 +1541,49 @@ export default function App(): React.ReactNode {
     setAncestorHint('')
     try {
       const data = await getAllSessionMessages(nextParent.id)
+      if (scope !== ancestorScope.current) return
       const incoming = (data.messages ?? []).filter((message) => !messages.some((existing) => existing.id === message.id) && !ancestorMessages.some((existing) => existing.id === message.id))
       // 空上级是常态：只记入已访问，按无上级处理，不渲染任何提示。
       if (incoming.length === 0) { setEmptyAncestorIds((current) => new Set(current).add(nextParent.id)) }
       else {
-        setAncestorMessages((current) => [...incoming, ...current].sort((a, b) => a.at - b.at))
+        setAncestorMessages((current) => mergeMessagePage(current, incoming))
         const chain = [...new Set([...ancestorMessages.map((message) => message.sessionId), nextParent.id])]
         publishTabSync({ type: 'ancestor_chain_changed', tabId, opId: `${tabId}:${Date.now()}`, at: Date.now(), sessionId: activeIdRef.current, chain })
       }
       stickToBottomRef.current = false
     } catch (err) {
+      if (scope !== ancestorScope.current) return
       const raw = err instanceof Error ? err.message : '上级消息加载失败'
       // 403 只说明该段上下文不可读，用 1 条中性提示；413 仍是可重试的错误态。
       if (raw.includes('403')) setAncestorHint('无权读取该上级会话')
       else setAncestorError(raw.includes('413') ? '消息过多，暂不能完整加载' : raw)
     } finally {
-      ancestorLoadingRef.current = false
-      ancestorRequestRef.current = null
-      setAncestorLoading(false)
+      if (scope === ancestorScope.current) {
+        ancestorLoadingRef.current = false
+        ancestorRequestRef.current = null
+        setAncestorLoading(false)
+      }
     }
     })()
     return ancestorRequestRef.current ?? Promise.resolve()
   }
 
   const locateTask = (task: { title: string; id: string; messageId?: string }): void => {
-    const nodes = [...document.querySelectorAll<HTMLElement>('.conversation-scroll .msg')]
-    const index = nodes.findIndex((node) => node.dataset.taskId === task.id) >= 0
-      ? nodes.findIndex((node) => node.dataset.taskId === task.id)
-      : task.messageId
-        ? nodes.findIndex((node) => node.dataset.messageId === task.messageId)
-        : nodes.findIndex((node) => (node.textContent ?? '').includes(task.title))
-    if (index < 0) return
-    setActiveMessage(index)
-    const node = nodes[index]
-    nodes.forEach((item) => item.classList.remove('is-flash'))
-    node.classList.add('is-flash')
-    window.setTimeout(() => node.classList.remove('is-flash'), 1200)
-    const scroller = scrollerRef.current
-    if (!scroller) return
-    const box = node.getBoundingClientRect()
-    const viewTop = scroller.getBoundingClientRect().top
-    if (box.top < viewTop || box.bottom > viewTop + scroller.clientHeight) node.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    const exactId = task.messageId
+    const index = exactId
+      ? combinedMessages.findIndex((message) => message.id === exactId)
+      : combinedMessages.findIndex((message) => message.sessionId === activeId && message.taskId === task.id)
+    if (index < 0) {
+      if (exactId) navigateFollowup({ sessionId: activeId, messageId: exactId })
+      else openTaskDetail(task.id)
+      return
+    }
+    jumpToMessage(index)
+    const target = scrollerRef.current?.querySelectorAll<HTMLElement>('[data-timeline-message]')[index]
+    target?.focus({ preventScroll: true })
+    const card = target?.querySelector('article')
+    card?.classList.add('is-flash')
+    if (card) window.setTimeout(() => card.classList.remove('is-flash'), 1200)
   }
 
   const rename = async (id: string, title: string): Promise<void> => {
@@ -1403,6 +1615,15 @@ export default function App(): React.ReactNode {
   }
 
   const flatAll = useMemo(() => flattenTree(sessions), [sessions])
+  // 搜索决定显示哪些行，读点来自同一份会话树。迟到的标题搜索响应不应复活刚清除的未读点。
+  const sidebarSessions = useMemo(() => {
+    if (!searchResults) return sessions
+    const live = new Map(flatAll.map((session) => [session.id, session.hasUnread]))
+    return searchResults.map((session) => {
+      const hasUnread = live.get(session.id)
+      return hasUnread === undefined || hasUnread === session.hasUnread ? session : { ...session, hasUnread }
+    })
+  }, [searchResults, sessions, flatAll])
   const activeMeta = flatAll.find((session) => session.id === activeId) ?? null
   // PRD-TASK-005：父层右栏「含 N 个子会话」的展开列表。数量以投影为准，这里只补标题与 id。
   const childSessions = useMemo(
@@ -1451,12 +1672,52 @@ export default function App(): React.ReactNode {
     setActiveId(sessionId)
   }, [])
 
-  const chartBuckets = buckets.filter((bucket) => bucket.messages > 0 || bucket.tokens > 0).slice(-10)
-  const recentSessions = [...flatSessions].sort((a, b) => (activityAt[b.id] ?? b.createdAt) - (activityAt[a.id] ?? a.createdAt)).slice(0, 6)
-  const visibleWorkbenchArtifacts = userDeliverables
+  const navigateFollowup = (location: FollowupLocation): void => {
+    setOpError('')
+    setFollowupLocation(location)
+    if (activeId !== location.sessionId) switchSession(location.sessionId)
+  }
+
+  useEffect(() => {
+    if (!followupLocation || followupLocation.sessionId !== activeId) return
+    const { sessionId, messageId, taskId } = followupLocation
+    if (taskId) {
+      setFollowupLocation(null)
+      openTaskDetail(taskId)
+      return
+    }
+    if (!messageId) { setFollowupLocation(null); return }
+    if (loadingMessages) return
+    if (messages.some((message) => message.id === messageId && message.sessionId === sessionId)) {
+      const node = [...document.querySelectorAll<HTMLElement>('.conversation-scroll [data-timeline-message]')]
+        .find((item) => item.dataset.timelineMessage === messageId)
+      node?.scrollIntoView({ block: 'center' })
+      node?.focus({ preventScroll: true })
+      setFollowupLocation(null)
+      return
+    }
+    // The source may predate the newest page. Keep only the referenced message in the timeline.
+    let cancelled = false
+    void getAllSessionMessages(sessionId).then((data) => {
+      if (cancelled) return
+      const source = data.messages?.find((message) => message.id === messageId && message.sessionId === sessionId)
+      if (!source) {
+        setOpError('来源消息已不可用')
+        setFollowupLocation(null)
+        return
+      }
+      setMessages((existing) => existing.some((message) => message.id === source.id) ? existing : [...existing, source].sort(compareMessages))
+    }).catch((err: unknown) => {
+      if (cancelled) return
+      setOpError(err instanceof Error ? err.message : '来源消息读取失败')
+      setFollowupLocation(null)
+    })
+    return () => { cancelled = true }
+  }, [activeId, followupLocation, loadingMessages, messages, openTaskDetail])
+
   const combinedMessages = useMemo(() => {
     const seen = new Set<string>()
-    return [...ancestorMessages, ...messages].filter((message) => { if (seen.has(message.id)) return false; seen.add(message.id); return true }).sort((a, b) => a.at - b.at)
+    return [...ancestorMessages, ...messages].filter((message) => { if (seen.has(message.id)) return false; seen.add(message.id); return true }).sort(compareMessages)
   }, [ancestorMessages, messages])
   const timelineGroupMessages = useMemo(() => {
     const order = new Map<string, number>()
@@ -1493,19 +1754,19 @@ export default function App(): React.ReactNode {
       batchRequestedRef.current.set(batchId, limit)
       void (async () => {
         try {
-          const data = await listSessionTasks(activeId, { batchId, limit })
-          if (activeIdRef.current !== activeId) return
-          const normalized = data.tasks.map((task) => normalizeTaskView(task, activeId))
+          const data = await listSessionTasks(message.sessionId, { batchId, limit })
+          if (activeIdRef.current !== activeId || batchRequestedRef.current.get(batchId) !== limit) return
+          const normalized = data.tasks.map((task) => normalizeTaskView(task, message.sessionId))
           setBatchTasks((prev) => ({ ...prev, [batchId]: { tasks: normalized, total: data.total, limit } }))
           mergeTaskIndex(normalized)
         } catch {
           // 汇总卡加载失败不阻塞消息流：卡片保留标题与错误提示，重试时重新请求。
-          batchRequestedRef.current.delete(batchId)
-          if (activeIdRef.current === activeId) setBatchTasks((prev) => ({ ...prev, [batchId]: { tasks: [], total: message.taskCount ?? 0, limit, error: '任务加载失败' } }))
+          if (activeIdRef.current !== activeId || batchRequestedRef.current.get(batchId) !== limit) return
+          setBatchTasks((prev) => ({ ...prev, [batchId]: { tasks: [], total: message.taskCount ?? 0, limit, error: '任务加载失败' } }))
         }
       })()
     }
-  }, [activeId, combinedMessages, expandedBatches, mergeTaskIndex])
+  }, [activeId, combinedMessages, expandedBatches, batchRetry, mergeTaskIndex])
   const retryFailedReply = (message: Message): void => {
     const index = combinedMessages.findIndex((item) => item.id === message.id)
     for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
@@ -1524,6 +1785,11 @@ export default function App(): React.ReactNode {
     const batch = message.batchId ? batchTasks[message.batchId] : undefined
     const batchId = message.batchId
     const plan = message.taskPlan
+    const openMessageTask = (taskId?: string): void => {
+      if (!taskId) return
+      if (message.sessionId === activeId) openTaskDetail(taskId)
+      else navigateFollowup({sessionId: message.sessionId, taskId})
+    }
     return {
       task,
       tasks: batch?.tasks ?? [],
@@ -1533,19 +1799,22 @@ export default function App(): React.ReactNode {
       error: plan
         ? (planActionError?.planId === plan.id ? planActionError.message : '')
         : (task && taskActionError?.taskId === task.id ? taskActionError.message : ''),
-      onOpen: () => { if (task) openTaskDetail(task) },
-      onOpenTask: (item) => openTaskDetail(item),
-      onOpenSummary: () => changeRightTab('tasks'),
+      onOpen: () => openMessageTask(message.taskId),
+      onOpenTask: (item) => openMessageTask(item.id),
+      onOpenSummary: () => {
+        if (message.sessionId === activeId) changeRightTab('tasks')
+        else {
+          switchSession(message.sessionId)
+          setRightTab('tasks')
+          setTaskFilter('all')
+          setJumpTaskId(null)
+        }
+      },
       summaryError: batch?.error,
       onRetrySummary: () => {
         if (!batchId) return
         batchRequestedRef.current.delete(batchId)
-        setBatchTasks((prev) => {
-          if (!prev[batchId]) return prev
-          const next = { ...prev }
-          delete next[batchId]
-          return next
-        })
+        setBatchRetry(attempt => attempt + 1)
       },
       onToggle: () => {
         if (!batchId) return
@@ -1563,18 +1832,21 @@ export default function App(): React.ReactNode {
     }
   }
 
+  const emptyConversation = <EmptyState title="开始和司墨对话" description="说需求、记信息、派任务，过程和结果都会回流到这里。" action={<button className="btn sm" type="button" onClick={() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()}>发送第一条消息</button>} />
+
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="brand"><span className="mark" /><b>司墨</b><span>v4.1</span></div>
-        <Sidebar sessions={searchResults ?? sessions} activeId={activeId} onSelect={switchSession} onRename={rename} onCreate={() => void createSession()} onRefresh={() => void loadSessions()} connection={connection} loading={sessionsLoading} error={sessionsError} searchQuery={searchQuery} onSearch={setSearchQuery} searching={searching} searchError={searchError} onRetrySearch={retrySearch} onArchive={(id, archived) => void toggleArchive(id, archived)} onPin={(id, pinned) => void togglePin(id, pinned)} usageTotal={statsTotals?.tokens ?? null} quotaPct={quotaPct} sessionCount={sessionCount || flatSessions.length} archivedCount={flatSessions.filter((session) => session.archived === 1).length} messageCount={statsTotals?.messages ?? null} statsError={statsError} />
+        <Sidebar sessions={sidebarSessions} activeId={activeId} onSelect={switchSession} onRename={rename} onCreate={() => void createSession()} onRefresh={() => void loadSessions()} connection={connection} loading={sessionsLoading} error={sessionsError} searchQuery={searchQuery} onSearch={setSearchQuery} searching={searching} searchError={searchError} onRetrySearch={retrySearch} onArchive={(id, archived) => void toggleArchive(id, archived)} onPin={(id, pinned) => void togglePin(id, pinned)} usageTotal={statsTotals?.tokens ?? null} quotaPct={quotaPct} sessionCount={sessionCount || flatSessions.length} archivedCount={flatSessions.filter((session) => Boolean(session.archived)).length} messageCount={statsTotals?.messages ?? null} statsError={statsError} />
       </aside>
       <div className="main">
         <header className="topbar">
           <div className="crumb">司墨 / <b>{page === 'chat' ? activeSession?.title ?? '未选择会话' : '工作台'}</b></div>
           <Segmented value={page} onChange={setPage} />
           <div className="top-right">
-            {page === 'chat' && taskCounts.all > 0 && (
+            <MemoryEntry sessionId={activeId} />
+            {page === 'chat' && taskCounts && taskCounts.all > 0 && (
               <button type="button" className="topbar-task-graph" aria-label="任务图" title="任务图" aria-disabled={taskCounts.all === 0} onClick={openTaskGraph}>任务图</button>
             )}
             <span className="status"><i className={`connection-dot ${connection === 'open' ? 'open' : connection === 'error' || connection === 'closed' ? 'closed' : ''}`} />{connection === 'open' ? '已连接' : connection === 'reconnecting' ? '重连中' : connection === 'error' ? '订阅失败' : connection === 'closed' ? '连接已关闭' : '连接中'}</span>
@@ -1595,8 +1867,8 @@ export default function App(): React.ReactNode {
                 <div className="chat-body">
                   <ConversationPanel
                     timeline={<TimelineGroups messages={timelineGroupMessages} currentSessionId={activeId} activeMessageId={combinedMessages[activeMessage]?.id} onJump={(messageId) => { const index = combinedMessages.findIndex((message) => message.id === messageId); if (index >= 0) { jumpToMessage(index) } }} />}
-                    state={loadingMessages && messages.length === 0 ? 'loading' : error && messages.length === 0 ? 'error' : messages.length === 0 ? 'empty' : 'ready'}
-                    empty={<EmptyState title="开始和司墨对话" description="说需求、记信息、派任务，过程和结果都会回流到这里。" action={<button className="btn sm" type="button" onClick={() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()}>发送第一条消息</button>} />}
+                    state={loadingMessages && messages.length === 0 ? 'loading' : error && messages.length === 0 ? 'error' : combinedMessages.length === 0 && !nextParent ? 'empty' : 'ready'}
+                    empty={emptyConversation}
                     error={<ErrorState title="消息加载失败" description={error} onRetry={() => void loadMessages(activeId)} />}
                     onRetry={() => void loadMessages(activeId)}
                     scrollRef={scrollerRef}
@@ -1604,23 +1876,25 @@ export default function App(): React.ReactNode {
                   >
                     <div className="chat-inner">
                       {nextParent && <div className="message-top"><button className="btn sm" type="button" disabled={ancestorLoading} aria-busy={ancestorLoading} title={nextParent.title} aria-label={`显示上级会话：${nextParent.title}`} onClick={() => void loadAncestor()}>{ancestorLoading ? '加载中…' : '显示上级会话'}</button></div>}
+                      {nextParent && combinedMessages.length === 0 && emptyConversation}
                       {ancestorError && <p className="err-text" role="alert">{ancestorError}</p>}
                       {ancestorHint && <p className="ancestor-hint" role="status">{ancestorHint}</p>}
                       {error && messages.length > 0 && <p className="err-text" role="alert">{error}</p>}
                       {combinedMessages.map((message, index) => {
                         const previous = combinedMessages[index - 1]
                         const divider = !previous || previous.sessionId !== message.sessionId
-                        return <div key={message.id}>{divider && <div className="session-divider"><span>{message.sessionTitle ?? (message.sessionId === activeId ? activeSession?.title : '会话')}</span></div>}<MessageItem message={message} onCardAction={handleCardAction} readOnly={Boolean(activeSession?.archived) || message.sessionId !== activeId} onRetry={retryFailedReply} taskInfo={message.category === 'task' || message.category === 'confirmation' || (message.category === 'progress' && message.taskId) ? taskInfoFor(message) : undefined} /></div>
+                        return <div key={message.id} data-timeline-message={message.id} tabIndex={-1}>{divider && <div className="session-divider"><span>{message.sessionTitle ?? (message.sessionId === activeId ? activeSession?.title : '会话')}</span></div>}<MessageItem message={message} onCardAction={handleCardAction} readOnly={Boolean(activeSession?.archived) || message.sessionId !== activeId} onRetry={retryFailedReply} taskInfo={message.category === 'task' || message.category === 'confirmation' || (message.category === 'progress' && message.taskId) ? taskInfoFor(message) : undefined} /></div>
                       })}
                     </div>
                   </ConversationPanel>
                   {!atBottom && <button type="button" className="jump-bottom" onClick={scrollToBottom}>回到底部{unread > 0 ? ` · ${unread} 条新消息` : ''}</button>}
                 </div>
-                <Composer disabled={!activeId || Boolean(activeSession?.archived)} streaming={messages.some((message) => message.status === 'streaming')} onSend={send} onStop={stopStreaming} prefill={composerPrefill ?? undefined} />
+                <Composer key={activeId} session={activeSession ?? undefined} disabled={!activeId || Boolean(activeSession?.archived)} streaming={messages.some((message) => message.status === 'streaming')} onSend={send} onStop={stopStreaming} prefill={composerPrefill ?? undefined} />
               </div>
               <RightPanel
                 session={activeSession}
                 projection={projection}
+                followups={activeSession && !activeSession.draft ? <SessionFollowups key={activeId} sessionId={activeId} revision={followupRevision} onNavigate={navigateFollowup} /> : null}
                 loading={rightLoading}
                 error={rightError}
                 onRetry={() => void loadRight(activeId)}
@@ -1643,6 +1917,7 @@ export default function App(): React.ReactNode {
                 onTaskFilterChange={setTaskFilter}
                 onOpenTask={openTaskDetail}
                 onJumpToTasks={jumpToTasks}
+                onChangeListTask={activeSession?.archived ? undefined : changeListTask}
                 childSessions={childSessions}
                 onOpenChildSession={(sessionId) => switchSession(sessionId)}
                 sourceSessionTitle={activeMeta && activeMeta.parentId ? activeMeta.title : ''}
@@ -1658,16 +1933,22 @@ export default function App(): React.ReactNode {
                 onRetryDeliverables={() => { if (activeId) void loadTabDeliverables(activeId) }}
                 onOpenTaskById={(taskId) => openTaskDetail(taskId)}
                 onOpenFile={openTaskFile}
+                detailTaskId={detailTaskId}
                 detail={taskDetail}
-                detailTask={taskDetail?.task ?? tasks.find((task) => task.id === detailTaskId) ?? null}
+                detailTask={detailNotFound ? null : (taskDetail?.task ?? tasks.find((task) => task.id === detailTaskId && task.sessionId === activeId) ?? null)}
                 detailLoading={detailLoading}
                 detailError={detailError}
                 jumpStepId={jumpStepId}
                 onCloseDetail={closeTaskDetail}
+                onLoadEarlierTraces={activeId && detailTaskId ? async (before) => {
+                  const page = await getTaskDetail(activeId, detailTaskId, { traceBefore: String(before) })
+                  return normalizeTaskDetail(page, activeId)
+                } : undefined}
                 onRetryDetail={() => { if (activeId && detailTaskId) void loadTaskDetail(activeId, detailTaskId) }}
                 onResumeDetail={() => { if (detailTaskId) void resumeTaskById(detailTaskId) }}
                 resumeBusy={detailTaskId ? taskActionBusyId === detailTaskId : false}
-                resumeNotice={resumeNotice && resumeNotice.taskId === detailTaskId ? resumeNotice.text : ''}
+                resumeNotice={resumeNotice?.taskId === detailTaskId ? resumeNotice?.text : ''}
+                resumeError={resumeError?.taskId === detailTaskId ? resumeError?.message : ''}
                 graphOpen={graphOpen}
                 graph={taskGraph}
                 graphLoading={graphLoading}
@@ -1680,35 +1961,23 @@ export default function App(): React.ReactNode {
         ) : (
           <section className="page-workbench" aria-label="工作台">
             <div className="page"><div className="page-inner">
-              <div className="page-head"><h1>工作台</h1><p>用量与最近活动，来自真实 API。</p></div>
+              <div className="page-head"><h1>工作台</h1></div>
               <MetricsDashboard
                 state={metricsLoading ? 'loading' : metricsError ? 'error' : metrics && (metrics.totals.turns > 0 || metrics.totals.messages > 0 || metrics.totals.tasks > 0) ? 'ready' : 'empty'}
                 windowKind={metricsRange}
                 data={metrics ?? undefined}
                 onWindowChange={(value) => setMetricsRange(value)}
-                onRetry={() => { setMetricsError(''); setMetricsLoading(true); void getMetrics(metricsRange).then(setMetrics).catch((err: unknown) => setMetricsError(err instanceof Error ? err.message : '指标加载失败')).finally(() => setMetricsLoading(false)) }}
+                onRetry={() => setMetricsRefresh(n=>n+1)}
               />
-              {workbenchError && <ErrorState title="工作台加载失败" description={workbenchError} onRetry={() => setStatsRefresh((value) => value + 1)} />}
-              <div className="section-title"><h2>用量</h2><span>当前实例</span></div>
-              {workbenchLoading && !statsTotals && <LoadingState label="统计加载中…" />}
-              <div className="grid-3">
-                <div className="card"><span className="kicker">Token</span><div className="metric">{statsTotals ? formatTokens(statsTotals.tokens) : '—'}</div><p>{statsTotals ? `消息 ${statsTotals.messages} 条 · 任务 ${statsTotals.tasks} 个` : workbenchError ? '统计不可用' : '统计加载中…'}</p></div>
-                <div className="card"><span className="kicker">会话</span><div className="metric">{statsTotals ? (sessionCount || flatSessions.length) : '—'}</div><p>{statsTotals ? `${statsTotals.messages} 条统计消息` : workbenchError ? '统计不可用' : '统计加载中…'}</p></div>
-                <div className="card"><span className="kicker">权限</span><div className="metric">{permissions?.sandbox ?? '—'}</div><p>审批 {permissions?.approval ?? '—'}</p></div>
-              </div>
-              <div className="section-title"><h2>每日消息</h2><span>最近 {chartBuckets.length} 天</span></div>
-              {chartBuckets.length === 0 ? <EmptyState title="暂无统计数据" description="有消息后每日趋势会出现在这里。" /> : <WorkbenchChart buckets={chartBuckets} />}
-              <div className="section-title"><h2>最近活动</h2><span>{recentSessions.length} 个会话</span></div>
-              <div className="list">
-                {recentSessions.length === 0 ? <EmptyState title="暂无最近活动" description="新建或打开会话后会出现在这里。" /> : recentSessions.map((session) => (
-                  <button className="row" type="button" key={session.id} onClick={() => { userActiveChangeRef.current = true; setActiveId(session.id); setPage('chat') }}><span className="kind">会话</span><span className="title">{session.title}</span><span className="time">{formatTime(session.createdAt)}</span></button>
-                ))}
-              </div>
-              <div className="section-title"><h2>交付物</h2><span>用户产物</span></div>
-              {deliverablesLoading && <LoadingState label="交付物加载中…" />}
-              {!deliverablesLoading && deliverablesError && <ErrorState title="交付物加载失败" description={deliverablesError} onRetry={() => { setDeliverablesLoading(true); setDeliverablesError(''); void getDeliverables().then((data) => setUserDeliverables(data.deliverables ?? [])).catch((err: unknown) => setDeliverablesError(err instanceof Error ? err.message : '交付物加载失败')).finally(() => setDeliverablesLoading(false)) }} />}
-              {!deliverablesLoading && !deliverablesError && visibleWorkbenchArtifacts.length === 0 && <EmptyState title="暂无交付物" description="报告、文档、表格或文件会出现在这里。" action={<button className="btn sm" type="button" onClick={() => setPage('chat')}>去对话</button>} />}
-              {!deliverablesLoading && !deliverablesError && visibleWorkbenchArtifacts.length > 0 && <div className="list">{visibleWorkbenchArtifacts.map((artifact) => <div className="deliverable-line" key={artifact.id}><button className="row" type="button" onClick={() => void openArtifact(artifact.id)}><span className="kind">文件</span><span className="title">{artifact.name}</span><span className="time">{formatTime(artifact.createdAt ?? 0)}</span></button>{artifact.downloadUrl && <a className="download-link" href={artifact.downloadUrl} download aria-label={`下载 ${artifact.name}`}>下载</a>}</div>)}</div>}
+              <WorkbenchSummary totals={statsTotals} buckets={buckets} loading={workbenchLoading} error={workbenchError}
+                permissions={permissions} sessions={flatSessions} sessionLoading={sessionsLoading} sessionError={sessionsError} activeAt={activityAt}
+                retry={() => setStatsRefresh(n=>n+1)} retrySessions={() => { void loadSessions().catch(()=>{}) }}
+                open={id => { switchSession(id); setPage('chat') }} />
+              {activeId && <CustomViews key={activeId} sessionId={activeId} goToChat={text=>{
+                setComposerPrefill({text, seq:++composerPrefillSeq.current})
+                setPage('chat')
+              }}/>}
+              <WorkbenchDeliverables renderMarkdown={renderFileMarkdown} onChat={() => setPage('chat')} />
             </div></div>
           </section>
         )}

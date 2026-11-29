@@ -19,6 +19,7 @@ func (m *Module) registerHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sessions/{id}/overview", m.handleOverviewGet)
 	mux.HandleFunc("GET /api/sessions/{id}/children", m.handleChildren)
 	mux.HandleFunc("GET /api/sessions/{id}/spec-projection", m.handleSpecProjection)
+	mux.HandleFunc("GET /api/sessions/{id}/spec-projection/tasks/{state}", m.handleSpecTaskPage)
 	mux.HandleFunc("POST /api/sessions/{id}/overview/refresh", m.handleOverviewRefresh)
 	mux.HandleFunc("POST /api/sessions/{id}/archive", m.handleArchive)
 	mux.HandleFunc("POST /api/sessions/{id}/unarchive", m.handleUnarchive)
@@ -287,6 +288,9 @@ func (m *Module) handleDebugSpecTransition(w http.ResponseWriter, r *http.Reques
 	}
 	spec, err := m.Transition(r.Context(), req.SessionID, req.To, req.Reason, req.Actor)
 	if err != nil {
+		if writeSpecVersionConflict(w, err) {
+			return
+		}
 		if errors.Is(err, ErrInvalidSpecTransition) {
 			httpserver.WriteJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error(), "code": "invalid_transition"})
 			return
@@ -313,6 +317,9 @@ func (m *Module) handleDebugSpecReopen(w http.ResponseWriter, r *http.Request) {
 	}
 	spec, err := m.Reopen(r.Context(), req.SessionID, req.Reason, req.Actor)
 	if err != nil {
+		if writeSpecVersionConflict(w, err) {
+			return
+		}
 		httpserver.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -334,10 +341,21 @@ func (m *Module) handleDebugSpecExecutor(w http.ResponseWriter, r *http.Request)
 	}
 	spec, err := m.SetExecutorAgent(r.Context(), req.SessionID, req.AgentID)
 	if err != nil {
+		if writeSpecVersionConflict(w, err) {
+			return
+		}
 		httpserver.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "spec": spec})
+}
+
+func writeSpecVersionConflict(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, ErrSpecVersionConflict) {
+		return false
+	}
+	httpserver.WriteErrorCode(w, http.StatusConflict, "spec_version_conflict", err.Error())
+	return true
 }
 
 func isLoopbackRequest(r *http.Request) bool {

@@ -1,3 +1,6 @@
 @import "tailwindcss";
 @import "./styles/tokens.css";
 @import "./components/components.css";
+@import "./memory/memory.css";
+@import "./components/session-files.css";
+@import "./workbench/views.css";

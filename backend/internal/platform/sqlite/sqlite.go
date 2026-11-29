@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,9 +53,25 @@ type DB struct {
 // 迁移表在这里只创建元表：schema_migrations(module, version)。
 // 平台自身的数据库格式版本用模块名 "__platform__" 记一行 v1（契约 §2/§9 统一到一张表）。
 func Open(path string) (*DB, error) {
+	return OpenWithConnector(path, sql.Open)
+}
+
+// OpenWithConnector uses the same locking and migration setup as Open, with
+// a caller-supplied database/sql connector.
+func OpenWithConnector(path string, connect func(driver, dsn string) (*sql.DB, error)) (*DB, error) {
+	if connect == nil {
+		return nil, errors.New("数据库连接器为空")
+	}
+	return openWithConnector(path, connect, processAlive)
+}
+
+func openWithConnector(path string, connect func(driver, dsn string) (*sql.DB, error), isProcessAlive func(int) bool) (*DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("解析数据库路径失败: %w", err)
+	}
+	if err := checkLegacyLocation(abs, connect); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败: %w", err)
@@ -68,7 +86,7 @@ func Open(path string) (*DB, error) {
 		// 崩溃进程可能留下 stale lock：锁里记录了 pid，若进程已不在则回收一次。
 		owner, _ := os.ReadFile(lockPath)
 		pid := parseLockPID(owner)
-		if pid > 0 && !processAlive(pid) {
+		if pid > 0 && !isProcessAlive(pid) {
 			if rmErr := os.Remove(lockPath); rmErr == nil || errors.Is(rmErr, fs.ErrNotExist) {
 				lockFile, err = acquireLockFile(lockPath)
 			}
@@ -80,9 +98,12 @@ func Open(path string) (*DB, error) {
 	}
 
 	// modernc.org/sqlite 的 DSN；WAL 让读写不互相阻塞，单写者仍由 Write() 保证。
-	dsn := "file:" + filepath.ToSlash(abs) +
+	dsn := databaseURI(abs) +
 		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
-	sqlDB, err := sql.Open("sqlite", dsn)
+	sqlDB, err := connect("sqlite", dsn)
+	if err == nil && sqlDB == nil {
+		err = errors.New("连接器未返回数据库")
+	}
 	if err != nil {
 		_ = lockFile.Close()
 		_ = os.Remove(lockPath)
@@ -106,6 +127,53 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	return d, nil
+}
+
+func databaseURI(path string) string {
+	return "file:" + (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()
+}
+
+var uriEscape = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
+
+// Older builds passed the path directly as a SQLite URI. A name with '#' or
+// '%20' could open another physical file while keeping the lock in the
+// configured directory. Never silently replace a user's history with an empty DB.
+func checkLegacyLocation(path string, connect func(driver, dsn string) (*sql.DB, error)) error {
+	if !strings.ContainsAny(path, "%?#") {
+		return nil
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Dir(path)); err != nil {
+		return nil // The old build would have created this directory first.
+	}
+	old, _, _ := strings.Cut(path, "#")
+	old, _, _ = strings.Cut(old, "?")
+	old = uriEscape.ReplaceAllStringFunc(old, func(escape string) string {
+		value, _ := url.PathUnescape(escape)
+		return value
+	})
+	if old == path {
+		return nil
+	}
+	info, err := os.Stat(old)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	legacy, err := connect("sqlite", databaseURI(old)+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	if legacy == nil {
+		return errors.New("连接器未返回旧数据库")
+	}
+	defer legacy.Close()
+	var version int
+	if err := legacy.QueryRow("SELECT version FROM schema_migrations WHERE module='__platform__' LIMIT 1").Scan(&version); err == nil && version > 0 {
+		return fmt.Errorf("检测到旧版可能把此工作区的数据写在 %q。请退出司墨并备份数据库及其 -wal、-shm 文件，确认归属后将备份还原至 %q，或选择其他空目录", old, path)
+	}
+	return nil
 }
 
 func acquireLockFile(lockPath string) (*os.File, error) {

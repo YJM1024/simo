@@ -1,7 +1,19 @@
 # scripts/ · SDD 自动检查
 
-> 本目录放**仓库级只读检查脚本**；不修改业务代码/文档，不写文件。
+> 本目录提供仓库级检查。分层覆盖率执行器将运行结果保存在 `build/`。
 > 脚本零第三方依赖，使用仓库内置 Node（建议 `node scripts/check-sdd.mjs`）。
+
+## 五域单元、集成覆盖率
+
+先按项目方式安装前端锁定依赖、构建前端并同步到 Go 的 `internal/webui/dist`。在根目录运行以下命令。Go 默认从 PATH 查找，也可用环境变量 `GO` 指定可执行文件。涉及本地 Chrome 或 Office 的集成场景使用相应用例的可执行文件与依赖。
+
+```sh
+node scripts/five-domain-coverage.mjs
+```
+
+每层启动独立的 Go 和 Vitest 进程。Go 通过 `TestUnit…`、`TestIntegration…` 命名选择用例，用 `-count=1 -coverpkg=./cmd/simo,./internal/...` 统计当前平台可编译的生产语句。前端普通 `*.test.ts(x)` / `*.spec.ts(x)` 属于单元层，`*.integration.test.ts(x)` / `*.integration.spec.ts(x)` 属于集成层。V8 统计 `frontend/src` 生产代码的可执行行，未导入的生产文件也进入分母。共用包和前端共用文件整体统计，平台工具程序、测试夹具与类型声明不进入分母。
+
+每次在 `build/five-domain-coverage/` 创建独立目录。`report.json` 给出四组分子、分母、运行结果、源码指纹和执行命令，子目录保留 Go profile、逐用例事件、前端原生覆盖率和用例报告。四组各须达到 95%，测试实际通过且前后源码指纹相同才返回成功。Go 语句和 TS 行数独立报告。产品 AC、端到端场景与 Windows 真机验收按产品验收表单独统计。
 
 ## check-sdd.mjs
 

@@ -41,14 +41,25 @@ var _ coretask.Service = (*Module)(nil)
 var _ module.Module = (*Module)(nil)
 
 type attemptHandle struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	attempt int
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+type taskStorage interface {
+	Write(context.Context, func(*sql.Tx) error) error
+	Query(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRow(context.Context, string, ...any) *sql.Row
+}
+
+type taskEvents interface {
+	Append(context.Context, string, any) (eventlog.Event, error)
 }
 
 // Module 同时实现 core/module.Module 与 core/task.Service。
 type Module struct {
-	store   *store.Store
-	events  *eventlog.Logger
+	store   taskStorage
+	events  taskEvents
 	log     *slog.Logger
 	sandbox *workspace.Policy
 
@@ -74,6 +85,8 @@ type Module struct {
 	lastProgress map[string]int
 
 	wfMu sync.Mutex
+	// Keep concurrent creation or repair out of the filesystem rollback after a failed SQL commit.
+	workspaceMu sync.Mutex
 
 	executor coretask.Executor
 }
@@ -143,7 +156,9 @@ func (m *Module) Start(ctx context.Context) error {
 // 不重写任务行，也不新建 attempt（attempt 沿用），因此重启本身不产生额外事件。
 // 挂在 running workflow 下的 queued 任务由 recoverWorkflows 统一续跑，这里跳过，避免重复启动。
 func (m *Module) scheduleQueued() {
-	rows, err := m.store.Query(context.Background(), taskSelect+` WHERE status = 'queued'`)
+	rows, err := m.store.Query(context.Background(), taskSelect+` WHERE (waiting_reason='' AND (status='queued' OR
+        (status='pending' AND batch_id<>'' AND NOT EXISTS (SELECT 1 FROM task_deps WHERE task_id=tasks.id))))
+        OR (waiting_reason='dependency' AND status IN ('pending','queued'))`)
 	if err != nil {
 		m.log.Warn("调度遗留 queued 任务失败", "err", err)
 		return
@@ -163,7 +178,7 @@ func (m *Module) scheduleQueued() {
 		if task.WorkflowID != "" {
 			continue
 		}
-		m.startAttempt(task.ID, task.Attempt)
+		m.afterCreate(context.Background(), task)
 	}
 	if len(tasks) > 0 {
 		m.log.Info("已调度遗留 queued 任务", "count", len(tasks))
@@ -190,25 +205,34 @@ func (m *Module) recoverInterrupted() {
 	}
 	_ = rows.Close()
 	for _, task := range tasks {
+		if task.WaitingReason != "" {
+			continue
+		}
 		if task.Status == coretask.StatusQueued {
 			continue
 		}
-		if m.hasTaskCheckpoint(task) && !m.hasUnknownTaskEffect(task) {
+		// Real provider/tool effects cannot be reconstructed from a dispatch checkpoint.
+		unknownEffects := m.hasUnknownTaskEffect(task)
+		if !unknownEffects && m.executor == nil && m.hasTaskCheckpoint(task) {
 			task.Status = coretask.StatusQueued
 			task.Outcome = ""
 			task.Summary = "服务重启，已从中断点继续"
 			task.UpdatedAt = time.Now().UnixMilli()
-			m.saveAndEmit(context.Background(), task, "", "")
+			if !m.saveAndEmit(context.Background(), task, "", "") {
+				continue
+			}
 			m.insertTaskCheckpoint(task, "recovery")
 			m.insertRecoveryAction("task", task.ID, "recovered", `{"reason":"checkpoint resume"}`)
 			continue
 		}
-		if m.hasUnknownTaskEffect(task) {
+		if unknownEffects {
 			task.Status = coretask.StatusBlocked
 			task.Outcome = "waiting_person"
 			task.Summary = "上次工具副作用结果未知，需要人工确认后再重试"
 			task.UpdatedAt = time.Now().UnixMilli()
-			m.saveAndEmit(context.Background(), task, "", "")
+			if !m.saveAndEmit(context.Background(), task, "", "") {
+				continue
+			}
 			m.insertRecoveryAction("task", task.ID, "marked_blocked", `{"reason":"unknown tool effect"}`)
 			if task.WorkflowID != "" {
 				m.reportWorkflowTask(task, coretask.StatusBlocked, "上次执行结果未知，已暂停等待人工确认")
@@ -229,8 +253,21 @@ func (m *Module) recoverInterrupted() {
 			}
 		}
 		task.UpdatedAt = time.Now().UnixMilli()
-		m.saveAndEmit(context.Background(), task, "", "")
-		m.insertRecoveryAction("task", task.ID, "marked_interrupted", `{"reason":"no checkpoint"}`)
+		ctx := context.Background()
+		// The detail page reads the normalized steps, whereas older clients read
+		// the task row. Publish both together when the attempt loses its executor.
+		if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `UPDATE task_steps SET status='pending',started_at=0,finished_at=0 WHERE task_id=? AND status='running'`, task.ID); err != nil {
+				return err
+			}
+			return saveTaskConvTx(ctx, tx, task)
+		}); err != nil {
+			m.log.Error("恢复任务状态失败", "taskId", task.ID, "err", err)
+			continue
+		}
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
+		m.emitProgress(ctx, task)
+		m.insertRecoveryAction("task", task.ID, "marked_interrupted", `{"reason":"execution cannot be resumed"}`)
 		if task.WorkflowID != "" {
 			m.reportWorkflowTask(task, coretask.StatusInterrupted, "服务重启，任务已中断")
 		}
@@ -254,49 +291,53 @@ func (m *Module) recoverWorkflows() {
 	}
 	_ = rows.Close()
 	resume := make([]string, 0, 4)
-	resumeTasks := make([]coretask.Task, 0, 4)
 	for _, id := range ids {
-		tasks, taskErr := m.workflowTasks(context.Background(), id)
-		if taskErr != nil {
+		tasks, err := m.workflowTasks(context.Background(), id)
+		if err != nil {
 			continue
 		}
-		hasQueued := false
-		hasBlocked := false
+		hasQueued, hasBlocked := false, false
 		for _, task := range tasks {
 			switch task.Status {
 			case coretask.StatusQueued:
 				hasQueued = true
-				resumeTasks = append(resumeTasks, task)
 			case coretask.StatusBlocked:
 				hasBlocked = true
 			}
 		}
-		if hasQueued {
+		if hasQueued && !hasBlocked {
 			m.insertRecoveryAction("workflow", id, "resumed", `{"reason":"checkpoint resume"}`)
 			m.reportWorkflowNotice(id, "服务重启，已从中断点继续；已完成任务不会重跑。")
 			resume = append(resume, id)
 			continue
 		}
+		summary := "服务重启，工作流已暂停"
+		notice := "服务重启，工作流已暂停；已完成任务保留，可恢复继续。"
+		action, detail := "marked_interrupted", `{"reason":"no resumable task"}`
 		if hasBlocked {
-			_ = m.updateWorkflow(context.Background(), id, workflowPaused, "存在结果未知的副作用，已暂停等待人工确认")
-			m.reportWorkflowNotice(id, "服务重启后发现结果未知的工具副作用，工作流已暂停，请确认后重试。")
-			m.insertRecoveryAction("workflow", id, "marked_blocked", `{"reason":"unknown tool effect"}`)
+			summary = "存在结果未知的副作用，已暂停等待人工确认"
+			notice = "服务重启后发现结果未知的工具副作用，工作流已暂停，请确认后重试。"
+			action, detail = "marked_blocked", `{"reason":"unknown tool effect"}`
+		}
+		if err := m.updateWorkflow(context.Background(), id, workflowPaused, summary); err != nil {
 			continue
 		}
-		_ = m.updateWorkflow(context.Background(), id, workflowPaused, "服务重启，工作流已暂停")
-		m.reportWorkflowNotice(id, "服务重启，工作流已暂停；已完成任务保留，可恢复继续。")
-		m.insertRecoveryAction("workflow", id, "marked_interrupted", `{"reason":"no resumable task"}`)
+		m.reportWorkflowNotice(id, notice)
+		m.insertRecoveryAction("workflow", id, action, detail)
 	}
-	if len(resume) > 0 || len(resumeTasks) > 0 {
-		go func(ids []string, tasks []coretask.Task) {
-			time.Sleep(600 * time.Millisecond)
-			for _, task := range tasks {
-				m.startAttempt(task.ID, task.Attempt)
+	if len(resume) > 0 {
+		m.wg.Add(1)
+		go func(ctx context.Context, ids []string) {
+			defer m.wg.Done()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(600 * time.Millisecond):
 			}
 			for _, id := range ids {
 				m.startReadyTasks(id)
 			}
-		}(resume, resumeTasks)
+		}(m.ctx, resume)
 	}
 }
 
@@ -352,13 +393,15 @@ func (m *Module) Create(ctx context.Context, input coretask.NewTask) (coretask.T
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if err := m.saveTask(ctx, task); err != nil {
+	if err := m.createTasksWithDirs(ctx, func(tx *sql.Tx) ([]coretask.Task, error) {
+		return []coretask.Task{task}, insertTaskAndSteps(ctx, tx, task)
+	}); err != nil {
 		return coretask.Task{}, fmt.Errorf("创建任务失败: %w", err)
 	}
-	m.ensureTaskDirs(ctx, task.SessionID, task.ID)
-	m.emit(ctx, eventlog.TypeTaskCreated, taskEvent(task, "", ""))
+	task.ExecutorAgentID = m.taskExecutor(ctx, task)
+	m.emit(ctx, eventlog.TypeTaskCreated, m.taskEvent(ctx, task, "", ""))
 	// 立即补一条 queued 的 task.updated，保证前端/WSE 在 task.created 后能拿到 phases/progress。
-	m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	m.emitProgress(ctx, task)
 	m.startAttempt(task.ID, task.Attempt)
 	return task, nil
@@ -386,7 +429,12 @@ func (m *Module) List(ctx context.Context, sessionID string) ([]coretask.Task, e
 		}
 		out = append(out, task)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	_ = rows.Close()
+	m.assignTaskExecutors(ctx, out)
+	return out, nil
 }
 
 // Get 返回任务详情（含 artifacts）。
@@ -400,6 +448,7 @@ func (m *Module) Get(ctx context.Context, id string) (coretask.Task, error) {
 		return coretask.Task{}, err
 	}
 	task.Artifacts = artifacts
+	task.ExecutorAgentID = m.taskExecutor(ctx, task)
 	return task, nil
 }
 
@@ -423,21 +472,19 @@ func (m *Module) Cancel(ctx context.Context, id string) (coretask.Task, error) {
 	}
 	if task.Status == coretask.StatusDone || task.Status == coretask.StatusFailed ||
 		task.Status == coretask.StatusCancelled || task.Status == coretask.StatusInterrupted {
+		task.ExecutorAgentID = m.taskExecutor(ctx, task)
 		return task, nil
 	}
-	m.mu.Lock()
-	handle := m.active[id]
-	m.mu.Unlock()
-	if handle != nil {
-		handle.cancel()
-		select {
-		case <-handle.done:
-		case <-time.After(5 * time.Second):
-		}
-	} else {
-		m.markCancelled(context.Background(), id, "已取消（无活跃执行器）")
+	m.stopAttemptWithin(id, task.Attempt, time.Now().Add(5*time.Second))
+	task, changed, err := m.stopTaskState(ctx, id, task.Attempt, coretask.StatusCancelled, "已取消，保留已完成阶段")
+	if err == nil && changed && task.WorkflowID != "" {
+		m.reportWorkflowTask(task, coretask.StatusCancelled, task.Summary)
+		m.onWorkflowTaskFinished(task)
 	}
-	return m.getTask(ctx, id)
+	if err == nil {
+		task.ExecutorAgentID = m.taskExecutor(ctx, task)
+	}
+	return task, err
 }
 
 // Retry 新建 attempt：重置 phases/steps/progress，task id 不变，artifacts 保留。
@@ -450,30 +497,17 @@ func (m *Module) Retry(ctx context.Context, id string) (coretask.Task, error) {
 	if !retryableStatus(task.Status) {
 		return coretask.Task{}, errStateConflict(task.Status)
 	}
-	m.stopAttempt(task.ID)
-	task.Attempt++
-	task.Status = coretask.StatusQueued
-	task.Progress = 0
-	task.Summary = ""
-	task.Outcome = ""
-	task.FailReason = ""
-	task.WaitingReason = ""
-	task.WaitingSince = 0
-	task.StartedAt = 0
-	task.FinishedAt = 0
-	// 新 attempt 结束时再写一条结束消息，旧的 end_message_id 不能挡住 CAS。
-	task.EndMessageID = ""
-	task.Phases = resetPhases(task.Phases)
-	task.Steps = resetSteps(task.Steps)
-	m.resetBudgetUsage(&task, false)
-	task.UpdatedAt = time.Now().UnixMilli()
-	if err := m.saveTask(ctx, task); err != nil {
+	m.stopAttemptWithin(id, task.Attempt, time.Now().Add(5*time.Second))
+	task, _, err = m.requeueAttempt(ctx, id, task.Attempt)
+	if err != nil {
 		return coretask.Task{}, err
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, "", ""))
-	m.emitProgress(ctx, task)
-	m.startAttempt(task.ID, task.Attempt)
-	return m.getTask(ctx, id)
+	m.startRetriedTask(task)
+	task, err = m.getTask(ctx, id)
+	if err == nil {
+		task.ExecutorAgentID = m.taskExecutor(ctx, task)
+	}
+	return task, err
 }
 
 func (m *Module) startAttempt(id string, attempt int) {
@@ -482,8 +516,16 @@ func (m *Module) startAttempt(id string, attempt int) {
 		ctx = context.Background()
 	}
 	attemptCtx, cancel := context.WithCancel(ctx)
-	handle := &attemptHandle{cancel: cancel, done: make(chan struct{})}
+	handle := &attemptHandle{attempt: attempt, cancel: cancel, done: make(chan struct{})}
 	m.mu.Lock()
+	if previous := m.active[id]; previous != nil {
+		if previous.attempt > attempt {
+			m.mu.Unlock()
+			cancel()
+			return
+		}
+		previous.cancel()
+	}
 	m.active[id] = handle
 	m.mu.Unlock()
 	m.wg.Add(1)
@@ -509,17 +551,17 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 	select {
 	case <-time.After(m.StartDelay):
 	case <-ctx.Done():
-		m.markCancelled(context.Background(), id, "服务关闭，任务取消")
 		return
 	}
-	task, err := m.getTask(context.Background(), id)
-	if err != nil || task.Attempt != attempt {
+	task, err := m.getTask(ctx, id)
+	if err != nil || task.Attempt != attempt || isTerminalStatus(task.Status) || task.WaitingReason != "" {
 		return
 	}
-	if !m.beginTaskNotice(context.Background(), &task, 2) {
+	if !m.beginTaskNotice(ctx, &task, 2) {
 		return
 	}
-	m.saveAndEmit(context.Background(), task, "", "")
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
+	m.emitProgress(ctx, task)
 	m.insertTaskCheckpoint(task, "dispatch")
 
 	steps := len(task.Steps)
@@ -533,7 +575,6 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 	// 触顶按 DEC-40 停在当前步：status 保持 running、waitingReason=resource、outcome=budget_exceeded。
 	for i := range task.Steps {
 		if ctx.Err() != nil {
-			m.markCancelled(context.Background(), id, "已取消，保留已完成阶段")
 			return
 		}
 		step := &task.Steps[i]
@@ -541,17 +582,30 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 		if step.Status == "done" {
 			continue
 		}
+		if budgetInt(m.budgetFor(task), "usedSteps", 0) >= maxSteps {
+			// 预算触顶：不落 blocked、不结束任务，等用户「恢复」后从下一步继续。
+			task.Status = coretask.StatusRunning
+			task.WaitingReason = WaitingResource
+			task.WaitingSince = time.Now().UnixMilli()
+			task.Outcome = "budget_exceeded"
+			task.Summary = fmt.Sprintf("任务超出步数预算（%d 步）", maxSteps)
+			task.UpdatedAt = time.Now().UnixMilli()
+			if m.saveExecution(ctx, &task, 0, nil, false) {
+				m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
+			}
+			return
+		}
 		step.Status = "running"
 		markPhase(task.Phases, step.PhaseID, "running")
 		task.UpdatedAt = time.Now().UnixMilli()
-		m.saveAndEmit(context.Background(), task, step.PhaseID, step.ID)
-		if ctx.Err() == nil {
-			_ = m.syncStepsFromTask(context.Background(), task)
+		if !m.saveExecution(ctx, &task, i+1, nil, false) {
+			return
 		}
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, step.PhaseID, step.ID))
+		m.emitProgress(ctx, task)
 		select {
 		case <-time.After(stepDelay):
 		case <-ctx.Done():
-			m.markCancelled(context.Background(), id, "已取消，保留已完成阶段")
 			return
 		}
 		step.Status = "done"
@@ -562,49 +616,39 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 		if task.Progress > 99 {
 			task.Progress = 99
 		}
-		task.UpdatedAt = time.Now().UnixMilli()
-		m.saveAndEmit(context.Background(), task, step.PhaseID, step.ID)
-		if ctx.Err() == nil {
-			_ = m.syncStepsFromTask(context.Background(), task)
-		}
 		m.recordBudgetUsage(&task, 1, 0)
-		if budgetInt(m.budgetFor(task), "usedSteps", 0) >= maxSteps {
-			// 预算触顶：不落 blocked、不结束任务，等用户「恢复」后从下一步继续。
-			task.Status = coretask.StatusRunning
-			task.WaitingReason = WaitingResource
-			task.WaitingSince = time.Now().UnixMilli()
-			task.Outcome = "budget_exceeded"
-			task.Summary = fmt.Sprintf("任务超出步数预算（%d 步）", maxSteps)
-			task.UpdatedAt = time.Now().UnixMilli()
-			m.saveAndEmit(context.Background(), task, "", "")
+		task.UpdatedAt = time.Now().UnixMilli()
+		if !m.saveExecution(ctx, &task, i+1, nil, false) {
 			return
 		}
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, step.PhaseID, step.ID))
+		m.emitProgress(ctx, task)
+
 	}
 
 	if strings.Contains(strings.ToLower(task.Title), "mock:fail") {
 		task.Status = coretask.StatusFailed
 		task.Outcome = "failed"
 		task.UpdatedAt = time.Now().UnixMilli()
-		if task.Attempt <= 2 {
+		retrying := task.WorkflowID != "" && task.Attempt <= 2
+		if retrying {
 			task.Summary = "Mock 执行器模拟失败（将自动重试）"
-			task.FailReason = truncateFailReason(fmt.Sprintf("执行器异常: Mock 执行器模拟失败（第 %d 次尝试，将自动重试）", task.Attempt))
-			m.saveAndEmit(context.Background(), task, "", "")
-			if task.WorkflowID != "" {
-				m.reportWorkflowTask(task, coretask.StatusFailed, task.Summary)
-				m.retryWorkflowTask(task)
-			} else {
-				// 单任务没有自动重试：这次失败就是终态。
-				m.finalizeTask(context.Background(), &task)
-			}
+		} else {
+			task.Summary = "Mock 执行器模拟失败"
+		}
+		task.FailReason = truncateFailReason(fmt.Sprintf("执行器异常: %s（第 %d 次尝试）", task.Summary, task.Attempt))
+		task.FinishedAt = task.UpdatedAt
+		if !m.saveExecution(ctx, &task, 0, nil, !retrying) {
 			return
 		}
-		task.Summary = "Mock 执行器模拟失败（重试已用尽）"
-		task.FailReason = truncateFailReason(fmt.Sprintf("执行器异常: Mock 执行器模拟失败（重试已用尽，共 %d 次）", task.Attempt))
-		m.saveAndEmit(context.Background(), task, "", "")
-		m.finalizeTask(context.Background(), &task)
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 		if task.WorkflowID != "" {
 			m.reportWorkflowTask(task, coretask.StatusFailed, task.Summary)
-			m.onWorkflowTaskFinished(task)
+			if retrying {
+				m.retryWorkflowTask(task)
+			} else {
+				m.onWorkflowTaskFinished(task)
+			}
 		}
 		return
 	}
@@ -617,57 +661,33 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 		task.Phases[i].Status = "done"
 	}
 	task.UpdatedAt = time.Now().UnixMilli()
-	m.writeArtifact(task)
-	m.saveAndEmit(context.Background(), task, "", "")
-	m.finalizeTask(context.Background(), &task)
+	task.FinishedAt = task.UpdatedAt
+	if !m.saveExecution(ctx, &task, 0, &task.Summary, true) {
+		return
+	}
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
+	m.emitProgress(ctx, task)
+	m.notifyDependents(ctx, task.ID)
+	m.retriggerEach(ctx, task)
 	if task.WorkflowID != "" {
 		m.reportWorkflowTask(task, coretask.StatusDone, task.Summary)
 		m.onWorkflowTaskFinished(task)
 	}
 }
 
-func (m *Module) markCancelled(ctx context.Context, id, summary string) {
-	task, err := m.getTask(ctx, id)
-	if err != nil || task.Status == coretask.StatusDone || task.Status == coretask.StatusFailed || task.Status == coretask.StatusCancelled {
-		return
-	}
-	task.Status = coretask.StatusCancelled
-	task.Outcome = "cancelled"
-	task.Summary = summary
-	for i := range task.Phases {
-		if task.Phases[i].Status == "running" || task.Phases[i].Status == "pending" {
-			task.Phases[i].Status = "pending"
-		}
-	}
-	for i := range task.Steps {
-		if task.Steps[i].Status == "running" {
-			task.Steps[i].Status = "pending"
-		}
-	}
-	task.UpdatedAt = time.Now().UnixMilli()
-	m.saveAndEmit(ctx, task, "", "")
-	// attempt 被 stopAttempt 取消（重试或整链取消）时由调用方决定终态与结束消息，
-	// 这里只在模块本身关闭（m.ctx 已取消）时写结束消息，避免重试前留下一条假终态。
-	if m.ctx == nil || m.ctx.Err() != nil {
-		m.finalizeTask(ctx, &task)
-	}
-	if task.WorkflowID != "" {
-		m.reportWorkflowTask(task, coretask.StatusCancelled, summary)
-		m.onWorkflowTaskFinished(task)
-	}
-}
-
-func (m *Module) saveAndEmit(ctx context.Context, task coretask.Task, phaseID, stepID string) {
+func (m *Module) saveAndEmit(ctx context.Context, task coretask.Task, phaseID, stepID string) bool {
 	if err := m.saveTask(ctx, task); err != nil {
 		m.log.Error("保存任务失败", "err", err, "taskId", task.ID)
-		return
+		return false
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, taskEvent(task, phaseID, stepID))
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, phaseID, stepID))
 	m.emitProgress(ctx, task)
 	if task.Status == coretask.StatusDone {
+		m.finalizeTask(ctx, &task)
 		m.notifyDependents(ctx, task.ID)
 		m.retriggerEach(ctx, task)
 	}
+	return true
 }
 
 func (m *Module) saveTask(ctx context.Context, task coretask.Task) error {
@@ -756,15 +776,26 @@ func (m *Module) emitProgress(ctx context.Context, task coretask.Task) {
 	})
 }
 
+func (m *Module) taskEvent(ctx context.Context, task coretask.Task, phaseID, stepID string) map[string]any {
+	executor, err := m.resolveTaskExecutor(ctx, task)
+	task.ExecutorAgentID = executor
+	payload := taskEvent(task, phaseID, stepID)
+	if err != nil {
+		delete(payload, "executorAgentId")
+	}
+	return payload
+}
+
 func taskEvent(task coretask.Task, phaseID, stepID string) map[string]any {
 	payload := map[string]any{
 		"id": task.ID, "sessionId": task.SessionID, "title": task.Title, "status": task.Status,
 		"attempt": task.Attempt, "progress": task.Progress,
-		"phases": task.Phases, "steps": task.Steps,
+		"updatedAtMs": task.UpdatedAt,
+		"phases":      task.Phases, "steps": task.Steps,
 		"summary": task.Summary, "outcome": task.Outcome,
 		"workflowId": task.WorkflowID, "dependsOn": task.DependsOn,
 		"orderIndex": task.OrderIndex, "reportMessageId": task.ReportMessageID,
-		"endMessageId": task.EndMessageID,
+		"endMessageId":    task.EndMessageID,
 		"executorAgentId": firstNonEmptyWorkflow(task.ExecutorAgentID, configuredExecutorAgentID()),
 		"stateReason":     task.StateReason,
 		"displayStatus":   displayStatus(task.Status),
@@ -863,7 +894,7 @@ const taskSelect = `SELECT id, session_id, title, kind, status, payload, phases,
 	budget_json, created_at, updated_at,
 	mode, batch_id, goal, inputs_json, constraints_json, context_json,
 	waiting_reason, waiting_since, started_at, finished_at, fail_reason,
-	deadline_at, deadline_reminded_at, trigger_count, complexity FROM tasks`
+	deadline_at, deadline_reminded_at, trigger_count, complexity, executor_agent_id FROM tasks`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -879,7 +910,7 @@ func scanTask(row rowScanner) (coretask.Task, error) {
 		&task.ReportMessageID, &task.EndMessageID, &task.BudgetJSON, &task.CreatedAt, &task.UpdatedAt,
 		&task.Mode, &task.BatchID, &task.Goal, &inputsJSON, &constraintsJSON, &contextJSON,
 		&task.WaitingReason, &task.WaitingSince, &task.StartedAt, &task.FinishedAt, &task.FailReason,
-		&task.DeadlineAt, &task.DeadlineRemindedAt, &task.TriggerCount, &task.Complexity); err != nil {
+		&task.DeadlineAt, &task.DeadlineRemindedAt, &task.TriggerCount, &task.Complexity, &task.ExecutorAgentID); err != nil {
 		return coretask.Task{}, err
 	}
 	_ = json.Unmarshal([]byte(phasesJSON), &task.Phases)
@@ -908,39 +939,31 @@ func scanTask(row rowScanner) (coretask.Task, error) {
 
 // ---- 产物 ----
 
-func (m *Module) writeArtifact(task coretask.Task) {
-	m.writeArtifactReport(task, task.Summary)
-}
-
-func (m *Module) writeArtifactReport(task coretask.Task, report string) {
+func (m *Module) writeArtifactReportTx(ctx context.Context, tx *sql.Tx, task coretask.Task, report string) (string, error) {
 	if m.sandbox == nil || strings.TrimSpace(m.sandbox.Workspace) == "" {
-		return
+		return "", nil
+	}
+	segments, err := m.sessionSegmentsTx(ctx, tx, task.SessionID)
+	if err != nil {
+		return "", err
 	}
 	name := "report-attempt-" + strconv.Itoa(task.Attempt) + ".md"
-	segments := m.sessionWorkspaceSegments(context.Background(), task.SessionID)
 	dir, err := m.sandbox.TaskArea(segments, task.ID, "_internal")
 	if err != nil {
-		m.log.Warn("产物路径非法", "err", err, "taskId", task.ID)
-		return
+		return "", err
 	}
 	path := filepath.Join(dir, name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		m.log.Warn("创建产物目录失败", "err", err)
-		return
+		return "", err
 	}
 	if strings.TrimSpace(report) == "" {
 		report = task.Summary
 	}
 	content := fmt.Sprintf("# %s\n\n- 状态：%s\n- 进度：%d%%\n- 尝试：%d\n\n%s\n",
 		task.Title, task.Status, task.Progress, task.Attempt, report)
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		m.log.Warn("写产物失败", "err", err, "taskId", task.ID)
-		return
-	}
-	workspaceRel, err := m.workspaceRelPath(context.Background(), path)
+	workspaceRel, err := m.workspaceRelPath(ctx, path)
 	if err != nil {
-		m.log.Warn("产物相对路径失败", "err", err, "taskId", task.ID)
-		return
+		return "", err
 	}
 	artifact := coretask.Artifact{
 		ID:            "art-" + randomHex(8),
@@ -953,16 +976,32 @@ func (m *Module) writeArtifactReport(task coretask.Task, report string) {
 		StorageScope:  coretask.ArtifactStorageWorkspace,
 		WorkspacePath: workspaceRel,
 	}
-	if err := m.store.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(context.Background(), `INSERT INTO task_artifacts(
+	_, err = tx.ExecContext(ctx, `INSERT INTO task_artifacts(
 			id, task_id, name, rel_path, mime, size, created_at, delivery_kind, storage_scope, workspace_rel_path)
 			VALUES (?, ?, ?, '', ?, ?, ?, ?, 'workspace', ?)`,
-			artifact.ID, artifact.TaskID, artifact.Name, artifact.Mime, artifact.Size,
-			artifact.CreatedAt, artifact.DeliveryKind, workspaceRel)
-		return err
-	}); err != nil {
-		m.log.Warn("登记产物失败", "err", err)
+		artifact.ID, artifact.TaskID, artifact.Name, artifact.Mime, artifact.Size,
+		artifact.CreatedAt, artifact.DeliveryKind, workspaceRel)
+	if err != nil {
+		return "", err
 	}
+	// Expose a complete report atomically, never a partially written file.
+	staging, err := os.CreateTemp(dir, ".report-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(staging.Name())
+	_, err = staging.WriteString(content)
+	closeErr := staging.Close()
+	if err != nil {
+		return "", err
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if err := os.Rename(staging.Name(), path); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func (m *Module) ListArtifacts(ctx context.Context, taskID string) ([]coretask.Artifact, error) {
@@ -1101,39 +1140,41 @@ const deliverableStoragePredicate = `(
 	)
 )`
 
-func isWorkspaceOutputPath(rel string) bool {
-	normalized := strings.ToLower(filepath.ToSlash(rel))
-	return strings.HasPrefix(normalized, "main/") &&
-		strings.Contains("/"+normalized+"/", "/output/") &&
-		!strings.Contains(normalized, "/_internal/") &&
-		!strings.HasPrefix(normalized, "work/")
-}
-
+// artifactPath interprets the directory layout recorded by the writer. Reject
+// non-canonical paths before classifying output versus private task records.
 func (m *Module) artifactPath(artifact coretask.Artifact, relPath string, allowInternal bool) (string, error) {
 	if m.sandbox == nil {
 		return "", workspace.ErrEscape
 	}
 	if artifact.StorageScope == coretask.ArtifactStorageWorkspace {
-		if !artifact.UserDelivery {
-			if !allowInternal || !isWorkspaceInternalPath(artifact.WorkspacePath) {
-				return "", ErrArtifactNotFound
+		relPath = artifact.WorkspacePath
+	}
+	relPath = strings.ReplaceAll(relPath, `\`, "/")
+	if !workspace.ValidArtifactPath(relPath) {
+		return "", workspace.ErrEscape
+	}
+	if !artifact.UserDelivery && !allowInternal {
+		return "", ErrArtifactNotFound
+	}
+	switch artifact.StorageScope {
+	case coretask.ArtifactStorageWorkspace:
+		area, isTask, err := workspace.ArtifactArea(relPath, "", artifact.TaskID)
+		if err != nil {
+			return "", err
+		}
+		if artifact.UserDelivery {
+			if area != "output" {
+				return "", workspace.ErrEscape
 			}
-		} else if !isWorkspaceOutputPath(artifact.WorkspacePath) {
+		} else if !isTask || area != "_internal" {
 			return "", ErrArtifactNotFound
 		}
-		return m.sandbox.ResolveWorkspace(artifact.WorkspacePath)
+		return m.sandbox.ResolveWorkspace(relPath)
+	case "", coretask.ArtifactStorageLegacy:
+		return m.sandbox.ResolveArtifact(relPath)
+	default:
+		return "", workspace.ErrEscape
 	}
-	// 旧 artifacts 根作为兼容读取：内部过程文件仍可由原有 file tab 打开；
-	// 新 workspace 根只允许 output/user_delivery。
-	return m.sandbox.ResolveArtifact(relPath)
-}
-
-func isWorkspaceInternalPath(rel string) bool {
-	normalized := strings.ToLower(filepath.ToSlash(rel))
-	return strings.HasPrefix(normalized, "main/") &&
-		strings.Contains(normalized, "/tasks/") &&
-		strings.Contains(normalized, "/_internal/") &&
-		!strings.HasPrefix(normalized, "work/")
 }
 
 func maxInt(a, b int) int {

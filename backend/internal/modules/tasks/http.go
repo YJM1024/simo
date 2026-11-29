@@ -1,16 +1,18 @@
 package tasks
 
 import (
+	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
+	"mime"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	coretask "simo/internal/core/task"
 	"simo/internal/platform/httpserver"
+	"simo/internal/platform/workspace"
 )
 
 func (m *Module) registerHTTP(mux *http.ServeMux) {
@@ -106,26 +108,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
 	batchFilter := strings.TrimSpace(r.URL.Query().Get("batchId"))
 	if sessionID != "" {
-		// 会话化列表：筛选、计数、展示态与游标走同一套实现。
-		filter := ListFilter{BatchID: batchFilter, Mode: strings.TrimSpace(r.URL.Query().Get("mode"))}
-		if statusFilter != "" {
-			filter.Status = strings.Split(statusFilter, ",")
-		}
-		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-			if limit, convErr := strconv.Atoi(raw); convErr == nil {
-				filter.Limit = limit
-			}
-		}
-		tasks, hasMore, nextBefore, err := m.ListConvTasks(r.Context(), sessionID, filter)
-		if err != nil {
-			writeConvError(w, err)
-			return
-		}
-		counts, _ := m.sessionTaskCounts(r.Context(), sessionID)
-		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "tasks": tasks, "counts": counts,
-			"hasMore": hasMore, "nextBefore": nextBefore,
-		})
+		m.writeConvList(w, r, sessionID)
 		return
 	}
 	list, err := m.List(r.Context(), sessionID)
@@ -211,6 +194,7 @@ func (m *Module) handleWorkflowCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", "Accept")
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	// 旧路由兼容：P2 起必须带 sessionId 查询参数，缺参 400、跨会话 404。
 	// 旧调用方仍可继续用本路由，但需要补上 ?sessionId=<会话>；新代码应改用
@@ -220,17 +204,26 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteErrorCode(w, http.StatusBadRequest, "task_session_required", "缺少会话参数")
 		return
 	}
-	task, err := m.Get(r.Context(), taskID)
+	task, err := m.getTask(r.Context(), taskID)
+	if errors.Is(err, ErrNotFound) {
+		writeTaskDetailNotFound(w, r)
+		return
+	}
 	if err != nil {
 		m.writeTaskError(w, err)
 		return
 	}
 	if task.SessionID != sessionID {
 		// 与 ConvTaskDetail 一致：跨会话不暴露任务是否存在。
-		httpserver.WriteErrorCode(w, http.StatusNotFound, "task_not_found", "任务不存在")
+		writeTaskDetailNotFound(w, r)
 		return
 	}
-	decorateTask(&task)
+	task.Artifacts, err = m.ListArtifacts(r.Context(), taskID)
+	if err != nil {
+		m.writeTaskError(w, err)
+		return
+	}
+	m.decorateTask(r.Context(), &task)
 	m.decorateChildSessionsOne(r.Context(), &task)
 	payload := map[string]any{"ok": true, "task": task, "displayStatus": displayStatus(task.Status)}
 	// 新字段：步骤、轨迹、上下文与预算；旧客户端不读这些键也不受影响。
@@ -246,6 +239,47 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 	payload["budget"] = m.budgetFor(task)
 	httpserver.WriteJSON(w, http.StatusOK, payload)
+}
+
+const taskDetailMediaType = "application/vnd.simo.task-detail+json"
+
+func writeTaskDetailNotFound(w http.ResponseWriter, r *http.Request) {
+	const code, message = "task_not_found", "任务不存在"
+	if prefersStructuredTaskError(r.Header.Values("Accept")) {
+		w.Header().Set("Content-Type", taskDetailMediaType+"; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": false, "code": code, "error": map[string]string{"code": code, "message": message},
+		})
+		return
+	}
+	httpserver.WriteErrorCode(w, http.StatusNotFound, code, message)
+}
+
+func prefersStructuredTaskError(accept []string) bool {
+	var structured, legacy float64
+	for _, line := range accept {
+		for _, entry := range strings.Split(line, ",") {
+			mediaType, parameters, err := mime.ParseMediaType(strings.TrimSpace(entry))
+			if err != nil {
+				continue
+			}
+			quality := 1.0
+			if q, ok := parameters["q"]; ok {
+				quality, err = strconv.ParseFloat(q, 64)
+				if err != nil || !(quality >= 0 && quality <= 1) {
+					continue
+				}
+			}
+			switch mediaType {
+			case taskDetailMediaType:
+				structured = max(structured, quality)
+			case "application/json":
+				legacy = max(legacy, quality)
+			}
+		}
+	}
+	return structured > 0 && structured >= legacy
 }
 
 func (m *Module) handleCancel(w http.ResponseWriter, r *http.Request) {
@@ -396,49 +430,59 @@ func (m *Module) handleArtifact(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleArtifactContent(w http.ResponseWriter, r *http.Request) {
 	artifact, relPath, err := m.getArtifact(r.Context(), strings.TrimSpace(r.PathValue("id")))
 	if err != nil {
-		m.writeTaskError(w, err)
+		if errors.Is(err, ErrArtifactNotFound) {
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物不存在")
+		} else {
+			m.log.Error("读取产物失败", "err", err)
+			httpserver.WriteStructuredError(w, http.StatusInternalServerError, "", "读取产物失败")
+		}
 		return
 	}
-	allowInternal := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("source")), "files")
+	allowInternal := r.URL.Query().Get("source") == "files"
 	path, err := m.artifactPath(artifact, relPath, allowInternal)
 	if err != nil {
-		httpserver.WriteError(w, http.StatusNotFound, "产物路径非法或不可作为用户交付物")
+		if errors.Is(err, ErrArtifactNotFound) {
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物路径非法或不可作为用户交付物")
+		} else {
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物路径非法")
+		}
 		return
 	}
-	// 二次防护：解析后必须仍在对应存储根内。
 	root := m.sandbox.Artifacts
 	if artifact.StorageScope == coretask.ArtifactStorageWorkspace {
 		root = m.sandbox.Workspace
 	}
-	rootAbs, _ := filepath.Abs(root)
-	abs, _ := filepath.Abs(path)
-	rel, err := filepath.Rel(rootAbs, abs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		httpserver.WriteError(w, http.StatusNotFound, "产物路径非法")
-		return
-	}
-	data, err := os.ReadFile(path)
+	file, err := workspace.OpenStoredFile(root, path)
 	if err != nil {
-		httpserver.WriteError(w, http.StatusNotFound, "产物不存在")
+		if errors.Is(err, workspace.ErrEscape) {
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物路径非法")
+		} else {
+			httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物不存在")
+		}
 		return
 	}
-	contentType := contentTypeFor(artifact.Name, data)
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		httpserver.WriteStructuredError(w, http.StatusNotFound, "", "产物不存在")
+		return
+	}
+	var head [512]byte
+	n, err := file.ReadAt(head[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		httpserver.WriteStructuredError(w, http.StatusInternalServerError, "", "读取产物失败")
+		return
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	w.Header().Set("Content-Type", contentTypeFor(artifact.Name, head[:n]))
 	w.Header().Set("Content-Disposition", contentDisposition(artifact.Name, isDownloadRequest(r)))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
-}
-
-func inlineArtifactMime(contentType string) bool {
-	contentType = strings.ToLower(contentType)
-	return strings.HasPrefix(contentType, "text/") || strings.HasPrefix(contentType, "image/") ||
-		strings.HasPrefix(contentType, "application/pdf") || strings.HasPrefix(contentType, "application/json")
+	http.ServeContent(w, r, artifact.Name, info.ModTime(), file)
 }
 
 func contentTypeFor(name string, data []byte) string {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".txt", ".log":
+	case ".txt", ".log", ".go", ".py", ".js", ".jsx", ".ts", ".tsx", ".css", ".sql", ".c", ".h", ".cpp", ".java", ".rs":
 		return "text/plain; charset=utf-8"
 	case ".md", ".markdown":
 		return "text/markdown; charset=utf-8"

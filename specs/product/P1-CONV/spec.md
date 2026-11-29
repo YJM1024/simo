@@ -3,13 +3,13 @@
 状态：**active**（2026-11-21 行为级重写；AC 依据真实实现与真实测试证据重写，不再使用模板句。实现状态逐项标注，不把“接口存在”当“产品完成”）
 > 产品域：`P1`；技术域码：`CONV`、`SYNC`；ID 规则见 [`../../../docs/product/ID-SPEC.md`](../../../docs/product/ID-SPEC.md)。
 > 对应测试计划：[`../../test/P1-CONV/test-plan.md`](../../test/P1-CONV/test-plan.md)；功能树：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；追溯：[TRACEABILITY.md](../../../docs/product/TRACEABILITY.md)；收口总账：[CONV-CLOSURE.md](../../../docs/product/CONV-CLOSURE.md)。
-> 变更包：[CHG-CONV-001](../../changes/CHG-CONV-001/spec.md)（会话管理）、[CHG-CONV-002](../../changes/CHG-CONV-002/spec.md)（消息与渲染）、[CHG-CONV-003](../../changes/CHG-CONV-003/spec.md)（输入与发送）、[CHG-CONV-004](../../changes/CHG-CONV-004/spec.md)（多标签与同步）、[CHG-CONV-005](../../changes/CHG-CONV-005/spec.md)（未读与通知，blocked）、[CHG-CONV-006](../../changes/CHG-CONV-006/proposal.md)（会话域收口，进行中）。
+> 变更包：[CHG-CONV-001](../../changes/CHG-CONV-001/spec.md)（会话管理）、[CHG-CONV-002](../../changes/CHG-CONV-002/spec.md)（消息与渲染）、[CHG-CONV-003](../../changes/CHG-CONV-003/spec.md)（输入与发送）、[CHG-CONV-004](../../changes/CHG-CONV-004/spec.md)（多标签与同步）、[CHG-CONV-005](../../changes/CHG-CONV-005/spec.md)（未读与通知，blocked）、[CHG-CONV-006](../../changes/CHG-CONV-006/proposal.md)（会话域收口，进行中）、[CHG-CONV-009](../../changes/CHG-CONV-009/spec.md)（会话负责人主动派生与跟进，待实现）。
 
 ## 1. 目标
 
 把“会话与消息”从零散接口/旧 FE 规格收敛成可验收的产品能力：每条 AC 描述**用户在界面上能观察到的行为**（操作 → 预期可见结果），并与真实测试证据一一对应；未实现的能力标 `unimplemented`，缺证据的写 `missing`，不得写成已完成。
 
-本域覆盖 12 个 L3：`covered` 12、`conditional` 0、`gap` 0，12 个 PRD 均有可运行实现与可复现证据。
+截至 2026-11-28，本域登记 14 个 L3，13 项已验收（`covered`），1 项待实现和验收（`PRD-CONV-011`，`gap`）。
 改造前覆盖口径（2026-11-21，CHG-CONV-006 前，13 个 PRD 含当时未移除的 SYNC-005）：**0 covered / 12 partial / 1 gap** —— 验收面 12 = `CONV-001..008` + `SYNC-001..004`（新增 CONV-008）；六类产物已补齐（见各 PRD“六类状态”），但每个 PRD 仍至少缺一类可复现 AC 证据，故不升级 covered。本轮由 [CHG-CONV-006](../../changes/CHG-CONV-006/proposal.md) 收口到 12 covered / 0 partial / 0 gap。
 
 ## 2. 非目标与边界
@@ -50,6 +50,7 @@
 - **F 右栏会话投影**：目标/输入/状态三组 + 任务组/交付物只读列表的加载、错误重试、空态、展开折叠、按 messageId 定位（任务创建/执行、交付物上传/预览、权限组仍非 P1）。
 - **H 四态边界**：空、加载、错误、权限不足在各面板的可见反馈与恢复；不展示假 0、假成功。
 - **I 会话内任务与编排**：发起单个/批量任务 → 消息流出现任务卡片 → 右栏概览/任务/交付物三标签查看与定位 → 计划或边做边想详情只读回看 → 任务图看依赖四态 → 编排等待、失败与取消、交付物下载；任务只属发起会话，无系统自动超时（见 §4.6）。
+- **J 会话负责人主动跟进**。在任意工作会话中，负责人根据消息或后台进展识别可独立跟进的事项，按授权在所属分支处理。用户可以从第一条消息到最终结果始终只使用子会话。
 
 ## 4. 功能点与需求
 
@@ -288,6 +289,7 @@
 - 优先级：P1
 - 实现状态：`implemented`（覆盖 `covered`；组件/后端/6 条 `RightPanel.test.tsx` 已有，但此前无 PRD/AC）
 - 六类状态：产品 spec ✅（本节）/ CHANGE [CHG-CONV-006](../../changes/CHG-CONV-006/proposal.md) ✅ / 前端开发 spec ⚠️（待 CHG-CONV-006 补 `frontend.md` §CONV-008）/ 后端开发 spec ⚠️（`spec_projection.go` 已有契约，待补 `backend.md`）/ 组件 N/A（复用 `library.tsx` 的 `OverviewPanel`，无独立 COMP）/ 任务卡 ⚠️（W2 补）/ test-plan ⚠️（TC 待补）/ 证据 ✅（`RightPanel.test.tsx` 6 条 + `m75_spec_projection_test.go` + `m87_task_message_mapping_test.go` + E2E 01a/06）
+- **与会话内编排共用右栏的入口。** 默认「概览」在任务节展示两项，「还有 N 个」进入「任务」标签并定位对应任务（AC-CONV-009-11）。在「任务」标签选择「按执行状态分组」，即可按已完成、进行中、未开始三组查看原投影，每组先显示三条，展开后在组内补齐并可重试（AC-CONV-008-02、AC-CONV-008-05）。两个入口分别验收。
 - 目标行为：
   1. 右栏 `aside.inspector` 展示当前会话的投影三组：**状态**（`status` 中文映射、`rev N`、`待确认 N`）、**目标**（`goal`；空时按状态给“目标待生成/本会话未记录目标”）、**输入**（`constraints` + `inputs`；空显示“暂无输入约束”）；
   2. **执行会话**组：已完成/进行中/未开始三组，首屏各 **3** 条（当前实现值）并标注该组 `total`；当某组 `total` 大于首屏条数时，**展开必须取到剩余条目**，展开后组头计数与可见条目数一致；不允许出现 `total` 大于可见条目却无法继续获取的状态；补取失败显示可见错误并可重试。每条带 `messageId` 时点击可定位到对应消息。**产品要求**：未开始组只展示 `pending`，运行中组只展示 `running`，不得混入 pending。**实现现状**：`frontend/src/components/library.tsx:700-704` 已将 `done`/`running`/`pending` 分别映射到三组，运行中不再混入 pending；`RightPanel.test.tsx:51-67` 已断言 pending 只出现在“未开始”；但 `ExecutionGroup` 展开只在首屏 3 条内切换，不补取，`total` 大于 3 时显示与可见不一致（`ACCEPT-CONV-4` 已判 `AC-CONV-008-02` 失败）。
@@ -367,7 +369,27 @@
   - `AC-CONV-009-17` 主语=任务归属；条件=会话 A 发起任务 1 个；动作=切到会话 B 看右栏与任务图；判据=B 的任务数 = 0 个、任务图节点 0 个、跨会话查询返回 0 条（采样=切到 B 后 1s，容差 ±0）；判定=`自动`；脚本=scripts/ac/AC-CONV-009-17.mjs；已实现，证据见 `specs/changes/CHG-CONV-007/evidence.md` §1。
   - `AC-CONV-009-18` 主语=超时与时限行为；条件=无时限任务 1 个、时限 1 分钟任务 1 个；动作=运行 30 分钟并等到时限；判据=自动取消 0 个、到点后取消 0 个且提醒 1 条（采样=运行 30 分钟与到点后 10s，容差 ±0）；判定=`自动`；脚本=scripts/ac/AC-CONV-009-18.mjs；已实现，证据见 `specs/changes/CHG-CONV-007/evidence.md` §1。
 
-## 5. 验收标准（A1–A9）
+<a id="prd-conv-011"></a>
+#### PRD-CONV-011 · 会话负责人根据进展自动创建或复用子会话跟进
+
+实现状态 `unimplemented`，验收覆盖 `gap`。产品和验收条件已登记，执行证据 `missing`。[变更提案](../../changes/CHG-CONV-009/proposal.md) · [变更契约](../../changes/CHG-CONV-009/spec.md) · [域测试计划](../../test/P1-CONV/test-plan.md#followup-conv-011)
+
+任意会话的负责人都可以从真实用户消息或后台任务进展中识别独立事项。事项适合单独跟进时，负责人优先复用适当的既有子会话，或在授权范围内创建直接子会话，指定负责人并关联依据。普通补充留在原会话。新事项有自己的进度与结果，原会话继续原工作。
+
+已有方案明确授权的分支可以直接推进。若新事项超出授权且属于需要确认的 C3/C4 工作，当前工作会话先展示待决定的方案，获批后才创建分支或启动该项工作。C3/C4 方案所称的父级是直接发起工作的会话，可以是任意层的子会话，审批无须上溯至全局根。已有子会话也须遵守同一授权边界。上下文默认引用必要的来源消息、任务或进展；可访问范围和允许执行的操作受授权约束。
+
+`main` 始终可以仅作为会话树的结构根。根可以保有负责人元数据，该负责人无须参与任何一次运行。用户可直接把首条消息发到子会话，由该会话负责人判断，再由其下级跟进并给出最终结果。整条路径允许根会话保持零本地消息、零自有任务、零运行。参与者可以按需在祖先视图查询获准的摘要；查询不改变消息、任务或结果的实际归属。用户也可以主动选择 `main` 作为普通工作会话。
+
+| AC | 待验收行为 |
+|---|---|
+| `AC-CONV-011-01` | 在已允许分支的子会话中，用户消息引出一个独立事项，负责人创建或复用一条跟进分支，并可追溯该消息。同一原任务的普通补充只在当前会话推进，新增分支为零。 |
+| `AC-CONV-011-02` | 没有新用户消息时，原任务报告一个需独立处理的问题。已授权的分支由负责人启动或复用，原任务的可独立步骤继续推进；进度和分支均关联同一触发依据。 |
+| `AC-CONV-011-03` | 对已有分支再次报告同一事项，并发处理或重启后重放进度事件，均返回同一子会话。就该事项只存在一份跟进工作，工具副作用不会因重放重复发生。 |
+| `AC-CONV-011-04` | 超出已批准范围的新 C3/C4 工作在实际发起会话请求确认。待确认或拒绝时，该事项新增子会话、任务和执行副作用均为零。用户显式要求留在本会话时，后续相同信号也不启动分支。 |
+| `AC-CONV-011-05` | 子会话能读到目标、授权内必要的上下文及来源引用，按自己的负责人身份工作。来源消息保留原归属，超范围读取或执行被拒。进度和最终结果均归属实际工作子会话，有权查看者可由结果追到来源。 |
+| `AC-CONV-011-06` | 从已建立的子会话直接接收首条输入，完成工作判断、授权决定、派生下一层、执行和交付。全程 `main` 的本地用户、智能体、系统消息以及自有任务、运行记录均为零，无需根路由、调度、执行、审批、转发、接收汇报或镜像。按需查询祖先聚合后，根的本地计数仍为零。另行主动向 `main` 发消息时，仍可在根工作。 |
+
+## 5. 验收标准（A1–A10）
 
 | ID | 验收标准（可判定） | 适用性 | 2026-11-21 状态 |
 |---|---|---|---|
@@ -380,6 +402,7 @@
 | A7 | `PRD-SYNC-005` 已从 TREE/TRACEABILITY/spec/test-plan 移除，编号不复用、不计 covered | 必验 | **满足**（2026-11-22 移除，文档口径一致） |
 | A8 | 每个 AC 至少映射一个用例；证据缺失写 `missing`，不写“通过” | 必验 | **满足**：33 行既有 AC 已映射（test-plan §3）；33 条全部生效 = 33 pass / 0 partial / 0 blocked（`AC-CONV-006-02` 已由 CDP 合成组合态证据转 pass）；`PRD-CONV-009` 的 18 条见 A9 |
 | A9 | `PRD-CONV-009` 的 18 条 AC 各有断言脚本与 test-plan 用例，六类产物齐备后才计入本域覆盖 | 本组必验 | **满足**：18 条断言脚本与 `TC-P1-CONV-037..054` 已建、26 条 AC 全部 `pass`（560 条断言）；六类产物已齐，变更包 `frontend.md`、`backend.md` 与三份 COMP 于 2026-11-26 补齐，组件状态 `verified`（独立组件签收未执行），覆盖按已签发验收报告计 `covered` |
+| A10 | `PRD-CONV-011` 六条 AC 覆盖消息及进展触发、复用、授权、结果归属与纯结构根路径 | 本组必验 | 待实现、待验收，证据 `missing` |
 
 ## 6. 当前实现状态与未实现项
 
@@ -398,9 +421,10 @@
 | `PRD-SYNC-003` | 发送模式/设置跨标签同步 | `implemented`（覆盖 `covered`） | 单标签持久化与跨标签/降级均有测试：`Composer.test.tsx:144/178/198/219`，`test-plan.md:155` 记 pass；真实两标签时序见 §15 M-03 |
 | `PRD-SYNC-004` | 未读与已读游标 | `implemented`（覆盖 `covered`） | 会话级持久化读游标已实现（后端表/接口 + 前端接入）；`AC-SYNC-004-01/02/03` 全 pass。 |
 | `PRD-CONV-009` | 会话内任务与编排 | `implemented`（覆盖 `covered`） | 2026-11-26 交付并签发：26 条 AC 全部 pass、560 条断言，五门禁本包全绿，真机 16/16（验收报告 `docs/testing/ACCEPT-CONV-007-R5-20261126.md`、复盘 `docs/plan/RETRO-CHG-CHG-CONV-007.md`）；形态以原型 `docs/design/task-prototype-v3-20261123.html` 九屏为准；任务执行器与交付物存储分别由 P2-TASK、P4-FILE 承接 |
+| `PRD-CONV-011` | 会话负责人根据进展自动创建或复用子会话跟进 | `unimplemented`（覆盖 `gap`） | 已登记六条 AC，端到端行为待实现与验收 |
 
-**未实现项（unimplemented）**：无（原 `PRD-SYNC-005` 已移除，编号不复用）。
-**覆盖口径**：**当前状态 13 covered / 0 partial / 0 gap**（13 个 PRD；`specs/test/P1-CONV/test-plan.md`：33 条既有 AC = 33 pass / 0 partial / 0 blocked，`PRD-CONV-009` 26 条 AC = 26 pass / 560 条断言）；删除/子会话移动为**显式非目标**，不计缺口；`implemented` 只表示“可运行实现 + 部分证据”。改造前按移除后的 12 个 PRD 计为 0 covered / 12 partial / 0 gap。
+**未实现项（unimplemented）**：`PRD-CONV-011` 一项（原 `PRD-SYNC-005` 已移除，编号不复用）。
+**覆盖口径**：**当前状态 13 covered / 0 partial / 1 gap**（14 个 PRD；`specs/test/P1-CONV/test-plan.md`：33 条既有 AC = 33 pass / 0 partial / 0 blocked，`PRD-CONV-009` 26 条 AC = 26 pass / 560 条断言）；删除/子会话移动为**显式非目标**，不计缺口；`implemented` 只表示“可运行实现 + 部分证据”。改造前按移除后的 12 个 PRD 计为 0 covered / 12 partial / 0 gap。
 
 ## 7. 依赖、风险、待确认与边界清单
 

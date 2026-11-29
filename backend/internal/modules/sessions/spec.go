@@ -167,7 +167,12 @@ func (m *Module) updateSpec(ctx context.Context, sessionID string, mutate func(*
 		if spec.Evidence == nil {
 			spec.Evidence = []string{}
 		}
+		previousStatus := spec.Status
 		mutate(&spec)
+		// Delayed task events may add evidence to an archived spec without reopening it.
+		if previousStatus == corespec.StatusArchived {
+			spec.Status = previousStatus
+		}
 		spec.Version++
 		spec.UpdatedAt = time.Now().UnixMilli()
 		keys, _ := json.Marshal(spec.AcceptanceKeys)
@@ -288,6 +293,8 @@ func specFromSession(session Session) corespec.Spec {
 	}
 }
 
+var errArchiveCheckRequired = errors.New("归档前需重新检查会话状态")
+
 // Archive 先 canArchive，再设置只读；不删除/不复制 messages、artifacts。
 func (m *Module) Archive(ctx context.Context, id string) (Session, error) {
 	session, err := getSession(ctx, m.store, id)
@@ -300,7 +307,10 @@ func (m *Module) Archive(ctx context.Context, id string) (Session, error) {
 		return Session{}, ErrSessionProtected
 	}
 	if session.Archived != 0 {
-		return session, nil
+		archived, err := m.setSessionArchiveState(ctx, id, true, false)
+		if !errors.Is(err, errArchiveCheckRequired) {
+			return archived, err
+		}
 	}
 	if _, err := m.getSpecBySession(ctx, id); err != nil {
 		if !errors.Is(err, ErrSpecNotFound) {
@@ -317,39 +327,81 @@ func (m *Module) Archive(ctx context.Context, id string) (Session, error) {
 	if !check.Allowed {
 		return Session{}, &ArchiveBlockersError{Blockers: check.Blockers}
 	}
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE sessions SET archived = 1 WHERE id = ?`, id)
-		return err
-	}); err != nil {
-		return Session{}, err
-	}
-	if err := m.updateSpec(ctx, id, func(spec *corespec.Spec) {
-		spec.Status = corespec.StatusArchived
-	}); err != nil {
-		return Session{}, err
-	}
-	return getSession(ctx, m.store, id)
+	return m.setSessionArchiveState(ctx, id, true, true)
 }
 
 // Unarchive 恢复可写；spec 回到 confirmed。
 func (m *Module) Unarchive(ctx context.Context, id string) (Session, error) {
-	session, err := getSession(ctx, m.store, id)
-	if err != nil {
-		return Session{}, err
-	}
-	if session.Archived == 0 {
-		return session, nil
-	}
+	return m.setSessionArchiveState(ctx, id, false, false)
+}
+
+func (m *Module) setSessionArchiveState(ctx context.Context, id string, archived, archiveChecked bool) (Session, error) {
+	var session Session
+	var changed bool
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE sessions SET archived = 0 WHERE id = ?`, id)
+		var err error
+		session, err = scanSession(tx.QueryRowContext(ctx, sessionByID, id))
+		if err != nil {
+			return err
+		}
+		flagChanged := (session.Archived != 0) != archived
+		if flagChanged && archived && !archiveChecked {
+			// A restore raced with an archived retry. Check the task gate
+			// outside this transaction before making the session read-only.
+			return errArchiveCheckRequired
+		}
+		desiredStatus := corespec.StatusConfirmed
+		if archived {
+			desiredStatus = corespec.StatusArchived
+		}
+		if flagChanged {
+			session.Archived = 0
+			if archived {
+				session.Archived = 1
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET archived = ? WHERE id = ?`, session.Archived, id); err != nil {
+				return err
+			}
+		}
+		changed, err = syncSpecArchiveState(ctx, tx, session, flagChanged, desiredStatus)
 		return err
 	}); err != nil {
 		return Session{}, err
 	}
-	_ = m.updateSpec(ctx, id, func(spec *corespec.Spec) {
-		spec.Status = corespec.StatusConfirmed
-	})
-	return getSession(ctx, m.store, id)
+	if changed {
+		m.writeSpecMirror(ctx, id)
+	}
+	return session, nil
+}
+
+func syncSpecArchiveState(ctx context.Context, tx *sql.Tx, session Session, flagChanged bool, desiredStatus string) (bool, error) {
+	var status string
+	err := tx.QueryRowContext(ctx, `SELECT status FROM specs WHERE session_id = ?`, session.ID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		if !flagChanged && desiredStatus == corespec.StatusConfirmed {
+			return false, nil
+		}
+		// Legacy sessions can lack a spec. Match an initial spec followed by
+		// one transition, with both changes committed alongside the session flag.
+		spec := specFromSession(session)
+		spec.Status = desiredStatus
+		spec.Version++
+		spec.UpdatedAt = time.Now().UnixMilli()
+		_, err := tx.ExecContext(ctx, `INSERT INTO specs(
+			id, session_id, status, version, acceptance_keys, evidence, created_at, updated_at)
+			VALUES (?, ?, ?, ?, '[]', '[]', ?, ?)`,
+			spec.ID, spec.SessionID, spec.Status, spec.Version, spec.CreatedAt, spec.UpdatedAt)
+		return true, err
+	}
+	if err != nil {
+		return false, err
+	}
+	if status == desiredStatus || (!flagChanged && desiredStatus == corespec.StatusConfirmed && status != corespec.StatusArchived) {
+		return flagChanged, nil
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE specs SET status = ?, version = version + 1, updated_at = ? WHERE session_id = ?`,
+		desiredStatus, time.Now().UnixMilli(), session.ID)
+	return true, err
 }
 
 // CanArchiveSession 是内部便利方法（debug/测试用）。

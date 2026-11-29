@@ -1,0 +1,231 @@
+import '@testing-library/jest-dom/vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { BrowserFile } from '../fileApi'
+import { Composer, MessageItem, RightPanel, renderFileMarkdown } from './library'
+import { WorkbenchDeliverables } from './WorkbenchDeliverables'
+import type { Session } from '../types'
+
+const session: Session = {id:'s1',title:'复核',parentId:'main',pinned:false,archived:false,createdAt:1}
+const file = (name:string, mime='text/plain'): BrowserFile => ({id:name,name,mime,size:1536,createdAt:1234,previewUrl:'/api/preview/'+name,downloadUrl:'/api/download/'+name})
+const files=[file('报告.md','text/markdown'),file('work.ts'),file('图.png','image/png'),file('表.pdf','application/pdf'),file('表.xlsx','application/zip')]
+const fetchMock = vi.fn<typeof fetch>()
+beforeEach(()=>vi.stubGlobal('fetch',fetchMock.mockReset()))
+afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals()})
+function openFiles(current=session) {
+  const view = render(<RightPanel session={current} projection={null} loading={false} />)
+  expect(within(screen.getByRole('navigation',{name:'右栏导航'})).getAllByRole('button')).toHaveLength(3)
+  fireEvent.click(screen.getByRole('button',{name:'交付物'}))
+  fireEvent.click(screen.getByRole('tab',{name:'文件'}))
+  return view
+}
+it('opens the actual session tab, loads rows, changes source, and displays typed previews and download links',async()=>{
+  vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:img')
+  vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{})
+  fetchMock.mockImplementation(async url=>{
+    const path=String(url)
+    if(path.endsWith('?kind=workspace')) return Response.json({files:[]})
+    if(path.endsWith('/files')) return Response.json({files})
+    if(path.endsWith('.png'))return new Response(new Uint8Array([0,1]),{headers:{'Content-Type':'image/png'}})
+    return new Response(path.endsWith('.md')?'# 季度报告\n\n**结论**':'const x = 42;')
+  })
+  openFiles()
+  await screen.findByRole('button',{name:'预览 报告.md'})
+  expect(screen.getAllByText('1.5 KB')).toHaveLength(5)
+  fireEvent.click(screen.getByRole('button',{name:'预览 报告.md'}))
+  expect(await screen.findByRole('heading',{name:'季度报告'})).toBeVisible()
+  expect(screen.getByText('结论').tagName).toBe('STRONG')
+  fireEvent.click(screen.getByRole('button',{name:'预览 work.ts'}))
+  expect((await screen.findByText('const x = 42;')).closest('pre')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button',{name:'预览 图.png'}))
+  expect(await screen.findByRole('img',{name:'图.png'})).toHaveAttribute('src','blob:img')
+  fireEvent.click(screen.getByRole('button',{name:'关闭预览'}))
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:img')
+  expect(screen.getByRole('link',{name:'预览 表.pdf'})).toHaveAttribute('target','_blank')
+  expect(screen.getByRole('link',{name:'下载 表.pdf'})).toHaveAttribute('download','表.pdf')
+  fireEvent.click(screen.getByRole('button',{name:'预览 表.xlsx'}))
+  expect(screen.getByText('此格式可下载后查看。')).toBeVisible()
+  fireEvent.change(screen.getByRole('combobox'),{target:{value:'workspace'}})
+  expect(await screen.findByText('暂无文件')).toBeVisible()
+})
+it('displays missing session and missing preview errors, supports retry, and shows no phantom rows',async()=>{
+  fetchMock.mockImplementationOnce(async()=>Response.json({error:'会话不存在'},{status:404}))
+    .mockImplementationOnce(async()=>Response.json({files:[files[0]]}))
+    .mockImplementationOnce(async()=>Response.json({error:{message:'产物不存在'}},{status:404}))
+    .mockImplementationOnce(async()=>new Response('# 重试成功'))
+  openFiles()
+  expect(await screen.findByRole('alert')).toHaveTextContent('会话不存在')
+  expect(screen.queryByText('暂无文件')).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'重试'}))
+  fireEvent.click(await screen.findByRole('button',{name:'预览 报告.md'}))
+  expect(await screen.findByRole('alert')).toHaveTextContent('产物不存在')
+  fireEvent.click(screen.getByRole('button',{name:'重试预览'}))
+  expect(await screen.findByRole('heading',{name:'重试成功'})).toBeVisible()
+})
+it('uploads a batch to the active session then reads its attachment list',async()=>{
+  fetchMock.mockResolvedValueOnce(Response.json({files:[]})).mockResolvedValueOnce(Response.json({attachments:[{id:'a'}]})).mockResolvedValueOnce(Response.json({files:[file('凭证.txt')]}))
+  openFiles()
+  await screen.findByText('暂无文件')
+  fireEvent.change(screen.getByLabelText('上传文件',{selector:'input'}),{target:{files:[new File(['files'],'凭证.txt')]}})
+  expect(await screen.findByText('凭证.txt')).toBeVisible()
+  expect(fetchMock.mock.calls.map(([url])=>url)).toEqual(['/api/sessions/s1/files','/api/uploads?sessionId=s1','/api/sessions/s1/files?kind=upload'])
+})
+it('keeps draft and archive actions scoped to their session',async()=>{
+  const v=openFiles({...session,draft:true})
+  expect(screen.getByText('发送第一条消息后可查看会话文件。')).toBeVisible()
+  expect(fetchMock).not.toHaveBeenCalled()
+  fetchMock.mockResolvedValueOnce(Response.json({files:[]}))
+  v.rerender(<RightPanel session={{...session,archived:true}} projection={null} loading={false} />)
+  expect(await screen.findByRole('button',{name:'上传文件'})).toBeDisabled()
+})
+it('uploads composer attachments, keeps them on failed sends, and renders the sent message attachment',async()=>{
+  const send=vi.fn().mockRejectedValueOnce(new Error('重试发送')).mockResolvedValueOnce(undefined)
+  const attach = {id:'att-1',name:'note.txt',mime:'text/plain'}
+  fetchMock.mockResolvedValueOnce(Response.json({attachments:[attach]}))
+  render(<Composer session={session} onSend={send} disabled={false} streaming={false} onStop={()=>{}} />)
+  fireEvent.change(screen.getByLabelText('添加附件',{selector:'input'}),{target:{files:[new File(['hello'],'note.txt')]}})
+  await screen.findByText('note.txt')
+  fireEvent.change(screen.getByRole('textbox',{name:'消息输入框'}),{target:{value:'请阅读'}})
+  fireEvent.click(screen.getByRole('button',{name:'发送'}))
+  await screen.findByText('重试发送')
+  expect(send).toHaveBeenCalledWith('请阅读',['att-1'])
+  expect(screen.getByText('note.txt')).toBeVisible()
+  fireEvent.click(screen.getByRole('button',{name:'发送'}))
+  await waitFor(()=>expect(screen.queryByText('note.txt')).toBeNull())
+  render(<MessageItem message={{id:'m',at:1,role:'user',sessionId:'s1',text:'请阅读',status:'done',attachments:[attach]}} onCardAction={async()=>{}} />)
+  expect(screen.getByRole('link',{name:'note.txt'})).toHaveAttribute('href','/api/uploads/att-1')
+})
+it('paginates user deliverables, keeps the first page on request failure, and retries without duplicating files',async()=>{
+  fetchMock.mockResolvedValueOnce(Response.json({deliverables:files,total:6,hasMore:true})).mockResolvedValueOnce(Response.json({error:'没有权限'},{status:403})).mockResolvedValueOnce(Response.json({deliverables:[files[0],file('新文件')],total:6,hasMore:false}))
+  render(<WorkbenchDeliverables onChat={()=>{}} renderMarkdown={renderFileMarkdown}/>)
+  expect(screen.getByRole('status')).toHaveTextContent('交付物加载中')
+  fireEvent.click(await screen.findByRole('button',{name:'加载更多交付物'}))
+  expect(await screen.findByRole('alert')).toHaveTextContent('没有权限')
+  expect(screen.getByText('报告.md')).toBeVisible()
+  fireEvent.click(within(screen.getByRole('alert')).getByRole('button',{name:'重试'}))
+  expect(await screen.findByText('新文件')).toBeVisible()
+  expect(screen.getAllByText('报告.md')).toHaveLength(1)
+  expect(fetchMock.mock.calls.map(([url])=>url)).toEqual(['/api/deliverables?limit=5&offset=0','/api/deliverables?limit=5&offset=5','/api/deliverables?limit=5&offset=5'])
+})
+it('takes the user from an empty workbench back to chat',async()=>{
+  fetchMock.mockResolvedValueOnce(Response.json({deliverables:[],total:0,hasMore:false}))
+  const onChat=vi.fn()
+  render(<WorkbenchDeliverables onChat={onChat} renderMarkdown={renderFileMarkdown}/>)
+  fireEvent.click(await screen.findByRole('button',{name:'去对话'}))
+  expect(onChat).toHaveBeenCalledOnce()
+})
+
+it('allows one file generation in its session and reloads the real user file list',async()=>{
+  let approved=false
+  fetchMock.mockImplementation(async(url,init)=>{
+    const path=String(url)
+    if(path==='/api/approvals?sessionId=s1') return Response.json({approvals:approved?[]:[{id:'ticket',status:'pending',tool:'make_pdf',args:'{"filename":"验收.pdf"}'}]})
+    if(path==='/api/approvals/ticket?sessionId=s1') {
+      expect(JSON.parse(String(init?.body))).toEqual({decision:'allow_once'})
+      approved=true
+      return Response.json({status:'approved',result:JSON.stringify({ok:true,artifact:{name:'验收.pdf'}})})
+    }
+    return Response.json({files:approved?[file('验收.pdf','application/pdf')]:[]})
+  })
+  openFiles()
+  fireEvent.click(screen.getByRole('button',{name:'文件生成审批'}))
+  const pending=await screen.findByRole('article',{name:'生成 验收.pdf'})
+  expect(within(pending).getByText('查看生成参数')).toBeVisible()
+  fireEvent.click(within(pending).getByRole('button',{name:'允许本次生成'}))
+  expect(await screen.findByRole('link',{name:'下载 验收.pdf'})).toBeVisible()
+  expect(screen.getByText('已生成 验收.pdf')).toBeVisible()
+  expect(await screen.findByText('本会话暂无待审批的文件。')).toBeVisible()
+})
+
+it('opens the mobile list, displays upload errors and enforces the batch limit in the visible workflow',async()=>{
+  const {MobileFiles}=await import('./SessionFiles')
+  fetchMock.mockResolvedValueOnce(Response.json({files:[]})).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(Response.json({error:'不能上传空文件'},{status:400}))
+  render(<MobileFiles session={session} renderMarkdown={renderFileMarkdown}/>)
+  const dialog=document.querySelector('dialog')!
+  dialog.showModal=()=>dialog.setAttribute('open','')
+  dialog.close=()=>{dialog.removeAttribute('open');dialog.dispatchEvent(new Event('close'))}
+  fireEvent.click(screen.getByRole('button',{name:'文件'}))
+  await screen.findByText('暂无文件')
+  const chooser=screen.getByLabelText('上传文件',{selector:'input'})
+  const file=new File([''],'空.txt')
+  fireEvent.click(screen.getByRole('button',{name:'上传文件'}))
+  fireEvent.change(chooser,{target:{files:[]}})
+  fireEvent.change(chooser,{target:{files:Array(6).fill(file)}})
+  expect(screen.getByRole('alert')).toHaveTextContent('最多 5')
+  fireEvent.change(chooser,{target:{files:[file]}})
+  await screen.findByText('网络请求失败，请检查连接后重试')
+  fireEvent.change(chooser,{target:{files:[file]}})
+  await screen.findByText('不能上传空文件')
+  fireEvent.click(screen.getByRole('button',{name:'关闭文件'}))
+  expect(dialog.open).toBe(false)
+})
+it('retains approval failures, retries loading and rejects one request using the scoped API',async()=>{
+  const {FileApprovals}=await import('./FileApprovals')
+  const item={id:'request',tool:'make_image',args:'',status:'pending'}
+  fetchMock.mockResolvedValueOnce(Response.json({}, {status:403})).mockResolvedValueOnce(Response.json({approvals:[item]}))
+    .mockResolvedValueOnce(Response.json({}, {status:500})).mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({approvals:[]}))
+  const onChanged=vi.fn()
+  render(<FileApprovals sessionId="s A" onChanged={onChanged}/>)
+  fireEvent.click(screen.getByRole('button',{name:'文件生成审批'}))
+  await screen.findByText('没有访问文件的权限')
+  fireEvent.click(screen.getByRole('button',{name:'刷新审批'}))
+  const action=await screen.findByRole('button',{name:'拒绝生成'})
+  fireEvent.click(action)
+  await screen.findByText('文件请求失败（500）')
+  fireEvent.click(action)
+  await screen.findByText('已拒绝本次生成')
+  expect(await screen.findByText('本会话暂无待审批的文件。')).toBeVisible()
+  expect(fetchMock.mock.calls[3][0]).toBe('/api/approvals/request?sessionId=s%20A')
+  expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({decision:'deny'})
+  expect(onChanged).toHaveBeenCalledOnce()
+})
+
+it.each(['resolve','reject'])('ignores a late %s from a previous session’s previews and file reviews',async terminal=>{
+  const {FileApprovals}=await import('./FileApprovals')
+  const pending: Array<{resolve:(value:Response)=>void;reject:(reason:Error)=>void;signal:AbortSignal}>=[]
+  fetchMock.mockImplementation(async(url,init)=>{
+    if(String(url).includes('old')) return new Promise<Response>((resolve,reject)=>pending.push({resolve,reject,signal:init!.signal!}))
+    return Response.json({approvals:[{id:'new',status:'pending',tool:'make_image',args:'{"filename":"新会话.png"}'}]})
+  })
+  const v=render(<FileApprovals sessionId="old" onChanged={()=>{}}/>)
+  fireEvent.click(screen.getByRole('button',{name:'文件生成审批'}))
+  v.rerender(<FileApprovals sessionId="new" onChanged={()=>{}}/>)
+  await screen.findByRole('article',{name:'生成 新会话.png'})
+  expect(pending).toHaveLength(1)
+  expect(pending[0].signal.aborted).toBe(true)
+  await act(async()=>terminal==='resolve'
+    ? pending[0].resolve(Response.json({approvals:[{id:'old',status:'pending',tool:'make_pdf',args:'{"filename":"旧会话.pdf"}'}]}))
+    : pending[0].reject(new Error('断开')))
+  expect(screen.queryByRole('article',{name:'生成 旧会话.pdf'})).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+it.each(['resolve','reject'])('leaving the workbench while the request completes with %s keeps the next visit current',async terminal=>{
+  let finish:(response:Response)=>void=()=>{},fail:(error:Error)=>void=()=>{}
+  fetchMock.mockImplementationOnce(async()=>new Promise<Response>((resolve,reject)=>{finish=resolve;fail=reject}))
+    .mockResolvedValueOnce(Response.json({deliverables:[{...file('当前'),size:1}],hasMore:false,total:1}))
+  const work=()=> <WorkbenchDeliverables onChat={()=>{}} renderMarkdown={renderFileMarkdown}/>
+  const v=render(work())
+  v.unmount()
+  render(work())
+  await screen.findByText('1 B')
+  await act(async()=>terminal==='resolve' ? finish(Response.json({deliverables:[],total:0,hasMore:false})) : fail(new Error('旧请求已关')))
+  expect(screen.getByText('当前')).toBeVisible()
+  expect(screen.queryByText('暂无交付物')).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+it('does not display an abandoned file preview when the transfer finishes after selecting another file',async()=>{
+  const {FileRows}=await import('./SessionFiles')
+  let finish:(response:Response)=>void=()=>{}
+  fetchMock.mockImplementationOnce(async()=>new Promise<Response>(resolve=>{finish=resolve}))
+    .mockResolvedValueOnce(new Response('当前内容'))
+  render(<FileRows files={[file('old.txt'),{...file('new.txt'),size:1024*1024}]} renderMarkdown={renderFileMarkdown}/>)
+  expect(screen.getByText('1.0 MB')).toBeVisible()
+  fireEvent.click(screen.getByRole('button',{name:'预览 old.txt'}))
+  fireEvent.click(screen.getByRole('button',{name:'预览 new.txt'}))
+  await screen.findByText('当前内容')
+  await act(async()=>finish(new Response('旧内容')))
+  expect(screen.queryByText('旧内容')).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'预览 new.txt'}))
+  expect(screen.queryByText('当前内容')).toBeNull()
+})

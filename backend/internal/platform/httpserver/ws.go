@@ -21,7 +21,15 @@ const (
 
 // WSConn 是平台对 coder/websocket 的薄封装，模块不直接依赖第三方库。
 type WSConn struct {
-	conn *websocket.Conn
+	conn wsTransport
+}
+
+type wsTransport interface {
+	Read(context.Context) (websocket.MessageType, []byte, error)
+	Write(context.Context, websocket.MessageType, []byte) error
+	Ping(context.Context) error
+	Close(websocket.StatusCode, string) error
+	SetReadLimit(int64)
 }
 
 // AcceptWS 升级 HTTP 为 WebSocket，并设置 1MiB 读上限。
@@ -30,8 +38,12 @@ func AcceptWS(w http.ResponseWriter, r *http.Request) (*WSConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	return boundedWSConn(conn), nil
+}
+
+func boundedWSConn(conn wsTransport) *WSConn {
 	conn.SetReadLimit(MaxWSMessageBytes)
-	return &WSConn{conn: conn}, nil
+	return &WSConn{conn: conn}
 }
 
 // Read 读取一个文本帧；二进制帧视为协议错误。

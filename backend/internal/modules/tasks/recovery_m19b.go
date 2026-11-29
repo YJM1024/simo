@@ -27,15 +27,19 @@ func (m *Module) insertTaskCheckpoint(task coretask.Task, reason string) {
 func (m *Module) hasTaskCheckpoint(task coretask.Task) bool {
 	var count int
 	err := m.store.QueryRow(context.Background(), `SELECT COUNT(*) FROM runtime_checkpoints
-		WHERE scope = 'task' AND ref_id = ?`, task.ID).Scan(&count)
+		WHERE scope = 'task' AND ref_id = ? AND attempt=?`, task.ID, task.Attempt).Scan(&count)
 	return err == nil && count > 0
 }
 
 func (m *Module) hasUnknownTaskEffect(task coretask.Task) bool {
 	var count int
 	err := m.store.QueryRow(context.Background(), `SELECT COUNT(*) FROM tool_effects
-		WHERE task_id = ? AND status IN ('attempted','unknown')`, task.ID).Scan(&count)
-	return err == nil && count > 0
+		WHERE task_id = ? AND attempt=? AND status IN ('attempted','unknown')`, task.ID, task.Attempt).Scan(&count)
+	if err != nil {
+		m.log.Warn("无法确认任务工具副作用", "taskId", task.ID, "attempt", task.Attempt, "err", err)
+		return true
+	}
+	return count > 0
 }
 
 func (m *Module) insertRecoveryAction(scope, refID, action, detail string) {

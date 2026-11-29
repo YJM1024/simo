@@ -13,7 +13,6 @@ import (
 
 	coreagent "simo/internal/core/agent"
 	coresession "simo/internal/core/session"
-	"simo/internal/core/store"
 )
 
 const (
@@ -24,9 +23,9 @@ const (
 )
 
 var (
-	ErrNotFound       = errors.New("会话不存在")
+	ErrNotFound       = coresession.ErrNotFound
 	ErrInvalid        = errors.New("会话参数非法")
-	ErrArchived       = errors.New("会话已归档（只读）")
+	ErrArchived       = coresession.ErrArchived
 	ErrArchiveBlocked = errors.New("归档被 blockers 拒绝")
 	// ErrSessionProtected 表示该会话受产品规则保护，不允许归档（目前只有主会话 main）。
 	ErrSessionProtected = errors.New("主会话不可归档")
@@ -211,10 +210,15 @@ func (m *Module) DescendantIDs(ctx context.Context, id string, maxDepth int) ([]
 	return out, nil
 }
 
-func getSession(ctx context.Context, st *store.Store, id string) (Session, error) {
+func getSession(ctx context.Context, st sessionStore, id string) (Session, error) {
+	return scanSession(st.QueryRow(ctx, sessionByID, id))
+}
+
+const sessionByID = `SELECT id, parent_id, title, created_at, archived, pinned, owner_agent_id FROM sessions WHERE id = ?`
+
+func scanSession(row *sql.Row) (Session, error) {
 	var s Session
-	err := st.QueryRow(ctx, `SELECT id, parent_id, title, created_at, archived, pinned, owner_agent_id FROM sessions WHERE id = ?`, id).
-		Scan(&s.ID, &s.ParentID, &s.Title, &s.CreatedAt, &s.Archived, &s.Pinned, &s.OwnerAgentID)
+	err := row.Scan(&s.ID, &s.ParentID, &s.Title, &s.CreatedAt, &s.Archived, &s.Pinned, &s.OwnerAgentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound
 	}
@@ -224,7 +228,7 @@ func getSession(ctx context.Context, st *store.Store, id string) (Session, error
 	return s, nil
 }
 
-func listSessions(ctx context.Context, st *store.Store) ([]Session, error) {
+func listSessions(ctx context.Context, st sessionStore) ([]Session, error) {
 	rows, err := st.Query(ctx, `SELECT id, parent_id, title, created_at, archived, pinned, owner_agent_id FROM sessions ORDER BY pinned DESC, created_at DESC, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("查询会话失败: %w", err)
