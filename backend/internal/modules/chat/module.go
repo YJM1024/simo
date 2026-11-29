@@ -88,6 +88,9 @@ type Module struct {
 	reasoningByRole  map[string]string
 	reasoningDefault string
 	maxOutputTokens  int
+	launchTool       func(context.Context, toolCommand) toolProcess
+	openUploads      func(string, string) (uploadDirectory, error)
+	webResolver      webHostResolver
 	chromePath       string
 	pythonPath       string
 	scriptsDir       string
@@ -117,6 +120,8 @@ type Module struct {
 
 	schedCancel context.CancelFunc
 	schedWG     sync.WaitGroup
+	schedClock  scheduleClock
+	schedTurn   func(context.Context, string, string) error
 
 	runtimeStarted time.Time
 	runtimeMu      sync.RWMutex

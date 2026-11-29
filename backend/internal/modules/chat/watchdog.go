@@ -97,9 +97,12 @@ func (m *Module) recoverStaleStreaming(ctx context.Context) {
 
 // checkTurnWatchdog 由 runtime ticker 每秒调用；超时后先取消再落 failed。
 func (m *Module) checkTurnWatchdog() {
+	m.checkTurnWatchdogAt(clock.NowUnixMilli())
+}
+
+func (m *Module) checkTurnWatchdogAt(now int64) {
 	idleLimit := streamIdleTimeout()
 	totalLimit := turnTotalTimeout()
-	now := clock.NowUnixMilli()
 	m.mu.Lock()
 	active := make([]*activeTurn, 0, len(m.active))
 	for _, turn := range m.active {

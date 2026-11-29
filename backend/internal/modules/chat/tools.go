@@ -1019,15 +1019,15 @@ func (m *Module) toolPwsh(ctx context.Context, args map[string]any) string {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
-	hideWindow(cmd)
-	if m.sandbox != nil {
-		cmd.Dir = m.sandbox.Workspace
-	}
-	cmd.Env = sandboxEnvironment(m.sandboxHome())
 	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	options := toolCommand{
+		executable: "powershell.exe", args: []string{"-NoProfile", "-NonInteractive", "-Command", command},
+		env: sandboxEnvironment(m.sandboxHome()), stdout: &stdout, stderr: &stderr,
+	}
+	if m.sandbox != nil {
+		options.dir = m.sandbox.Workspace
+	}
+	cmd := m.toolProcess(runCtx, options)
 	if err := cmd.Start(); err != nil {
 		return fmt.Sprintf("Error: 启动 pwsh 失败: %v (code=spawn_failed)", err)
 	}
@@ -1038,13 +1038,10 @@ func (m *Module) toolPwsh(ctx context.Context, args map[string]any) string {
 	case <-waitCh:
 	case <-runCtx.Done():
 		timedOut = true
-		killProcessTree(cmd.Process.Pid)
+		cmd.StopTree()
 		<-waitCh
 	}
-	exitCode := 0
-	if cmd.ProcessState != nil {
-		exitCode = cmd.ProcessState.ExitCode()
-	}
+	exitCode := cmd.ExitCode()
 	if timedOut {
 		exitCode = -1
 	}
@@ -1130,15 +1127,15 @@ func (m *Module) toolRunPython(ctx context.Context, sessionID string, args map[s
 	for _, arg := range stringArgs(args["args"]) {
 		argv = append(argv, arg)
 	}
-	cmd := exec.CommandContext(runCtx, python, argv...)
-	hideWindow(cmd)
-	if m.sandbox != nil {
-		cmd.Dir = m.sandbox.Workspace
-	}
-	cmd.Env = append(sandboxEnvironment(m.sandboxHome()), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
 	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	options := toolCommand{
+		executable: python, args: argv, stdout: &stdout, stderr: &stderr,
+		env: append(sandboxEnvironment(m.sandboxHome()), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8"),
+	}
+	if m.sandbox != nil {
+		options.dir = m.sandbox.Workspace
+	}
+	cmd := m.toolProcess(runCtx, options)
 	if err := cmd.Start(); err != nil {
 		return fmt.Sprintf("Error: 启动 Python 失败: %v (code=spawn_failed)", err)
 	}
@@ -1149,13 +1146,10 @@ func (m *Module) toolRunPython(ctx context.Context, sessionID string, args map[s
 	case <-waitCh:
 	case <-runCtx.Done():
 		timedOut = true
-		killProcessTree(cmd.Process.Pid)
+		cmd.StopTree()
 		<-waitCh
 	}
-	exitCode := 0
-	if cmd.ProcessState != nil {
-		exitCode = cmd.ProcessState.ExitCode()
-	}
+	exitCode := cmd.ExitCode()
 	if timedOut {
 		exitCode = -1
 	}

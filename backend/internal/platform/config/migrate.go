@@ -20,7 +20,11 @@ const (
 	legacyDBName      = "agent" + "d.db"
 )
 
-func migrateLegacyHome(newHome string) error {
+func migrateLegacyHome(newHome string, userHomeDir func() (string, error)) error {
+	return migrateLegacyHomeWithSnapshot(newHome, userHomeDir, copySQLiteSnapshot)
+}
+
+func migrateLegacyHomeWithSnapshot(newHome string, userHomeDir func() (string, error), snapshot func(src, dst string) error) error {
 	if newHome == "" {
 		return nil
 	}
@@ -29,7 +33,7 @@ func migrateLegacyHome(newHome string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	oldHome := legacyDefaultHome()
+	oldHome := legacyDefaultHome(userHomeDir)
 	if oldHome == "" || filepath.Clean(oldHome) == filepath.Clean(newHome) {
 		return nil
 	}
@@ -52,7 +56,7 @@ func migrateLegacyHome(newHome string) error {
 		// Snapshot the database together with committed WAL entries while the old
 		// application may still be running. SHM and rollback journals are transient.
 		if name == legacyDBName {
-			if err := copySQLiteSnapshot(filepath.Join(oldHome, name), filepath.Join(stage, name)); err != nil {
+			if err := snapshot(filepath.Join(oldHome, name), filepath.Join(stage, name)); err != nil {
 				return err
 			}
 			continue
@@ -73,8 +77,8 @@ func migrateLegacyHome(newHome string) error {
 	return nil
 }
 
-func legacyDefaultHome() string {
-	userHome, err := os.UserHomeDir()
+func legacyDefaultHome(userHomeDir func() (string, error)) string {
+	userHome, err := userHomeDir()
 	if err != nil || strings.TrimSpace(userHome) == "" {
 		return ""
 	}
@@ -82,6 +86,10 @@ func legacyDefaultHome() string {
 }
 
 func migrateLegacyDB(home, dbPath string) error {
+	return migrateLegacyDBWithSnapshot(home, dbPath, copySQLiteSnapshot)
+}
+
+func migrateLegacyDBWithSnapshot(home, dbPath string, snapshot func(src, dst string) error) error {
 	if filepath.Base(dbPath) != "simo.db" {
 		return nil
 	}
@@ -108,7 +116,7 @@ func migrateLegacyDB(home, dbPath string) error {
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	if err := copySQLiteSnapshot(src, staged); err != nil {
+	if err := snapshot(src, staged); err != nil {
 		return err
 	}
 	// Publishing a single, self-contained image never exposes a database before
@@ -120,6 +128,10 @@ func migrateLegacyDB(home, dbPath string) error {
 }
 
 func copySQLiteSnapshot(src, dst string) error {
+	return copySQLiteSnapshotWithConnector(src, dst, sql.Open)
+}
+
+func copySQLiteSnapshotWithConnector(src, dst string, connect func(driver, dsn string) (*sql.DB, error)) error {
 	absolute, err := filepath.Abs(src)
 	if err != nil {
 		return err
@@ -129,7 +141,7 @@ func copySQLiteSnapshot(src, dst string) error {
 		path = "/" + path
 	}
 	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout%285000%29"}
-	db, err := sql.Open("sqlite", uri.String())
+	db, err := connect("sqlite", uri.String())
 	if err != nil {
 		return err
 	}
@@ -142,8 +154,17 @@ func copySQLiteSnapshot(src, dst string) error {
 	if err != nil {
 		return err
 	}
+	return syncSnapshotFile(f)
+}
+
+type snapshotFile interface {
+	Sync() error
+	Close() error
+}
+
+func syncSnapshotFile(f snapshotFile) error {
 	if err := f.Sync(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	return f.Close()

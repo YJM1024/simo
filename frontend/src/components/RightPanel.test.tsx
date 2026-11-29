@@ -117,3 +117,46 @@ it('分组分支支持首取错误、加载、空组，跳转目标来临时回�
   view.rerender(<RightPanel {...props} counts={counts} tab="tasks" jumpTaskId="active" />)
   expect(screen.getByRole('button', { name: '按执行状态分组' })).toHaveAttribute('aria-pressed', 'false')
 })
+
+it('概览展示状态、修订号和输入约束，加载和空态不显示修订或待确认数', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  const retry = vi.fn()
+  const active = { ...projection, status: 'active' as const, inputs: ['上月台账'], constraints: ['只读'], pendingConfirmations: { total: 2 } }
+  const view = render(<RightPanel {...props} projection={active} />)
+  const aside = within(screen.getByLabelText('会话右栏'))
+  expect(aside.getByText('进行中', { exact: true })).toBeVisible()
+  expect(aside.getByText('rev 4')).toBeVisible()
+  expect(aside.getByText('待确认 2')).toBeVisible()
+  expect(aside.getByText('核对采购')).toBeVisible()
+  expect(aside.getByText('只读 · 上月台账')).toBeVisible()
+  view.rerender(<RightPanel {...props} projection={null} loading />)
+  expect(aside.getByText('右栏加载中…')).toBeVisible()
+  expect(aside.queryByText('rev 4')).toBeNull()
+  view.rerender(<RightPanel {...props} projection={null} error="暂不可用" onRetry={retry} />)
+  expect(aside.getByRole('alert')).toHaveTextContent('暂不可用')
+  fireEvent.click(aside.getByRole('button', { name: '重试' }))
+  expect(retry).toHaveBeenCalledOnce()
+  view.rerender(<RightPanel {...props} projection={null} />)
+  expect(aside.getByText('暂无会话投影')).toBeVisible()
+  expect(aside.queryByText(/^rev /)).toBeNull()
+  expect(aside.queryByText(/^待确认 /)).toBeNull()
+})
+
+it('任务入口只为进行中任务展示角标，十个及以上保持单一 9+ 标记', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  const withRunningCount = (running: number) => (
+    <RightPanel {...props} counts={{ all: 30, running, pending: 0, failed: 0, done: 30 - running }} />
+  )
+  const view = render(withRunningCount(0))
+  const rail = within(screen.getByRole('navigation', { name: '右栏导航' }))
+  expect(rail.getByRole('button', { name: '任务，0 个进行中' }).querySelector('.insp-badge')).toBeNull()
+  view.rerender(withRunningCount(2))
+  expect(rail.getByRole('button', { name: /任务.*2 个进行中/ }).querySelector('.insp-badge')).toHaveTextContent(/^2$/)
+  for (const count of [10, 11]) {
+    view.rerender(withRunningCount(count))
+    const task = rail.getByRole('button', { name: /任务.*进行中/ })
+    expect(task.querySelectorAll('.insp-badge')).toHaveLength(1)
+    expect(task.querySelector('.insp-badge')).toHaveTextContent(/^9\+$/)
+    expect(within(task).queryByText(String(count))).toBeNull()
+  }
+})

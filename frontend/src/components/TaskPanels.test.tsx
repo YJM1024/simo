@@ -438,3 +438,38 @@ it('定位靠近列表末尾的任务时预留足够滚动距离，用户点击�
     host.remove()
   }
 })
+
+it('同一会话的八种原始任务状态各显示唯一且准确的状态文案', () => {
+  const entries = [
+    ['pending', 'pending', '汇总预算', '未开始'],
+    ['blocked', 'pending', '核对供应商', '已阻塞'],
+    ['queued', 'pending', '整理报价', '排队中'],
+    ['running', 'running', '验证账本', '进行中'],
+    ['done', 'done', '归档凭证', '已完成'],
+    ['failed', 'failed', '导入交易', '失败'],
+    ['cancelled', 'failed', '更新计划', '已取消'],
+    ['interrupted', 'failed', '比对合同', '已中断'],
+  ] as const satisfies ReadonlyArray<readonly [string, TaskView['displayStatus'], string, string]>
+  const tasks = entries.map(([status, displayStatus, title]): TaskView => ({
+    id: `status-${status}`,
+    sessionId: 'billing',
+    title,
+    mode: 'plan',
+    status,
+    displayStatus,
+    createdAt: 1,
+    updatedAt: 1,
+  }))
+  render(<TasksTab tasks={tasks} filter="all" loading={false} onFilterChange={vi.fn()} onOpenTask={vi.fn()} />)
+
+  const list = screen.getByRole('list')
+  expect(within(list).getAllByRole('listitem')).toHaveLength(entries.length)
+  const labels = entries.map(([status, , title, label]) => {
+    const card = within(list).getByRole('button', { name: (name) => name.startsWith(title) })
+    const badge = within(card).getByText(label, { exact: true })
+    expect(badge).toBeVisible()
+    expect(badge).toHaveAttribute('data-status', status)
+    return badge.textContent
+  })
+  expect(new Set(labels).size).toBe(entries.length)
+})

@@ -89,6 +89,25 @@ type scheduleInput struct {
 	Enabled     *bool            `json:"enabled"`
 }
 
+type scheduleClock interface {
+	Now() time.Time
+	After(time.Duration) <-chan time.Time
+	Sleep(time.Duration)
+}
+
+type wallScheduleClock struct{}
+
+func (wallScheduleClock) Now() time.Time                             { return time.Now() }
+func (wallScheduleClock) After(delay time.Duration) <-chan time.Time { return time.After(delay) }
+func (wallScheduleClock) Sleep(delay time.Duration)                  { time.Sleep(delay) }
+
+func (m *Module) scheduleClock() scheduleClock {
+	if m.schedClock != nil {
+		return m.schedClock
+	}
+	return wallScheduleClock{}
+}
+
 func (m *Module) registerScheduleHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/schedules", m.handleScheduleList)
 	mux.HandleFunc("POST /api/schedules", m.handleScheduleCreate)
@@ -116,7 +135,7 @@ func (m *Module) startScheduler(parent context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(750 * time.Millisecond):
+		case <-m.scheduleClock().After(750 * time.Millisecond):
 		}
 		m.recoverSchedules(ctx)
 	}()
@@ -132,18 +151,25 @@ func (m *Module) stopScheduler() {
 func (m *Module) schedulerLoop(ctx context.Context) {
 	ticker := time.NewTicker(scheduleTick)
 	defer ticker.Stop()
+	m.runScheduleTicks(ctx, ticker.C)
+}
+
+func (m *Module) runScheduleTicks(ctx context.Context, ticks <-chan time.Time) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case _, ok := <-ticks:
+			if !ok {
+				return
+			}
 			m.runDueSchedules(ctx)
 		}
 	}
 }
 
 func (m *Module) runDueSchedules(ctx context.Context) {
-	now := time.Now().UnixMilli()
+	now := m.scheduleClock().Now().UnixMilli()
 	rows, err := m.store.Query(ctx, `SELECT id FROM schedules
 		WHERE enabled = 1 AND next_run_at > 0 AND next_run_at <= ?`, now)
 	if err != nil {
@@ -159,7 +185,7 @@ func (m *Module) runDueSchedules(ctx context.Context) {
 	_ = rows.Close()
 	for _, id := range ids {
 		schedule, err := m.getSchedule(context.Background(), id)
-		if err != nil || schedule.NextRunAt <= 0 || schedule.NextRunAt > time.Now().UnixMilli() {
+		if err != nil || schedule.NextRunAt <= 0 || schedule.NextRunAt > m.scheduleClock().Now().UnixMilli() {
 			continue
 		}
 		due := schedule.NextRunAt
@@ -180,7 +206,7 @@ func (m *Module) recoverSchedules(ctx context.Context) {
 		}
 	}
 	_ = rows.Close()
-	now := time.Now().UnixMilli()
+	now := m.scheduleClock().Now().UnixMilli()
 	for _, id := range ids {
 		schedule, err := m.getSchedule(ctx, id)
 		if err != nil {
@@ -272,10 +298,10 @@ func (m *Module) createSchedule(ctx context.Context, input scheduleInput) (Sched
 			}
 		}
 	}
-	if _, err := nextScheduleTime(trigger, time.Now(), 0); err != nil {
+	if _, err := nextScheduleTime(trigger, m.scheduleClock().Now(), 0); err != nil {
 		return Schedule{}, err
 	}
-	now := time.Now().UnixMilli()
+	now := m.scheduleClock().Now().UnixMilli()
 	s := Schedule{
 		ID: newID("sch"), SessionID: sessionID, Title: strings.TrimSpace(input.Title),
 		Trigger: trigger, Prompt: prompt, Enabled: true, LastStatus: "pending",
@@ -327,11 +353,11 @@ func (m *Module) updateSchedule(ctx context.Context, id string, input scheduleIn
 		s.Enabled = *input.Enabled
 	}
 	if s.Enabled {
-		s.NextRunAt = m.computeNext(s, time.Now().UnixMilli())
+		s.NextRunAt = m.computeNext(s, m.scheduleClock().Now().UnixMilli())
 	} else {
 		s.NextRunAt = 0
 	}
-	s.UpdatedAt = time.Now().UnixMilli()
+	s.UpdatedAt = m.scheduleClock().Now().UnixMilli()
 	if err := m.saveSchedule(ctx, s); err != nil {
 		return Schedule{}, err
 	}
@@ -353,7 +379,7 @@ func (m *Module) saveSchedule(ctx context.Context, s Schedule) error {
 func (m *Module) setScheduleNext(id string, next int64) error {
 	return m.store.Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(context.Background(), `UPDATE schedules SET next_run_at = ?, updated_at = ? WHERE id = ?`,
-			next, time.Now().UnixMilli(), id)
+			next, m.scheduleClock().Now().UnixMilli(), id)
 		return err
 	})
 }
@@ -363,7 +389,7 @@ func (m *Module) fireSchedule(s Schedule, due int64, manual bool) {
 	claimed := false
 	_ = m.store.Write(context.Background(), func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(context.Background(), `INSERT OR IGNORE INTO schedule_fires(
-			schedule_id, due_at, created_at) VALUES (?, ?, ?)`, s.ID, due, time.Now().UnixMilli())
+			schedule_id, due_at, created_at) VALUES (?, ?, ?)`, s.ID, due, m.scheduleClock().Now().UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -379,46 +405,54 @@ func (m *Module) fireSchedule(s Schedule, due int64, manual bool) {
 	if !manual {
 		next = 0
 		if s.Enabled && s.Trigger.Type != scheduleOnce {
-			next = m.computeNext(s, time.Now().UnixMilli())
+			next = m.computeNext(s, m.scheduleClock().Now().UnixMilli())
 		}
 	}
 	_ = m.store.Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(context.Background(), `UPDATE schedules SET last_run_at = ?,
 			last_status = 'running', run_count = run_count + 1, next_run_at = ?,
 			enabled = `+enabledExpr+`, updated_at = ? WHERE id = ?`,
-			time.Now().UnixMilli(), next, time.Now().UnixMilli(), s.ID)
+			m.scheduleClock().Now().UnixMilli(), next, m.scheduleClock().Now().UnixMilli(), s.ID)
 		return err
 	})
 	go m.deliverSchedule(s, due, manual)
 }
 
 func (m *Module) deliverSchedule(s Schedule, due int64, manual bool) {
-	startedAt := time.Now().UnixMilli()
+	clock := m.scheduleClock()
+	startedAt := clock.Now().UnixMilli()
+	startTurn := m.schedTurn
+	if startTurn == nil {
+		startTurn = func(ctx context.Context, sessionID, prompt string) error {
+			_, err := m.startTurn(ctx, sessionID, prompt, "", nil, "")
+			return err
+		}
+	}
 	var err error
 	for attempt := 0; attempt <= 2; attempt++ {
-		_, err = m.startTurn(context.Background(), s.SessionID, s.Prompt, "", nil, "")
+		err = startTurn(context.Background(), s.SessionID, s.Prompt)
 		if err == nil {
 			break
 		}
-		time.Sleep(500 * time.Millisecond)
+		clock.Sleep(500 * time.Millisecond)
 	}
 	if err != nil {
 		m.finishSchedule(s.ID, "failed", "定时任务投递失败（已重试 2 次）："+err.Error())
 		return
 	}
-	deadline := time.Now().Add(45 * time.Second)
-	graceUntil := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := clock.Now().Add(45 * time.Second)
+	graceUntil := clock.Now().Add(3 * time.Second)
+	for clock.Now().Before(deadline) {
 		// 无人应答的审批：暂停 schedule 并汇报（fail-closed）。
 		if id := m.pendingApprovalForSession(s.SessionID, startedAt); id != "" {
 			m.pauseScheduleAfterApproval(s, id)
 			return
 		}
-		if !m.sessionTurnActive(s.SessionID) && time.Now().After(graceUntil) {
+		if !m.sessionTurnActive(s.SessionID) && clock.Now().After(graceUntil) {
 			m.finishSchedule(s.ID, "done", "")
 			return
 		}
-		time.Sleep(250 * time.Millisecond)
+		clock.Sleep(250 * time.Millisecond)
 	}
 	m.finishSchedule(s.ID, "failed", "")
 }
@@ -435,7 +469,7 @@ func (m *Module) finishSchedule(id, status, report string) {
 	}
 	_ = m.store.Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(context.Background(), `UPDATE schedules SET last_status = ?, updated_at = ? WHERE id = ?`,
-			status, time.Now().UnixMilli(), id)
+			status, m.scheduleClock().Now().UnixMilli(), id)
 		return err
 	})
 }
@@ -447,14 +481,14 @@ func (m *Module) pauseScheduleAfterApproval(s Schedule, approvalID string) {
 	m.appendScheduleMessage(s.SessionID, fmt.Sprintf("定时任务「%s」需要审批（approvalId=%s），当前无人应答，已自动暂停；处理后可在定时任务中重新启用或立即运行。", s.Title, approvalID))
 	_ = m.store.Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(context.Background(), `UPDATE schedules SET enabled = 0, next_run_at = 0,
-			last_status = 'failed', updated_at = ? WHERE id = ?`, time.Now().UnixMilli(), s.ID)
+			last_status = 'failed', updated_at = ? WHERE id = ?`, m.scheduleClock().Now().UnixMilli(), s.ID)
 		return err
 	})
 }
 
 func (m *Module) appendScheduleMessage(sessionID, text string) {
 	msg := Message{ID: newID("msg"), SessionID: sessionID, Role: RoleAgent, Text: text,
-		At: time.Now().UnixMilli(), Status: StatusDone, Attachments: []Attachment{},
+		At: m.scheduleClock().Now().UnixMilli(), Status: StatusDone, Attachments: []Attachment{},
 		Category: CategoryProgress, SessionPath: m.sessionPath(context.Background(), sessionID),
 		AgentID: m.sessionOwnerAgentID(context.Background(), sessionID)}
 	_ = m.createMessage(context.Background(), msg)
@@ -557,7 +591,7 @@ func (m *Module) handleScheduleRunNow(w http.ResponseWriter, r *http.Request) {
 		writeScheduleError(w, err)
 		return
 	}
-	m.fireSchedule(s, time.Now().UnixMilli(), true)
+	m.fireSchedule(s, m.scheduleClock().Now().UnixMilli(), true)
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "scheduleId": s.ID})
 }
 

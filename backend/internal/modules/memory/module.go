@@ -17,10 +17,21 @@ import (
 	"simo/internal/core/store"
 )
 
+type memoryStore interface {
+	Query(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRow(context.Context, string, ...any) *sql.Row
+	Write(context.Context, func(*sql.Tx) error) error
+}
+
+type memoryEvents interface {
+	Append(context.Context, string, any) (eventlog.Event, error)
+	Subscribe(context.Context) (<-chan eventlog.Event, func())
+}
+
 // Module 同时实现 core/module.Module 与 core/memory.Service。
 type Module struct {
-	store           *store.Store
-	events          *eventlog.Logger
+	store           memoryStore
+	events          memoryEvents
 	log             *slog.Logger
 	v3Read          bool
 	vectorRetriever VectorRetriever
@@ -45,7 +56,14 @@ func New(st *store.Store, events *eventlog.Logger, logger *slog.Logger) *Module 
 	case "0", "false", "off", "v2":
 		v3 = false
 	}
-	return &Module{store: st, events: events, log: logger, v3Read: v3, taskTitle: make(map[string]string)}
+	m := &Module{log: logger, v3Read: v3, taskTitle: make(map[string]string)}
+	if st != nil {
+		m.store = st
+	}
+	if events != nil {
+		m.events = events
+	}
+	return m
 }
 
 // SetVectorRetriever 注入 R2 向量检索实现；默认 nil 表示降级。

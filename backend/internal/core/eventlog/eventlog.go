@@ -196,19 +196,29 @@ func Migrations() []sqlite.Migration {
 
 // Logger 负责事件落库与广播。
 type Logger struct {
-	store  *store.Store
+	store  eventStorage
 	broker *Broker
 	mu     sync.Mutex // 保证 db id 顺序与广播顺序一致
 	now    func() int64
 }
 
+type eventStorage interface {
+	Write(context.Context, func(*sql.Tx) error) error
+	Flush(context.Context) error
+	Query(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRow(context.Context, string, ...any) *sql.Row
+}
+
 // New 创建事件日志器。
 func New(st *store.Store) *Logger {
-	return &Logger{
-		store:  st,
+	l := &Logger{
 		broker: NewBroker(),
 		now:    func() int64 { return time.Now().UnixMilli() },
 	}
+	if st != nil {
+		l.store = st
+	}
+	return l
 }
 
 // Entry is an event to persist with its associated state change.

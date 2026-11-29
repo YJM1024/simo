@@ -106,24 +106,24 @@ func (m *Module) toolMakePDF(ctx context.Context, sessionID string, args map[str
 		return fmt.Sprintf("Error: 写入 HTML 失败: %v (code=io_error)", err)
 	}
 	target := filepath.Join(tmpDir, "document.pdf")
-	if err := renderGeneratedHTML(ctx, chrome, tmpDir, htmlPath, "--no-pdf-header-footer", "--print-to-pdf="+target); err != nil {
+	if err := m.renderGeneratedHTML(ctx, chrome, tmpDir, htmlPath, "--no-pdf-header-footer", "--print-to-pdf="+target); err != nil {
 		return fmt.Sprintf("Error: Chrome 导出 PDF 失败: %v (code=pdf_failed)", err)
 	}
 	return m.finishGenerated(ctx, sessionID, name, "application/pdf", "pdf", target)
 }
 
-func renderGeneratedHTML(ctx context.Context, chrome, dir, htmlPath string, options ...string) error {
+func (m *Module) renderGeneratedHTML(ctx context.Context, chrome, dir, htmlPath string, options ...string) error {
 	cmdCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	inputURL := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(htmlPath), "/")}
 	args := []string{"--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--user-data-dir=" + filepath.Join(dir, "profile")}
 	args = append(args, options...)
-	cmd := exec.CommandContext(cmdCtx, chrome, append(args, inputURL.String())...)
-	hideWindow(cmd)
 	tmpRoot := filepath.Dir(dir)
-	cmd.Env = append(os.Environ(), "TMP="+tmpRoot, "TEMP="+tmpRoot, "TMPDIR="+tmpRoot)
 	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	cmd := m.toolProcess(cmdCtx, toolCommand{
+		executable: chrome, args: append(args, inputURL.String()), stderr: &stderr,
+		env: append(os.Environ(), "TMP="+tmpRoot, "TEMP="+tmpRoot, "TMPDIR="+tmpRoot),
+	})
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%w %s", err, truncateRunes(stderr.String(), 300))
 	}
@@ -160,7 +160,7 @@ func (m *Module) toolMakeOffice(ctx context.Context, sessionID, tool string, arg
 		if chrome == "" {
 			return "Error: SVG 渲染需要 Chrome (code=chrome_missing)"
 		}
-		raster, err := renderSVG(ctx, chrome, tmpDir, svg)
+		raster, err := m.renderSVG(ctx, chrome, tmpDir, svg)
 		if err != nil {
 			return fmt.Sprintf("Error: SVG 渲染失败: %v (code=svg_failed)", err)
 		}
@@ -172,13 +172,11 @@ func (m *Module) toolMakeOffice(ctx context.Context, sessionID, tool string, arg
 	}
 	cmdCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cmdCtx, python, script)
-	hideWindow(cmd)
-	cmd.Stdin = bytes.NewReader(raw)
-	cmd.Env = append(os.Environ(), "TMP="+tmpRoot, "TEMP="+tmpRoot, "TMPDIR="+tmpRoot)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd := m.toolProcess(cmdCtx, toolCommand{
+		executable: python, args: []string{script}, stdin: bytes.NewReader(raw),
+		stdout: &stdout, stderr: &stderr, env: append(os.Environ(), "TMP="+tmpRoot, "TEMP="+tmpRoot, "TMPDIR="+tmpRoot),
+	})
 	if err := cmd.Run(); err != nil {
 		return fmt.Sprintf("Error: Python helper 失败: %v %s (code=helper_failed)", err, truncateRunes(stderr.String(), 400))
 	}

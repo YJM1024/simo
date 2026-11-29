@@ -132,7 +132,11 @@ func providerForConfig(cfg config.Config) (llm.Provider, error) {
 
 // buildAppWithProvider 允许测试注入脚本化 mock provider（生产走 buildApp）。
 func buildAppWithProvider(ctx context.Context, cfg config.Config, logger *slog.Logger, provider llm.Provider) (*app, error) {
-	db, err := sqlite.Open(cfg.DBPath)
+	return buildAppWithDatabaseOpener(ctx, cfg, logger, provider, sqlite.Open)
+}
+
+func buildAppWithDatabaseOpener(ctx context.Context, cfg config.Config, logger *slog.Logger, provider llm.Provider, open func(string) (*sqlite.DB, error)) (*app, error) {
+	db, err := open(cfg.DBPath)
 	if err != nil {
 		return nil, err
 	}
@@ -315,20 +319,43 @@ func (a *app) Close() error {
 	return errors.Join(errs...)
 }
 
+type serveRuntime struct {
+	build               func(context.Context, config.Config, *slog.Logger) (*app, error)
+	listen              func(*http.Server) error
+	shutdown            func(*http.Server, context.Context) error
+	subscribeInterrupts func() (<-chan os.Signal, func())
+}
+
 func serve(args []string, logger *slog.Logger) {
+	runtime := serveRuntime{
+		build:    buildApp,
+		listen:   (*http.Server).ListenAndServe,
+		shutdown: (*http.Server).Shutdown,
+		subscribeInterrupts: func() (<-chan os.Signal, func()) {
+			stop := make(chan os.Signal, 1)
+			signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+			return stop, func() { signal.Stop(stop) }
+		},
+	}
+	if code := serveWithRuntime(args, logger, runtime); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func serveWithRuntime(args []string, logger *slog.Logger, runtime serveRuntime) int {
 	cfg, err := config.Parse(args)
 	if err != nil {
 		logger.Error("配置错误", "err", err)
 		printUsage()
-		os.Exit(2)
+		return 2
 	}
 
 	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancelBuild()
-	app, err := buildApp(buildCtx, cfg, logger)
+	app, err := runtime.build(buildCtx, cfg, logger)
 	if err != nil {
 		logger.Error("启动失败", "err", err)
-		os.Exit(1)
+		return 1
 	}
 	defer func() { _ = app.Close() }()
 
@@ -336,8 +363,7 @@ func serve(args []string, logger *slog.Logger) {
 	defer cancelRun()
 	if err := app.registry.Start(runCtx); err != nil {
 		logger.Error("模块启动失败", "err", err)
-		_ = app.Close()
-		os.Exit(1)
+		return 1
 	}
 
 	logger.Info("simo starting",
@@ -364,20 +390,18 @@ func serve(args []string, logger *slog.Logger) {
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("listening", "url", "http://"+cfg.Addr)
-		errCh <- srv.ListenAndServe()
+		errCh <- runtime.listen(srv)
 	}()
 
-	stopCh := make(chan os.Signal, 1)
-	signal.Notify(stopCh, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(stopCh)
+	stopCh, unsubscribe := runtime.subscribeInterrupts()
+	defer unsubscribe()
 
 	select {
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("HTTP 服务异常", "err", err)
 			_ = app.Stop(context.Background())
-			_ = app.Close()
-			os.Exit(1)
+			return 1
 		}
 	case sig := <-stopCh:
 		logger.Info("收到退出信号，开始优雅关闭", "signal", sig.String())
@@ -385,7 +409,7 @@ func serve(args []string, logger *slog.Logger) {
 
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelShutdown()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
+	if err := runtime.shutdown(srv, shutdownCtx); err != nil {
 		logger.Warn("HTTP 关闭时出错", "err", err)
 	}
 	if err := app.Stop(shutdownCtx); err != nil {
@@ -395,4 +419,5 @@ func serve(args []string, logger *slog.Logger) {
 		logger.Warn("资源关闭时出错", "err", err)
 	}
 	logger.Info("已退出", "lockReleased", true)
+	return 0
 }

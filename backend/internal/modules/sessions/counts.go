@@ -3,8 +3,6 @@ package sessions
 import (
 	"context"
 	"fmt"
-
-	"simo/internal/core/store"
 )
 
 // messageCounts 一次聚合出全部会话**自身**的消息数，键为会话 id（AC-CONV-001-05）。
@@ -13,7 +11,7 @@ import (
 // 与用户在该会话里能看到的条数相符；`session_id = 会话 id` 决定不含子会话。
 // `messages` 表由 chat 模块创建，单模块测试或尚未迁移的旧库可能没有该表，此时
 // 返回空映射，调用方按 0 输出（草稿也走这条路径）。
-func messageCounts(ctx context.Context, st *store.Store) (map[string]int, error) {
+func messageCounts(ctx context.Context, st sessionStore) (map[string]int, error) {
 	if !tableExists(ctx, st, "messages") {
 		return map[string]int{}, nil
 	}
@@ -40,7 +38,7 @@ func messageCounts(ctx context.Context, st *store.Store) (map[string]int, error)
 }
 
 // messageCountFor 返回单个会话自身的可见消息数，供单会话响应（创建/改名/置顶等）使用。
-func messageCountFor(ctx context.Context, st *store.Store, sessionID string) (int, error) {
+func messageCountFor(ctx context.Context, st sessionStore, sessionID string) (int, error) {
 	if !tableExists(ctx, st, "messages") {
 		return 0, nil
 	}
@@ -51,7 +49,7 @@ func messageCountFor(ctx context.Context, st *store.Store, sessionID string) (in
 	return count, nil
 }
 
-func tableExists(ctx context.Context, st *store.Store, table string) bool {
+func tableExists(ctx context.Context, st sessionStore, table string) bool {
 	var one int
 	return st.QueryRow(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?`, table).Scan(&one) == nil
 }

@@ -119,6 +119,26 @@ func safeMime(raw, name string) string {
 	return "application/octet-stream"
 }
 
+type uploadDirectory interface {
+	OpenFile(string, int, os.FileMode) (io.WriteCloser, error)
+	Remove(string) error
+	Close() error
+}
+
+type localUploadDirectory struct{ *os.Root }
+
+func (d localUploadDirectory) OpenFile(name string, flags int, mode os.FileMode) (io.WriteCloser, error) {
+	return d.Root.OpenFile(name, flags, mode)
+}
+
+func openLocalUploads(root, relative string) (uploadDirectory, error) {
+	opened, err := workspace.OpenStorageDir(root, relative, true)
+	if err != nil {
+		return nil, err
+	}
+	return localUploadDirectory{Root: opened}, nil
+}
+
 func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
 	sessionID, err := m.safeUploadSession(r.Context(), r.URL.Query().Get("sessionId"))
 	if err != nil {
@@ -170,7 +190,11 @@ func (m *Module) handleUpload(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteStructuredError(w, http.StatusInternalServerError, "internal", "附件存储不可用")
 		return
 	}
-	root, err := workspace.OpenStorageDir(m.sandbox.Workspace, filepath.Join(uploadsRoot, sessionID), true)
+	open := m.openUploads
+	if open == nil {
+		open = openLocalUploads
+	}
+	root, err := open(m.sandbox.Workspace, filepath.Join(uploadsRoot, sessionID))
 	if err != nil {
 		m.log.Error("打开附件目录失败", "err", err)
 		httpserver.WriteStructuredError(w, http.StatusInternalServerError, "internal", "保存附件失败")

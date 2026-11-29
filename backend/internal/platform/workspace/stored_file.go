@@ -11,6 +11,10 @@ import (
 // Missing directories can be created for uploads. Only real directories may
 // form a storage path, so an alias cannot change the owning session.
 func OpenStorageDir(rootDir, relative string, create bool) (*os.Root, error) {
+	return openStorageDir(rootDir, relative, create, (*os.Root).OpenRoot)
+}
+
+func openStorageDir(rootDir, relative string, create bool, openChild func(*os.Root, string) (*os.Root, error)) (*os.Root, error) {
 	if !filepath.IsLocal(relative) || filepath.Clean(relative) != relative {
 		return nil, ErrEscape
 	}
@@ -37,7 +41,7 @@ func OpenStorageDir(rootDir, relative string, create bool) (*os.Root, error) {
 			root.Close()
 			return nil, ErrEscape
 		}
-		next, err := root.OpenRoot(part)
+		next, err := openChild(root, part)
 		root.Close()
 		if err != nil {
 			return nil, err
@@ -59,6 +63,10 @@ func OpenStorageDir(rootDir, relative string, create bool) (*os.Root, error) {
 // OpenStoredFile opens a recorded regular file. Compare the opened handle to
 // the inspected entry so a concurrent replacement cannot substitute a link.
 func OpenStoredFile(rootDir, filename string) (*os.File, error) {
+	return openStoredFile(rootDir, filename, (*os.Root).Open)
+}
+
+func openStoredFile(rootDir, filename string, openFile func(*os.Root, string) (*os.File, error)) (*os.File, error) {
 	rel, err := filepath.Rel(rootDir, filename)
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return nil, ErrEscape
@@ -79,7 +87,7 @@ func OpenStoredFile(rootDir, filename string) (*os.File, error) {
 	if !entry.Mode().IsRegular() {
 		return nil, os.ErrNotExist
 	}
-	file, err := dir.Open(name)
+	file, err := openFile(dir, name)
 	if err != nil {
 		return nil, err
 	}

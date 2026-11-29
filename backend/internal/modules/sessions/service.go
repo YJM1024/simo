@@ -13,7 +13,6 @@ import (
 
 	coreagent "simo/internal/core/agent"
 	coresession "simo/internal/core/session"
-	"simo/internal/core/store"
 )
 
 const (
@@ -211,7 +210,7 @@ func (m *Module) DescendantIDs(ctx context.Context, id string, maxDepth int) ([]
 	return out, nil
 }
 
-func getSession(ctx context.Context, st *store.Store, id string) (Session, error) {
+func getSession(ctx context.Context, st sessionStore, id string) (Session, error) {
 	var s Session
 	err := st.QueryRow(ctx, `SELECT id, parent_id, title, created_at, archived, pinned, owner_agent_id FROM sessions WHERE id = ?`, id).
 		Scan(&s.ID, &s.ParentID, &s.Title, &s.CreatedAt, &s.Archived, &s.Pinned, &s.OwnerAgentID)
@@ -224,7 +223,7 @@ func getSession(ctx context.Context, st *store.Store, id string) (Session, error
 	return s, nil
 }
 
-func listSessions(ctx context.Context, st *store.Store) ([]Session, error) {
+func listSessions(ctx context.Context, st sessionStore) ([]Session, error) {
 	rows, err := st.Query(ctx, `SELECT id, parent_id, title, created_at, archived, pinned, owner_agent_id FROM sessions ORDER BY pinned DESC, created_at DESC, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("查询会话失败: %w", err)

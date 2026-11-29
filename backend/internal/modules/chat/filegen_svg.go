@@ -109,7 +109,7 @@ func svgPixels(raw string) (float64, error) {
 	return n * factor, nil
 }
 
-func renderSVG(ctx context.Context, chrome, dir, source string) (string, error) {
+func (m *Module) renderSVG(ctx context.Context, chrome, dir, source string) (string, error) {
 	width, height, err := svgCanvas(source)
 	if err != nil {
 		return "", err
@@ -123,6 +123,6 @@ func renderSVG(ctx context.Context, chrome, dir, source string) (string, error) 
 		return "", err
 	}
 	out := filepath.Join(dir, "raster.png")
-	err = renderGeneratedHTML(ctx, chrome, dir, htmlPath, "--hide-scrollbars", "--default-background-color=00000000", "--force-device-scale-factor=1", fmt.Sprintf("--window-size=%d,%d", width, height), "--screenshot="+out)
+	err = m.renderGeneratedHTML(ctx, chrome, dir, htmlPath, "--hide-scrollbars", "--default-background-color=00000000", "--force-device-scale-factor=1", fmt.Sprintf("--window-size=%d,%d", width, height), "--screenshot="+out)
 	return out, err
 }

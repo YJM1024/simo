@@ -80,6 +80,10 @@ type Config struct {
 
 // HomeDir 返回 SIMO_HOME（环境变量优先，默认 %USERPROFILE%\.simo）。
 func HomeDir() (string, error) {
+	return homeDir(os.UserHomeDir)
+}
+
+func homeDir(userHomeDir func() (string, error)) (string, error) {
 	if raw := strings.TrimSpace(os.Getenv("SIMO_HOME")); raw != "" {
 		abs, err := filepath.Abs(raw)
 		if err != nil {
@@ -87,12 +91,12 @@ func HomeDir() (string, error) {
 		}
 		return abs, nil
 	}
-	home, err := os.UserHomeDir()
+	home, err := userHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		return "", fmt.Errorf("无法定位用户目录（可设置 SIMO_HOME 覆盖）: %w", err)
 	}
 	newHome := filepath.Join(home, ".simo")
-	if err := migrateLegacyHome(newHome); err != nil {
+	if err := migrateLegacyHome(newHome, userHomeDir); err != nil {
 		return "", fmt.Errorf("迁移旧数据目录失败: %w", err)
 	}
 	return newHome, nil

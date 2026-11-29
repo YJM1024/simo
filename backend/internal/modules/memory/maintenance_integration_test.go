@@ -12,6 +12,7 @@ import (
 
 	"simo/internal/core/eventlog"
 	corememory "simo/internal/core/memory"
+	"simo/internal/core/store"
 	"simo/internal/modules/sessions"
 	"simo/internal/platform/sqlite"
 )
@@ -461,7 +462,7 @@ func TestIntegrationModuleConsumesPersistedSessionAndTaskEvents(t *testing.T) {
 func TestIntegrationConsolidationUsesRealSessionOwnerForManualThresholdAndSchedule(t *testing.T) {
 	ctx := t.Context()
 	m, db := newTestMemoryWithDB(t)
-	svc := sessions.New(m.store, m.log)
+	svc := sessions.New(store.New(db), m.log)
 	if err := db.Migrate(ctx, "sessions", svc.Migrations()); err != nil {
 		t.Fatal(err)
 	}

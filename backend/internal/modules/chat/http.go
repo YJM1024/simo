@@ -272,6 +272,13 @@ func (m *Module) writeRequestError(w http.ResponseWriter, err error) {
 	httpserver.WriteError(w, http.StatusInternalServerError, "发送消息失败")
 }
 
+type chatSocket interface {
+	Read(context.Context) ([]byte, error)
+	WriteJSON(context.Context, any) error
+	Ping(context.Context) error
+	Close(int, string) error
+}
+
 // handleWS 实现契约 §3.2/§5：JSON 信封 {type,data}，支持 subscribe/chat/correct/ping。
 func (m *Module) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn, err := httpserver.AcceptWS(w, r)
@@ -279,6 +286,10 @@ func (m *Module) handleWS(w http.ResponseWriter, r *http.Request) {
 		m.log.Warn("WebSocket 升级失败", "err", err)
 		return
 	}
+	m.serveWS(r, conn)
+}
+
+func (m *Module) serveWS(r *http.Request, conn chatSocket) {
 	defer func() { _ = conn.Close(httpserver.CloseNormal, "bye") }()
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -395,9 +406,13 @@ func (m *Module) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (m *Module) wsWriter(ctx context.Context, cancel context.CancelFunc, conn *httpserver.WSConn, out <-chan wsEnvelope) {
+func (m *Module) wsWriter(ctx context.Context, cancel context.CancelFunc, conn chatSocket, out <-chan wsEnvelope) {
 	ticker := time.NewTicker(heartbeatPeriod)
 	defer ticker.Stop()
+	m.writeWSFrames(ctx, cancel, conn, out, ticker.C)
+}
+
+func (m *Module) writeWSFrames(ctx context.Context, cancel context.CancelFunc, conn chatSocket, out <-chan wsEnvelope, heartbeat <-chan time.Time) {
 	for {
 		select {
 		case env, ok := <-out:
@@ -410,7 +425,7 @@ func (m *Module) wsWriter(ctx context.Context, cancel context.CancelFunc, conn *
 				cancel()
 				return
 			}
-		case <-ticker.C:
+		case <-heartbeat:
 			if err := conn.Ping(ctx); err != nil {
 				m.log.Debug("WebSocket ping 失败", "err", err)
 				cancel()
