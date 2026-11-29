@@ -288,6 +288,26 @@ func TestUnitTaskEventsAdvanceSpecEvidenceWithoutDuplicatingKeys(t *testing.T) {
 	}
 }
 
+func TestUnitDelayedTaskCompletionRecordsEvidenceWithoutReopeningArchivedSpec(t *testing.T) {
+	f := newSessionUnit(t, Options{})
+	spec := childSpec()
+	spec.Status = corespec.StatusArchived
+	keys := `["task:approved"]`
+	f.mock.ExpectBegin()
+	f.updateSpecRead(spec, keys, `[]`)
+	spec.Version++
+	f.updateSpecWrite(spec, keys, keys).WillReturnResult(sqlmock.NewResult(0, 1))
+	f.mock.ExpectCommit()
+	events := make(chan eventlog.Event, 1)
+	events <- eventlog.Event{
+		Type:    eventlog.TypeTaskUpdated,
+		Payload: []byte(`{"sessionId":"child","id":"approved","status":"done"}`),
+	}
+	close(events)
+	f.wg.Add(1)
+	f.consumeEvents(events)
+}
+
 func TestUnitTaskEventSpecWriteFailuresDoNotTerminateLaterEvents(t *testing.T) {
 	f := newSessionUnit(t, Options{})
 	spec := childSpec()

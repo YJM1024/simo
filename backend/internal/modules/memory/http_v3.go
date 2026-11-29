@@ -349,17 +349,25 @@ func (m *Module) handleEntityTimelineV3(w http.ResponseWriter, r *http.Request) 
 	facts := make([]map[string]any, 0, 8)
 	rows, err := m.store.Query(r.Context(), `SELECT fact_key,predicate,qualifier_json,active_memory_id,active_since,
 		disputed_memory_ids_json FROM entity_facts WHERE subject_entity=? ORDER BY active_since ASC`, id)
-	if err == nil {
-		for rows.Next() {
-			var factKey, predicate, qualifier, activeMemory, disputed string
-			var activeSince int64
-			if rows.Scan(&factKey, &predicate, &qualifier, &activeMemory, &activeSince, &disputed) == nil {
-				facts = append(facts, map[string]any{"factKey": factKey, "predicate": predicate,
-					"qualifier": qualifier, "activeMemoryId": activeMemory, "activeSince": activeSince,
-					"disputedMemoryIds": decodeStringArray(disputed)})
-			}
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取实体时间线失败")
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var factKey, predicate, qualifier, activeMemory, disputed string
+		var activeSince int64
+		if err := rows.Scan(&factKey, &predicate, &qualifier, &activeMemory, &activeSince, &disputed); err != nil {
+			httpserver.WriteError(w, http.StatusInternalServerError, "读取实体时间线失败")
+			return
 		}
-		_ = rows.Close()
+		facts = append(facts, map[string]any{"factKey": factKey, "predicate": predicate,
+			"qualifier": qualifier, "activeMemoryId": activeMemory, "activeSince": activeSince,
+			"disputedMemoryIds": decodeStringArray(disputed)})
+	}
+	if rows.Err() != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取实体时间线失败")
+		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "facts": facts, "events": []any{}})
 }

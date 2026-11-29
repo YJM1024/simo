@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -353,16 +354,36 @@ func TestUnitSol95TeamMessageListKeepsInternalPayloadInTeamProjection(t *testing
 
 func teamTriggerRow(f loopFixture, status string, retries int) {
 	f.sql.ExpectQuery("FROM team_triggers WHERE id=").WithArgs("trigger").
-		WillReturnRows(sqlmock.NewRows([]string{"team_id", "from_member_id", "to_member_id", "action_json", "status", "retry_count", "max_retries"}).
-			AddRow("team-1", "source", "target", `{"content":"Review"}`, status, retries, 2))
+		WillReturnRows(sqlmock.NewRows([]string{"team_id", "from_member_id", "to_member_id", "status", "retry_count", "max_retries"}).
+			AddRow("team-1", "source", "target", status, retries, 2))
+}
+
+func teamTriggerMemberQuery(f loopFixture, team, reference string) *sqlmock.ExpectedQuery {
+	return f.sql.ExpectQuery(regexp.QuoteMeta("WHERE m.team_id=? AND m.status='active' AND (m.id=? OR m.session_id=?)")).
+		WithArgs(team, reference, reference, reference)
+}
+
+func teamTriggerQualified(f loopFixture, target string, archived bool) {
+	teamTriggerMemberQuery(f, "team-1", "source").
+		WillReturnRows(sqlmock.NewRows([]string{"session_id", "archived"}).AddRow("source-session", false))
+	teamTriggerMemberQuery(f, "team-1", "target").
+		WillReturnRows(sqlmock.NewRows([]string{"session_id", "archived"}).AddRow(target, archived))
+}
+
+func teamTriggerUpdate(f loopFixture, status string) *sqlmock.ExpectedExec {
+	return f.sql.ExpectExec("UPDATE team_triggers SET status=").
+		WithArgs(status, sqlmock.AnyArg(), "trigger", "team-1", "source", "target", "active", 0)
 }
 
 func TestUnitSol95TeamTriggerRetriesAndReplaysWithoutDuplicateWork(t *testing.T) {
 	f := unitLoop(t)
-	f.write("INSERT OR IGNORE INTO team_triggers", sqlmock.AnyArg(), "team-1", "source", "target", `{"content":"Review"}`,
+	f.sql.ExpectBegin()
+	teamTriggerQualified(f, "target-session", false)
+	f.record("INSERT OR IGNORE INTO team_triggers", sqlmock.AnyArg(), "team-1", "source", "target", `{"content":"Review"}`,
 		"deliver-once", sqlmock.AnyArg(), sqlmock.AnyArg())
-	f.sql.ExpectQuery("SELECT id FROM team_triggers WHERE idempotency_key=").WithArgs("deliver-once").
+	f.sql.ExpectQuery("SELECT id FROM team_triggers WHERE idempotency_key=").WithArgs("deliver-once", "team-1", "source", "target", `{"content":"Review"}`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("trigger"))
+	f.sql.ExpectCommit()
 	reply := sol30Request(t, f.m, "POST", "/api/actions/team.trigger.create",
 		`{"teamId":"team-1","fromMemberId":"source","toSessionId":"target","content":"Review","idempotencyKey":"deliver-once"}`, "", 200)
 	result := sol30Object(t, reply["data"])
@@ -375,9 +396,8 @@ func TestUnitSol95TeamTriggerRetriesAndReplaysWithoutDuplicateWork(t *testing.T)
 		t.Fatalf("completed trigger was re-executed: %v", replay)
 	}
 	teamTriggerRow(f, "failed", 2)
-	f.write("UPDATE team_triggers SET status='failed'", sqlmock.AnyArg(), "trigger")
 	retry := sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/team.trigger.fire",
-		`{"id":"trigger"}`, "", 500), "ACTION_INTERNAL")
+		`{"id":"trigger"}`, "", 409), "TEAM_TRIGGER_RETRIES_EXHAUSTED")
 	if !strings.Contains(retry["message"].(string), "重试已达上限") {
 		t.Fatalf("exhausted trigger did not explain outcome: %v", retry)
 	}
@@ -398,26 +418,23 @@ func TestUnitSol95TeamTriggerRegistersReferenceBeforeTargetTurn(t *testing.T) {
 			release := sync.OnceFunc(func() { close(gate) })
 			defer func() { release(); f.m.wg.Wait() }()
 			f.m.store = sol30CardTurnGate{chatStore: f.m.store, ready: gate}
-			session := coreSession.Session{ID: "target-session", Title: "Engineering"}
-			if archived {
-				session.Archived = 1
-			}
+			session := coreSession.Session{ID: "target-session", Title: "Engineering", Archived: int64(boolInt(archived))}
 			f.m.sessions = &sol30SessionPort{rows: []coreSession.Session{session}}
 			teamTriggerRow(f, "active", 0)
-			f.sql.ExpectQuery("SELECT session_id FROM team_members WHERE id=").WithArgs("target", "target").
-				WillReturnRows(sqlmock.NewRows([]string{"session_id"}).AddRow(session.ID))
+			teamTriggerQualified(f, session.ID, archived)
 			deliveryID := &sol30GeneratedID{prefix: "deliv-"}
 			f.sql.ExpectBegin()
-			f.record("INSERT OR IGNORE INTO team_deliverables", deliveryID, "team-1", "source", "target", "artifact", "Review evidence", sqlmock.AnyArg())
-			f.record("UPDATE team_triggers SET status='fired'", sqlmock.AnyArg(), "trigger")
-			f.sql.ExpectCommit()
+			teamTriggerQualified(f, session.ID, archived)
 			if archived {
-				f.write("UPDATE team_triggers SET status='failed'", sqlmock.AnyArg(), "trigger")
+				teamTriggerUpdate(f, "failed").WillReturnResult(sqlmock.NewResult(0, 1))
 			} else {
-				f.sql.ExpectBegin()
+				teamTriggerUpdate(f, "fired").WillReturnResult(sqlmock.NewResult(0, 1))
+				f.record("INSERT INTO team_deliverables", deliveryID, "team-1", "source", "target", "artifact", "Review evidence", sqlmock.AnyArg())
 				f.record("INSERT INTO turns", sqlmock.AnyArg(), session.ID, "running", sqlmock.AnyArg(), 0)
 				f.record("INSERT INTO messages", sqlmock.AnyArg(), session.ID, RoleAgent, "", sqlmock.AnyArg(), StatusStreaming, "", "", "", "", "", "")
-				f.sql.ExpectCommit()
+			}
+			f.sql.ExpectCommit()
+			if !archived {
 				f.write("INSERT INTO decisions")
 				f.emptyHistory(session.ID)
 				f.write("UPDATE messages SET category", CategoryConsultation, sqlmock.AnyArg())
@@ -435,10 +452,21 @@ func TestUnitSol95TeamTriggerRegistersReferenceBeforeTargetTurn(t *testing.T) {
 			result, err := f.m.fireTeamTrigger(t.Context(), "trigger", "artifact", "Review evidence")
 			release()
 			f.m.wg.Wait()
-			if err != nil || result["started"] != !archived || result["deliverableId"] != deliveryID.id {
+			if archived {
+				var actionErr *actionError
+				if result != nil || !errors.As(err, &actionErr) || actionErr.Code != "TEAM_TRIGGER_FAILED" ||
+					actionErr.Status != 409 || !strings.Contains(actionErr.Message, "会话已归档") {
+					t.Fatalf("archive dispatch should fail without a reference: %v (%v)", result, err)
+				}
+				if !reflect.DeepEqual(f.events.kinds(), []string{eventlog.TypeTeamTriggerFailed}) {
+					t.Fatalf("archived target emitted unexpected events: %v", f.events.kinds())
+				}
+				return
+			}
+			if err != nil || result["started"] != true || result["status"] != "fired" || result["deliverableId"] != deliveryID.id {
 				t.Fatalf("trigger dispatch result = %v (%v)", result, err)
 			}
-			var sends, failures int
+			var sends int
 			for _, ev := range f.events.entries {
 				switch ev.typ {
 				case eventlog.TypeTeamDeliverableReady:
@@ -448,18 +476,16 @@ func TestUnitSol95TeamTriggerRegistersReferenceBeforeTargetTurn(t *testing.T) {
 					}
 					sends++
 				case eventlog.TypeTeamTriggerFailed:
-					failures++
-					if !strings.Contains(sol30Object(t, ev.data)["reason"].(string), "会话已归档") {
-						t.Fatalf("failed target has no archive explanation: %+v", ev)
-					}
+					t.Fatalf("accepted delivery published failure: %+v", ev)
 				case eventlog.TypeMessageCreated:
-					if ev.data.(Message).Role != RoleAgent || archived {
-						t.Fatalf("internal handoff produced visible user/control message: %+v", ev)
+					msg := ev.data.(Message)
+					if msg.Role == RoleUser || msg.SessionID != session.ID {
+						t.Fatalf("team handoff leaked a user message: %+v", msg)
 					}
 				}
 			}
-			if sends != 1 || (failures == 1) != archived {
-				t.Fatalf("trigger side effects unexpectedly changed: %v", f.events.kinds())
+			if sends != 1 {
+				t.Fatalf("unexpected team readiness events: %v", f.events.kinds())
 			}
 		})
 	}
@@ -472,19 +498,23 @@ func TestUnitSol95TeamTriggerRegistrationReplaysCanonicalIDAndRejectsFailedWrite
 	key := "trigger:team-1:source:target:" + contentHashString("Verify quote")
 	for _, affected := range []int64{1, 0} {
 		f.sql.ExpectBegin()
+		teamTriggerQualified(f, "target-session", false)
 		f.sql.ExpectExec("INSERT OR IGNORE INTO team_triggers").
 			WithArgs(sqlmock.AnyArg(), "team-1", "source", "target", `{"content":"Verify quote"}`, key, sqlmock.AnyArg(), sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(1, affected))
-		f.sql.ExpectCommit()
-		f.sql.ExpectQuery("SELECT id FROM team_triggers WHERE idempotency_key").WithArgs(key).
+		f.sql.ExpectQuery("SELECT id FROM team_triggers WHERE idempotency_key").WithArgs(key, "team-1", "source", "target", `{"content":"Verify quote"}`).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("trigger-canonical"))
+		f.sql.ExpectCommit()
 		res := sol30Request(t, f.m, "POST", path, body, "", 200)
 		out := sol30Object(t, res["data"])
 		if out["id"] != "trigger-canonical" || out["teamId"] != "team-1" || out["toMemberId"] != "target" || out["status"] != "active" {
 			t.Fatalf("trigger receipt lost committed identity: %v", out)
 		}
 	}
-	f.writeError("INSERT OR IGNORE INTO team_triggers")
+	f.sql.ExpectBegin()
+	teamTriggerQualified(f, "target-session", false)
+	f.sql.ExpectExec("INSERT OR IGNORE INTO team_triggers").WillReturnError(errors.New("registration unavailable"))
+	f.sql.ExpectRollback()
 	sol30ErrorCode(t, sol30Request(t, f.m, "POST", path, body, "", 500), "ACTION_INTERNAL")
 	if !reflect.DeepEqual(f.events.kinds(), []string{eventlog.TypeActionExecuted, eventlog.TypeActionExecuted}) {
 		t.Fatalf("registration failure published trigger event or success: %v", f.events.kinds())
@@ -495,37 +525,47 @@ func TestUnitSol95TeamTriggerWriteFailuresNeverLaunchTarget(t *testing.T) {
 	for _, failure := range []string{"trigger missing", "deliverable write failed", "trigger status write failed", "trigger commit failed"} {
 		t.Run(failure, func(t *testing.T) {
 			f := unitLoop(t)
-			target := &sol30SessionPort{rows: []coreSession.Session{{ID: "child", ParentID: "lead"}}}
-			f.m.sessions = target
+			f.m.sessions = &sol30SessionPort{rows: []coreSession.Session{{ID: "child", ParentID: "lead"}}}
+			f.m.provider = loopProvider{func(context.Context, llm.ChatRequest) (<-chan llm.Event, error) {
+				t.Error("uncommitted delivery reached target model")
+				return nil, errors.New("unexpected provider invocation")
+			}}
+			status, code := 500, "ACTION_INTERNAL"
 			if failure == "trigger missing" {
 				f.sql.ExpectQuery("FROM team_triggers WHERE id=").WithArgs("trigger").WillReturnError(sql.ErrNoRows)
+				status, code = 404, "TEAM_TRIGGER_NOT_FOUND"
 			} else {
 				teamTriggerRow(f, "active", 0)
-				f.sql.ExpectQuery("SELECT session_id FROM team_members").WithArgs("target", "target").
-					WillReturnRows(sqlmock.NewRows([]string{"session_id"}).AddRow("child"))
+				teamTriggerQualified(f, "child", false)
 				f.sql.ExpectBegin()
-				insert := f.sql.ExpectExec("INSERT OR IGNORE INTO team_deliverables").WithArgs(sqlmock.AnyArg(), "team-1", "source", "target", "source-file", "Summary", sqlmock.AnyArg())
+				teamTriggerQualified(f, "child", false)
+				update := teamTriggerUpdate(f, "fired")
 				fault := errors.New("trigger persistence unavailable")
-				if failure == "deliverable write failed" {
-					insert.WillReturnError(fault)
-					f.sql.ExpectRollback()
+				if failure == "trigger status write failed" {
+					update.WillReturnError(fault)
 				} else {
-					insert.WillReturnResult(sqlmock.NewResult(1, 1))
-					update := f.sql.ExpectExec("UPDATE team_triggers SET status='fired'").WithArgs(sqlmock.AnyArg(), "trigger")
-					if failure == "trigger status write failed" {
-						update.WillReturnError(fault)
-						f.sql.ExpectRollback()
+					update.WillReturnResult(sqlmock.NewResult(1, 1))
+					insert := f.sql.ExpectExec("INSERT INTO team_deliverables").WithArgs(sqlmock.AnyArg(), "team-1", "source", "target", "source-file", "Summary", sqlmock.AnyArg())
+					if failure == "deliverable write failed" {
+						insert.WillReturnError(fault)
 					} else {
-						update.WillReturnResult(sqlmock.NewResult(1, 1))
-						f.sql.ExpectCommit().WillReturnError(fault)
+						insert.WillReturnResult(sqlmock.NewResult(1, 1))
+						f.record("INSERT INTO turns", sqlmock.AnyArg(), "child", "running", sqlmock.AnyArg(), 0)
+						f.record("INSERT INTO messages", sqlmock.AnyArg(), "child", RoleAgent, "", sqlmock.AnyArg(), StatusStreaming, "", "", "", "", "", "")
 					}
+				}
+				if failure == "trigger commit failed" {
+					f.sql.ExpectCommit().WillReturnError(fault)
+				} else {
+					f.sql.ExpectRollback()
 				}
 			}
 			resp := sol30Request(t, f.m, "POST", "/api/actions/team.trigger.fire",
-				`{"id":"trigger","artifactId":"source-file","summary":"Summary"}`, "", 500)
-			sol30ErrorCode(t, resp, "ACTION_INTERNAL")
-			if resp["data"] != nil || len(target.calls) != 0 || len(f.events.entries) != 0 {
-				t.Fatalf("failed trigger launched target or published delivery: %v, sessions=%v events=%v", resp, target.calls, f.events.kinds())
+				`{"id":"trigger","artifactId":"source-file","summary":"Summary"}`, "", status)
+			sol30ErrorCode(t, resp, code)
+			f.m.wg.Wait()
+			if resp["data"] != nil || len(f.m.active) != 0 || len(f.events.entries) != 0 {
+				t.Fatalf("failed trigger launched target or published delivery: %v, events=%v", resp, f.events.kinds())
 			}
 		})
 	}

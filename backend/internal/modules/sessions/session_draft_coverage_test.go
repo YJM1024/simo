@@ -1,11 +1,14 @@
 package sessions
 
 import (
+	"bytes"
 	"context"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -50,8 +53,8 @@ func TestUnitDraftSessionReusesOnlyItsConversationTreeAndMaterializesOnDemand(t 
 	}
 	id := reused.Session.ID
 	f.find(id)
-	f.find(child.ID, child)
 	f.mock.ExpectBegin()
+	f.find(child.ID, child)
 	f.exec("INSERT INTO sessions(", id, child.ID, "复核回执", reused.Session.CreatedAt, "simo").WillReturnResult(sqlmock.NewResult(0, 1))
 	f.insertSpec(id, reused.Session.CreatedAt).WillReturnResult(sqlmock.NewResult(0, 1))
 	f.mock.ExpectCommit()
@@ -81,11 +84,14 @@ func TestUnitDraftMaterializationPreservesRetryAndRecognizesAnotherWriter(t *tes
 				f.find(draft.ID, persisted)
 			case "parent removed":
 				f.find(draft.ID)
+				f.mock.ExpectBegin()
 				f.find(root.ID)
+				f.mock.ExpectRollback()
+				f.find(draft.ID)
 			case "insert failed", "concurrent writer":
 				f.find(draft.ID)
-				f.find(root.ID, root)
 				f.mock.ExpectBegin()
+				f.find(root.ID, root)
 				f.exec("INSERT INTO sessions(", draft.ID, root.ID, draft.Title, draft.CreatedAt, draft.OwnerAgentID).WillReturnError(cause)
 				f.mock.ExpectRollback()
 				if mode == "concurrent writer" {
@@ -109,6 +115,38 @@ func TestUnitDraftMaterializationPreservesRetryAndRecognizesAnotherWriter(t *tes
 				t.Fatalf("failed materialization discarded retry state or cause: %+v %v %v", saved, ok, err)
 			}
 		})
+	}
+}
+
+func TestUnitDraftMaterializationRejectsArchivedParentAndRetriesAfterRestore(t *testing.T) {
+	f := newSessionUnit(t, Options{})
+	root, parent := rootAndChild()
+	expectDraftParent(f, parent, root)
+	draft, err := f.CreateDraft(t.Context(), parent.ID, "保留草稿原文")
+	if err != nil {
+		t.Fatal(err)
+	}
+	archived := parent
+	archived.Archived = 1
+	f.find(draft.ID)
+	f.mock.ExpectBegin()
+	f.find(parent.ID, archived)
+	f.mock.ExpectRollback()
+	f.find(draft.ID)
+	if got, saved, err := f.MaterializeDraft(t.Context(), draft.ID); !errors.Is(err, ErrArchived) || saved || got.ID != "" || !f.IsDraft(t.Context(), draft.ID) {
+		t.Fatalf("archived parent materialized or discarded draft: %+v, saved=%v, err=%v", got, saved, err)
+	}
+
+	f.find(draft.ID)
+	f.mock.ExpectBegin()
+	f.find(parent.ID, parent)
+	f.exec("INSERT INTO sessions(", draft.ID, parent.ID, draft.Title, draft.CreatedAt, draft.OwnerAgentID).WillReturnResult(sqlmock.NewResult(0, 1))
+	f.insertSpec(draft.ID, draft.CreatedAt).WillReturnResult(sqlmock.NewResult(0, 1))
+	f.mock.ExpectCommit()
+	got, saved, err := f.MaterializeDraft(t.Context(), draft.ID)
+	if err != nil || !saved || got.ID != draft.ID || got.ParentID != draft.ParentID || got.Title != draft.Title ||
+		got.CreatedAt != draft.CreatedAt || got.OwnerAgentID != draft.OwnerAgentID || f.IsDraft(t.Context(), draft.ID) {
+		t.Fatalf("restored parent did not materialize the original draft: %+v, saved=%v, err=%v", got, saved, err)
 	}
 }
 
@@ -195,7 +233,6 @@ func (f sessionUnit) cleanupRefs(tables map[string]string) {
 }
 
 func (f sessionUnit) cleanupDelete(ids ...driver.Value) {
-	f.mock.ExpectBegin()
 	for _, table := range []string{"spec_transitions", "spec_evidence", "specs", "session_overviews"} {
 		if table == "spec_evidence" {
 			f.has(table, false) // installations from before the evidence table
@@ -213,6 +250,7 @@ func TestUnitSessionStartPrunesOrphansAndRepairsMissingSpecsBeforeSubscription(t
 	all := sqlmock.NewRows([]string{"id", "parent_id"}).AddRow("main", "").AddRow("parent", "main").AddRow("message", "parent").
 		AddRow("task", "main").AddRow("workflow", "main").AddRow("schedule", "main").AddRow("team", "main").
 		AddRow("member", "main").AddRow("unreferenced", "main").AddRow("new-empty", "parent")
+	f.mock.ExpectBegin()
 	f.query("SELECT id, parent_id FROM sessions").WillReturnRows(all).RowsWillBeClosed()
 	f.cleanupRefs(map[string]string{"messages": "message", "tasks": "task", "workflows": "workflow", "schedules": "schedule", "teams": "team", "team_members": "member"})
 	f.cleanupDelete("unreferenced", "new-empty")
@@ -232,9 +270,9 @@ func TestUnitSessionStartPrunesOrphansAndRepairsMissingSpecsBeforeSubscription(t
 
 func TestUnitSessionStartupCleanupRollsBackWhenDeletingOldProjectionFails(t *testing.T) {
 	f := newSessionUnit(t, Options{})
+	f.mock.ExpectBegin()
 	f.query("SELECT id, parent_id FROM sessions").WillReturnRows(sqlmock.NewRows([]string{"id", "parent_id"}).AddRow("main", "").AddRow("empty", "main"))
 	f.cleanupRefs(nil)
-	f.mock.ExpectBegin()
 	f.has("spec_transitions", true)
 	f.exec("DELETE FROM spec_transitions WHERE session_id IN (?)", "empty").WillReturnError(errors.New("temporary projection lock"))
 	f.mock.ExpectRollback()
@@ -243,12 +281,98 @@ func TestUnitSessionStartupCleanupRollsBackWhenDeletingOldProjectionFails(t *tes
 
 func TestUnitSessionStartupDoesNotPruneWhenSessionReadFailsOrPrimaryTreeIsEmpty(t *testing.T) {
 	f := newSessionUnit(t, Options{})
+	f.mock.ExpectBegin()
 	f.query("SELECT id, parent_id FROM sessions").WillReturnError(errors.New("read operation unavailable"))
+	f.mock.ExpectRollback()
 	f.cleanupEmptySessions(t.Context())
+	f.mock.ExpectBegin()
 	f.query("SELECT id, parent_id FROM sessions").WillReturnRows(sqlmock.NewRows([]string{"id", "parent_id"}).AddRow("main", ""))
 	f.cleanupRefs(nil)
+	f.mock.ExpectCommit()
 	f.cleanupEmptySessions(t.Context())
 	if len(f.drafts) != 0 {
 		t.Fatalf("startup cleanup introduced drafts: %v", f.drafts)
+	}
+}
+
+func TestUnitSessionStartupRetainsCandidateOnIncompleteReferenceRead(t *testing.T) {
+	const candidate = "has-work"
+	fault := errors.New("database unavailable for scan")
+	for _, tc := range []struct{ table, stage, diagnostic string }{
+		{"sessions", "bad row", "读取 sessions 记录"},
+		{"sessions", "cursor", "遍历 sessions"},
+		{"messages", "table lookup", "检查 messages 表"},
+		{"messages", "query", "查询 messages"},
+		{"tasks", "bad row", "读取 tasks 记录"},
+		{"workflows", "cursor", "遍历 workflows"},
+		{"schedules", "query", "查询 schedules"},
+		{"teams", "cursor", "遍历 teams"},
+		{"team_members", "bad row", "读取 team_members 记录"},
+	} {
+		t.Run(tc.table+"/"+tc.stage, func(t *testing.T) {
+			f := newSessionUnit(t, Options{})
+			var output bytes.Buffer
+			f.log = slog.New(slog.NewTextHandler(&output, nil))
+			load := func() *sqlmock.ExpectedQuery {
+				return f.query("SELECT id, parent_id FROM sessions")
+			}
+			sessions := func() *sqlmock.Rows {
+				return sqlmock.NewRows([]string{"id", "parent_id"}).AddRow("main", "").AddRow(candidate, "main")
+			}
+			f.mock.ExpectBegin()
+			rows := sessions()
+			if tc.table == "sessions" {
+				if tc.stage == "bad row" {
+					rows.AddRow(nil, "main")
+				} else {
+					rows.AddRow("another", candidate).RowError(2, fault)
+				}
+			}
+			load().WillReturnRows(rows).RowsWillBeClosed()
+			if tc.table != "sessions" {
+				for _, name := range []string{"messages", "tasks", "workflows", "schedules", "teams", "team_members"} {
+					if name != tc.table {
+						f.has(name, false)
+						continue
+					}
+					if tc.stage == "table lookup" {
+						f.query("FROM sqlite_master WHERE type='table' AND name", name).WillReturnError(fault)
+						break
+					}
+					f.has(name, true)
+					column := "session_id"
+					if name == "teams" {
+						column = "lead_session_id"
+					}
+					read := f.query("SELECT DISTINCT " + column + " FROM " + name)
+					switch tc.stage {
+					case "query":
+						read.WillReturnError(fault)
+					case "bad row":
+						read.WillReturnRows(sqlmock.NewRows([]string{column}).AddRow(nil)).RowsWillBeClosed()
+					case "cursor":
+						read.WillReturnRows(sqlmock.NewRows([]string{column}).AddRow("main").AddRow(candidate).RowError(1, fault)).RowsWillBeClosed()
+					}
+					break
+				}
+			}
+			f.mock.ExpectRollback()
+			f.cleanupEmptySessions(t.Context())
+			if !strings.Contains(output.String(), tc.diagnostic) || strings.Contains(output.String(), "已清理空会话") {
+				t.Fatalf("incomplete reference read was misreported or hid its source: %s", &output)
+			}
+
+			output.Reset()
+			f.mock.ExpectBegin()
+			load().WillReturnRows(sessions()).RowsWillBeClosed()
+			f.cleanupRefs(nil)
+			f.cleanupDelete(candidate)
+			f.exec("DELETE FROM sessions WHERE id IN (?)", candidate).WillReturnResult(sqlmock.NewResult(0, 1))
+			f.mock.ExpectCommit()
+			f.cleanupEmptySessions(t.Context())
+			if !strings.Contains(output.String(), "已清理空会话") || !strings.Contains(output.String(), candidate) {
+				t.Fatalf("complete retry did not prune the unreferenced candidate: %s", &output)
+			}
+		})
 	}
 }

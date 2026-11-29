@@ -677,8 +677,9 @@ func (m *Module) handleDebugRecallSeed(w http.ResponseWriter, r *http.Request) {
 	if len(items) == 0 {
 		items = body.MemoryItemsAlt
 	}
+	ctx := r.Context()
 	now := time.Now().UnixMilli()
-	err := m.store.Write(r.Context(), func(tx *sql.Tx) error {
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
 		for _, entity := range body.Entities {
 			id := stringField(entity, "id")
 			if id == "" {
@@ -690,17 +691,28 @@ func (m *Module) handleDebugRecallSeed(w http.ResponseWriter, r *http.Request) {
 			canonical := firstNonEmpty(stringField(entity, "canonical_name"), stringField(entity, "canonicalName"), name)
 			aliases := entity["aliases"]
 			aliasJSON, _ := json.Marshal(aliases)
-			_, _ = tx.ExecContext(r.Context(), `INSERT INTO entities(id,entity_class,kind,name,canonical_name,aliases_json,owner_agent,status,created_at,updated_at)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO entities(id,entity_class,kind,name,canonical_name,aliases_json,owner_agent,status,created_at,updated_at)
 				VALUES (?,?,?,?,?,?,?,?,?,?)
 				ON CONFLICT(id) DO UPDATE SET entity_class=excluded.entity_class,kind=excluded.kind,name=excluded.name,
 				canonical_name=excluded.canonical_name,aliases_json=excluded.aliases_json,updated_at=excluded.updated_at`,
-				id, entityClass, kind, name, canonical, string(aliasJSON), "agent:simo", "active", now, now)
-			_ = insertRecallAlias(tx, r.Context(), id, canonical, now)
-			for _, alias := range anyStrings(aliases) {
-				_ = insertRecallAlias(tx, r.Context(), id, alias, now)
+				id, entityClass, kind, name, canonical, string(aliasJSON), "agent:simo", "active", now, now); err != nil {
+				return fmt.Errorf("seed entity %s: %w", id, err)
 			}
-			_, _ = tx.ExecContext(r.Context(), `DELETE FROM recall_entity_fts WHERE entity_id=?`, id)
-			_, _ = tx.ExecContext(r.Context(), `INSERT INTO recall_entity_fts(entity_id,name,aliases) VALUES (?,?,?)`, id, canonical, strings.Join(anyStrings(aliases), " "))
+			if err := insertRecallAlias(tx, ctx, id, canonical, now); err != nil {
+				return fmt.Errorf("seed canonical alias for entity %s: %w", id, err)
+			}
+			aliasList := anyStrings(aliases)
+			for _, alias := range aliasList {
+				if err := insertRecallAlias(tx, ctx, id, alias, now); err != nil {
+					return fmt.Errorf("seed alias for entity %s: %w", id, err)
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM recall_entity_fts WHERE entity_id=?`, id); err != nil {
+				return fmt.Errorf("clear search index for entity %s: %w", id, err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO recall_entity_fts(entity_id,name,aliases) VALUES (?,?,?)`, id, canonical, strings.Join(aliasList, " ")); err != nil {
+				return fmt.Errorf("seed search index for entity %s: %w", id, err)
+			}
 		}
 		for _, relation := range body.Relations {
 			id := firstNonEmpty(stringField(relation, "id"), "rel-"+stringField(relation, "from_entity")+"-"+stringField(relation, "rel_type"))
@@ -710,15 +722,19 @@ func (m *Module) handleDebugRecallSeed(w http.ResponseWriter, r *http.Request) {
 			sourceItem := firstNonEmpty(stringField(relation, "source_item"), stringField(relation, "sourceItem"))
 			sourceVersion := intField(relation, "source_version", intField(relation, "sourceVersion", 0))
 			confidence := floatField(relation, "confidence", 0.8)
-			_, _ = tx.ExecContext(r.Context(), `INSERT OR IGNORE INTO entity_relations(id,from_entity,to_entity,rel_type,attrs_json,source,confidence,valid_from,valid_to,created_at)
-				VALUES (?,?,?,?, ?,'canonical',?,?,0,?)`, id, from, to, relType, mustJSON(map[string]any{"sourceItem": sourceItem, "sourceVersion": sourceVersion}), confidence, now, now)
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO entity_relations(id,from_entity,to_entity,rel_type,attrs_json,source,confidence,valid_from,valid_to,created_at)
+				VALUES (?,?,?,?, ?,'canonical',?,?,0,?)`, id, from, to, relType, mustJSON(map[string]any{"sourceItem": sourceItem, "sourceVersion": sourceVersion}), confidence, now, now); err != nil {
+				return fmt.Errorf("seed entity relation %s: %w", id, err)
+			}
 			for _, direction := range []string{"forward", "reverse"} {
 				src, dst := from, to
 				if direction == "reverse" {
 					src, dst = to, from
 				}
-				_, _ = tx.ExecContext(r.Context(), `INSERT OR REPLACE INTO recall_edges(edge_id,direction,src_entity,rel_type,dst_entity,source_item,source_version,confidence,valid_from,valid_to)
-					VALUES (?,?,?,?,?,?,?,?,?,0)`, id, direction, src, relType, dst, sourceItem, sourceVersion, confidence, now)
+				if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO recall_edges(edge_id,direction,src_entity,rel_type,dst_entity,source_item,source_version,confidence,valid_from,valid_to)
+					VALUES (?,?,?,?,?,?,?,?,?,0)`, id, direction, src, relType, dst, sourceItem, sourceVersion, confidence, now); err != nil {
+					return fmt.Errorf("seed %s edge for entity relation %s: %w", direction, id, err)
+				}
 			}
 		}
 		for _, item := range items {
@@ -732,7 +748,7 @@ func (m *Module) handleDebugRecallSeed(w http.ResponseWriter, r *http.Request) {
 			version := intField(item, "version", 1)
 			layer := intField(item, "layer", 1)
 			status := firstNonEmpty(stringField(item, "status"), "active")
-			if _, err := tx.ExecContext(r.Context(), `INSERT INTO memories(id,type,sub_type,owner_agent,assertion,attributed_to,fact_key,content,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO memories(id,type,sub_type,owner_agent,assertion,attributed_to,fact_key,content,
 				canonical_refs_json,raw_refs_json,source,authority,confidence,status,version,layer,importance,strength,
 				last_used_at,valid_from,valid_until,sensitivity,canonicalizer_version,content_hash,canonical_missing,
 				legacy_kind,legacy_scope,conflict_with_json,created_at,updated_at)
@@ -741,21 +757,29 @@ func (m *Module) handleDebugRecallSeed(w http.ResponseWriter, r *http.Request) {
 				id, itemType, subType, "agent:simo", content, status, version, layer, now, now, now); err != nil {
 				return fmt.Errorf("seed memory %s: %w", id, err)
 			}
-			if _, err := tx.ExecContext(r.Context(), `DELETE FROM memory_fts_v3 WHERE memory_id=?`, id); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM memory_fts_v3 WHERE memory_id=?`, id); err != nil {
 				return err
 			}
 			if status != "retracted" {
-				if _, err := tx.ExecContext(r.Context(), `INSERT INTO memory_fts_v3(memory_id,content) VALUES(?,?)`, id, content); err != nil {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts_v3(memory_id,content) VALUES(?,?)`, id, content); err != nil {
 					return err
 				}
 			}
-			_, _ = tx.ExecContext(r.Context(), `DELETE FROM memory_entities WHERE memory_id=?`, id)
+			if _, err := tx.ExecContext(ctx, `DELETE FROM memory_entities WHERE memory_id=?`, id); err != nil {
+				return fmt.Errorf("clear entity bindings for memory %s: %w", id, err)
+			}
 			for _, ref := range anyStrings(item["entityRefs"]) {
-				_, _ = tx.ExecContext(r.Context(), `INSERT OR IGNORE INTO memory_entities(memory_id,entity_id,role,source) VALUES (?,?, 'primary','canonical')`, id, ref)
-				_, _ = tx.ExecContext(r.Context(), `INSERT OR IGNORE INTO memory_item_entities(item_id,item_version,entity_id,role,confidence,source,created_at) VALUES (?,?,?,'mention',0.9,'canonical',?)`, id, version, ref, now)
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_entities(memory_id,entity_id,role,source) VALUES (?,?, 'primary','canonical')`, id, ref); err != nil {
+					return fmt.Errorf("seed entity binding for memory %s: %w", id, err)
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_item_entities(item_id,item_version,entity_id,role,confidence,source,created_at) VALUES (?,?,?,'mention',0.9,'canonical',?)`, id, version, ref, now); err != nil {
+					return fmt.Errorf("seed versioned entity binding for memory %s: %w", id, err)
+				}
 			}
 			for _, ref := range anyStrings(item["entity_refs"]) {
-				_, _ = tx.ExecContext(r.Context(), `INSERT OR IGNORE INTO memory_entities(memory_id,entity_id,role,source) VALUES (?,?, 'primary','canonical')`, id, ref)
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_entities(memory_id,entity_id,role,source) VALUES (?,?, 'primary','canonical')`, id, ref); err != nil {
+					return fmt.Errorf("seed entity binding for memory %s: %w", id, err)
+				}
 			}
 		}
 		return nil
@@ -764,7 +788,15 @@ func (m *Module) handleDebugRecallSeed(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": map[string]any{"code": "internal", "message": err.Error()}})
 		return
 	}
-	vectorStats, _ := m.rebuildRecallVectors(r.Context())
+	// The import is committed. A failed vector refresh must leave it readable.
+	vectorStats, err := m.rebuildRecallVectors(ctx)
+	if err != nil {
+		if m.log != nil {
+			m.log.WarnContext(ctx, "记忆种子已导入，向量索引重建失败", "err", err)
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "vectors": nil, "warnings": []string{"vector_unavailable"}})
+		return
+	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "vectors": vectorStats})
 }
 

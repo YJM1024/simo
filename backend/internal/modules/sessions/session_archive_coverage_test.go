@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +23,13 @@ func childSpec() corespec.Spec {
 
 const archiveRoute = "/api/sessions/child/archive"
 const unarchiveRoute = "/api/sessions/child/unarchive"
+const selectArchiveStatus = "SELECT status FROM specs WHERE session_id = ?"
+const updateArchiveStatus = "UPDATE specs SET status = ?, version = version + 1, updated_at = ? WHERE session_id = ?"
+const updateArchiveFlag = "UPDATE sessions SET archived = ? WHERE id = ?"
+
+func (f sessionUnit) archiveStatus(id, status string) {
+	f.query(selectArchiveStatus, id).WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(status))
+}
 
 func TestUnitSessionArchiveReportsScopedBlockersAndHonorsAlreadyCompletedEvidence(t *testing.T) {
 	taskReads := 0
@@ -86,17 +96,13 @@ func TestUnitSessionArchiveAndRestoreUpdateReadOnlyAndSpecWhileKeepingOwnMessage
 	f.spec(spec, keys, keys, `[]`)
 	f.checkArchive(spec, keys, keys)
 	f.mock.ExpectBegin()
-	f.exec("UPDATE sessions SET archived = 1 WHERE id = ?", child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
-	f.mock.ExpectCommit()
-	f.mock.ExpectBegin()
-	f.updateSpecRead(spec, keys, keys)
-	spec.Status = corespec.StatusArchived
-	spec.Version++
-	f.updateSpecWrite(spec, keys, keys).WillReturnResult(sqlmock.NewResult(0, 1))
+	f.find(child.ID, child)
+	f.exec(updateArchiveFlag, 1, child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+	f.archiveStatus(child.ID, spec.Status)
+	f.exec(updateArchiveStatus, corespec.StatusArchived, sqlmock.AnyArg(), child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
 	f.mock.ExpectCommit()
 	archived := child
 	archived.Archived = 1
-	f.find(child.ID, archived)
 	f.oneCount(child.ID, 11)
 	res := f.request(t, "POST", archiveRoute, "", "")
 	got := sol30Decode[sessionHTTPMutation](t, res, 200)
@@ -104,29 +110,31 @@ func TestUnitSessionArchiveAndRestoreUpdateReadOnlyAndSpecWhileKeepingOwnMessage
 		t.Fatalf("archiving changed session lineage, retained messages, or read-only flag: %+v", got)
 	}
 	f.find(child.ID, archived)
+	f.mock.ExpectBegin()
+	f.find(child.ID, archived)
+	f.archiveStatus(child.ID, corespec.StatusArchived)
+	f.mock.ExpectCommit()
 	f.has("messages", true)
 	f.query("SELECT COUNT(*) FROM messages WHERE session_id = ? AND internal = 0", child.ID).WillReturnError(errors.New("count briefly unavailable"))
 	got = sol30Decode[sessionHTTPMutation](t, f.request(t, "POST", archiveRoute, "", ""), 200)
-	if !got.OK || got.Session.Archived != 1 || got.Session.ID != child.ID || got.Session.MessageCount != 0 {
+	if !got.OK || got.Session.Archived != 1 || got.Session.ID != child.ID {
 		t.Fatalf("retry on archived session should remain safely read-only even when counts are unavailable: %+v", got)
 	}
+	f.mock.ExpectBegin()
 	f.find(child.ID, archived)
-	f.mock.ExpectBegin()
-	f.exec("UPDATE sessions SET archived = 0 WHERE id = ?", child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+	f.exec(updateArchiveFlag, 0, child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+	f.archiveStatus(child.ID, corespec.StatusArchived)
+	f.exec(updateArchiveStatus, corespec.StatusConfirmed, sqlmock.AnyArg(), child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
 	f.mock.ExpectCommit()
-	f.mock.ExpectBegin()
-	f.updateSpecRead(spec, keys, keys)
-	spec.Status = corespec.StatusConfirmed
-	spec.Version++
-	f.updateSpecWrite(spec, keys, keys).WillReturnResult(sqlmock.NewResult(0, 1))
-	f.mock.ExpectCommit()
-	f.find(child.ID, child)
 	f.oneCount(child.ID, 11)
 	got = sol30Decode[sessionHTTPMutation](t, f.request(t, "POST", unarchiveRoute, "", ""), 200)
 	if !got.OK || got.Session.Archived != 0 || got.Session.ID != child.ID || got.Session.Title != child.Title || got.Session.MessageCount != 11 {
 		t.Fatalf("restore did not return writable original session: %+v", got)
 	}
+	f.mock.ExpectBegin()
 	f.find(child.ID, child)
+	f.archiveStatus(child.ID, corespec.StatusConfirmed)
+	f.mock.ExpectCommit()
 	f.oneCount(child.ID, 11)
 	got = sol30Decode[sessionHTTPMutation](t, f.request(t, "POST", unarchiveRoute, "", ""), 200)
 	if !got.OK || got.Session.Archived != 0 || got.Session.MessageCount != 11 {
@@ -172,6 +180,7 @@ func TestUnitSessionArchiveReturnsErrorBeforeFlippingStateWhenPreconditionsFail(
 			if strings.HasPrefix(tc.mode, "restore") {
 				child.Archived = 1
 				path = unarchiveRoute
+				f.mock.ExpectBegin()
 			}
 			if tc.want == 404 {
 				f.find(child.ID)
@@ -179,6 +188,8 @@ func TestUnitSessionArchiveReturnsErrorBeforeFlippingStateWhenPreconditionsFail(
 				f.find(child.ID, child)
 			}
 			switch tc.mode {
+			case "restore missing target":
+				f.mock.ExpectRollback()
 			case "spec read":
 				f.query(specLookup, child.ID).WillReturnError(cause)
 			case "spec create":
@@ -197,11 +208,11 @@ func TestUnitSessionArchiveReturnsErrorBeforeFlippingStateWhenPreconditionsFail(
 				f.spec(spec, `[]`, `[]`, `[]`)
 				f.checkArchive(spec, `[]`, `[]`)
 				f.mock.ExpectBegin()
-				f.exec("UPDATE sessions SET archived = 1 WHERE id = ?", child.ID).WillReturnError(cause)
+				f.find(child.ID, child)
+				f.exec(updateArchiveFlag, 1, child.ID).WillReturnError(cause)
 				f.mock.ExpectRollback()
 			case "restore write":
-				f.mock.ExpectBegin()
-				f.exec("UPDATE sessions SET archived = 0 WHERE id = ?", child.ID).WillReturnError(cause)
+				f.exec(updateArchiveFlag, 0, child.ID).WillReturnError(cause)
 				f.mock.ExpectRollback()
 			}
 			res := f.request(t, "POST", path, "", "")
@@ -210,5 +221,152 @@ func TestUnitSessionArchiveReturnsErrorBeforeFlippingStateWhenPreconditionsFail(
 				t.Fatalf("failed archive operation exposed storage or succeeded: %+v", got)
 			}
 		})
+	}
+}
+
+func TestUnitSessionArchiveAndRestoreRollBackSpecFailuresAndMirrorOnlyAfterRetry(t *testing.T) {
+	fault := errors.New("private spec update fault")
+	for _, archive := range []bool{true, false} {
+		for _, failure := range []string{"spec read", "spec write", "commit"} {
+			path := unarchiveRoute
+			var beforeFlag, afterFlag int64 = 1, 0
+			beforeStatus, afterStatus := corespec.StatusArchived, corespec.StatusConfirmed
+			if archive {
+				path = archiveRoute
+				beforeFlag, afterFlag = 0, 1
+				beforeStatus, afterStatus = corespec.StatusExecuting, corespec.StatusArchived
+			}
+			t.Run(path+"/"+failure, func(t *testing.T) {
+				policy := unitSessionWorkspace(t)
+				f := newSessionUnit(t, Options{Workspace: policy})
+				root, child := rootAndChild()
+				child.Archived = beforeFlag
+				spec := childSpec()
+				spec.Status = beforeStatus
+				keys, evidence := `["payment"]`, `["payment"]`
+				begin := func() {
+					if archive {
+						f.find(child.ID, child)
+						f.spec(spec, keys, evidence, `[]`)
+						f.checkArchive(spec, keys, evidence)
+					}
+					f.mock.ExpectBegin()
+					f.find(child.ID, child)
+					f.exec(updateArchiveFlag, afterFlag, child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+				}
+
+				begin()
+				if failure == "spec read" {
+					f.query(selectArchiveStatus, child.ID).WillReturnError(fault)
+				} else {
+					f.archiveStatus(child.ID, beforeStatus)
+					write := f.exec(updateArchiveStatus, afterStatus, sqlmock.AnyArg(), child.ID)
+					if failure == "spec write" {
+						write.WillReturnError(fault)
+					} else {
+						write.WillReturnResult(sqlmock.NewResult(0, 1))
+					}
+				}
+				if failure == "commit" {
+					f.mock.ExpectCommit().WillReturnError(fault)
+				} else {
+					f.mock.ExpectRollback()
+				}
+				res := f.request(t, "POST", path, "", "")
+				got := sol30Decode[sol30SessionError](t, res, 500)
+				if got.OK || got.Error == "" || strings.Contains(res.Body.String(), fault.Error()) {
+					t.Fatalf("failed transition was acknowledged or leaked storage: %+v", got)
+				}
+				mirror := filepath.Join(policy.Specs, "main", "conversations", child.ID, "spec.md")
+				if _, err := os.Stat(mirror); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("failed transition published a mirror: %v", err)
+				}
+
+				begin()
+				f.archiveStatus(child.ID, beforeStatus)
+				f.exec(updateArchiveStatus, afterStatus, sqlmock.AnyArg(), child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+				f.mock.ExpectCommit()
+				f.mirrorSpec(child.ID, afterStatus, spec.Version+1, "保留复核历史", "", evidence)
+				f.mirrorParent(child.ID, root.ID)
+				f.oneCount(child.ID, 11)
+				mutation := sol30Decode[sessionHTTPMutation](t, f.request(t, "POST", path, "", ""), 200)
+				if !mutation.OK || mutation.Session.Archived != afterFlag || mutation.Session.ID != child.ID ||
+					mutation.Session.ParentID != root.ID || mutation.Session.MessageCount != 11 {
+					t.Fatalf("retry changed the session identity or history: %+v", mutation)
+				}
+				content, err := os.ReadFile(mirror)
+				if err != nil || !strings.Contains(string(content), "状态："+afterStatus) ||
+					!strings.Contains(string(content), "保留复核历史") || !strings.Contains(string(content), evidence) {
+					t.Fatalf("successful retry mirror contradicts DB state: %q / %v", content, err)
+				}
+			})
+		}
+	}
+}
+
+func TestUnitSessionArchiveRetriesRepairLegacySplitWithoutMutatingANormalActiveSpec(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, beforeStatus, afterStatus string
+		archived                              int64
+		insert                                bool
+	}{
+		{"archive was partially applied", archiveRoute, corespec.StatusExecuting, corespec.StatusArchived, 1, false},
+		{"restore was partially applied", unarchiveRoute, corespec.StatusArchived, corespec.StatusConfirmed, 0, false},
+		{"legacy archive lacks spec", archiveRoute, "", corespec.StatusArchived, 1, true},
+		{"normal active draft", unarchiveRoute, corespec.StatusDraft, corespec.StatusDraft, 0, false},
+		{"normal active session without a spec", unarchiveRoute, "", "", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, child := rootAndChild()
+			child.Archived = tc.archived
+			f := newSessionUnit(t, Options{})
+			if tc.path == archiveRoute {
+				f.find(child.ID, child)
+			}
+			f.mock.ExpectBegin()
+			f.find(child.ID, child)
+			if tc.beforeStatus == "" {
+				f.query(selectArchiveStatus, child.ID).WillReturnError(sql.ErrNoRows)
+			} else {
+				f.archiveStatus(child.ID, tc.beforeStatus)
+			}
+			switch {
+			case tc.insert:
+				f.exec("INSERT INTO specs(", specID(child.ID), child.ID, tc.afterStatus, 2, child.CreatedAt, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+			case tc.beforeStatus != tc.afterStatus:
+				f.exec(updateArchiveStatus, tc.afterStatus, sqlmock.AnyArg(), child.ID).WillReturnResult(sqlmock.NewResult(0, 1))
+			}
+			f.mock.ExpectCommit()
+			f.oneCount(child.ID, 11)
+			got := sol30Decode[sessionHTTPMutation](t, f.request(t, "POST", tc.path, "", ""), 200)
+			if !got.OK || got.Session.Archived != tc.archived || got.Session.ID != child.ID || got.Session.MessageCount != 11 {
+				t.Fatalf("same-operation retry changed the existing session or history: %+v", got)
+			}
+		})
+	}
+}
+
+func TestUnitArchiveRetryThatRacesWithRestoreRechecksTaskGate(t *testing.T) {
+	taskReads := 0
+	f := newSessionUnit(t, Options{Tasks: sessionUnitTasks{list: func(_ context.Context, id string) ([]coretask.Task, error) {
+		taskReads++
+		if id != "child" {
+			t.Fatalf("unexpected session in archive gate: %q", id)
+		}
+		return []coretask.Task{{ID: "new-work", Status: coretask.StatusRunning}}, nil
+	}}})
+	_, child := rootAndChild()
+	archived := child
+	archived.Archived = 1
+	f.find(child.ID, archived)
+	f.mock.ExpectBegin()
+	f.find(child.ID, child)
+	f.mock.ExpectRollback()
+	spec := childSpec()
+	f.spec(spec, `[]`, `[]`, `[]`)
+	f.checkArchive(spec, `[]`, `[]`)
+	got := sol30Decode[sol30SessionError](t, f.request(t, "POST", archiveRoute, "", ""), 409)
+	if got.OK || got.Code != "archive_blocked" || taskReads != 1 || !slices.Equal(got.Blockers, []string{"task:new-work is running"}) {
+		t.Fatalf("archive retry bypassed current task gate: %+v, task reads=%d", got, taskReads)
 	}
 }

@@ -84,6 +84,54 @@ func openStoredFile(rootDir, filename string, openFile func(*os.Root, string) (*
 	if entry.Mode()&os.ModeSymlink != 0 {
 		return nil, ErrEscape
 	}
+	return openVerifiedRegularFile(dir, name, entry, openFile)
+}
+
+// OpenRegularFile opens a verified regular entry relative to an existing root.
+// The caller can share the root between enumeration and reads. Relative links
+// follow the root's rules. A clean absolute link is rebased only within that
+// root or its already-resolved configured alias.
+func OpenRegularFile(root *os.Root, name, configuredRoot string) (*os.File, error) {
+	if !filepath.IsLocal(name) || filepath.Clean(name) != name || name == "." {
+		return nil, ErrEscape
+	}
+	entry, statErr := root.Stat(name)
+	if statErr != nil {
+		// os.Root rejects absolute links, including direct links to an entry
+		// inside the root. Rebase those targets onto the existing root handle.
+		target, err := root.Readlink(name)
+		if err != nil || !filepath.IsAbs(target) || filepath.Clean(target) != target {
+			return nil, statErr
+		}
+		name, err = relativeRootLink(root.Name(), configuredRoot, target)
+		if err != nil {
+			return nil, err
+		}
+		entry, err = root.Stat(name)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return openVerifiedRegularFile(root, name, entry, (*os.Root).Open)
+}
+
+func relativeRootLink(root, configuredRoot, target string) (string, error) {
+	for _, spelling := range []string{root, configuredRoot} {
+		if spelling == "" {
+			continue
+		}
+		absolute, err := filepath.Abs(spelling)
+		if err != nil {
+			continue
+		}
+		if name, err := filepath.Rel(absolute, target); err == nil && filepath.IsLocal(name) {
+			return name, nil
+		}
+	}
+	return "", ErrEscape
+}
+
+func openVerifiedRegularFile(dir *os.Root, name string, entry os.FileInfo, openFile func(*os.Root, string) (*os.File, error)) (*os.File, error) {
 	if !entry.Mode().IsRegular() {
 		return nil, os.ErrNotExist
 	}

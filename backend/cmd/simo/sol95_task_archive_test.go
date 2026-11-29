@@ -59,37 +59,34 @@ func TestUnitAppArchiveKeepsChildTaskReadableInItsOwnSession(t *testing.T) {
 		return result.Task
 	}
 	before := readTask()
-	readParent := func(archived int) {
+	readUnarchivedParent := func() {
 		query("SELECT id, parent_id, title, created_at, archived, pinned, owner_agent_id FROM sessions WHERE id = ?").
 			WithArgs(parentID).WillReturnRows(rows("id parent_id title created_at archived pinned owner_agent_id").
-			AddRow(parentID, "main", "父会话", 10, archived, 0, "simo"))
+			AddRow(parentID, "main", "父会话", 10, 0, 0, "simo"))
 	}
-	readParent(0)
+	readUnarchivedParent()
 	const specID = "spec-" + parentID
 	query("FROM specs WHERE session_id = ?").WithArgs(parentID).
 		WillReturnRows(rows(`id session_id status version acceptance_keys evidence goal constraints current plan
 			executor_agent_id state_reason reopened_count last_injected_version created_at updated_at`).
 			AddRow(specID, parentID, "confirmed", 1, "[]", "[]", "", "[]", "", "", "", "", 0, 0, 10, 10))
-	compactSpec := func() *sqlmock.Rows {
-		return rows("id session_id status version acceptance_keys evidence created_at updated_at").
-			AddRow(specID, parentID, "confirmed", 1, "[]", "[]", 10, 10)
-	}
-	query("FROM specs WHERE id = ?").WithArgs(specID).WillReturnRows(compactSpec())
+	query("FROM specs WHERE id = ?").WithArgs(specID).
+		WillReturnRows(rows("id session_id status version acceptance_keys evidence created_at updated_at").
+			AddRow(specID, parentID, "confirmed", 1, "[]", "[]", 10, 10))
 	query("FROM tasks WHERE session_id = ? ORDER BY created_at ASC").WithArgs(parentID).WillReturnRows(rows("id"))
 	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE sessions SET archived = 1 WHERE id = ?")).WithArgs(parentID).
+	readUnarchivedParent()
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE sessions SET archived = ? WHERE id = ?")).WithArgs(1, parentID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
-	mock.ExpectBegin()
-	query("FROM specs WHERE session_id = ?").WithArgs(parentID).WillReturnRows(compactSpec())
-	mock.ExpectExec(regexp.QuoteMeta("ON CONFLICT(id) DO UPDATE SET status=excluded.status")).
-		WithArgs(specID, parentID, "archived", 2, "[]", "[]", 10, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+	query("SELECT status FROM specs WHERE session_id = ?").WithArgs(parentID).WillReturnRows(rows("status").AddRow("confirmed"))
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE specs SET status = ?, version = version + 1, updated_at = ? WHERE session_id = ?")).
+		WithArgs("archived", sqlmock.AnyArg(), parentID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 	query("SELECT status, version, COALESCE(goal,'')").WithArgs(parentID).
 		WillReturnRows(rows("status version goal constraints evidence").AddRow("archived", 2, "", "[]", "[]"))
 	query("SELECT COALESCE(parent_id,'') FROM sessions WHERE id = ?").WithArgs(parentID).
 		WillReturnRows(rows("parent_id").AddRow("main"))
-	readParent(1)
 	query("FROM sqlite_master WHERE type='table' AND name = ?").WithArgs("messages").WillReturnRows(rows("one"))
 	var archived struct {
 		OK      bool

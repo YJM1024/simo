@@ -8,9 +8,15 @@ import (
 	"simo/internal/core/eventlog"
 )
 
+type turnAdmissionWrite func(context.Context, *sql.Tx, TurnRecord) error
+
 // admitTurn commits the messages, route, idempotency receipt, and public
 // creation events before any memory, workflow, or model work starts.
 func (m *Module) admitTurn(ctx context.Context, turn TurnRecord, user, reply Message, reason string) error {
+	return m.admitTurnWithWrite(ctx, turn, user, reply, reason, nil)
+}
+
+func (m *Module) admitTurnWithWrite(ctx context.Context, turn TurnRecord, user, reply Message, reason string, write turnAdmissionWrite) error {
 	entries := make([]eventlog.Entry, 0, 4)
 	if user.RoutedFrom != "" {
 		entries = append(entries, eventlog.Entry{Type: eventlog.TypeMessageRouted, Payload: map[string]any{
@@ -27,6 +33,11 @@ func (m *Module) admitTurn(ctx context.Context, turn TurnRecord, user, reply Mes
 	}}, eventlog.Entry{Type: eventlog.TypeMessageCreated, Payload: reply})
 
 	durable, err := m.events.AppendWith(ctx, entries, func(tx *sql.Tx) error {
+		if write != nil {
+			if err := write(ctx, tx, turn); err != nil {
+				return err
+			}
+		}
 		if err := insertTurn(ctx, tx, turn); err != nil {
 			return err
 		}

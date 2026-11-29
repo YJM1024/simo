@@ -148,7 +148,7 @@ func TestIntegrationFiveCardsErrorsReplaysAndExpiry(t *testing.T) {
 	}
 	badAction := fiveHTTP(t, mux, "POST", base+"/actions/missing", nil, 400)
 	repeated := fiveHTTP(t, mux, "POST", base+"/actions/missing", nil, 400)
-	if repeated["idempotent"] != true || !reflect.DeepEqual(repeated["error"], badAction["error"]) {
+	if repeated["idempotent"] != nil || !reflect.DeepEqual(repeated["error"], badAction["error"]) {
 		t.Fatal(repeated)
 	}
 	fiveHTTP(t, mux, "PATCH", base, map[string]any{"status": "disabled"}, 200)

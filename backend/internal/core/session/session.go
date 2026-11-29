@@ -9,6 +9,9 @@ import (
 // ErrNotFound distinguishes a missing session from a backing-store failure.
 var ErrNotFound = errors.New("会话不存在")
 
+// ErrArchived identifies writes blocked by an archived session or draft parent.
+var ErrArchived = errors.New("会话已归档（只读）")
+
 // Session 是会话投影；Children 只在 tree 响应中填充。
 type Session struct {
 	ID           string    `json:"id"`

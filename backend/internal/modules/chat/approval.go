@@ -36,6 +36,14 @@ type Approval struct {
 
 var errApprovalNotFound = errors.New("审批不存在")
 
+type approvalWriteError struct {
+	cause    error
+	inserted bool
+}
+
+func (e *approvalWriteError) Error() string { return e.cause.Error() }
+func (e *approvalWriteError) Unwrap() error { return e.cause }
+
 func (m *Module) createApproval(ctx context.Context, sessionID, tool string, args map[string]any, risk, sandbox string) (Approval, error) {
 	raw, err := json.Marshal(args)
 	if err != nil {
@@ -69,6 +77,7 @@ func (m *Module) createApproval(ctx context.Context, sessionID, tool string, arg
 		return Approval{}, err
 	}
 	approval.deliveryTaskID = deliveryTaskID(ctx)
+	var inserted bool
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
 		if owner.ID != "" {
 			if _, err := tx.ExecContext(ctx, `UPDATE approvals SET status='superseded'
@@ -84,9 +93,10 @@ func (m *Module) createApproval(ctx context.Context, sessionID, tool string, arg
 			approval.ID, approval.Tool, approval.Args, approval.Status,
 			approval.Risk, approval.Sandbox, approval.SessionID, approval.CreatedAt,
 			approval.ExpiresAt, approval.TimeoutAction, deliveryContext, owner.ID, owner.Attempt)
+		inserted = err == nil
 		return err
 	}); err != nil {
-		return Approval{}, err
+		return Approval{}, &approvalWriteError{cause: err, inserted: inserted}
 	}
 	return approval, nil
 }

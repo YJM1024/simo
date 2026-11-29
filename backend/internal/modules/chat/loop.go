@@ -133,13 +133,21 @@ func (m *Module) startTurn(ctx context.Context, sessionID, text string, class me
 
 // startTurnInternal 用于卡片/团队等内部动作：不参与自动路由/任务分类，不触发内部副作用。
 func (m *Module) startTurnInternal(ctx context.Context, sessionID, text string, class messageClass, attachmentIDs []string, replyToMessageID string) (Message, error) {
+	return m.startTurnInternalWithAdmission(ctx, sessionID, text, class, attachmentIDs, replyToMessageID, nil)
+}
+
+func (m *Module) startTurnInternalWithAdmission(ctx context.Context, sessionID, text string, class messageClass, attachmentIDs []string, replyToMessageID string, write turnAdmissionWrite) (Message, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return m.startTurnExplicit(withInternalTurn(ctx), sessionID, text, class, attachmentIDs, replyToMessageID, false)
+	return m.startTurnWithAdmission(withInternalTurn(ctx), sessionID, text, class, attachmentIDs, replyToMessageID, false, write)
 }
 
 func (m *Module) startTurnExplicit(ctx context.Context, sessionID, text string, class messageClass, attachmentIDs []string, replyToMessageID string, explicitSession bool) (Message, error) {
+	return m.startTurnWithAdmission(ctx, sessionID, text, class, attachmentIDs, replyToMessageID, explicitSession, nil)
+}
+
+func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text string, class messageClass, attachmentIDs []string, replyToMessageID string, explicitSession bool, write turnAdmissionWrite) (Message, error) {
 	text = strings.TrimSpace(text)
 	attachmentIDs = uniqueStrings(attachmentIDs)
 	if text == "" && len(attachmentIDs) == 0 {
@@ -162,6 +170,9 @@ func (m *Module) startTurnExplicit(ctx context.Context, sessionID, text string, 
 	internal := isInternalTurn(ctx) || isInternalControlText(text)
 	if drafts, ok := m.sessions.(coresession.DraftService); ok && drafts.IsDraft(ctx, sessionID) {
 		materialized, found, err := drafts.MaterializeDraft(ctx, sessionID)
+		if errors.Is(err, coresession.ErrArchived) {
+			return Message{}, newRequestError(codeSessionArchived, "父会话已归档（只读），请先恢复")
+		}
 		if err != nil {
 			return Message{}, newRequestError(codeInternal, "物化草稿会话失败: "+err.Error())
 		}
@@ -309,7 +320,7 @@ func (m *Module) startTurnExplicit(ctx context.Context, sessionID, text string, 
 		reply.RoutedFrom = originalSessionID
 		reply.RoutedTo = sessionID
 	}
-	if err := m.admitTurn(ctx, turn, user, reply, routeReason); err != nil {
+	if err := m.admitTurnWithWrite(ctx, turn, user, reply, routeReason, write); err != nil {
 		return Message{}, fmt.Errorf("保存会话回合失败: %w", err)
 	}
 

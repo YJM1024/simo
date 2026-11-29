@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -21,12 +24,14 @@ import (
 	"simo/internal/core/eventlog"
 	"simo/internal/platform/llm"
 	"simo/internal/platform/neutralize"
+	"simo/internal/platform/workspace"
 )
 
 const (
 	maxToolOutputBytes  = 64 * 1024
 	maxGlobResults      = 100
 	maxGrepMatches      = 250
+	maxGrepFileBytes    = 2 << 20
 	defaultShellTimeout = 120 * time.Second
 )
 
@@ -736,8 +741,7 @@ func (m *Module) toolGrep(args map[string]any, sandbox string) string {
 	if strings.TrimSpace(base) == "" {
 		base = "."
 	}
-	include := strings.TrimSpace(stringArg(args, "include"))
-	root, err := m.resolveToolPath(base, sandbox)
+	basePath, err := m.resolveToolPath(base, sandbox)
 	if err != nil {
 		return fmt.Sprintf("Error: %v (code=path_denied)", err)
 	}
@@ -745,26 +749,97 @@ func (m *Module) toolGrep(args map[string]any, sandbox string) string {
 	if err != nil {
 		return fmt.Sprintf("Error: %v (code=path_denied)", err)
 	}
+	rootPath, configuredRoot, err := m.grepRoot(basePath, workspaceRoot, sandbox)
+	if err != nil {
+		return fmt.Sprintf("Error: %v (code=path_denied)", err)
+	}
+	start, err := filepath.Rel(rootPath, basePath)
+	if err != nil || !filepath.IsLocal(start) {
+		return fmt.Sprintf("Error: %v (code=path_denied)", workspace.ErrEscape)
+	}
+	root, err := openGrepStorage(rootPath)
+	if err != nil {
+		return "（无匹配）"
+	}
+	defer root.Close()
+	prefix, err := filepath.Rel(workspaceRoot, rootPath)
+	if err != nil {
+		// An explicitly allowed path on a different volume has no workspace-relative name.
+		prefix = "."
+	}
+	include := strings.TrimSpace(stringArg(args, "include"))
+	return searchGrepFiles(root.FS(), func(name string) (io.ReadCloser, error) {
+		file, err := workspace.OpenRegularFile(root, filepath.FromSlash(name), configuredRoot)
+		if err != nil {
+			return nil, err
+		}
+		return file, nil
+	}, filepath.ToSlash(start), filepath.ToSlash(prefix), include, re)
+}
+
+func (m *Module) grepRoot(base, workspaceRoot, sandbox string) (string, string, error) {
+	if isInsideAny(base, []string{workspaceRoot}) {
+		return workspaceRoot, m.sandbox.Workspace, nil
+	}
+	if m.sandbox.Artifacts != "" {
+		artifactRoot, err := canonicalizePath(m.sandbox.Artifacts)
+		if err != nil && sandbox != sandboxFullAccess {
+			return "", "", err
+		}
+		if err == nil && isInsideAny(base, []string{artifactRoot}) {
+			return artifactRoot, m.sandbox.Artifacts, nil
+		}
+	}
+	if sandbox == sandboxFullAccess {
+		return filepath.Dir(base), "", nil
+	}
+	return "", "", workspace.ErrEscape
+}
+
+func openGrepStorage(rootPath string) (*os.Root, error) {
+	absolute, err := filepath.Abs(rootPath)
+	if err != nil {
+		return nil, err
+	}
+	volumeRoot := filepath.VolumeName(absolute) + string(filepath.Separator)
+	relative, err := filepath.Rel(volumeRoot, absolute)
+	if err != nil {
+		return nil, err
+	}
+	return workspace.OpenStorageDir(volumeRoot, relative, false)
+}
+
+func searchGrepFiles(tree fs.FS, openFile func(string) (io.ReadCloser, error), start, prefix, include string, re *regexp.Regexp) string {
 	var out strings.Builder
 	matches := 0
-	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() {
-			if entry != nil && entry.IsDir() && entry.Name() == ".git" {
-				return filepath.SkipDir
+	_ = fs.WalkDir(tree, start, func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			if entry.Name() == ".git" {
+				return fs.SkipDir
 			}
+			return nil
+		}
+		if !entry.Type().IsRegular() && entry.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
 		if include != "" {
-			if ok, _ := filepath.Match(include, filepath.Base(path)); !ok {
+			if ok, _ := filepath.Match(include, entry.Name()); !ok {
 				return nil
 			}
 		}
-		data, err := os.ReadFile(path)
-		if err != nil || len(data) > 2<<20 {
+		file, err := openFile(name)
+		if err != nil {
 			return nil
 		}
-		rel, _ := filepath.Rel(workspaceRoot, path)
-		rel = filepath.ToSlash(rel)
+		data, err := io.ReadAll(io.LimitReader(file, maxGrepFileBytes+1))
+		file.Close()
+		if err != nil || len(data) > maxGrepFileBytes {
+			return nil
+		}
+		rel := path.Join(prefix, name)
 		for i, line := range strings.Split(string(data), "\n") {
 			if !re.MatchString(line) {
 				continue
@@ -772,7 +847,7 @@ func (m *Module) toolGrep(args map[string]any, sandbox string) string {
 			out.WriteString(fmt.Sprintf("%s:%d: %s\n", rel, i+1, truncateRunes(line, 2000)))
 			matches++
 			if matches >= maxGrepMatches {
-				return filepath.SkipAll
+				return fs.SkipAll
 			}
 		}
 		return nil

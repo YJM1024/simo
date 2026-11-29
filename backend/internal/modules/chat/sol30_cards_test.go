@@ -188,8 +188,16 @@ func (r *sol30CapturedReceipt) Match(value driver.Value) bool {
 }
 
 func sol30BeginCardAction(f loopFixture, actionID, hash string) {
+	sol30LookupUnclaimedCardAction(f, actionID, hash)
+	sol30ClaimCardAction(f, actionID, hash)
+}
+
+func sol30LookupUnclaimedCardAction(f loopFixture, actionID, hash string) {
 	f.sql.ExpectQuery("SELECT status,result_json FROM card_action_receipts").WithArgs("card", actionID, hash).
 		WillReturnError(sql.ErrNoRows)
+}
+
+func sol30ClaimCardAction(f loopFixture, actionID, hash string) {
 	f.write("INSERT INTO card_action_receipts", "card", actionID, hash,
 		"card:"+actionID+":"+hash, sqlmock.AnyArg(), sqlmock.AnyArg())
 }
@@ -248,13 +256,14 @@ func TestUnitSol30CardActionFailureReceiptsDoNotSubmitCard(t *testing.T) {
 	for _, tc := range []struct {
 		name, action, actionID, route, code string
 		status                              int
+		lookup, claim                       bool
 	}{
-		{"unknown agent binding", "chat.send", "absent", "", "CARD_ACTION_UNKNOWN", 400},
-		{"closed session rejects agent dispatch", "chat.send", "inspect", "agent", "CARD_AGENT_FAILED", 500},
-		{"removed action", "removed.action", "inspect", "action", "CARD_ACTION_UNKNOWN", 400},
-		{"destructive action", "session.delete", "inspect", "action", "DENIED_R4", 403},
-		{"never policy", "workflow.start", "inspect", "action", "DENIED_NEVER", 403},
-		{"unsafe decision origin", "permission.approve", "inspect", "action", "CARD_ACTION_FAILED", 500},
+		{"unknown agent binding", "chat.send", "absent", "", "CARD_ACTION_UNKNOWN", 400, false, false},
+		{"closed session rejects agent dispatch", "chat.send", "inspect", "agent", "CARD_AGENT_FAILED", 500, true, true},
+		{"removed action", "removed.action", "inspect", "action", "CARD_ACTION_UNKNOWN", 400, false, false},
+		{"destructive action", "session.delete", "inspect", "action", "DENIED_R4", 403, true, false},
+		{"never policy", "workflow.start", "inspect", "action", "DENIED_NEVER", 403, true, false},
+		{"unsafe decision origin", "permission.approve", "inspect", "action", "HUMAN_DECISION_REQUIRED", 403, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := unitLoop(t)
@@ -264,14 +273,22 @@ func TestUnitSol30CardActionFailureReceiptsDoNotSubmitCard(t *testing.T) {
 			sol30Object(t, schema["actions"].([]any)[0])["route"] = tc.route
 			sol30CardRow(t, f, "owner", "active", schema)
 			hash := hashCardPayload([]byte("{}"))
-			sol30BeginCardAction(f, tc.actionID, hash)
-			receipt := sol30FinishCardAction(f, "error", tc.actionID, hash)
+			if tc.lookup {
+				sol30LookupUnclaimedCardAction(f, tc.actionID, hash)
+			}
+			var receipt *sol30CapturedReceipt
+			if tc.claim {
+				sol30ClaimCardAction(f, tc.actionID, hash)
+				receipt = sol30FinishCardAction(f, "error", tc.actionID, hash)
+			}
 			result := sol30Request(t, f.m, "POST", "/api/cards/card/actions/"+tc.actionID, "{}", "", tc.status)
 			data := sol30ErrorCode(t, result, tc.code)
-			if receipt.result.OK || receipt.result.Status != tc.status || receipt.result.CardID != "card" ||
-				receipt.result.ActionID != tc.actionID || !reflect.DeepEqual(receipt.result.Error, data) ||
-				len(f.events.entries) != 0 {
-				t.Fatalf("failure request unexpectedly submitted card: receipt=%+v, events=%v", receipt.result, f.events.entries)
+			if len(f.events.entries) != 0 {
+				t.Fatalf("failure request unexpectedly submitted card: %v", f.events.entries)
+			}
+			if receipt != nil && (receipt.result.OK || receipt.result.Status != tc.status || receipt.result.CardID != "card" ||
+				receipt.result.ActionID != tc.actionID || !reflect.DeepEqual(receipt.result.Error, data)) {
+				t.Fatalf("failed dispatch lost its result: %+v", receipt.result)
 			}
 			if tc.route == "agent" && !strings.Contains(data["message"].(string), "会话已归档") {
 				t.Fatalf("agent turn refusal omitted archive reason: %v", data)
@@ -288,10 +305,11 @@ func TestUnitSol30CardActionRequiresApproval(t *testing.T) {
 	const raw = `{"title":"Review manifest"}`
 	const signedArgs = `{"sessionId":"owner","title":"Review manifest"}`
 	hash := hashCardPayload([]byte(raw))
-	sol30BeginCardAction(f, "inspect", hash)
+	sol30LookupUnclaimedCardAction(f, "inspect", hash)
 	tool := coreaction.ToolName("workflow.start")
 	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", tool,
 		"args:"+signedArgs, "args:"+signedArgs).WillReturnError(sql.ErrNoRows)
+	sol30ClaimCardAction(f, "inspect", hash)
 	approvalID := &sol30GeneratedID{prefix: "appr"}
 	f.write("INSERT INTO approvals", approvalID, tool, signedArgs, "pending", "R3", sandboxWorkspaceWrite, "owner",
 		sqlmock.AnyArg(), sqlmock.AnyArg(), "deny_and_pause", []byte(`{"taskId":""}`), "", 0)
@@ -527,9 +545,10 @@ func TestUnitSol30CardActionGrantIsScopedToCardOwner(t *testing.T) {
 	const raw = `{"sessionId":"foreign","title":"Review quotes"}`
 	const signedArgs = `{"sessionId":"owner","title":"Review quotes"}`
 	hash := hashCardPayload([]byte(raw))
-	sol30BeginCardAction(f, "inspect", hash)
+	sol30LookupUnclaimedCardAction(f, "inspect", hash)
 	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", coreaction.ToolName("workflow.start"),
 		"args:"+signedArgs, "args:"+signedArgs).WillReturnRows(sqlmock.NewRows([]string{"ok"}).AddRow(1))
+	sol30ClaimCardAction(f, "inspect", hash)
 	f.write("UPDATE message_cards SET status=", "submitted", sqlmock.AnyArg(), "card")
 	receipt := sol30FinishCardAction(f, "done", "inspect", hash)
 

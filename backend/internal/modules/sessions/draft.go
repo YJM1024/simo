@@ -75,11 +75,17 @@ func (m *Module) MaterializeDraft(ctx context.Context, id string) (Session, bool
 	if existing, err := getSession(ctx, m.store, id); err == nil {
 		delete(m.drafts, id)
 		return existing, true, nil
-	}
-	if _, err := getSession(ctx, m.store, draft.ParentID); err != nil {
-		return Session{}, false, fmt.Errorf("草稿父会话不存在: %w", err)
+	} else if !errors.Is(err, ErrNotFound) {
+		return Session{}, false, err
 	}
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		parent, err := scanSession(tx.QueryRowContext(ctx, sessionByID, draft.ParentID))
+		if err != nil {
+			return fmt.Errorf("检查草稿父会话失败: %w", err)
+		}
+		if parent.Archived != 0 {
+			return fmt.Errorf("%w: 父会话已归档", ErrArchived)
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, parent_id, title, created_at, archived, pinned, owner_agent_id)
 			VALUES (?, ?, ?, ?, 0, 0, ?)`, draft.ID, draft.ParentID, draft.Title, draft.CreatedAt, draft.OwnerAgentID); err != nil {
 			return err
@@ -119,104 +125,109 @@ func (m *Module) treeRoot(ctx context.Context, parentID string) string {
 
 // cleanupEmptySessions 清理启动时没有任何消息、没有子会话/任务引用的空会话（保留 main）。
 func (m *Module) cleanupEmptySessions(ctx context.Context) {
-	rows, err := m.store.Query(ctx, `SELECT id, parent_id FROM sessions`)
-	if err != nil {
-		m.log.Warn("清理空会话：读取 sessions 失败", "err", err)
-		return
-	}
-	type row struct{ id, parent string }
-	all := make([]row, 0, 16)
-	children := map[string]bool{}
-	for rows.Next() {
-		var item row
-		if rows.Scan(&item.id, &item.parent) == nil {
-			all = append(all, item)
-			children[item.parent] = true
-		}
-	}
-	_ = rows.Close()
-
-	refs := make(map[string]bool)
-	if m.hasTable(ctx, "messages") {
-		if refRows, err := m.store.Query(ctx, `SELECT DISTINCT session_id FROM messages`); err == nil {
-			for refRows.Next() {
-				var id string
-				if refRows.Scan(&id) == nil {
-					refs[id] = true
-				}
-			}
-			_ = refRows.Close()
-		}
-	}
-	for _, table := range []string{"tasks", "workflows", "schedules"} {
-		if !m.hasTable(ctx, table) {
-			continue
-		}
-		if refRows, err := m.store.Query(ctx, `SELECT DISTINCT session_id FROM `+table); err == nil {
-			for refRows.Next() {
-				var id string
-				if refRows.Scan(&id) == nil {
-					refs[id] = true
-				}
-			}
-			_ = refRows.Close()
-		}
-	}
-	for _, table := range []string{"teams", "team_members"} {
-		if !m.hasTable(ctx, table) {
-			continue
-		}
-		column := "lead_session_id"
-		if table == "team_members" {
-			column = "session_id"
-		}
-		if refRows, err := m.store.Query(ctx, `SELECT DISTINCT `+column+` FROM `+table); err == nil {
-			for refRows.Next() {
-				var id string
-				if refRows.Scan(&id) == nil {
-					refs[id] = true
-				}
-			}
-			_ = refRows.Close()
-		}
-	}
-	remove := make([]string, 0, 8)
-	for _, item := range all {
-		if item.id == DefaultSessionID || item.id == "" {
-			continue
-		}
-		if refs[item.id] || children[item.id] {
-			continue
-		}
-		remove = append(remove, item.id)
-	}
-	if len(remove) == 0 {
-		m.log.Info("空会话清理完成", "count", 0)
-		return
-	}
-	placeholders := make([]string, len(remove))
-	args := make([]any, len(remove))
-	for i, id := range remove {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	in := strings.Join(placeholders, ",")
+	var removed []string
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		removed, err = emptySessionIDs(ctx, tx)
+		if err != nil || len(removed) == 0 {
+			return err
+		}
+		placeholders := make([]string, len(removed))
+		args := make([]any, len(removed))
+		for i, id := range removed {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		in := strings.Join(placeholders, ",")
 		for _, table := range []string{"spec_transitions", "spec_evidence", "specs", "session_overviews"} {
-			if !m.hasTableTx(ctx, tx, table) {
+			exists, err := cleanupTableExists(ctx, tx, table)
+			if err != nil {
+				return err
+			}
+			if !exists {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE session_id IN (`+in+`)`, args...); err != nil {
-				return err
+				return fmt.Errorf("删除 %s: %w", table, err)
 			}
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id IN (`+in+`)`, args...)
-		return err
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id IN (`+in+`)`, args...); err != nil {
+			return fmt.Errorf("删除 sessions: %w", err)
+		}
+		return nil
 	}); err != nil {
-		m.log.Warn("清理空会话失败", "err", err, "count", len(remove))
+		m.log.Warn("清理空会话失败", "err", err)
 		return
 	}
-	m.log.Info("已清理空会话", "count", len(remove), "ids", strings.Join(remove, ","))
+	if len(removed) == 0 {
+		m.log.Info("空会话清理完成", "count", 0)
+		return
+	}
+	m.log.Info("已清理空会话", "count", len(removed), "ids", strings.Join(removed, ","))
+}
+
+func emptySessionIDs(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	all := make([]string, 0, 16)
+	refs := make(map[string]bool)
+	err := scanCleanupRows(ctx, tx, "sessions", `SELECT id, parent_id FROM sessions`, func(rows *sql.Rows) error {
+		var id, parent string
+		if err := rows.Scan(&id, &parent); err != nil {
+			return err
+		}
+		all = append(all, id)
+		refs[parent] = true
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, table := range []string{"messages", "tasks", "workflows", "schedules", "teams", "team_members"} {
+		exists, err := cleanupTableExists(ctx, tx, table)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			continue
+		}
+		column := "session_id"
+		if table == "teams" {
+			column = "lead_session_id"
+		}
+		if err := scanCleanupRows(ctx, tx, table, `SELECT DISTINCT `+column+` FROM `+table, func(rows *sql.Rows) error {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			refs[id] = true
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	remove := make([]string, 0, 8)
+	for _, id := range all {
+		if id != DefaultSessionID && id != "" && !refs[id] {
+			remove = append(remove, id)
+		}
+	}
+	return remove, nil
+}
+
+func scanCleanupRows(ctx context.Context, tx *sql.Tx, table, query string, scan func(*sql.Rows) error) error {
+	rows, err := tx.QueryContext(ctx, query)
+	if err != nil {
+		return fmt.Errorf("查询 %s: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return fmt.Errorf("读取 %s 记录: %w", table, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("遍历 %s: %w", table, err)
+	}
+	return nil
 }
 
 func (m *Module) hasTable(ctx context.Context, table string) bool {
@@ -224,7 +235,14 @@ func (m *Module) hasTable(ctx context.Context, table string) bool {
 	return m.store.QueryRow(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&one) == nil
 }
 
-func (m *Module) hasTableTx(ctx context.Context, tx *sql.Tx, table string) bool {
+func cleanupTableExists(ctx context.Context, tx *sql.Tx, table string) (bool, error) {
 	var one int
-	return tx.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&one) == nil
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("检查 %s 表: %w", table, err)
+	}
+	return true, nil
 }
