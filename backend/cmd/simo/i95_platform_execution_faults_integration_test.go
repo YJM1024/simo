@@ -79,13 +79,8 @@ func TestIntegrationOfflineWorkerRecoversItsAtomicTaskAndStepWrites(t *testing.T
 			if err := site.db.QueryRow(t.Context(), `SELECT count(*) FROM task_artifacts WHERE task_id=?`, item.ID).Scan(&reports); err != nil || reports != 0 {
 				t.Fatalf("rejected offline transition left a report: %d / %v", reports, err)
 			}
-			reportFolder, err := site.sandbox.TaskArea([]string{"main"}, item.ID, "_internal")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.Stat(filepath.Join(reportFolder, "report-attempt-1.md")); !os.IsNotExist(err) {
-				t.Fatalf("rejected offline transition exposed a physical report: %v", err)
-			}
+			reportFolder := i95TaskArtifactArea(t, site, []string{"main"}, item.ID, "_internal")
+			i95RequireNoTaskArtifactFiles(t, reportFolder)
 			i95ExecSQL(t, site.db, `DROP TRIGGER refuse_offline_transition`)
 			if fault.freshAttempt {
 				i95HTTP(t, site, "POST", base+"/retry", nil, 200)
@@ -117,10 +112,9 @@ func TestIntegrationOfflineWorkerRecoversItsAtomicTaskAndStepWrites(t *testing.T
 				t.Fatalf("repair did not produce the expected report: %d / %v", reports, err)
 			}
 			if fault.final == coretask.StatusDone {
-				file := filepath.Join(reportFolder, fmt.Sprintf("report-attempt-%d.md", after.Attempt))
-				content, err := os.ReadFile(file)
-				if err != nil || !strings.Contains(string(content), fault.title) || !strings.Contains(string(content), after.Summary) {
-					t.Fatalf("published offline report did not match its committed outcome: %q / %v", content, err)
+				content := i95ReadTaskArtifactReport(t, site, reportFolder, item.ID, after.Attempt)
+				if !strings.Contains(content, fault.title) || !strings.Contains(content, after.Summary) {
+					t.Fatalf("published offline report did not match its committed outcome: %q", content)
 				}
 			}
 		})
@@ -558,10 +552,7 @@ func TestIntegrationChildReportKeepsItsOwnerOnRetry(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("authorized nested task did not start the real model")
 	}
-	area, err := site.sandbox.TaskArea([]string{"main", child.ID}, item.ID, "_internal")
-	if err != nil {
-		t.Fatal(err)
-	}
+	area := i95TaskArtifactArea(t, site, []string{"main", child.ID}, item.ID, "_internal")
 	i95ExecSQL(t, site.db, `ALTER TABLE sessions RENAME COLUMN parent_id TO stored_parent_owner`)
 	close(answering)
 	var failureID string
@@ -572,9 +563,7 @@ func TestIntegrationChildReportKeepsItsOwnerOnRetry(t *testing.T) {
 		}
 		return status == coretask.StatusFailed && failureID != "" && strings.Contains(reason, "保存任务报告失败")
 	})
-	if _, err := os.Stat(filepath.Join(area, "report-attempt-1.md")); !os.IsNotExist(err) {
-		t.Fatalf("the report escaped its ownership lookup failure: %v", err)
-	}
+	i95RequireNoTaskArtifactFiles(t, area)
 	var reports int
 	if err := site.db.QueryRow(t.Context(), `SELECT count(*) FROM task_artifacts WHERE task_id=?`, item.ID).Scan(&reports); err != nil || reports != 0 {
 		t.Fatalf("the unverifiable scope published metadata: %d / %v", reports, err)
@@ -591,9 +580,9 @@ func TestIntegrationChildReportKeepsItsOwnerOnRetry(t *testing.T) {
 		done = i95Decode[struct{ Task coretask.Task }](t, i95HTTP(t, site, "GET", path, nil, 200)).Task
 		return done.Status == coretask.StatusDone && done.EndMessageID != ""
 	})
-	if content, err := os.ReadFile(filepath.Join(area, "report-attempt-2.md")); err != nil || !strings.Contains(string(content), "子会话的交付凭据已核验") ||
+	if content := i95ReadTaskArtifactReport(t, site, area, item.ID, 2); !strings.Contains(content, "子会话的交付凭据已核验") ||
 		done.SessionID != child.ID || done.Attempt != 2 || done.EndMessageID == failureID || calls.Load() != 2 {
-		t.Fatalf("repaired work did not publish in its original nested scope: %+v / %q / %v", done, content, err)
+		t.Fatalf("repaired work did not publish in its original nested scope: %+v / %q", done, content)
 	}
 }
 
@@ -1045,10 +1034,7 @@ func TestIntegrationTaskReportWaitsForAReadableDeliveryReceipt(t *testing.T) {
 	i95Await(t, "the worker to reject both terminal receipts while the delivery size is unreadable", func() bool {
 		return strings.Count(capture.snapshot(), "unknown imported bytes") >= 2
 	})
-	area, err := site.sandbox.TaskArea([]string{"main"}, item.ID, "_internal")
-	if err != nil {
-		t.Fatal(err)
-	}
+	area := i95TaskArtifactArea(t, site, []string{"main"}, item.ID, "_internal")
 	var status, end string
 	var internal, completion int
 	if err := site.db.QueryRow(t.Context(), `SELECT status,end_message_id,
@@ -1057,9 +1043,7 @@ func TestIntegrationTaskReportWaitsForAReadableDeliveryReceipt(t *testing.T) {
 		Scan(&status, &end, &internal, &completion); err != nil || status != coretask.StatusRunning || end != "" || internal != 0 || completion != 0 || requests.Load() != 1 {
 		t.Fatalf("unreadable delivery published a premature report or receipt: %q %q / %d %d / %v", status, end, internal, completion, err)
 	}
-	if _, err := os.Stat(filepath.Join(area, "report-attempt-1.md")); !os.IsNotExist(err) {
-		t.Fatalf("failed terminal transaction exposed a draft file: %v", err)
-	}
+	i95RequireNoTaskArtifactFiles(t, area)
 	i95ExecSQL(t, site.db, `UPDATE task_artifacts SET size=? WHERE id=?`, len(contents), artifactID)
 	path := "/api/sessions/main/tasks/" + item.ID
 	canceled := i95Decode[struct{ Task coretask.Task }](t, i95HTTP(t, site, "POST", path+"/cancel", nil, 200)).Task
@@ -1076,8 +1060,8 @@ func TestIntegrationTaskReportWaitsForAReadableDeliveryReceipt(t *testing.T) {
 	if data := i95HTTP(t, site, "GET", "/api/artifacts/"+artifactID+"/content", nil, 200); string(data) != contents {
 		t.Fatalf("retry rewrote the user's existing delivery: %q", data)
 	}
-	if bytes, err := os.ReadFile(filepath.Join(area, "report-attempt-2.md")); err != nil || !strings.Contains(string(bytes), "原始签字送达记录已复核") {
-		t.Fatalf("repaired task did not write the new attempt's report: %q / %v", bytes, err)
+	if bytes := i95ReadTaskArtifactReport(t, site, area, item.ID, 2); !strings.Contains(bytes, "原始签字送达记录已复核") {
+		t.Fatalf("repaired task did not write the new attempt's report: %q", bytes)
 	}
 }
 

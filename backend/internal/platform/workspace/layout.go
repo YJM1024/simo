@@ -55,6 +55,25 @@ func (p *Policy) TaskArea(sessionPath []string, taskID, area string) (string, er
 	return checkedPath(filepath.Join(base, "tasks", taskID, area))
 }
 
+// TaskArtifactDir returns the task's output or report directory relative to Artifacts.
+func (p *Policy) TaskArtifactDir(sessionPath []string, taskID, area string) (string, error) {
+	if area != "output" && area != "_internal" {
+		return "", fmt.Errorf("%w: artifact area %q", ErrInvalidTaskPath, area)
+	}
+	dir, err := p.TaskArea(sessionPath, taskID, area)
+	if err != nil {
+		return "", err
+	}
+	relative, err := filepath.Rel(p.Workspace, dir)
+	if err != nil {
+		return "", err
+	}
+	if _, err := checkedPath(filepath.Join(p.Artifacts, relative)); err != nil {
+		return "", err
+	}
+	return relative, nil
+}
+
 func (p *Policy) SpecFile(sessionPath []string) (string, error) {
 	base, err := p.sessionBase(sessionPath)
 	if err != nil {

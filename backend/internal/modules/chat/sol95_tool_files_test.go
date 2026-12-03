@@ -121,8 +121,10 @@ func TestUnitSol95EditReportsDeliveryRegistrationFailureWithoutIncompleteCopy(t 
 	f.sql.ExpectBegin()
 	f.sql.ExpectQuery("SELECT EXISTS").WithArgs(delivery, coreTask.ArtifactDeliveryKindUser, name, "task-one", "session:main", "main").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	id := &sol30GeneratedID{prefix: "artifact-"}
 	f.sql.ExpectExec("INSERT INTO task_artifacts").
-		WithArgs(sqlmock.AnyArg(), "task-one", name, mime.TypeByExtension(".txt"), len("review: accepted"), sqlmock.AnyArg(), coreTask.ArtifactDeliveryKindUser, delivery).
+		WithArgs(id, "task-one", name, sqlmock.AnyArg(), mime.TypeByExtension(".txt"), len("review: accepted"), sqlmock.AnyArg(),
+			coreTask.ArtifactDeliveryKindUser, coreTask.ArtifactStorageArtifacts).
 		WillReturnError(errors.New("cannot register delivery"))
 	f.sql.ExpectRollback()
 	result = f.m.executeApprovedTool("edit", map[string]any{"file_path": relative, "old_string": "draft", "new_string": "accepted"},
@@ -134,8 +136,25 @@ func TestUnitSol95EditReportsDeliveryRegistrationFailureWithoutIncompleteCopy(t 
 	if err != nil || string(body) != "review: accepted" {
 		t.Fatalf("source edit failed when separate delivery registration aborted: %q (%v)", body, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(delivery))); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(f.m.sandbox.Artifacts, filepath.Dir(filepath.FromSlash(delivery)), id.id)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unregistered public copy remained on disk: %v", err)
+	}
+}
+
+func TestUnitP4PublishedTaskArtifactAllowsReviewAndPreservesItsBytes(t *testing.T) {
+	m := unitToolModule(t)
+	snapshot := writeToolFixture(t, m.sandbox.Artifacts, "main/tasks/task-one/output/artifact-1", "reviewed")
+	if got := m.runTool(t.Context(), "main", "read", map[string]any{"file_path": snapshot}, sandboxWorkspaceWrite); got != "reviewed" {
+		t.Fatalf("snapshot review = %q", got)
+	}
+	for _, tool := range []string{"write", "edit"} {
+		args := map[string]any{"file_path": snapshot, "content": "changed", "old_string": "reviewed", "new_string": "changed"}
+		if got := m.runTool(t.Context(), "main", tool, args, sandboxWorkspaceWrite); !strings.Contains(got, "任务产物只读") {
+			t.Fatalf("%s unexpectedly modified formal snapshot: %q", tool, got)
+		}
+	}
+	if body, err := os.ReadFile(snapshot); err != nil || string(body) != "reviewed" {
+		t.Fatalf("formal snapshot was modified: %q (%v)", body, err)
 	}
 }
 

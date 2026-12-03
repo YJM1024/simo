@@ -191,8 +191,13 @@ func expectGeneratedArtifact(f loopFixture, sessionID, owner, relative, filename
 	f.sql.ExpectQuery("SELECT EXISTS").
 		WithArgs(relative, coreTask.ArtifactDeliveryKindUser, filename, owner, "session:"+sessionID, sessionID).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	f.record("INSERT INTO task_artifacts", id, owner, filename, mime, length, sqlmock.AnyArg(),
-		coreTask.ArtifactDeliveryKindUser, relative)
+	if owner == "session:"+sessionID {
+		f.record("INSERT INTO task_artifacts", id, owner, filename, mime, length, sqlmock.AnyArg(),
+			coreTask.ArtifactDeliveryKindUser, relative)
+	} else {
+		f.record("INSERT INTO task_artifacts", id, owner, filename, sqlmock.AnyArg(), mime, length, sqlmock.AnyArg(),
+			coreTask.ArtifactDeliveryKindUser, coreTask.ArtifactStorageArtifacts)
+	}
 	f.sql.ExpectCommit()
 	return id
 }
@@ -201,12 +206,17 @@ func assertGeneratedArtifact(t *testing.T, m *Module, result, relative, filename
 	t.Helper()
 	doc := sol30ToolResult(t, result)
 	artifact := sol30Object(t, doc["artifact"])
-	if doc["ok"] != true || artifact["id"] != id.id || artifact["path"] != "workspace/"+relative ||
+	scope, root := coreTask.ArtifactStorageWorkspace, m.sandbox.Workspace
+	if strings.Contains(relative, "/tasks/") {
+		scope, root = coreTask.ArtifactStorageArtifacts, m.sandbox.Artifacts
+		relative = filepath.ToSlash(filepath.Join(filepath.Dir(filepath.FromSlash(relative)), id.id))
+	}
+	if doc["ok"] != true || artifact["id"] != id.id || artifact["path"] != scope+"/"+relative ||
 		artifact["name"] != filename || artifact["size"] != float64(len(expected)) ||
 		artifact["previewUrl"] != "/api/artifacts/"+id.id+"/content" {
 		t.Fatalf("generated artifact result = %v", doc)
 	}
-	contents, err := os.ReadFile(filepath.Join(m.sandbox.Workspace, filepath.FromSlash(relative)))
+	contents, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
 	if err != nil || !bytes.Equal(contents, expected) {
 		t.Fatalf("published artifact contents = %v (%v)", len(contents), err)
 	}

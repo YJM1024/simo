@@ -18,7 +18,7 @@ import (
 )
 
 func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testing.T) {
-	for _, fault := range []string{"blocked report directory", "existing named directory", "metadata insert", "end receipt identity", "end notice"} {
+	for _, fault := range []string{"blocked report directory", "blocked task directory", "metadata insert", "end receipt identity", "end notice"} {
 		t.Run(fault, func(t *testing.T) {
 			started, finish := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
@@ -41,23 +41,13 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 			case <-time.After(8 * time.Second):
 				t.Fatal("worker did not open actual model stream")
 			}
-			dir, err := site.sandbox.TaskArea([]string{"main"}, item.ID, "_internal")
-			if err != nil {
-				t.Fatal(err)
-			}
-			firstPath := filepath.Join(dir, "report-attempt-1.md")
+			dir := i95TaskArtifactArea(t, site, []string{"main"}, item.ID, "_internal")
 			original := ""
 			switch fault {
 			case "blocked report directory":
-				if err := os.Remove(dir); err != nil {
-					t.Fatal(err)
-				}
 				original = dir
-			case "existing named directory":
-				if err := os.Mkdir(firstPath, 0755); err != nil {
-					t.Fatal(err)
-				}
-				original = filepath.Join(firstPath, "existing.txt")
+			case "blocked task directory":
+				original = filepath.Dir(dir)
 			case "metadata insert":
 				i95ExecSQL(t, site.db, `CREATE TRIGGER reject_report_publication BEFORE INSERT ON task_artifacts
 					WHEN NEW.name LIKE 'report-attempt-%' BEGIN SELECT RAISE(ABORT, 'report index unavailable'); END`)
@@ -71,6 +61,9 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 					BEGIN SELECT RAISE(ABORT, 'success receipt unavailable'); END`)
 			}
 			if original != "" {
+				if err := os.MkdirAll(filepath.Dir(original), 0700); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.WriteFile(original, []byte("保留原凭证"), 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -86,11 +79,8 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 				if data, err := os.ReadFile(original); err != nil || string(data) != "保留原凭证" {
 					t.Fatalf("publication overwrote the conflict: %q / %v", data, err)
 				}
-			} else if _, err := os.Stat(firstPath); !os.IsNotExist(err) {
-				t.Fatalf("failed SQLite publication left a physical report: %v", err)
-			}
-			if temporaries, err := filepath.Glob(filepath.Join(dir, ".report-*")); err != nil || len(temporaries) != 0 {
-				t.Fatalf("failed publication left staging files: %v / %v", temporaries, err)
+			} else {
+				i95RequireNoTaskArtifactFiles(t, dir)
 			}
 			for _, query := range []string{
 				"SELECT count(*) FROM task_artifacts WHERE task_id=?",
@@ -106,13 +96,15 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 				if err := os.Remove(original); err != nil {
 					t.Fatal(err)
 				}
-				if fault == "existing named directory" {
-					if err := os.Remove(firstPath); err != nil {
-						t.Fatal(err)
-					}
-				}
 			} else {
 				i95ExecSQL(t, site.db, "DROP TRIGGER reject_report_publication")
+			}
+			orphan := filepath.Join(dir, "art-abrupt-stop.md")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(orphan, []byte("未登记的上次写入"), 0600); err != nil {
+				t.Fatal(err)
 			}
 			path := "/api/sessions/main/tasks/" + item.ID
 			i95HTTP(t, site, "POST", path+"/retry", nil, 200)
@@ -120,8 +112,11 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 			if done.Attempt != 2 || done.EndMessageID == failed.EndMessageID || calls.Load() != 2 {
 				t.Fatalf("repaired report did not commit in a new attempt: %+v / %d", done, calls.Load())
 			}
-			if report, err := os.ReadFile(filepath.Join(dir, "report-attempt-2.md")); err != nil || !strings.Contains(string(report), "C-42") {
-				t.Fatalf("committed report = %q / %v", report, err)
+			if report := i95ReadTaskArtifactReport(t, site, dir, item.ID, 2); !strings.Contains(report, "C-42") {
+				t.Fatalf("committed report = %q", report)
+			}
+			if prior, err := os.ReadFile(orphan); err != nil || string(prior) != "未登记的上次写入" {
+				t.Fatalf("retry altered the prior unregistered report = %q (%v)", prior, err)
 			}
 			var name string
 			if err := site.db.QueryRow(t.Context(), "SELECT name FROM task_artifacts WHERE task_id=?", item.ID).Scan(&name); err != nil || name != "report-attempt-2.md" {

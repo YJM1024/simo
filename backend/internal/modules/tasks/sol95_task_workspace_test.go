@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -147,11 +146,10 @@ func TestUnitTaskResultPublishesInternalReportOnCommitAndRemovesFailedAttemptFil
 			older := sol95ReportWorkspacePath(p, task.ID, "report-attempt-2.md")
 			sol95PutArtifact(t, older, "previous durable report")
 			reportName := "report-attempt-3.md"
-			reportPath := sol95ReportWorkspacePath(p, task.ID, reportName)
+			area := filepath.Join("main", "conversations", "owner", "tasks", task.ID, "_internal")
+			directory := filepath.Join(p.Artifacts, area)
 			if name == "publish file" {
-				if err := os.Mkdir(reportPath, 0o700); err != nil {
-					t.Fatal(err)
-				}
+				sol95PutArtifact(t, directory, "original conflict")
 			}
 			content := "# 月结\n\n- 状态：done\n- 进度：100%\n- 尝试：3\n\n核对完成\n"
 			fault := errors.New("report transaction interrupted")
@@ -162,9 +160,9 @@ func TestUnitTaskResultPublishesInternalReportOnCommitAndRemovesFailedAttemptFil
 				WillReturnResult(sqlmock.NewResult(0, 1))
 			u.mock.ExpectQuery("SELECT COALESCE.*FROM sessions WHERE id").WithArgs(task.SessionID).
 				WillReturnRows(unitRows("parent", []driver.Value{"main"}))
-			artifact := u.mock.ExpectExec("INSERT INTO task_artifacts.*workspace_rel_path.*'workspace'").WithArgs(
-				&generatedTaskID{prefix: "art-"}, task.ID, reportName, "text/markdown", len(content), a, "internal",
-				fmt.Sprintf("main/conversations/owner/tasks/%s/_internal/%s", task.ID, reportName))
+			id := &generatedTaskID{prefix: "art-"}
+			artifact := u.mock.ExpectExec("INSERT INTO task_artifacts").WithArgs(
+				id, task.ID, reportName, a, "text/markdown", len(content), a, "internal", coretask.ArtifactStorageArtifacts)
 			if name == "metadata write" {
 				artifact.WillReturnError(fault)
 			} else {
@@ -194,6 +192,7 @@ func TestUnitTaskResultPublishesInternalReportOnCommitAndRemovesFailedAttemptFil
 			if saved != (name == "commit") {
 				t.Fatalf("report save accepted = %v", saved)
 			}
+			reportPath := filepath.Join(directory, id.value+".md")
 			if saved {
 				sol95TaskReadFile(t, reportPath, content)
 				if events := u.recorded.items; len(events) != 2 || events[0].kind != eventlog.TypeMessageCreated ||
@@ -202,22 +201,17 @@ func TestUnitTaskResultPublishesInternalReportOnCommitAndRemovesFailedAttemptFil
 				}
 			} else {
 				if name == "publish file" {
-					if info, err := os.Stat(reportPath); err != nil || !info.IsDir() {
-						t.Fatalf("existing directory was changed: %v, %v", info, err)
-					}
+					sol95TaskReadFile(t, directory, "original conflict")
 				} else {
 					sol95TaskAbsent(t, reportPath)
 				}
 				u.quiet(t)
 			}
 			sol95TaskReadFile(t, older, "previous durable report")
-			entries, err := os.ReadDir(filepath.Dir(reportPath))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, item := range entries {
-				if strings.HasPrefix(item.Name(), ".report-") {
-					t.Errorf("report staging file was not removed: %s", item.Name())
+			if name == "commit failed" {
+				entries, err := os.ReadDir(directory)
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("rolled-back report directory = %v (%v)", entries, err)
 				}
 			}
 		})

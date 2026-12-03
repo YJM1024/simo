@@ -85,6 +85,7 @@ const (
 
 	ArtifactStorageLegacy    = "legacy_artifacts"
 	ArtifactStorageWorkspace = "workspace"
+	ArtifactStorageArtifacts = "artifacts"
 )
 
 // Artifact 是任务产物元数据（M5）。

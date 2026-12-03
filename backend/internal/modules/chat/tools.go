@@ -357,7 +357,7 @@ func (m *Module) authorizeTool(sessionID, tool string, args map[string]any) tool
 			return m.sandboxDenied(auth, tool, "read-only 模式禁止写")
 		}
 		raw := stringArg(args, "file_path")
-		if _, err := m.resolveToolPath(raw, auth.sandbox); err != nil {
+		if _, err := m.resolveToolWritePath(raw, auth.sandbox); err != nil {
 			return m.sandboxDenied(auth, tool, err.Error())
 		}
 		auth.needsApproval = true
@@ -737,7 +737,7 @@ func (m *Module) revalidateApproved(tool string, args map[string]any, sandbox st
 		if sandbox == sandboxReadOnly {
 			return errors.New("Error: approved write denied under read-only (code=sandbox_denied)")
 		}
-		if _, err := m.resolveToolPath(stringArg(args, "file_path"), sandbox); err != nil {
+		if _, err := m.resolveToolWritePath(stringArg(args, "file_path"), sandbox); err != nil {
 			return fmt.Errorf("Error: %v (code=sandbox_denied)", err)
 		}
 	}
@@ -969,7 +969,7 @@ func searchGrepFiles(tree fs.FS, openFile func(string) (io.ReadCloser, error), s
 }
 
 func (m *Module) toolWrite(ctx context.Context, sessionID string, args map[string]any, sandbox string) string {
-	abs, err := m.resolveToolPath(stringArg(args, "file_path"), sandbox)
+	abs, err := m.resolveToolWritePath(stringArg(args, "file_path"), sandbox)
 	if err != nil {
 		return fmt.Sprintf("Error: %v (code=path_denied)", err)
 	}
@@ -997,7 +997,7 @@ func (m *Module) toolWrite(ctx context.Context, sessionID string, args map[strin
 }
 
 func (m *Module) toolEdit(ctx context.Context, sessionID string, args map[string]any, sandbox string) string {
-	abs, err := m.resolveToolPath(stringArg(args, "file_path"), sandbox)
+	abs, err := m.resolveToolWritePath(stringArg(args, "file_path"), sandbox)
 	if err != nil {
 		return fmt.Sprintf("Error: %v (code=path_denied)", err)
 	}
@@ -1078,6 +1078,25 @@ func (m *Module) limitToolOutput(text string) string {
 		result += "\n" + exitMarker
 	}
 	return result
+}
+
+func (m *Module) resolveToolWritePath(raw, sandbox string) (string, error) {
+	path, err := m.resolveToolPath(raw, sandbox)
+	if err != nil || m.sandbox == nil || m.sandbox.Artifacts == "" {
+		return path, err
+	}
+	root, err := canonicalizePath(m.sandbox.Artifacts)
+	if err != nil {
+		return "", err
+	}
+	relative, err := filepath.Rel(root, path)
+	if err == nil {
+		area, taskScoped, err := workspace.ArtifactArea(filepath.ToSlash(relative), "", "")
+		if err == nil && taskScoped && (area == "output" || area == "_internal") {
+			return "", errors.New("已发布的任务产物只读，请修改工作区源文件")
+		}
+	}
+	return path, nil
 }
 
 func (m *Module) resolveToolPath(raw, sandbox string) (string, error) {

@@ -113,14 +113,3 @@ func makeTaskDir(root *os.Root, rel string, created *[]string) error {
 	}
 	return nil
 }
-
-func (m *Module) workspaceRelPath(ctx context.Context, absPath string) (string, error) {
-	if m.sandbox == nil {
-		return "", workspace.ErrEscape
-	}
-	rel, err := filepath.Rel(m.sandbox.Workspace, absPath)
-	if err != nil {
-		return "", err
-	}
-	return filepath.ToSlash(rel), nil
-}

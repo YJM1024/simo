@@ -62,6 +62,42 @@ func i95ReadTask(t *testing.T, site i95LiveSite, id string, ready func(coretask.
 	return result
 }
 
+func i95TaskArtifactArea(t *testing.T, site i95LiveSite, owner []string, taskID, area string) string {
+	t.Helper()
+	relative, err := site.sandbox.TaskArtifactDir(owner, taskID, area)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(site.sandbox.Artifacts, relative)
+}
+
+func i95RequireNoTaskArtifactFiles(t *testing.T, directory string) {
+	t.Helper()
+	entries, err := os.ReadDir(directory)
+	if !os.IsNotExist(err) && (err != nil || len(entries) != 0) {
+		t.Fatalf("uncommitted directory %s contains files %v (%v)", directory, entries, err)
+	}
+}
+
+func i95ReadTaskArtifactReport(t *testing.T, site i95LiveSite, directory string, id string, attempt int) string {
+	t.Helper()
+	var scope, relative string
+	name := fmt.Sprintf("report-attempt-%d.md", attempt)
+	if err := site.db.QueryRow(t.Context(), `SELECT storage_scope,rel_path FROM task_artifacts
+		WHERE task_id=? AND name=? AND delivery_kind='internal'`, id, name).Scan(&scope, &relative); err != nil {
+		t.Fatal(err)
+	}
+	path, err := site.sandbox.ResolveArtifact(filepath.FromSlash(relative))
+	if err != nil || scope != coretask.ArtifactStorageArtifacts || filepath.Dir(path) != directory {
+		t.Fatalf("formal report %s recorded %q under %q (%v)", name, relative, scope, err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
 func TestIntegrationRealTaskReportRollbackRemovesUncommittedFileBeforeSuccessfulRetry(t *testing.T) {
 	var calls atomic.Int32
 	site := i95TaskModelSite(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,13 +112,8 @@ func TestIntegrationRealTaskReportRollbackRemovesUncommittedFileBeforeSuccessful
 	if failed.Attempt != 1 || !strings.Contains(failed.FailReason, "保存任务报告失败") || !strings.Contains(failed.FailReason, "report commit fixture") || calls.Load() != 1 {
 		t.Fatalf("report write failure not visible: %+v", failed)
 	}
-	area, err := site.sandbox.TaskArea([]string{"main"}, item.ID, "_internal")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(area, "report-attempt-1.md")); !os.IsNotExist(err) {
-		t.Fatalf("rolled-back task report is present: %v", err)
-	}
+	area := i95TaskArtifactArea(t, site, []string{"main"}, item.ID, "_internal")
+	i95RequireNoTaskArtifactFiles(t, area)
 	var rows int
 	if err := site.db.QueryRow(t.Context(), `SELECT count(*) FROM task_artifacts WHERE task_id=?`, item.ID).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("rolled-back report metadata exists: %d / %v", rows, err)
@@ -112,8 +143,8 @@ func TestIntegrationRealTaskReportRollbackRemovesUncommittedFileBeforeSuccessful
 	if finished.Attempt != 2 || finished.Progress != 100 || finished.EndMessageID == failed.EndMessageID || calls.Load() != 2 {
 		t.Fatalf("second attempt did not finish independently: %+v", finished)
 	}
-	if report, err := os.ReadFile(filepath.Join(area, "report-attempt-2.md")); err != nil || !strings.Contains(string(report), "451 元") {
-		t.Fatalf("committed report = %q / %v", report, err)
+	if report := i95ReadTaskArtifactReport(t, site, area, item.ID, 2); !strings.Contains(report, "451 元") {
+		t.Fatalf("committed report = %q", report)
 	}
 	if err := site.db.QueryRow(t.Context(), `SELECT count(*) FROM messages WHERE id IN (?,?) AND task_id=?`, failed.EndMessageID, finished.EndMessageID, item.ID).Scan(&rows); err != nil || rows != 2 {
 		t.Fatalf("failure and success receipts = %d / %v", rows, err)

@@ -998,69 +998,70 @@ func scanTask(row rowScanner) (coretask.Task, error) {
 
 // ---- 产物 ----
 
-func (m *Module) writeArtifactReportTx(ctx context.Context, tx *sql.Tx, task coretask.Task, report string) (string, error) {
-	if m.sandbox == nil || strings.TrimSpace(m.sandbox.Workspace) == "" {
-		return "", nil
+func (m *Module) writeArtifactReportTx(ctx context.Context, tx *sql.Tx, task coretask.Task, report string) (func(bool), error) {
+	if m.sandbox == nil || strings.TrimSpace(m.sandbox.Artifacts) == "" {
+		return nil, nil
 	}
 	segments, err := m.sessionSegmentsTx(ctx, tx, task.SessionID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	name := "report-attempt-" + strconv.Itoa(task.Attempt) + ".md"
-	dir, err := m.sandbox.TaskArea(segments, task.ID, "_internal")
+	dir, err := m.sandbox.TaskArtifactDir(segments, task.ID, "_internal")
 	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, name)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+		return nil, err
 	}
 	if strings.TrimSpace(report) == "" {
 		report = task.Summary
 	}
 	content := fmt.Sprintf("# %s\n\n- 状态：%s\n- 进度：%d%%\n- 尝试：%d\n\n%s\n",
 		task.Title, task.Status, task.Progress, task.Attempt, report)
-	workspaceRel, err := m.workspaceRelPath(ctx, path)
-	if err != nil {
-		return "", err
-	}
 	artifact := coretask.Artifact{
-		ID:            "art-" + randomHex(8),
-		TaskID:        task.ID,
-		Name:          name,
-		Mime:          "text/markdown",
-		Size:          int64(len(content)),
-		CreatedAt:     time.Now().UnixMilli(),
-		DeliveryKind:  coretask.ArtifactDeliveryKindInternal,
-		StorageScope:  coretask.ArtifactStorageWorkspace,
-		WorkspacePath: workspaceRel,
+		ID:           "art-" + randomHex(8),
+		TaskID:       task.ID,
+		Name:         "report-attempt-" + strconv.Itoa(task.Attempt) + ".md",
+		Mime:         "text/markdown",
+		Size:         int64(len(content)),
+		CreatedAt:    time.Now().UnixMilli(),
+		DeliveryKind: coretask.ArtifactDeliveryKindInternal,
+		StorageScope: coretask.ArtifactStorageArtifacts,
 	}
+	storedName := artifact.ID + ".md"
 	_, err = tx.ExecContext(ctx, `INSERT INTO task_artifacts(
-			id, task_id, name, rel_path, mime, size, created_at, delivery_kind, storage_scope, workspace_rel_path)
-			VALUES (?, ?, ?, '', ?, ?, ?, ?, 'workspace', ?)`,
-		artifact.ID, artifact.TaskID, artifact.Name, artifact.Mime, artifact.Size,
-		artifact.CreatedAt, artifact.DeliveryKind, workspaceRel)
+			id, task_id, name, rel_path, mime, size, created_at, delivery_kind, storage_scope)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		artifact.ID, artifact.TaskID, artifact.Name, filepath.ToSlash(filepath.Join(dir, storedName)),
+		artifact.Mime, artifact.Size, artifact.CreatedAt, artifact.DeliveryKind, artifact.StorageScope)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	// Expose a complete report atomically, never a partially written file.
-	staging, err := os.CreateTemp(dir, ".report-*")
+	root, err := workspace.OpenStorageDir(m.sandbox.Artifacts, dir, true)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer os.Remove(staging.Name())
-	_, err = staging.WriteString(content)
-	closeErr := staging.Close()
+	file, err := root.OpenFile(storedName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return "", err
+		root.Close()
+		return nil, err
 	}
-	if closeErr != nil {
-		return "", closeErr
+	// A report is visible only through its committed row. The id-based name
+	// lets a retry write safely even if an interrupted attempt left old bytes.
+	finish := func(committed bool) {
+		defer root.Close()
+		if !committed {
+			if err := root.Remove(storedName); err != nil && !errors.Is(err, os.ErrNotExist) {
+				m.log.Error("清理未提交的任务报告失败", "artifactId", artifact.ID, "err", err)
+			}
+		}
 	}
-	if err := os.Rename(staging.Name(), path); err != nil {
-		return "", err
+	_, writeErr := file.WriteString(content)
+	if writeErr == nil {
+		writeErr = file.Sync()
 	}
-	return path, nil
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		finish(false)
+		return nil, err
+	}
+	return finish, nil
 }
 
 func (m *Module) ListArtifacts(ctx context.Context, taskID string) ([]coretask.Artifact, error) {
@@ -1191,6 +1192,11 @@ func scanArtifact(scanner interface{ Scan(...any) error }) (coretask.Artifact, e
 const deliverableStoragePredicate = `(
 	a.storage_scope IN ('', 'legacy_artifacts')
 	OR (
+		a.storage_scope = 'artifacts'
+		AND instr('/' || lower(a.rel_path) || '/', '/output/') > 0
+		AND instr(lower(a.rel_path), '/_internal/') = 0
+	)
+	OR (
 		a.storage_scope = 'workspace'
 		AND a.workspace_rel_path <> ''
 		AND instr('/' || lower(a.workspace_rel_path) || '/', '/output/') > 0
@@ -1216,10 +1222,13 @@ func (m *Module) artifactPath(artifact coretask.Artifact, relPath string, allowI
 		return "", ErrArtifactNotFound
 	}
 	switch artifact.StorageScope {
-	case coretask.ArtifactStorageWorkspace:
+	case coretask.ArtifactStorageWorkspace, coretask.ArtifactStorageArtifacts:
 		area, isTask, err := workspace.ArtifactArea(relPath, "", artifact.TaskID)
 		if err != nil {
 			return "", err
+		}
+		if artifact.StorageScope == coretask.ArtifactStorageArtifacts && !isTask {
+			return "", workspace.ErrEscape
 		}
 		if artifact.UserDelivery {
 			if area != "output" {
@@ -1228,7 +1237,10 @@ func (m *Module) artifactPath(artifact coretask.Artifact, relPath string, allowI
 		} else if !isTask || area != "_internal" {
 			return "", ErrArtifactNotFound
 		}
-		return m.sandbox.ResolveWorkspace(relPath)
+		if artifact.StorageScope == coretask.ArtifactStorageWorkspace {
+			return m.sandbox.ResolveWorkspace(relPath)
+		}
+		return m.sandbox.ResolveArtifact(relPath)
 	case "", coretask.ArtifactStorageLegacy:
 		return m.sandbox.ResolveArtifact(relPath)
 	default:

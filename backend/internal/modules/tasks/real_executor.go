@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -214,7 +213,7 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq int, report *string, final bool) bool {
 	saved := false
 	var notice string
-	var reportPath string
+	var finishArtifact func(bool)
 	// After ownership is established, finish the short commit even if a cancellation
 	// arrives while the report is being written. Cancellation then sees the terminal row.
 	commitCtx := context.WithoutCancel(ctx)
@@ -256,7 +255,7 @@ func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq
 			if _, err := tx.ExecContext(commitCtx, `UPDATE task_steps SET status='done',fail_reason='',finished_at=? WHERE task_id=? AND status!='done'`, task.FinishedAt, task.ID); err != nil {
 				return err
 			}
-			reportPath, err = m.writeArtifactReportTx(commitCtx, tx, *task, *report)
+			finishArtifact, err = m.writeArtifactReportTx(commitCtx, tx, *task, *report)
 			if err != nil {
 				return err
 			}
@@ -270,10 +269,10 @@ func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq
 		saved = err == nil
 		return err
 	})
+	if finishArtifact != nil {
+		finishArtifact(err == nil)
+	}
 	if err != nil {
-		if reportPath != "" {
-			_ = os.Remove(reportPath)
-		}
 		if ctx.Err() == nil {
 			m.log.Error("保存任务执行状态失败", "taskId", task.ID, "err", err)
 			if report != nil {

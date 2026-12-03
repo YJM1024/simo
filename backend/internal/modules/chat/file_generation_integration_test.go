@@ -207,9 +207,11 @@ func TestIntegrationGeneratedTaskAndApprovalOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var owner string
-	if err := m.store.QueryRow(t.Context(), "SELECT task_id FROM task_artifacts WHERE id=?", artifact.ID).Scan(&owner); err != nil || owner != "task-4" || artifact.Path != "workspace/main/tasks/task-4/output/a.txt" {
-		t.Fatalf("owner=%s, path=%s, err=%v", owner, artifact.Path, err)
+	var owner, scope, relative, workspacePath string
+	if err := m.store.QueryRow(t.Context(), "SELECT task_id,storage_scope,rel_path,workspace_rel_path FROM task_artifacts WHERE id=?", artifact.ID).
+		Scan(&owner, &scope, &relative, &workspacePath); err != nil || owner != "task-4" || scope != "artifacts" || workspacePath != "" ||
+		relative != "main/tasks/task-4/output/"+artifact.ID || artifact.Path != "artifacts/"+relative {
+		t.Fatalf("owner=%q scope=%q relative=%q workspace=%q receipt=%q error=%v", owner, scope, relative, workspacePath, artifact.Path, err)
 	}
 }
 
