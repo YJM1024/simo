@@ -174,8 +174,9 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	}
 }
 
-func TestIntegrationDependencyDispatchWriteFailureRollsBackAndRestartsOnce(t *testing.T) {
+func TestIntegrationDependencyDispatchStepProjectionFailureRunsQuietlyOnce(t *testing.T) {
 	parentGate := make(chan struct{})
+	childGate := make(chan struct{})
 	parentStarted := make(chan struct{}, 1)
 	childStarted := make(chan time.Time, 2)
 	var childCalls atomic.Int32
@@ -191,11 +192,16 @@ func TestIntegrationDependencyDispatchWriteFailureRollsBackAndRestartsOnce(t *te
 		case "依赖任务":
 			childCalls.Add(1)
 			childStarted <- time.Now()
+			select {
+			case <-childGate:
+			case <-ctx.Done():
+				return coretask.ExecutionResult{}, ctx.Err()
+			}
 		}
 		return coretask.ExecutionResult{Report: "完成", Steps: 1}, nil
 	}))
 	s.tasks.StartDelay = 0
-	owner := s.child("dependency dispatch rollback")
+	owner := s.child("dependency dispatch step projection")
 	batch, err := s.tasks.CreateBatch(s.ctx, owner, coretask.BatchCreateInput{Tasks: []coretask.BatchTaskInput{
 		{Key: "parent", Title: "前置任务"},
 		{Key: "child", Title: "依赖任务", DependsOn: []string{"parent"}, JoinMode: "all"},
@@ -211,7 +217,7 @@ func TestIntegrationDependencyDispatchWriteFailureRollsBackAndRestartsOnce(t *te
 	childID := batch.Tasks[1].ID
 	if err := s.db.Write(s.ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(s.ctx, `CREATE TRIGGER refuse_dependency_step_start
-			BEFORE UPDATE OF status ON task_steps WHEN OLD.task_id='`+childID+`' AND NEW.status='running'
+			BEFORE INSERT ON task_steps WHEN NEW.task_id='`+childID+`' AND NEW.status='running'
 			BEGIN SELECT RAISE(FAIL, 'fixture rejects dependent step'); END`)
 		return err
 	}); err != nil {
@@ -221,53 +227,41 @@ func TestIntegrationDependencyDispatchWriteFailureRollsBackAndRestartsOnce(t *te
 	completed := s.awaitTask(batch.Tasks[0].ID, func(task coretask.Task) bool {
 		return task.Status == coretask.StatusDone && task.EndMessageID != ""
 	})
-	child := s.awaitTask(childID, func(task coretask.Task) bool {
-		return task.Status == coretask.StatusQueued && task.WaitingReason == "" && task.TriggerCount == 1
-	})
-	time.Sleep(150 * time.Millisecond)
-	child, err = s.tasks.Get(s.ctx, childID)
-	if err != nil || child.Status != coretask.StatusQueued || child.WaitingReason != "" ||
-		child.Attempt != 1 || child.TriggerCount != 1 || child.StartedAt != 0 || child.ReportMessageID != "" || childCalls.Load() != 0 {
-		t.Fatalf("failed atomic step write changed the ready child or invoked its executor: child=%+v calls=%d err=%v",
-			child, childCalls.Load(), err)
-	}
-	if checkpoints := s.number(`SELECT COUNT(*) FROM runtime_checkpoints WHERE scope='task' AND ref_id=? AND attempt=1`, childID); checkpoints != 0 {
-		t.Fatalf("rolled back start left checkpoint count=%d", checkpoints)
-	}
-	if messages := s.number(`SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress' AND text LIKE '任务开始：%'`, childID); messages != 0 {
-		t.Fatalf("rolled back start left a start receipt count=%d", messages)
-	}
-	if running := s.number(`SELECT COUNT(*) FROM task_steps WHERE task_id=? AND status='running'`, childID); running != 0 {
-		t.Fatalf("rolled back start left %d running steps", running)
-	}
-	if err := s.db.Write(s.ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(s.ctx, "DROP TRIGGER refuse_dependency_step_start")
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.tasks.Stop(s.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.tasks.Start(s.ctx); err != nil {
-		t.Fatal(err)
-	}
 	select {
 	case <-childStarted:
 	case <-time.After(5 * time.Second):
-		t.Fatalf("queued dependency was not recovered after restart; parent=%+v child=%+v", completed, child)
+		t.Fatalf("step projection failure blocked the otherwise admitted task; parent=%+v", completed)
 	}
+	child, err := s.tasks.Get(s.ctx, childID)
+	if err != nil || child.Status != coretask.StatusRunning || child.WaitingReason != "" ||
+		child.Attempt != 1 || child.TriggerCount != 1 || child.StartedAt == 0 || child.ReportMessageID == "" || childCalls.Load() != 1 {
+		t.Fatalf("optional step projection failure should run the admitted task once: child=%+v calls=%d err=%v",
+			child, childCalls.Load(), err)
+	}
+	if checkpoints := s.number(`SELECT COUNT(*) FROM runtime_checkpoints WHERE scope='task' AND ref_id=? AND attempt=1 AND reason='dispatch'`, childID); checkpoints != 1 {
+		t.Fatalf("quiet fallback must keep exactly one required dispatch checkpoint, got %d", checkpoints)
+	}
+	if messages := s.number(`SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress' AND text LIKE '任务开始：%'`, childID); messages != 1 {
+		t.Fatalf("quiet fallback must keep exactly one start receipt, got %d", messages)
+	}
+	if running := s.number(`SELECT COUNT(*) FROM task_steps WHERE task_id=? AND status='running'`, childID); running != 0 {
+		t.Fatalf("quiet fallback must leave the failed step projection pending, got %d running steps", running)
+	}
+	if events := s.number(`SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.taskId')=? AND json_extract(payload,'$.status')='running'`,
+		eventlog.TypeTaskStep, childID); events != 0 {
+		t.Fatalf("quiet fallback published a running step event despite projection failure: %d", events)
+	}
+	close(childGate)
 	finished := s.awaitTask(childID, func(task coretask.Task) bool {
 		return task.Status == coretask.StatusDone && task.EndMessageID != ""
 	})
 	if childCalls.Load() != 1 || finished.Attempt != 1 || finished.TriggerCount != 1 || finished.ReportMessageID == "" {
-		t.Fatalf("restart replay duplicated or lost dependency execution: task=%+v calls=%d", finished, childCalls.Load())
+		t.Fatalf("quiet step fallback did not complete exactly once: task=%+v calls=%d", finished, childCalls.Load())
 	}
-	if checkpoints := s.number(`SELECT COUNT(*) FROM runtime_checkpoints WHERE scope='task' AND ref_id=? AND attempt=1 AND reason='dispatch'`, childID); checkpoints != 1 {
-		t.Fatalf("restart should create exactly one durable dispatch checkpoint, got %d", checkpoints)
-	}
-	if messages := s.number(`SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress' AND text LIKE '任务开始：%'`, childID); messages != 1 {
-		t.Fatalf("restart should create exactly one start receipt, got %d", messages)
+	select {
+	case <-childStarted:
+		t.Fatal("step projection fallback executed the task more than once")
+	default:
 	}
 }
 

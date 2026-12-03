@@ -225,7 +225,7 @@ func TestUnitBatchedTaskDispatchCommitsReceiptCheckpointAndFirstStepTogether(t *
 	u.mock.ExpectBegin()
 	u.readTask(task)
 	u.mock.ExpectExec("UPDATE tasks SET status=\\?,progress=\\?,report_message_id=\\?").
-		WithArgs("running", 5, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.Attempt).
+		WithArgs("running", 5, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.Attempt).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	u.mock.ExpectExec("INSERT INTO messages").
 		WithArgs(sqlmock.AnyArg(), task.SessionID, sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.WorkflowID, sqlmock.AnyArg()).
@@ -233,8 +233,20 @@ func TestUnitBatchedTaskDispatchCommitsReceiptCheckpointAndFirstStepTogether(t *
 	u.mock.ExpectExec("INSERT OR IGNORE INTO runtime_checkpoints").
 		WithArgs(sqlmock.AnyArg(), task.ID, task.Attempt, sqlmock.AnyArg(), sqlmock.AnyArg(), "dispatch", sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	u.mock.ExpectExec("UPDATE task_steps SET status='running',started_at=").
-		WithArgs(sqlmock.AnyArg(), task.ID, "first").WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectExec("DELETE FROM task_steps WHERE task_id = ?").WithArgs(task.ID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectExec("INSERT INTO task_steps").
+		WithArgs("first", task.ID, 1, "读取", "running", "", "", sqlmock.AnyArg(), int64(0)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	u.mock.ExpectQuery("SELECT steps FROM tasks WHERE id=\\? AND attempt=\\?").
+		WithArgs(task.ID, task.Attempt).WillReturnRows(unitRows("steps", []driver.Value{`[]`}))
+	u.mock.ExpectExec("UPDATE tasks SET steps=\\?,phases=\\? WHERE id=\\? AND attempt=\\? AND status='running'").
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.Attempt).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectQuery("SELECT steps,phases FROM tasks WHERE id=\\? AND attempt=\\?").
+		WithArgs(task.ID, task.Attempt).WillReturnRows(unitRows("steps phases",
+		[]driver.Value{`[{"id":"first","phaseId":"phase","title":"读取","status":"running"}]`,
+			`[{"id":"phase","title":"","status":"running"}]`}))
 	u.mock.ExpectCommit()
 
 	step, ready, eventsWritten, err := u.beginTaskDispatch(u.ctx, &task, 5)
@@ -264,11 +276,20 @@ func TestUnitBatchedTaskDispatchReusesReceiptAndSkipsAbsentStep(t *testing.T) {
 	u.mock.ExpectBegin()
 	u.readTask(task)
 	u.mock.ExpectExec("UPDATE tasks SET status=\\?,progress=\\?,report_message_id=\\?").
-		WithArgs("running", task.Progress, task.ReportMessageID, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.Attempt).
+		WithArgs("running", task.Progress, task.ReportMessageID, sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.Attempt).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	u.mock.ExpectExec("INSERT OR IGNORE INTO runtime_checkpoints").
 		WithArgs(sqlmock.AnyArg(), task.ID, task.Attempt, sqlmock.AnyArg(), sqlmock.AnyArg(), "dispatch", sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectExec("DELETE FROM task_steps WHERE task_id = ?").WithArgs(task.ID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectQuery("SELECT steps FROM tasks WHERE id=\\? AND attempt=\\?").
+		WithArgs(task.ID, task.Attempt).WillReturnRows(unitRows("steps", []driver.Value{`null`}))
+	u.mock.ExpectExec("UPDATE tasks SET steps=\\?,phases=\\? WHERE id=\\? AND attempt=\\? AND status='running'").
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.Attempt).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectQuery("SELECT steps,phases FROM tasks WHERE id=\\? AND attempt=\\?").
+		WithArgs(task.ID, task.Attempt).WillReturnRows(unitRows("steps phases", []driver.Value{"null", "null"}))
 	u.mock.ExpectCommit()
 
 	step, ready, eventsWritten, err := u.beginTaskDispatch(u.ctx, &task, 5)
@@ -304,7 +325,7 @@ func TestUnitBatchedTaskDispatchRejectsStaleClaimAndRollsBackStepFailure(t *test
 				u.mock.ExpectRollback()
 			} else {
 				u.mock.ExpectExec("UPDATE tasks SET status=\\?,progress=\\?,report_message_id=\\?").
-					WithArgs("running", 5, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), observed.ID, observed.Attempt).
+					WithArgs("running", 5, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), observed.ID, observed.Attempt).
 					WillReturnResult(sqlmock.NewResult(0, 1))
 				u.mock.ExpectExec("INSERT INTO messages").
 					WithArgs(sqlmock.AnyArg(), observed.SessionID, sqlmock.AnyArg(), sqlmock.AnyArg(), observed.ID, observed.WorkflowID, sqlmock.AnyArg()).
@@ -312,16 +333,51 @@ func TestUnitBatchedTaskDispatchRejectsStaleClaimAndRollsBackStepFailure(t *test
 				u.mock.ExpectExec("INSERT OR IGNORE INTO runtime_checkpoints").
 					WithArgs(sqlmock.AnyArg(), observed.ID, observed.Attempt, sqlmock.AnyArg(), sqlmock.AnyArg(), "dispatch", sqlmock.AnyArg()).
 					WillReturnResult(sqlmock.NewResult(0, 1))
-				u.mock.ExpectExec("UPDATE task_steps SET status='running',started_at=").
-					WithArgs(sqlmock.AnyArg(), observed.ID, "first").WillReturnResult(sqlmock.NewResult(0, 0))
+				u.mock.ExpectExec("DELETE FROM task_steps WHERE task_id = ?").WithArgs(observed.ID).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				u.mock.ExpectExec("INSERT INTO task_steps").
+					WithArgs("first", observed.ID, 1, "读取", "running", "", "", sqlmock.AnyArg(), int64(0)).
+					WillReturnError(errors.New("step insert unavailable"))
 				u.mock.ExpectRollback()
+				// A projection failure retries only the required attempt/receipt/checkpoint
+				// writes and leaves the normalized step pending without publishing task.step.
+				u.mock.ExpectQuery("SELECT id, task_id, seq, title, status, summary, fail_reason, started_at, finished_at FROM task_steps").
+					WithArgs(observed.ID).WillReturnRows(unitRows("id task seq title status summary reason started finished",
+					[]driver.Value{"first", observed.ID, 1, "读取", "pending", "", "", int64(0), int64(0)}))
+				u.mock.ExpectQuery("SELECT step_id, COUNT\\(\\*\\) FROM task_traces").WithArgs(observed.ID).
+					WillReturnRows(unitRows("step_id count"))
+				u.mock.ExpectBegin()
+				u.readTask(observed)
+				u.mock.ExpectExec("UPDATE tasks SET status=\\?,progress=\\?,report_message_id=\\?").
+					WithArgs("running", 5, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), observed.ID, observed.Attempt).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				u.mock.ExpectExec("INSERT INTO messages").
+					WithArgs(sqlmock.AnyArg(), observed.SessionID, sqlmock.AnyArg(), sqlmock.AnyArg(), observed.ID, observed.WorkflowID, sqlmock.AnyArg()).
+					WillReturnResult(sqlmock.NewResult(1, 1))
+				u.mock.ExpectExec("INSERT OR IGNORE INTO runtime_checkpoints").
+					WithArgs(sqlmock.AnyArg(), observed.ID, observed.Attempt, sqlmock.AnyArg(), sqlmock.AnyArg(), "dispatch", sqlmock.AnyArg()).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				u.mock.ExpectCommit()
 			}
 
 			step, ready, eventsWritten, err := u.beginTaskDispatch(u.ctx, &observed, 5)
-			if err != nil || ready || eventsWritten || step != nil || observed.Status != coretask.StatusQueued ||
-				observed.StartedAt != 0 || observed.ReportMessageID != "" || len(u.recorded.items) != 0 {
+			if scenario == "cancelled before claim" && (err != nil || ready || eventsWritten || step != nil || observed.Status != coretask.StatusQueued ||
+				observed.StartedAt != 0 || observed.ReportMessageID != "" || len(u.recorded.items) != 0) {
 				t.Fatalf("stale/failed dispatch must leave no start side effects: task=%+v step=%+v ready=%t events=%t err=%v entries=%+v",
 					observed, step, ready, eventsWritten, err, u.recorded.items)
+			}
+			if scenario == "step update rejected" && (err != nil || !ready || !eventsWritten || step != nil ||
+				observed.Status != coretask.StatusRunning || observed.StartedAt == 0 || observed.ReportMessageID == "" || len(u.recorded.items) != 2 ||
+				observed.Steps[0].Status != "pending") {
+				t.Fatalf("optional step storage failure must use quiet one-time fallback: task=%+v step=%+v ready=%t events=%t err=%v entries=%+v",
+					observed, step, ready, eventsWritten, err, u.recorded.items)
+			}
+			if scenario == "step update rejected" {
+				for _, entry := range u.recorded.items {
+					if entry.kind == eventlog.TypeTaskStep {
+						t.Fatalf("fallback must not claim a failed step projection started: %+v", entry)
+					}
+				}
 			}
 		})
 	}
@@ -375,6 +431,114 @@ func TestUnitPrepareInitialStepKeepsExistingRunningStep(t *testing.T) {
 	}
 }
 
+func TestUnitLoadDispatchStepsTreatsTraceCountsAsOptional(t *testing.T) {
+	u := taskUnitFixture(t)
+	task := unitTaskRow("trace-unavailable", coretask.StatusQueued)
+	u.mock.ExpectQuery("SELECT id, task_id, seq, title, status, summary, fail_reason, started_at, finished_at FROM task_steps").
+		WithArgs(task.ID).WillReturnRows(unitRows("id task seq title status summary reason started finished",
+		[]driver.Value{"step-1", task.ID, 1, "读取", "pending", "", "", int64(0), int64(0)}))
+	u.mock.ExpectQuery("SELECT step_id, COUNT\\(\\*\\) FROM task_traces").WithArgs(task.ID).
+		WillReturnError(errors.New("trace metadata table unavailable"))
+
+	steps, traceMetadataAvailable, err := u.loadDispatchSteps(u.ctx, task.ID)
+	if err != nil || traceMetadataAvailable || len(steps) != 1 || steps[0].ID != "step-1" || steps[0].Status != "pending" {
+		t.Fatalf("optional trace metadata failure must retain normalized step identity: steps=%+v available=%t err=%v",
+			steps, traceMetadataAvailable, err)
+	}
+}
+
+func TestUnitLoadDispatchStepsPropagatesNormalizedStorageFailures(t *testing.T) {
+	for _, scenario := range []string{"query failed", "scan failed", "row iteration failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			u := taskUnitFixture(t)
+			task := unitTaskRow("steps-unavailable", coretask.StatusQueued)
+			query := u.mock.ExpectQuery("SELECT id, task_id, seq, title, status, summary, fail_reason, started_at, finished_at FROM task_steps").
+				WithArgs(task.ID)
+			switch scenario {
+			case "query failed":
+				query.WillReturnError(errors.New("normalized steps unavailable"))
+			case "scan failed":
+				query.WillReturnRows(unitRows("id task seq title status summary reason started finished",
+					[]driver.Value{"step-1", task.ID, "invalid sequence", "读取", "pending", "", "", int64(0), int64(0)}))
+			case "row iteration failed":
+				rows := unitRows("id task seq title status summary reason started finished",
+					[]driver.Value{"step-1", task.ID, 1, "读取", "pending", "", "", int64(0), int64(0)})
+				rows.RowError(0, errors.New("normalized row iteration failed"))
+				query.WillReturnRows(rows)
+			}
+			steps, traceMetadataAvailable, err := u.loadDispatchSteps(u.ctx, task.ID)
+			if err == nil || traceMetadataAvailable || steps != nil {
+				t.Fatalf("required normalized step read failure was hidden: steps=%+v metadata=%t err=%v",
+					steps, traceMetadataAvailable, err)
+			}
+		})
+	}
+}
+
+func TestUnitLoadDispatchStepsFallsBackWhenTraceRowsAreMalformed(t *testing.T) {
+	u := taskUnitFixture(t)
+	task := unitTaskRow("trace-unavailable", coretask.StatusQueued)
+	u.mock.ExpectQuery("SELECT id, task_id, seq, title, status, summary, fail_reason, started_at, finished_at FROM task_steps").
+		WithArgs(task.ID).WillReturnRows(unitRows("id task seq title status summary reason started finished",
+		[]driver.Value{"step-1", task.ID, 1, "读取", "pending", "", "", int64(0), int64(0)}))
+	u.mock.ExpectQuery("SELECT step_id, COUNT\\(\\*\\) FROM task_traces").WithArgs(task.ID).
+		WillReturnRows(unitRows("step count", []driver.Value{"step-1", "invalid count"}))
+	steps, traceMetadataAvailable, err := u.loadDispatchSteps(u.ctx, task.ID)
+	if err != nil || traceMetadataAvailable || len(steps) != 1 || steps[0].ID != "step-1" || steps[0].TraceCount != 0 {
+		t.Fatalf("malformed trace enrichment should preserve normalized steps: steps=%+v available=%t err=%v",
+			steps, traceMetadataAvailable, err)
+	}
+}
+
+func TestUnitFailedQueuedDispatchWritesTerminalReceiptAndRejectsStaleOwner(t *testing.T) {
+	for _, scenario := range []string{"checkpoint unavailable", "claim already changed"} {
+		t.Run(scenario, func(t *testing.T) {
+			u := taskUnitFixture(t)
+			task := unitTaskRow("failed-start", coretask.StatusFailed)
+			task.FailReason, task.Summary, task.Outcome = "读取任务续跑记录失败，任务未执行", "读取任务续跑记录失败，任务未执行", "failed"
+			task.FinishedAt, task.UpdatedAt = 20, 20
+			u.mock.ExpectBegin()
+			currentStatus := string(coretask.StatusQueued)
+			if scenario == "claim already changed" {
+				currentStatus = string(coretask.StatusCancelled)
+			}
+			u.mock.ExpectQuery("SELECT status,attempt,waiting_reason,updated_at,report_message_id FROM tasks WHERE id=\\?").
+				WithArgs(task.ID).WillReturnRows(unitRows("status attempt wait updated receipt",
+				[]driver.Value{currentStatus, task.Attempt, "", int64(10), ""}))
+			if scenario == "claim already changed" {
+				u.mock.ExpectRollback()
+			} else {
+				u.expectTaskSave(map[string]driver.Value{
+					"id": task.ID, "status": coretask.StatusFailed, "attempt": task.Attempt,
+					"fail_reason": task.FailReason, "outcome": "failed", "finished_at": int64(20),
+				}).WillReturnResult(sqlmock.NewResult(0, 1))
+				u.mock.ExpectQuery("FROM task_artifacts a WHERE task_id").WithArgs(task.ID).
+					WillReturnRows(unitRows("id task name mime size created"))
+				u.mock.ExpectExec("UPDATE tasks SET end_message_id").
+					WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.Attempt, coretask.StatusFailed).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				u.mock.ExpectExec("INSERT INTO messages").
+					WithArgs(sqlmock.AnyArg(), task.SessionID, sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.WorkflowID, sqlmock.AnyArg()).
+					WillReturnResult(sqlmock.NewResult(1, 1))
+				u.mock.ExpectCommit()
+				u.mock.ExpectQuery("SELECT id FROM workflows").WithArgs("").WillReturnRows(unitRows("id"))
+			}
+
+			err := u.failQueuedTaskStartDispatch(u.ctx, &task, 10)
+			if scenario == "claim already changed" {
+				if !errors.Is(err, errTaskStartClaimLost) || task.EndMessageID != "" || len(u.recorded.items) != 0 {
+					t.Fatalf("cancel/retry owner must win without stale failure receipt: task=%+v err=%v entries=%+v", task, err, u.recorded.items)
+				}
+				return
+			}
+			if err != nil || task.EndMessageID == "" || task.Status != coretask.StatusFailed || len(u.recorded.items) < 2 ||
+				u.recorded.items[0].kind != eventlog.TypeMessageCreated || u.recorded.items[1].kind != eventlog.TypeTaskUpdated {
+				t.Fatalf("required checkpoint failure must surface one durable failed receipt: task=%+v err=%v entries=%+v", task, err, u.recorded.items)
+			}
+		})
+	}
+}
+
 func TestUnitBatchedTaskDispatchReceiptAndCheckpointFailuresRollback(t *testing.T) {
 	for _, failurePoint := range []string{"start receipt", "dispatch checkpoint"} {
 		t.Run(failurePoint, func(t *testing.T) {
@@ -391,7 +555,7 @@ func TestUnitBatchedTaskDispatchReceiptAndCheckpointFailuresRollback(t *testing.
 			u.mock.ExpectBegin()
 			u.readTask(task)
 			u.mock.ExpectExec("UPDATE tasks SET status=\\?,progress=\\?,report_message_id=\\?").
-				WithArgs("running", 5, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.Attempt).
+				WithArgs("running", 5, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.Attempt).
 				WillReturnResult(sqlmock.NewResult(0, 1))
 			if failurePoint == "start receipt" {
 				u.mock.ExpectExec("INSERT INTO messages").

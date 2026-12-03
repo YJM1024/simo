@@ -45,9 +45,7 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 	ctx = context.WithValue(ctx, taskExecutorSelectionKey{}, taskExecutorSelection{task.ID, executor, executorErr})
 	stepEvent, dispatchReady, startEventsWritten, dispatchErr := m.beginTaskDispatch(ctx, &task, 5)
 	if dispatchErr != nil {
-		if task.Status == coretask.StatusRunning {
-			m.failTaskStartDispatch(ctx, &task)
-		}
+		m.failTaskStartDispatch(ctx, &task, dispatchErr)
 		return
 	}
 	if !dispatchReady {
@@ -79,7 +77,7 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 		request.Artifacts = artifacts
 	}
 	if !startEventsWritten && !m.emitTaskStartEvents(ctx, task, stepEvent) {
-		m.failTaskStartDispatch(ctx, &task)
+		m.failTaskStartDispatch(ctx, &task, nil)
 		return
 	}
 
@@ -214,15 +212,29 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 	}
 }
 
-func (m *Module) failTaskStartDispatch(ctx context.Context, task *coretask.Task) {
+func (m *Module) failTaskStartDispatch(ctx context.Context, task *coretask.Task, cause error) {
 	if ctx.Err() != nil {
 		return
 	}
+	wasRunning := task.Status == coretask.StatusRunning
+	expectedUpdatedAt := task.UpdatedAt
 	task.Status, task.Outcome = coretask.StatusFailed, "failed"
 	task.FailReason = "任务启动状态未能持久化，执行未开始"
+	if errors.Is(cause, errTaskDispatchCheckpoint) {
+		task.FailReason = errTaskDispatchCheckpoint.Error() + "，任务未执行"
+	}
 	task.Summary = task.FailReason
 	task.FinishedAt = clock.NowUnixMilli()
 	task.UpdatedAt = task.FinishedAt
+	if !wasRunning {
+		// Dispatch failures before the running transition have no ownership receipt
+		// to pass through saveExecution's running-only CAS. Fail the same queued
+		// attempt explicitly, with a durable end receipt and replayable completion.
+		if err := m.failQueuedTaskStartDispatch(ctx, task, expectedUpdatedAt); err == nil {
+			return
+		}
+		return
+	}
 	if !m.saveExecution(ctx, task, 0, nil, true) {
 		return
 	}
@@ -232,6 +244,45 @@ func (m *Module) failTaskStartDispatch(ctx context.Context, task *coretask.Task)
 		m.publishWorkflowTaskReport(ctx, *task, coretask.StatusFailed, task.Summary, "")
 		m.onWorkflowTaskFinished(*task)
 	}
+}
+
+func (m *Module) failQueuedTaskStartDispatch(ctx context.Context, task *coretask.Task, expectedUpdatedAt int64) error {
+	if task == nil || (task.Status != coretask.StatusFailed) {
+		return nil
+	}
+	// A start-write error leaves the database row queued. Capture that ownership
+	// and transition only the same attempt; a concurrent cancel/retry wins safely.
+	status, attempt, waiting, updatedAt, receipt := "", 0, "", int64(0), ""
+	notice := ""
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT status,attempt,waiting_reason,updated_at,report_message_id
+			FROM tasks WHERE id=?`, task.ID).Scan(&status, &attempt, &waiting, &updatedAt, &receipt); err != nil {
+			return err
+		}
+		if attempt != task.Attempt || (status != string(coretask.StatusQueued) && status != string(coretask.StatusPending)) ||
+			waiting != "" || updatedAt != expectedUpdatedAt || receipt != task.ReportMessageID {
+			return errTaskStartClaimLost
+		}
+		if err := saveTaskConvTx(ctx, tx, *task); err != nil {
+			return err
+		}
+		text, err := finishTaskNoticeTx(ctx, tx, task)
+		notice = text
+		return err
+	})
+	if err != nil {
+		if !errors.Is(err, errTaskStartClaimLost) {
+			m.log.Error("保存任务启动失败回执失败", "taskId", task.ID, "err", err)
+		}
+		return err
+	}
+	m.publishTaskCompletion(ctx, *task, notice)
+	m.emitProgress(ctx, *task)
+	if task.WorkflowID != "" {
+		m.publishWorkflowTaskReport(ctx, *task, coretask.StatusFailed, task.Summary, "")
+		m.onWorkflowTaskFinished(*task)
+	}
+	return nil
 }
 
 // saveExecution claims this transition in the writer transaction before any

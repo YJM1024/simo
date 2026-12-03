@@ -638,6 +638,8 @@ func TestIntegrationWorkerRetainsStepIdentitiesAfterStepStorageIsRepaired(t *tes
 	} {
 		t.Run(fault.name, func(t *testing.T) {
 			started, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			releaseModel := func() { releaseOnce.Do(func() { close(release) }) }
 			var calls atomic.Int32
 			site := i95TaskModelSite(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if calls.Add(1) == 1 {
@@ -649,6 +651,7 @@ func TestIntegrationWorkerRetainsStepIdentitiesAfterStepStorageIsRepaired(t *tes
 				case <-r.Context().Done():
 				}
 			}))
+			t.Cleanup(releaseModel)
 			i95WorkflowService(t, site).StartDelay = 0
 			i95ExecSQL(t, site.db, fault.breakSQL)
 			item := i95StartTask(t, site, "核对阶段凭证")
@@ -667,7 +670,7 @@ func TestIntegrationWorkerRetainsStepIdentitiesAfterStepStorageIsRepaired(t *tes
 				t.Fatalf("failed storage published an incomplete step update: %d / %v", premature, err)
 			}
 			i95ExecSQL(t, site.db, fault.repairSQL)
-			close(release)
+			releaseModel()
 			done := i95ReadTask(t, site, item.ID, func(task coretask.Task) bool { return task.Status == coretask.StatusDone && task.EndMessageID != "" })
 			projection := i95Decode[tasks.ConvDetail](t, i95HTTP(t, site, "GET", "/api/sessions/main/tasks/"+item.ID, nil, 200))
 			if len(projection.Steps) == 0 || projection.Steps[0].ID != stepID || projection.Steps[0].Status != "done" ||
