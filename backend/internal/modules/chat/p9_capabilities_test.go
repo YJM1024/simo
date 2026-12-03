@@ -1071,9 +1071,14 @@ func TestIntegrationP9StreamableHTTPSNegotiatesSessionAcrossActualApprovedToolFl
 		case "tools/list":
 			response.Header.Set("Content-Type", "text/event-stream")
 			packet := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}`, id)
-			response.Body = io.NopCloser(strings.NewReader("event: message\ndata: " + packet + "\n\n"))
+			response.Body = io.NopCloser(strings.NewReader("id: start\ndata:\n\n" +
+				"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"data\":\"catalog ready\"}}\n\n" +
+				"event: message\ndata: " + packet + "\n\n"))
 		case "tools/call":
-			response.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"structuredContent":{"verified":"streamable HTTPS"}}}`, id)))
+			response.Header.Set("Content-Type", "text/event-stream")
+			packet := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"structuredContent":{"verified":"streamable HTTPS"}}}`, id)
+			response.Body = io.NopCloser(strings.NewReader("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"data\":\"tool running\"}}\n\n" +
+				"data: " + packet + "\n\n"))
 		default:
 			t.Fatalf("unexpected JSON-RPC method %s", frame.Method)
 		}
@@ -1089,7 +1094,8 @@ func TestIntegrationP9StreamableHTTPSNegotiatesSessionAcrossActualApprovedToolFl
 		"sessionId": site.work, "arguments": map[string]any{},
 	}, 202)
 	verified := p9Request(t, mux, "POST", "/api/approvals/"+pending["approvalId"].(string), map[string]any{"decision": "allow_once"}, 200)
-	if len(calls) != 6 || calls[5] != "tools/call" || !strings.Contains(fmt.Sprint(verified["result"]), "streamable HTTPS") {
+	if len(calls) != 6 || calls[5] != "tools/call" || !strings.Contains(fmt.Sprint(verified["result"]), "streamable HTTPS") ||
+		strings.Contains(fmt.Sprint(verified["result"]), "tool running") {
 		t.Fatalf("streamable HTTPS execution failed: %v, calls=%v", verified, calls)
 	}
 }

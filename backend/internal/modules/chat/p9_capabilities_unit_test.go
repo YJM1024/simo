@@ -1740,3 +1740,32 @@ func TestUnitP9MCPHTTPResponsesSessionsAndSSEParsing(t *testing.T) {
 		t.Fatal("oversized SSE event accepted")
 	}
 }
+
+func TestUnitP9MCPHTTPStreamSelectsOnlyTheBoundedReply(t *testing.T) {
+	const notification = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}\n\n"
+	const reply = "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n"
+	target, _ := url.Parse("https://mcp.fixture.test/rpc")
+	for _, test := range []struct{ name, stream, wantError string }{
+		{"reply after initialization and notification", "id: begin\ndata:\n\nevent: custom\ndata: info\n\n" + notification + reply, ""},
+		{"excessive notifications", strings.Repeat(notification, 64) + reply, "超过回复前允许的消息数"},
+		{"truncated before reply", notification, "已中断或无法读取"},
+		{"malformed event", "data: {invalid}\n\n" + reply, "不是有效 JSON-RPC"},
+		{"server request is not a reply", "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sampling/createMessage\",\"result\":{}}\n\n" + reply, "拒绝了 tools/list 请求"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			transport := unitP9RoundTrip(func(r *http.Request) (*http.Response, error) {
+				return unitP9Response(r, 200, "text/event-stream", test.stream), nil
+			})
+			client := mcpHTTPClient{client: &http.Client{Transport: transport}, ctx: t.Context(), url: target}
+			var result struct{ OK bool }
+			err := client.call("tools/list", nil, &result)
+			if test.wantError == "" {
+				if err != nil || !result.OK {
+					t.Fatalf("bounded stream did not return the matching reply: %+v (%v)", result, err)
+				}
+			} else if err == nil || result.OK || !strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("invalid stream did not report %q: %+v (%v)", test.wantError, result, err)
+			}
+		})
+	}
+}

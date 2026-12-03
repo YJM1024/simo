@@ -139,33 +139,53 @@ func (p *mcpHTTPClient) call(method string, input, output any) error {
 	if scanner == nil && mcpEventStream(resp.Header) {
 		scanner = mcpEventScanner(resp.Body)
 	}
-	var raw []byte
-	if scanner != nil {
-		for i := 0; i < 64; i++ {
-			kind, message, readErr := readMCPEvent(scanner)
-			if readErr != nil {
-				return readErr
-			}
-			if kind == "message" || kind == "" {
-				raw = []byte(message)
-				break
-			}
-		}
-	} else {
-		raw, err = io.ReadAll(io.LimitReader(resp.Body, mcpMaxMessage+1))
+	if scanner == nil {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, mcpMaxMessage+1))
 		if err != nil {
 			return err
 		}
+		message, err := parseMCPHTTPMessage(raw)
+		if err != nil {
+			return err
+		}
+		return checkMCPHTTPReply(message, p.nextID, method, output)
 	}
+	for i := 0; i < 64; i++ {
+		kind, data, err := readMCPEvent(scanner)
+		if err != nil {
+			return err
+		}
+		// An empty stream event can establish a resumption ID. Notifications
+		// may precede a reply but cannot prompt the user or execute client work.
+		if data == "" || kind != "message" && kind != "" {
+			continue
+		}
+		message, err := parseMCPHTTPMessage([]byte(data))
+		if err != nil {
+			return err
+		}
+		if message.Method != "" && len(message.ID) == 0 {
+			continue
+		}
+		return checkMCPHTTPReply(message, p.nextID, method, output)
+	}
+	return errors.New("MCP SSE 超过回复前允许的消息数")
+}
+
+func parseMCPHTTPMessage(raw []byte) (mcpMessage, error) {
 	var message mcpMessage
 	if len(raw) > mcpMaxMessage || json.Unmarshal(raw, &message) != nil || message.JSONRPC != "2.0" {
-		return errors.New("MCP 网络响应不是有效 JSON-RPC")
+		return mcpMessage{}, errors.New("MCP 网络响应不是有效 JSON-RPC")
 	}
+	return message, nil
+}
+
+func checkMCPHTTPReply(message mcpMessage, expectedID int64, method string, output any) error {
 	var received int64
-	if json.Unmarshal(message.ID, &received) != nil || received != p.nextID {
+	if json.Unmarshal(message.ID, &received) != nil || received != expectedID {
 		return errors.New("MCP 网络响应 ID 不匹配")
 	}
-	if len(message.Error) != 0 || json.Unmarshal(message.Result, output) != nil {
+	if message.Method != "" || len(message.Error) != 0 || json.Unmarshal(message.Result, output) != nil {
 		return fmt.Errorf("MCP 网络服务拒绝了 %s 请求", method)
 	}
 	return nil
