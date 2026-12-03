@@ -165,6 +165,21 @@ func TestUnitP9CatalogVisibilitySchemasAndCLIBindings(t *testing.T) {
 	}
 }
 
+func TestUnitP9ExternalApprovalEncodingRejectsStaleBindings(t *testing.T) {
+	ctx := context.Background()
+	if _, err := (&Module{}).encodeApprovalArguments("mcp.sample.echo", map[string]any{"value": "hello"}); err == nil || !strings.Contains(err.Error(), "能力不可用") {
+		t.Fatalf("MCP approval encoding without a catalog must fail closed: %v", err)
+	}
+	store := newCapabilityStore(t.TempDir(), t.TempDir())
+	module := &Module{capabilities: store, sandbox: &workspace.Policy{Home: t.TempDir(), Workspace: t.TempDir()}}
+	if _, err := module.encodeApprovalArguments("cli_local_missing", map[string]any{}); err == nil || !strings.Contains(err.Error(), "配置已变化") {
+		t.Fatalf("approval encoding for a missing local tool must reject stale config: %v", err)
+	}
+	if _, _, err := module.approvedCapabilityArguments(ctx, "cli_local_missing", map[string]any{capabilityApprovalField: "old"}); err == nil {
+		t.Fatal("stale local CLI approval binding was accepted")
+	}
+}
+
 func TestUnitP9CatalogDetailsToolsAndBudgetHelpers(t *testing.T) {
 	store := newCapabilityStore(t.TempDir(), t.TempDir())
 	store.initialize()
@@ -422,6 +437,57 @@ func TestUnitP9MCPCheckToggleAndConfigurationErrorPaths(t *testing.T) {
 	m.handleMCPServers(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
 	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "mcp_config_invalid") {
 		t.Fatalf("invalid MCP config response mismatch: %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestUnitP9MCPServerToggleRejectsInvalidAndChangingState(t *testing.T) {
+	request := func(module *Module, id, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body))
+		r.SetPathValue("id", id)
+		module.handleMCPServerToggle(w, r)
+		return w
+	}
+
+	store := newCapabilityStore(t.TempDir(), t.TempDir())
+	store.initialize()
+	module := &Module{capabilities: store, sandbox: &workspace.Policy{Home: t.TempDir(), Workspace: t.TempDir()}}
+	if got := request(module, "missing", "{}"); got.Code != http.StatusBadRequest {
+		t.Fatalf("toggle without enabled field: status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(module, "missing", "not-json"); got.Code != http.StatusBadRequest {
+		t.Fatalf("malformed toggle request: status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request(module, "missing", `{"enabled":false}`); got.Code != http.StatusNotFound {
+		t.Fatalf("unknown MCP server toggle: status=%d body=%s", got.Code, got.Body.String())
+	}
+
+	server := mcpServer{ID: "fixture", Transport: "stdio", Enabled: false, command: unitP9Executable(t), allowed: []string{"echo"}, version: "stable"}
+	store.servers[server.ID] = server
+	module.launchTool = func(_ context.Context, command toolCommand) toolProcess {
+		store.mu.Lock()
+		changed := store.servers[server.ID]
+		changed.version = "updated-during-probe"
+		store.servers[server.ID] = changed
+		store.mu.Unlock()
+		return &unitP9MCPProcess{command: command, mode: "ok"}
+	}
+	response := request(module, server.ID, `{"enabled":true}`)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "CATALOG_REVISION_CONFLICT") {
+		t.Fatalf("toggle accepted a configuration changed during its probe: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if store.servers[server.ID].Enabled {
+		t.Fatal("stale MCP probe changed the new configuration")
+	}
+
+	store.servers[server.ID] = mcpServer{ID: server.ID, Enabled: true, version: "v2"}
+	store.problem = "本地设置损坏"
+	response = request(module, server.ID, `{"enabled":false}`)
+	if response.Code != http.StatusConflict && response.Code != http.StatusInternalServerError {
+		t.Fatalf("toggle persisted through invalid settings: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if !store.servers[server.ID].Enabled {
+		t.Fatal("failed persistence changed MCP enabled state")
 	}
 }
 
@@ -806,6 +872,14 @@ func TestUnitP9MCPStdioDiscoveryAndApprovedExecution(t *testing.T) {
 		}
 		return &unitP9MCPProcess{command: command, mode: mode, startErr: startErr}
 	}
+	const absentCredential = "MCP_P9_TEST_MISSING_CREDENTIAL"
+	t.Setenv(absentCredential, "")
+	_ = os.Unsetenv(absentCredential)
+	missingCredentialServer := server
+	missingCredentialServer.envRefs = map[string]string{absentCredential: absentCredential}
+	if err := module.connectMCP(context.Background(), missingCredentialServer, func(mcpClient, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "凭据不可用") {
+		t.Fatalf("missing MCP environment reference was not rejected: %v", err)
+	}
 	var connectedVersion string
 	if err := module.connectMCP(context.Background(), server, func(rpc mcpClient, version string) error {
 		connectedVersion = version
@@ -1056,6 +1130,42 @@ func TestUnitP9CapabilityStoreSettingsSkillsDependenciesAndFingerprint(t *testin
 	}
 }
 
+func TestUnitP9CapabilityDiscoveryHonorsLocalScanBoundaries(t *testing.T) {
+	home := t.TempDir()
+	skillRoot := filepath.Join(home, "skills")
+	if err := os.Mkdir(skillRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 300; i++ {
+		if err := os.WriteFile(filepath.Join(skillRoot, fmt.Sprintf("a-%03d.md", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unitP9WriteSkill(t, home, "z-last", "---\nname: Hidden\ndescription: Beyond scan budget\n---\nbody")
+	store := newCapabilityStore(home, t.TempDir())
+	store.discoverSkills()
+	if _, found := store.nodes["skill.z-last"]; found {
+		t.Fatal("skill after the 300-entry scan budget was unexpectedly loaded")
+	}
+
+	pathDir := t.TempDir()
+	t.Setenv("PATH", pathDir)
+	missingCLI := newCapabilityStore(t.TempDir(), t.TempDir())
+	missingCLI.reloadLocalLocked()
+	var unavailable int
+	for _, node := range missingCLI.nodes {
+		if node.Source == "builtin" && node.Kind == "cli" {
+			if node.Available || !strings.Contains(node.Reason, "未找到") {
+				t.Errorf("missing CLI was not marked unavailable: %#v", node)
+			}
+			unavailable++
+		}
+	}
+	if unavailable == 0 {
+		t.Fatal("empty PATH fixture did not exercise unavailable builtin CLI handling")
+	}
+}
+
 func TestUnitP9CapabilityStoreSettingsAndMCPConfigurationFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -1122,6 +1232,57 @@ func TestUnitP9CapabilityStoreSettingsAndMCPConfigurationFailures(t *testing.T) 
 	failedWrite := newCapabilityStore(fileHome, t.TempDir())
 	if err := failedWrite.saveEnabledLocked("read", false); err == nil {
 		t.Fatal("settings write to a non-directory home succeeded")
+	}
+}
+
+func TestUnitP9MCPConfigRejectsNonRegularAndInvalidCredentialReferences(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		write func(string) error
+	}{
+		{name: "directory", write: func(filename string) error { return os.Mkdir(filename, 0o700) }},
+		{name: "oversized", write: func(filename string) error {
+			return os.WriteFile(filename, bytes.Repeat([]byte("x"), (64<<10)+1), 0o600)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			if err := tc.write(filepath.Join(home, "mcp.local.json")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := newCapabilityStore(home, t.TempDir()).readMCPConfig(); err == nil || !strings.Contains(err.Error(), "普通文件") {
+				t.Fatalf("invalid MCP config file was accepted: %v", err)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name       string
+		transport  string
+		url        string
+		headerRefs map[string]string
+		envRefs    map[string]string
+		want       string
+	}{
+		{name: "stdio-remote-options", transport: "stdio", url: "https://example.com/mcp", want: "可执行文件不可用"},
+		{name: "invalid-header-reference", transport: "http", url: "https://example.com/mcp", headerRefs: map[string]string{"cookie": "MCP_SECRET"}, want: "凭据引用无效"},
+		{name: "invalid-environment-reference", transport: "http", url: "https://example.com/mcp", envRefs: map[string]string{"BAD": "MCP_SECRET"}, want: "凭据引用无效"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			unitP9Write(t, filepath.Join(home, "mcp.local.json"), map[string]any{"servers": []any{map[string]any{
+				"id": tc.name, "transport": tc.transport, "url": tc.url, "command": unitP9Executable(t), "allowTools": []string{"echo"},
+				"headerRefs": tc.headerRefs, "envRefs": tc.envRefs,
+			}}})
+			servers, err := newCapabilityStore(home, t.TempDir()).readMCPConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := servers[tc.name]
+			if server.Available || !strings.Contains(server.Reason, tc.want) {
+				t.Fatalf("invalid MCP configuration should be unavailable with reason %q: %#v", tc.want, server)
+			}
+		})
 	}
 }
 

@@ -146,13 +146,17 @@ export async function run({page, check, snapshot, out}) {
     await page.route('**/api/metrics*',route=>route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({ok:false,error:'验收模拟读取失败'})}))
     await button('对话').click(); await button('工作台').click()
     const dashboard=page.getByRole('region',{name:'指标仪表盘'})
-    await dashboard.getByRole('alert').filter({hasText:'指标加载失败'}).waitFor()
-    await dashboard.getByRole('button',{name:'重试'}).waitFor()
+    const error=dashboard.getByRole('alert').filter({hasText:'指标暂不可用'})
+    await error.waitFor()
+    await error.getByText('指标服务暂不可用，请稍后重试。').waitFor()
+    assert.doesNotMatch(await error.innerText(),/验收模拟读取失败|internal|stack/i,'metrics errors must not expose backend details')
+    const retry=error.getByRole('button',{name:'重试'})
+    await retry.waitFor()
     await snapshot('P10指标接口错误和重试')
     await page.unroute('**/api/metrics*')
-    await button('对话').click(); await button('工作台').click()
+    await retry.click()
     await page.getByRole('heading',{name:'每日趋势'}).waitFor()
-    return {errorAndRetry:true}
+    return {errorAndRetry:true,recoveredAfterRetry:true}
   }})
   await check({id:'AC-METRIC-004-02',scope:'partial',title:'指标窄屏键盘可达且无外层横向溢出',run:async()=>{
     await page.setViewportSize({width:375,height:812})
