@@ -2,18 +2,24 @@
 
 package sqlite
 
-import "golang.org/x/sys/windows"
+import (
+	"errors"
 
-// processAlive 在 Windows 上通过 OpenProcess 判断 pid 是否仍存活。
-// 仅用于回收崩溃进程留下的 stale lock；不是安全边界。
+	"golang.org/x/sys/windows"
+)
+
+// Windows can still open a terminated process while another handle keeps its
+// process object alive. Only reclaim the lock after observing termination or
+// proving that no process exists for the recorded PID.
 func processAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
 	if err != nil {
-		return false
+		return !errors.Is(err, windows.ERROR_INVALID_PARAMETER)
 	}
-	_ = windows.CloseHandle(handle)
-	return true
+	defer windows.CloseHandle(handle)
+	state, err := windows.WaitForSingleObject(handle, 0)
+	return err != nil || state != windows.WAIT_OBJECT_0
 }

@@ -329,6 +329,17 @@ if ($Stop) {
     Write-Host "[start] pid $($state.pid) is still running after 15 seconds."
     exit 1
   }
+  # The stopped launcher used the default database for this data directory.
+  # A forced stop leaves its marker for normal recovery. Clear it here for
+  # rollbacks to older binaries. A live Simo opens its lease without delete sharing.
+  $dbLease = Join-Path $DataDir 'simo.db.lock'
+  if (Test-Path -LiteralPath $dbLease -PathType Leaf) {
+    $owner = Get-Content -LiteralPath $dbLease -Raw
+    if ($owner -match "^pid=$pidFromState started=\d+\s*$") {
+      Remove-Item -LiteralPath $dbLease
+    }
+  }
+  $proc.Dispose()
   Write-Host "[start] stopped."
   exit 0
 }
@@ -466,6 +477,7 @@ if ($OpenBrowser) { Start-Process ("http://" + $listenHost + ":" + $port) | Out-
 
 if ($Background) {
   Write-Host "[start] running in background; stop with: .\start.ps1 -Stop -DataDir `"$DataDir`""
+  $proc.Dispose()
   if ($lockStream) { $lockStream.Dispose() }
   exit 0
 }
