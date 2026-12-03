@@ -450,7 +450,9 @@ func (m *Module) deliverSchedule(s Schedule, due int64, manual bool) {
 	startTurn := m.schedTurn
 	if startTurn == nil {
 		startTurn = func(ctx context.Context, sessionID, prompt string) error {
-			_, err := m.startTurn(ctx, sessionID, prompt, "", nil, "")
+			// A schedule is explicitly bound to its configured session. Do not let
+			// conversational auto-routing move its result into a different child.
+			_, err := m.startTurnExplicit(ctx, sessionID, prompt, ClassRefine, nil, "", true)
 			return err
 		}
 	}

@@ -3,13 +3,29 @@ import assert from 'node:assert/strict'
 export async function run({page, check, snapshot}) {
   const button = name => page.getByRole('button',{name,exact:true})
   const goSchedules = async () => { await button('调度').click(); await page.getByRole('region',{name:'调度任务'}).waitFor() }
+  const pollSchedule = async (id, predicate, timeoutMs=60000) => {
+    const deadline=Date.now()+timeoutMs
+    let last=null
+    while(Date.now()<deadline){
+      last=await page.evaluate(async id=>{
+        const response=await fetch('/api/schedules',{cache:'no-store'})
+        if(!response.ok) return {httpStatus:response.status}
+        return (await response.json()).schedules?.find(row=>row.id===id)??null
+      },id)
+      if(last&&predicate(last))return last
+      await new Promise(resolve=>setTimeout(resolve,300))
+    }
+    throw new Error(`定时任务未进入预期状态：${JSON.stringify(last)}`)
+  }
   let failedSessionId=''
   let emptyScheduleListSeen=false
   await check({id:'AC-SCHED-001-01',scope:'full',title:'真实创建、编辑、暂停与删除定时任务',run:async()=>{
     await button('调度').click()
     await page.getByRole('heading',{name:'新建定时任务'}).waitFor()
     const empty=page.getByRole('region',{name:'调度任务'}).getByText('暂无定时任务')
-    if (await empty.count()) { await empty.waitFor(); emptyScheduleListSeen=true; await snapshot('P7调度真实空列表') }
+    await empty.waitFor({timeout:5000})
+    emptyScheduleListSeen=true
+    await snapshot('P7调度真实空列表')
     const title='验收调度-' + Date.now()
     await page.getByLabel('名称').fill(title)
     await page.getByLabel('执行内容').fill('仅用于验收的轻量执行')
@@ -68,8 +84,7 @@ export async function run({page, check, snapshot}) {
     const created=await (await createdResponse).json()
     const card=page.locator('.schedule-card').filter({hasText:title})
     await card.waitFor()
-    await page.waitForFunction(async(id)=>{const r=await fetch('/api/schedules');const d=await r.json();const s=d.schedules?.find(item=>item.id===id);return s?.lastStatus==='done'&&s.runCount===1},created.schedule.id,{timeout:45000,polling:500})
-    const automaticState=await page.evaluate(async id=>fetch('/api/schedules').then(r=>r.json()).then(d=>d.schedules.find(item=>item.id===id)),created.schedule.id)
+    const automaticState=await pollSchedule(created.schedule.id,s=>s.lastStatus==='done'&&s.runCount===1&&s.enabled===false&&s.nextRunAt===0)
     assert.equal(automaticState.enabled,false,'one-time schedules must disable after their due execution')
     await page.getByRole('button',{name:'刷新',exact:true}).click()
     await snapshot('P7立即运行状态')
@@ -158,7 +173,7 @@ export async function run({page, check, snapshot}) {
     const card=page.locator('.schedule-card').filter({hasText:title}); await card.waitFor()
     await page.evaluate(async id=>fetch(`/api/sessions/${encodeURIComponent(id)}/archive`,{method:'POST'}),sessionId)
     await card.getByRole('button',{name:'立即运行'}).click()
-    await page.waitForFunction(async id=>{const r=await fetch('/api/schedules');const d=await r.json();return d.schedules?.some(s=>s.id===id&&s.lastStatus==='failed')},schedule.id,{timeout:15000,polling:500})
+    await pollSchedule(schedule.id,s=>s.lastStatus==='failed',15000)
     await card.getByRole('alert').waitFor({timeout:12000})
     await snapshot('P7真实失败通知与重试入口')
     await card.getByRole('button',{name:'查看执行通知'}).click()
@@ -173,14 +188,20 @@ export async function run({page, check, snapshot}) {
     assert.equal(unarchive.status,200,'the retry fixture must restore the associated session to writable state')
     await restored.getByRole('button',{name:'重试'}).click()
     await page.getByRole('status').filter({hasText:'已触发运行'}).waitFor()
-    await page.waitForFunction(async id=>{const response=await fetch('/api/schedules');if(!response.ok)return false;const item=(await response.json()).schedules?.find(row=>row.id===id);return item?.lastStatus==='done'&&item.runCount===2},schedule.id,{timeout:20000,polling:250})
-    const retryHistory=await page.evaluate(async id=>fetch(`/api/sessions/${encodeURIComponent(id)}/messages?scope=all`).then(r=>r.json()),sessionId)
+    const retryState=await pollSchedule(schedule.id,s=>s.lastStatus==='done'&&s.runCount===2,60000)
+    let retryHistory=null
+    const historyDeadline=Date.now()+15000
+    while(Date.now()<historyDeadline){
+      retryHistory=await page.evaluate(async id=>fetch(`/api/sessions/${encodeURIComponent(id)}/messages?scope=all`,{cache:'no-store'}).then(r=>r.json()),sessionId)
+      if((retryHistory.messages??[]).some(message=>message.role==='agent'&&message.status==='done'&&!message.text?.includes('定时任务投递失败')))break
+      await new Promise(resolve=>setTimeout(resolve,300))
+    }
     const failureReceipts=(retryHistory.messages??[]).filter(message=>message.text?.includes('定时任务投递失败'))
     const successfulReplies=(retryHistory.messages??[]).filter(message=>message.role==='agent'&&message.status==='done'&&!message.text?.includes('定时任务投递失败'))
     assert.equal(failureReceipts.length,1,'retry must not duplicate the original failure notification')
     assert.ok(successfulReplies.length>0,'successful retry must leave a durable assistant result in its linked session')
     await snapshot('P7失败通知后重试成功')
-    return {scheduleId:schedule.id,sessionId,recoveredNotification:true,retry:true,retryResult:'done',failureReceiptCount:failureReceipts.length,successfulReplies:successfulReplies.length}
+    return {scheduleId:schedule.id,sessionId,recoveredNotification:true,retry:true,retryResult:retryState.lastStatus,runCount:retryState.runCount,failureReceiptCount:failureReceipts.length,successfulReplies:successfulReplies.length}
   }})
   await check({id:'AC-SCHED-001-02',scope:'full',title:'空列表、接口错误提示和恢复入口真实可用',run:async()=>{
     await goSchedules()
@@ -237,12 +258,7 @@ export async function run({page, check, snapshot}) {
       return [first.status,second.status]
     },schedule.id)
     assert.deepEqual(duplicateStatuses,[200,200])
-    await page.waitForFunction(async id=>{
-      const response=await fetch('/api/schedules');if(!response.ok)return false
-      const item=(await response.json()).schedules?.find(row=>row.id===id)
-      return item?.lastStatus==='done'&&item.runCount===1
-    },schedule.id,{timeout:20000,polling:250})
-    const state=await page.evaluate(async id=>fetch('/api/schedules').then(r=>r.json()).then(d=>d.schedules.find(item=>item.id===id)),schedule.id)
+    const state=await pollSchedule(schedule.id,item=>item.lastStatus==='done'&&item.runCount===1,60000)
     assert.equal(state.runCount,1,'rapid repeated API requests must not deliver a second turn')
     assert.equal(state.lastStatus,'done')
     await snapshot('P7不同毫秒重复触发幂等')
@@ -256,14 +272,21 @@ export async function run({page, check, snapshot}) {
     const sessionRow=page.locator(`.session-row[data-session-id="${failedSessionId}"]`)
     await sessionRow.waitFor()
     await sessionRow.click()
-    await page.getByText(/定时任务投递失败/).first().waitFor()
-    await page.getByText(/收到：|已收到|调度执行完成|确定性回复/).first().waitFor()
     assert.ok(failedSessionId)
-    const history=await page.evaluate(async id=>fetch(`/api/sessions/${encodeURIComponent(id)}/messages?scope=all`).then(r=>r.json()),failedSessionId)
+    let history=null
+    const historyDeadline=Date.now()+15000
+    while(Date.now()<historyDeadline){
+      history=await page.evaluate(async id=>fetch(`/api/sessions/${encodeURIComponent(id)}/messages?scope=all`,{cache:'no-store'}).then(r=>r.json()),failedSessionId)
+      const ready=(history.messages??[]).some(message=>message.role==='agent'&&message.status==='done'&&!message.text?.includes('定时任务投递失败'))
+      if(ready)break
+      await new Promise(resolve=>setTimeout(resolve,300))
+    }
     const failureReceipts=(history.messages??[]).filter(message=>message.text?.includes('定时任务投递失败'))
     const replies=(history.messages??[]).filter(message=>message.role==='agent'&&message.status==='done'&&!message.text?.includes('定时任务投递失败'))
     assert.equal(failureReceipts.length,1)
     assert.ok(replies.length>0)
+    await page.getByText(/定时任务投递失败/).first().waitFor()
+    await page.getByText(replies.at(-1).text,{exact:true}).waitFor()
     await snapshot('P7重启后回读失败回执与重试结果')
     return {persisted:true,retryResultLocatedInOriginalSession:true,sessionId:failedSessionId,failureReceiptCount:failureReceipts.length,retryReplies:replies.length}
   }})
