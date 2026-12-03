@@ -82,13 +82,6 @@ export async function run({ page, context, check, snapshot }) {
     await snapshot('空团队只读任务板')
   } })
 
-  await check({ id: 'AC-TEAM-006-01', scope: 'partial', title: '团队投影说明子会话并行协作边界', run: async () => {
-    const body = await page.getByRole('region', { name: '团队只读投影与任务板' }).innerText()
-    assert.match(body, /子会话|未创建/)
-    await snapshot('子会话和任务板状态')
-    return { body }
-  } })
-
   await check({ id: 'AC-TEAM-002-01', scope: 'partial', title: '在独立会话创建职责模板团队并完成内部协作', run: async () => {
     await button('对话').click()
     await button('新建会话').first().click()
@@ -137,6 +130,30 @@ export async function run({ page, context, check, snapshot }) {
     await page.getByRole('region', { name: '团队只读投影与任务板' }).getByText('研究员', { exact: true }).waitFor()
     await snapshot('刷新后从持久化团队投影恢复')
     return { sessionId, team: await members.innerText() }
+  } })
+
+  await check({ id: 'AC-TEAM-006-01', scope: 'full', title: '真实分派成员子任务并在任务板核验状态和完成结果', run: async () => {
+    const members = page.getByRole('region', { name: '成员与隔离' })
+    const board = page.getByRole('region', { name: '团队只读投影与任务板' })
+    await members.getByLabel('团队任务目标').fill('核对验收材料并提交简短结论')
+    await members.getByRole('button', { name: '并行分派给团队成员' }).click()
+    await page.getByRole('status').filter({ hasText: '并行分派' }).waitFor()
+    await board.getByText(/核对验收材料并提交简短结论/).first().waitFor()
+    await page.waitForFunction(() => {
+      const rows = [...document.querySelectorAll('.team-board-list li')]
+      return rows.filter(row => row.innerText.includes('核对验收材料并提交简短结论')).length >= 2
+    })
+    await snapshot('真实并行子任务进入任务板')
+    await page.waitForFunction(() => {
+      const rows = [...document.querySelectorAll('.team-board-list li')].filter(row => row.innerText.includes('核对验收材料并提交简短结论'))
+      return rows.length >= 2 && rows.every(row => /done|failed|cancelled/.test(row.innerText))
+    }, undefined, { timeout: 15000 })
+    const rows = board.locator('.team-board-list li').filter({ hasText: '核对验收材料并提交简短结论' })
+    const observed = await rows.allTextContents()
+    assert.equal(observed.length, 2, 'each persisted member session needs one task projection')
+    assert.ok(observed.every(text => /done|failed|cancelled/.test(text)), 'terminal task state must be visible')
+    await snapshot('并行子任务完成状态')
+    return { observed }
   } })
 
   await check({ id: 'AC-TEAM-005-02', scope: 'partial', title: '内部消息记录在刷新后保持一致且无重复投递', run: async () => {

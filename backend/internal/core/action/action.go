@@ -133,6 +133,7 @@ func build() []Definition {
 		def("system.runtime", "GET /api/runtime/status", "R0", "读取运行时总览", true, ""),
 		def("team.get", "GET /api/sessions/{id}/team", "R0", "读取当前会话的团队与成员", true, "id"),
 		def("team.create", "POST /api/actions/{name}", "R2", "创建团队与成员子会话", false, "name"),
+		def("team.tasks.dispatch", "POST /api/actions/{name}", "R2", "为不同团队成员并行派发任务", false, "teamId"),
 		def("team.message.send", "POST /api/actions/{name}", "R2", "发送团队内部消息（不进用户主窗口）", false, "toSessionId"),
 		def("team.messages", "GET /api/teams/{id}/messages", "R0", "读取团队内部消息（只读）", true, "id"),
 		def("team.template.upsert", "POST /api/actions/{name}", "R2", "创建/覆盖团队模板（支持继承）", false, "name"),

@@ -5,9 +5,18 @@ type Agent = { id: string; name: string; model?: string; role?: string; persona?
 type Member = { id: string; sessionId: string; roleKey: string; agentId: string; name: string; status: string }
 type Team = { id: string; name: string; leadSessionId: string; status: string; templateId?: string }
 type Snapshot = { team: Team | null; members: Member[] }
-type BoardItem = { agentId: string; name: string; role: string; status: string; progress: number; sessionId: string; taskId?: string }
+type BoardItem = { agentId: string; name: string; role: string; status: string; progress: number; sessionId: string; taskId?: string; stateReason?: string; attempt?: number }
 type Trigger = { id: string; fromMemberId: string; toMemberId: string; status: string; onEvent: string; retryCount: number; maxRetries: number }
 type TeamMessage = { id: string; fromSessionId: string; toSessionId: string; payload?: { content?: string }; status: string; createdAt: number }
+
+async function readTeamBoard(sessionId: string, team: Team | null, members: Member[]): Promise<BoardItem[]> {
+  const sessions = team
+    ? [...new Set(members.filter(member => member.status === 'active').map(member => member.sessionId))]
+    : [sessionId]
+  if (sessions.length === 0) sessions.push(team?.leadSessionId ?? sessionId)
+  const results = await Promise.all(sessions.map(id => request<{ members?: BoardItem[] }>(`/api/team?sessionId=${encodeURIComponent(id)}`)))
+  return results.flatMap(result => result.members ?? [])
+}
 
 /** Live team and agent projection. All displayed state comes from the persisted API. */
 export function TeamHub({ sessionId }: { sessionId: string }): React.ReactNode {
@@ -22,6 +31,7 @@ export function TeamHub({ sessionId }: { sessionId: string }): React.ReactNode {
   const [name, setName] = useState('')
   const [memberNames, setMemberNames] = useState('研究员, 工程师')
   const [message, setMessage] = useState('')
+  const [taskGoal, setTaskGoal] = useState('独立核验材料，整理可验证结论与来源。')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -33,14 +43,14 @@ export function TeamHub({ sessionId }: { sessionId: string }): React.ReactNode {
   const load = useCallback(async () => {
     setLoading(true); setError('')
     try {
-      const [roster, projection, taskBoard] = await Promise.all([
+      const [roster, projection] = await Promise.all([
         request<{ agents?: Agent[] }>('/api/agents'),
         request<Snapshot>(`/api/sessions/${encodeURIComponent(sessionId)}/team`),
-        request<{ members?: BoardItem[] }>(`/api/team?sessionId=${encodeURIComponent(sessionId)}`),
       ])
       setAgents(roster.agents ?? [])
-      setSnapshot({ team: projection.team ?? null, members: projection.members ?? [] })
-      setBoard(taskBoard.members ?? [])
+      const nextSnapshot = { team: projection.team ?? null, members: projection.members ?? [] }
+      setSnapshot(nextSnapshot)
+      setBoard(await readTeamBoard(sessionId, nextSnapshot.team, nextSnapshot.members))
       if (projection.team?.id) {
         const teamPath = `/api/teams/${encodeURIComponent(projection.team.id)}`
         const [triggerData, messageData] = await Promise.all([
@@ -101,14 +111,61 @@ export function TeamHub({ sessionId }: { sessionId: string }): React.ReactNode {
     finally { setBusy(false) }
   }
 
+  const dispatchParallelTasks = async () => {
+    const team = snapshot.team
+    const members = snapshot.members.filter(member => member.status === 'active').slice(0, 3)
+    if (!team || team.leadSessionId !== sessionId || members.length < 2 || !taskGoal.trim()) return
+    setBusy(true); setError(''); setNotice('')
+    const storageKey = `simo.team.dispatch.${team.id}`
+    let clientMutationId = ''
+    try {
+      clientMutationId = window.sessionStorage.getItem(storageKey) ?? ''
+      if (!clientMutationId) {
+        clientMutationId = `team-${crypto.randomUUID()}`
+        window.sessionStorage.setItem(storageKey, clientMutationId)
+      }
+    } catch { clientMutationId = `team-${crypto.randomUUID()}` }
+    try {
+      await request('/api/actions/team.tasks.dispatch', { method: 'POST', body: JSON.stringify({
+        sessionId, teamId: team.id, clientMutationId, goal: taskGoal.trim(),
+        assignments: members.map(member => ({ memberId: member.id, title: `${member.name}：${taskGoal.trim()}` })),
+      }) })
+      try { window.sessionStorage.removeItem(storageKey) } catch { /* storage may be unavailable */ }
+      setNotice(`已为 ${members.length} 位成员并行分派任务`)
+      await load()
+    } catch (cause) { setError(cause instanceof Error ? cause.message : '并行任务派发失败') }
+    finally { setBusy(false) }
+  }
+
+  const cancelTask = async (item: BoardItem) => {
+    if (!item.taskId) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      await request(`/api/tasks/${encodeURIComponent(item.taskId)}/cancel?sessionId=${encodeURIComponent(item.sessionId)}`, { method: 'POST' })
+      setNotice(`已取消任务：${item.name}`)
+      await load()
+    } catch (cause) { setError(cause instanceof Error ? cause.message : '取消团队任务失败') }
+    finally { setBusy(false) }
+  }
+
+  useEffect(() => {
+    if (!snapshot.team || !board.some(item => item.taskId && ['queued', 'pending', 'running'].includes(item.status))) return
+    const timer = window.setInterval(() => {
+      void readTeamBoard(sessionId, snapshot.team, snapshot.members).then(setBoard).catch(cause => {
+        setError(cause instanceof Error ? cause.message : '读取任务进度失败')
+      })
+    }, 1200)
+    return () => window.clearInterval(timer)
+  }, [board, sessionId, snapshot])
+
   return <section className="page-workbench" aria-label="团队与智能体"><div className="page"><div className="page-inner">
     <header className="page-head"><div><h1>团队与智能体</h1><p>查看可用智能体、团队成员和保存后的协作投影。</p></div><button type="button" className="btn sm" onClick={() => void load()} disabled={loading}>刷新</button></header>
     {error && <div role="alert" className="notice error"><span>{error}</span><button type="button" className="btn sm" onClick={() => void load()}>重试</button></div>}
     {notice && <p role="status" className="notice success">{notice}</p>}
     {loading ? <p role="status">正在加载团队与智能体…</p> : <>
       <section className="team-section" aria-labelledby="team-roster-title"><h2 id="team-roster-title">智能体 roster 与模型</h2>{agents.length ? <ul className="team-agent-list">{agents.map(agent => <li key={agent.id}><strong>{agent.name}</strong><span>{agent.model || '模型由运行时配置'}</span><small>{agent.role}{agent.persona ? ` · ${agent.persona}` : ''}</small></li>)}</ul> : <p>暂无可用智能体</p>}</section>
-      <section className="team-section" aria-labelledby="team-members-title"><h2 id="team-members-title">成员与隔离</h2>{snapshot.team ? <><p><strong>{snapshot.team.name}</strong> · 负责人会话 {snapshot.team.leadSessionId} · {snapshot.team.status}</p><p className="muted">成员与内部消息按团队会话边界保存。成员视图为只读投影。</p><ul className="team-member-list">{snapshot.members.map(member => <li key={member.id}><span>{member.name}</span><span>{member.roleKey}</span><span>{member.agentId}</span><span>{member.status}</span><code>{member.sessionId}</code></li>)}</ul>{snapshot.members.length > 1 && <div className="team-inline-form"><label>发送团队内部消息<input value={message} onChange={event => setMessage(event.target.value)} placeholder="写一条仅发给团队成员的消息" /></label><button type="button" className="btn sm" disabled={busy || !message.trim()} onClick={() => void sendInternal()}>发送</button></div>}<h3>内部消息记录</h3>{messages.length ? <ul className="team-message-list">{messages.map(item => <li key={item.id}><span>{item.payload?.content || '团队内部消息'}</span><small>{item.fromSessionId} → {item.toSessionId} · {item.status}</small></li>)}</ul> : <p>暂无团队内部消息</p>}<h3>角色触发器</h3>{triggers.length ? <ul>{triggers.map(trigger => <li key={trigger.id}>{trigger.onEvent} · {trigger.status}</li>)}</ul> : <p>暂无角色触发器</p>}{snapshot.members.length > 1 && <button type="button" className="btn sm" disabled={busy || triggers.length > 0} onClick={() => void createTrigger()}>创建角色触发器</button>}</> : <><p>当前会话还没有团队。主会话可以保持为空。</p><div className="team-create-form"><label>团队名称<input value={name} onChange={event => setName(event.target.value)} placeholder="例如：方案评审组" /></label><label>成员名称（逗号分隔）<input value={memberNames} onChange={event => setMemberNames(event.target.value)} /></label><button type="button" className="btn" disabled={busy} onClick={() => void create()}>创建团队与子会话</button><button type="button" className="btn sm" disabled={busy} onClick={() => void saveTemplate()}>保存角色模板</button>{templateId && <button type="button" className="btn sm" disabled={busy} onClick={() => void create()}>使用已保存模板创建团队</button>}</div></>}</section>
-      <section className="team-section" aria-labelledby="team-projection-title"><h2 id="team-projection-title">团队只读投影与任务板</h2>{snapshot.team ? <><p>团队成员、角色和状态来自已保存的团队记录。投影不会修改成员会话。</p><p>并行协作通过各自独立的成员子会话运行；任务板读取当前会话的实际任务与子会话。</p>{board.length ? <ul className="team-board-list">{board.map((item, index) => <li key={item.taskId || item.sessionId || `${item.name}-${index}`}><strong>{item.name}</strong><span>{item.role === 'session' ? '子会话' : '任务'}</span><span>{item.agentId}</span><span>{item.status}</span><progress value={item.progress} max={100} aria-label={`${item.name} 进度`} /></li>)}</ul> : <p>当前团队还没有任务或成员子会话。</p>}</> : <p>创建团队后，此处显示已保存的成员投影。未创建时不会显示虚构任务。</p>}</section>
+      <section className="team-section" aria-labelledby="team-members-title"><h2 id="team-members-title">成员与隔离</h2>{snapshot.team ? <><p><strong>{snapshot.team.name}</strong> · 负责人会话 {snapshot.team.leadSessionId} · {snapshot.team.status}</p><p className="muted">成员与内部消息按团队会话边界保存。成员视图为只读投影。</p><ul className="team-member-list">{snapshot.members.map(member => <li key={member.id}><span>{member.name}</span><span>{member.roleKey}</span><span>{member.agentId}</span><span>{member.status}</span><code>{member.sessionId}</code></li>)}</ul>{snapshot.members.length > 1 && <div className="team-inline-form"><label>发送团队内部消息<input value={message} onChange={event => setMessage(event.target.value)} placeholder="写一条仅发给团队成员的消息" /></label><button type="button" className="btn sm" disabled={busy || !message.trim()} onClick={() => void sendInternal()}>发送</button></div>}{snapshot.team.leadSessionId === sessionId && snapshot.members.filter(member => member.status === 'active').length > 1 && <div className="team-dispatch-form"><label>并行任务目标<input aria-label="团队任务目标" value={taskGoal} onChange={event => setTaskGoal(event.target.value)} /></label><button type="button" className="btn" disabled={busy || !taskGoal.trim()} onClick={() => void dispatchParallelTasks()}>并行分派给团队成员</button></div>}<h3>内部消息记录</h3>{messages.length ? <ul className="team-message-list">{messages.map(item => <li key={item.id}><span>{item.payload?.content || '团队内部消息'}</span><small>{item.fromSessionId} → {item.toSessionId} · {item.status}</small></li>)}</ul> : <p>暂无团队内部消息</p>}<h3>角色触发器</h3>{triggers.length ? <ul>{triggers.map(trigger => <li key={trigger.id}>{trigger.onEvent} · {trigger.status}</li>)}</ul> : <p>暂无角色触发器</p>}{snapshot.members.length > 1 && <button type="button" className="btn sm" disabled={busy || triggers.length > 0} onClick={() => void createTrigger()}>创建角色触发器</button>}</> : <><p>当前会话还没有团队。主会话可以保持为空。</p><div className="team-create-form"><label>团队名称<input value={name} onChange={event => setName(event.target.value)} placeholder="例如：方案评审组" /></label><label>成员名称（逗号分隔）<input value={memberNames} onChange={event => setMemberNames(event.target.value)} /></label><button type="button" className="btn" disabled={busy} onClick={() => void create()}>创建团队与子会话</button><button type="button" className="btn sm" disabled={busy} onClick={() => void saveTemplate()}>保存角色模板</button>{templateId && <button type="button" className="btn sm" disabled={busy} onClick={() => void create()}>使用已保存模板创建团队</button>}</div></>}</section>
+      <section className="team-section" aria-labelledby="team-projection-title"><h2 id="team-projection-title">团队只读投影与任务板</h2>{snapshot.team ? <><p>团队成员、角色和任务状态来自各成员子会话的真实任务记录；进度自动刷新，任务可以取消。</p>{board.length ? <ul className="team-board-list">{board.map((item, index) => <li key={item.taskId || item.sessionId || `${item.name}-${index}`}><strong>{item.name}</strong><span>{item.role === 'session' ? '子会话' : '任务'}</span><span>{item.agentId}</span><span>{item.status} · {item.progress}%</span><progress value={item.progress} max={100} aria-label={`${item.name} 进度`} />{item.stateReason && <small>{item.stateReason}</small>}{item.taskId && ['queued', 'pending', 'running'].includes(item.status) && <button type="button" className="btn sm" disabled={busy} onClick={() => void cancelTask(item)}>取消任务</button>}</li>)}</ul> : <p>当前团队还没有任务或成员子会话。</p>}</> : <p>创建团队后，此处显示已保存的成员投影。未创建时不会显示虚构任务。</p>}</section>
     </>}
   </div></div></section>
 }

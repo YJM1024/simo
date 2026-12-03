@@ -9,8 +9,10 @@ const roster = { agents: [{ id: 'research', name: '研究助手', model: 'model-
 let team: { id: string; name: string; leadSessionId: string; status: string } | null
 let members: Array<{ id: string; sessionId: string; roleKey: string; agentId: string; name: string; status: string }>
 let messages: Array<{ id: string; fromSessionId: string; toSessionId: string; payload: { content: string }; status: string; createdAt: number }>
+let tasks: Array<{ id: string; sessionId: string; taskId: string; agentId: string; name: string; role: string; status: string; progress: number }>
 let triggerCount: number
 let actionBodies: Array<{ path: string; body: Record<string, unknown> }>
+let boardReads: number
 
 beforeAll(() => server.listen())
 afterAll(() => server.close())
@@ -19,12 +21,22 @@ beforeEach(() => {
   team = null
   members = []
   messages = []
+  tasks = []
   triggerCount = 0
+  boardReads = 0
   actionBodies = []
   server.use(
     http.get('/api/agents', () => HttpResponse.json(roster)),
     http.get('/api/sessions/:sessionId/team', () => HttpResponse.json({ team, members })),
-    http.get('/api/team', () => HttpResponse.json({ members: team ? members.map(member => ({ ...member, role: 'session', progress: 0 })) : [] })),
+    http.get('/api/team', ({ request }) => {
+      const sessionId = new URL(request.url).searchParams.get('sessionId')
+      boardReads += 1
+      if (boardReads > 8) tasks = tasks.map(task => ({ ...task, status: 'done', progress: 100 }))
+      return HttpResponse.json({ members: team ? [
+        ...members.map(member => ({ ...member, role: 'session', progress: 0 })),
+        ...tasks.filter(task => task.sessionId === sessionId),
+      ] : [] })
+    }),
     http.get('/api/teams/:teamId/triggers', () => HttpResponse.json({ triggers: triggerCount ? [{ id: 'trigger-1', onEvent: 'deliverable_ready', status: 'active', fromMemberId: members[0]?.id, toMemberId: members[1]?.id, retryCount: 0, maxRetries: 2 }] : [] })),
     http.get('/api/teams/:teamId/messages', ({ request }) => {
       const caller = new URL(request.url).searchParams.get('sessionId')
@@ -51,6 +63,16 @@ beforeEach(() => {
       actionBodies.push({ path: '/api/actions/team.message.send', body })
       messages = [{ id: 'msg-1', fromSessionId: 'child-research', toSessionId: 'child-review', payload: { content: String(body.content) }, status: 'delivered', createdAt: 1 }]
       return HttpResponse.json({ data: { id: 'msg-1', status: 'delivered' } })
+    }),
+    http.post('/api/actions/team.tasks.dispatch', async ({ request }) => {
+      const body = await request.json() as { assignments: Array<{ memberId: string; title: string }>; goal: string }
+      actionBodies.push({ path: '/api/actions/team.tasks.dispatch', body: body as unknown as Record<string, unknown> })
+      tasks = body.assignments.map((assignment, index) => {
+        const member = members.find(candidate => candidate.id === assignment.memberId)
+        return { id: `task-${index + 1}`, taskId: `task-${index + 1}`, sessionId: member?.sessionId ?? '', agentId: member?.agentId ?? '', name: assignment.title, role: 'task', status: 'running', progress: 35 }
+      })
+      boardReads = 0
+      return HttpResponse.json({ data: { batchId: 'batch-1', tasks } })
     }),
     http.post('/api/actions/team.trigger.create', async ({ request }) => {
       actionBodies.push({ path: '/api/actions/team.trigger.create', body: await request.json() as Record<string, unknown> })
@@ -89,4 +111,18 @@ it('persists a role template and team through HTTP, reloads member messages, and
   render(<TeamHub sessionId="main" />)
   expect(await screen.findByText('请开始评审')).toBeVisible()
   await waitFor(() => expect(screen.getByText('child-research')).toBeVisible())
+})
+
+it('dispatches separate member tasks over HTTP and refreshes their live task-board state', async () => {
+  render(<TeamHub sessionId="main" />)
+  fireEvent.change(await screen.findByLabelText('团队名称'), { target: { value: '研究评审组' } })
+  fireEvent.click(screen.getByRole('button', { name: '创建团队与子会话' }))
+  expect(await screen.findByText('研究评审组', { selector: 'strong' })).toBeVisible()
+  fireEvent.change(screen.getByLabelText('团队任务目标'), { target: { value: '核验数据来源并给出结论' } })
+  fireEvent.click(screen.getByRole('button', { name: '并行分派给团队成员' }))
+  await waitFor(() => expect(actionBodies.some(item => item.path.endsWith('team.tasks.dispatch'))).toBe(true))
+  expect(actionBodies.find(item => item.path.endsWith('team.tasks.dispatch'))?.body.assignments).toHaveLength(2)
+  expect(await screen.findAllByText(/核验数据来源并给出结论/)).toHaveLength(2)
+  await waitFor(() => expect(screen.getAllByText(/done · 100%/)).toHaveLength(2), { timeout: 5000 })
+  expect(tasks.map(task => task.sessionId)).toEqual(['child-research', 'child-review'])
 })

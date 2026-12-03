@@ -13,6 +13,7 @@ import (
 	coreagent "simo/internal/core/agent"
 	"simo/internal/core/eventlog"
 	coresession "simo/internal/core/session"
+	coretask "simo/internal/core/task"
 	"simo/internal/platform/httpserver"
 )
 
@@ -214,6 +215,68 @@ func (m *Module) createTeam(ctx context.Context, leadSessionID, name string, mem
 	m.emitInternal(ctx, "team.created", map[string]any{"teamId": teamID, "leadSessionId": leadSessionID, "sessionId": leadSessionID})
 	return map[string]any{"id": teamID, "name": name, "leadSessionId": leadSessionID, "status": "active", "createdAt": now, "updatedAt": now},
 		m.teamMembers(ctx, teamID), nil
+}
+
+func (m *Module) dispatchTeamTasks(ctx context.Context, callerSessionID, teamID, mutationID, goal string, rawAssignments []map[string]any) (any, error) {
+	teamID, callerSessionID = strings.TrimSpace(teamID), strings.TrimSpace(callerSessionID)
+	mutationID, goal = strings.TrimSpace(mutationID), strings.TrimSpace(goal)
+	if teamID == "" || callerSessionID == "" || mutationID == "" || goal == "" {
+		return nil, &actionError{Code: "INVALID_TEAM_TASK_BATCH", Message: "团队、目标与幂等编号均为必填项", Status: http.StatusBadRequest}
+	}
+	if len(rawAssignments) < 2 || len(rawAssignments) > 3 {
+		return nil, &actionError{Code: "INVALID_TEAM_TASK_BATCH", Message: "一次并行派发需要选择 2 到 3 名团队成员", Status: http.StatusBadRequest}
+	}
+	var leadSessionID, teamStatus string
+	if err := m.store.QueryRow(ctx, `SELECT lead_session_id,status FROM teams WHERE id=?`, teamID).Scan(&leadSessionID, &teamStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, &actionError{Code: "TEAM_NOT_FOUND", Message: "团队不存在", Status: http.StatusNotFound}
+		}
+		return nil, err
+	}
+	if teamStatus != "active" || leadSessionID != callerSessionID {
+		return nil, &actionError{Code: "TEAM_ACCESS_DENIED", Message: "只有当前团队负责人会话可以并行派发任务", Status: http.StatusForbidden}
+	}
+	creator, ok := m.taskSvc.(coretask.TeamBatchCreator)
+	if !ok {
+		return nil, &actionError{Code: "ACTION_UNSUPPORTED", Message: "当前任务服务不支持团队批量派发", Status: http.StatusNotImplemented}
+	}
+	assignments := make([]coretask.TeamTaskAssignment, 0, len(rawAssignments))
+	seen := make(map[string]bool, len(rawAssignments))
+	for _, raw := range rawAssignments {
+		memberID := strings.TrimSpace(stringArg(raw, "memberId"))
+		if memberID == "" || seen[memberID] {
+			return nil, &actionError{Code: "INVALID_TEAM_TASK_BATCH", Message: "团队成员选择无效或重复", Status: http.StatusBadRequest}
+		}
+		seen[memberID] = true
+		var sessionID, roleKey, memberTitle, executorAgentID string
+		var archived int
+		err := m.store.QueryRow(ctx, `SELECT m.session_id,m.role_key,COALESCE(s.title,''),s.archived,m.agent_id
+			FROM team_members m JOIN sessions s ON s.id=m.session_id JOIN teams t ON t.id=m.team_id
+			WHERE m.id=? AND m.team_id=? AND m.status='active' AND t.status='active'`, memberID, teamID).
+			Scan(&sessionID, &roleKey, &memberTitle, &archived, &executorAgentID)
+		if errors.Is(err, sql.ErrNoRows) || archived != 0 {
+			return nil, &actionError{Code: "TEAM_ACCESS_DENIED", Message: "任务只能分派给当前团队的有效成员会话", Status: http.StatusForbidden}
+		}
+		if err != nil {
+			return nil, err
+		}
+		title := firstNonEmptyString(stringArg(raw, "title"), memberTitle+"任务")
+		roleGoal := firstNonEmptyString(roleKey, memberTitle) + "：" + goal
+		assignments = append(assignments, coretask.TeamTaskAssignment{
+			MemberID: memberID, SessionID: sessionID, ExecutorAgentID: executorAgentID, Title: title, Goal: roleGoal,
+		})
+	}
+	result, err := creator.CreateTeamBatch(ctx, coretask.TeamBatchCreateInput{
+		TeamID: teamID, SessionID: callerSessionID, ClientMutationID: mutationID,
+		Goal: goal, Assignments: assignments,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"teamId": teamID, "batchId": result.BatchID, "messageId": result.MessageID,
+		"tasks": result.Tasks, "idempotent": result.Idempotent,
+	}, nil
 }
 
 func (m *Module) sendTeamMessage(ctx context.Context, teamID, fromSessionID, toSessionID, content, idempotencyKey string) (map[string]any, error) {

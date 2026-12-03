@@ -154,7 +154,9 @@ func TestUnitSol95ActionTeamMessageAcknowledgesDurableDeliveryOnly(t *testing.T)
 	id := &sol30GeneratedID{prefix: "tmsg-"}
 	f.write("INSERT INTO team_messages", id, "team-1", "lead", "child", `{"content":"please review"}`, id, "request-8",
 		sqlmock.AnyArg(), sqlmock.AnyArg())
-	out := sol30Object(t, sol30Request(t, f.m, "POST", path, body, "", 200)["data"])
+	// This endpoint is an operator UI action: the loopback request is the
+	// authenticated single operator, who may orchestrate a member-to-member send.
+	out := sol30Object(t, sol30Request(t, f.m, "POST", path, body, "127.0.0.1:50000", 200)["data"])
 	if out["id"] != id.id || out["status"] != "delivered" || out["content"] != "please review" ||
 		!reflect.DeepEqual(f.events.kinds(), []string{eventlog.TypeTeamMessageDelivered, eventlog.TypeActionExecuted}) {
 		t.Fatalf("delivery receipt or audit = %v, %v", out, f.events.kinds())

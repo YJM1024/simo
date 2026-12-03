@@ -242,6 +242,43 @@ type BatchCreator interface {
 	CreateBatch(ctx context.Context, sessionID string, input BatchCreateInput) (BatchCreateResult, error)
 }
 
+// TeamTaskAssignment binds one real task to an existing team member session.
+// The task service keeps the member session as the task owner/execution scope.
+type TeamTaskAssignment struct {
+	MemberID        string
+	SessionID       string
+	ExecutorAgentID string
+	Title           string
+	Goal            string
+	Inputs          []string
+	Constraints     []string
+	Steps           []string
+}
+
+// TeamBatchCreateInput is one idempotent, bounded dispatch from a team lead.
+type TeamBatchCreateInput struct {
+	TeamID           string
+	SessionID        string
+	ClientMutationID string
+	Goal             string
+	Inputs           []string
+	Constraints      []string
+	Assignments      []TeamTaskAssignment
+}
+
+type TeamBatchCreateResult struct {
+	BatchID    string
+	Tasks      []Task
+	MessageID  string
+	Idempotent bool
+}
+
+// TeamBatchCreator persists all member tasks in one batch before starting any
+// execution attempts. Chat validates team membership before invoking it.
+type TeamBatchCreator interface {
+	CreateTeamBatch(ctx context.Context, input TeamBatchCreateInput) (TeamBatchCreateResult, error)
+}
+
 // Executor 由 chat 模块实现（LLM + 工具 + M9 审批），tasks 模块调用。
 type Executor interface {
 	ExecuteTask(ctx context.Context, request ExecutionRequest) (ExecutionResult, error)

@@ -690,7 +690,7 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 				}
 			}
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO messages
+		_, err = tx.ExecContext(ctx, `INSERT INTO messages
 			(id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id, finished_at, internal, batch_id)
 			VALUES (?, ?, 'agent', ?, ?, 'done', ?, '', '', '', 'task', '', ?, 0, ?)`,
 			messageID, sessionID, messageText, now, built[0].ID, now, batchID)
@@ -738,6 +738,151 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 	counts, _ := m.sessionTaskCounts(ctx, sessionID)
 	return BatchCreateResult{BatchID: batchID, Tasks: tasks, MessageID: messageID,
 		Counts: counts, Total: len(tasks)}, nil
+}
+
+// CreateTeamBatch creates one task per member session in a single durable
+// transaction. It intentionally reuses the task table, workspace provisioning,
+// event contract, executor selection, and attempt runner used by CreateBatch.
+func (m *Module) CreateTeamBatch(ctx context.Context, input coretask.TeamBatchCreateInput) (coretask.TeamBatchCreateResult, error) {
+	input.TeamID = strings.TrimSpace(input.TeamID)
+	input.SessionID = strings.TrimSpace(input.SessionID)
+	input.ClientMutationID = strings.TrimSpace(input.ClientMutationID)
+	input.Goal = strings.TrimSpace(input.Goal)
+	if input.TeamID == "" || input.SessionID == "" || input.ClientMutationID == "" || len(input.ClientMutationID) > 64 {
+		return coretask.TeamBatchCreateResult{}, newConvError(400, "invalid_team_batch", "团队任务批次缺少 team、session 或幂等编号")
+	}
+	if len(input.Assignments) < 2 || len(input.Assignments) > 3 {
+		return coretask.TeamBatchCreateResult{}, newConvError(400, "invalid_team_batch", "并行团队任务需要 2 到 3 个成员")
+	}
+	if len([]rune(input.Goal)) == 0 || len([]rune(input.Goal)) > maxGoalLen {
+		return coretask.TeamBatchCreateResult{}, newConvError(400, "invalid_team_batch", "团队任务目标不能为空或超过 2000 字")
+	}
+	seenSessions := make(map[string]bool, len(input.Assignments))
+	seenMembers := make(map[string]bool, len(input.Assignments))
+	for i := range input.Assignments {
+		a := &input.Assignments[i]
+		a.MemberID = strings.TrimSpace(a.MemberID)
+		a.SessionID = strings.TrimSpace(a.SessionID)
+		a.Title = strings.TrimSpace(a.Title)
+		a.Goal = strings.TrimSpace(firstNonEmptyWorkflow(a.Goal, input.Goal))
+		if a.MemberID == "" || a.SessionID == "" || a.Title == "" || seenMembers[a.MemberID] || seenSessions[a.SessionID] {
+			return coretask.TeamBatchCreateResult{}, newConvError(400, "invalid_team_batch", "团队任务必须分配给不同且有效的成员会话")
+		}
+		if len([]rune(a.Title)) > maxTitleLen || len([]rune(a.Goal)) > maxGoalLen {
+			return coretask.TeamBatchCreateResult{}, newConvError(400, "invalid_team_batch", "团队任务标题或目标过长")
+		}
+		seenMembers[a.MemberID], seenSessions[a.SessionID] = true, true
+	}
+
+	now := time.Now().UnixMilli()
+	batchID := "batch-" + randomHex(8)
+	messageID := "msg-" + randomHex(8)
+	built := make([]coretask.Task, 0, len(input.Assignments))
+	for index, assignment := range input.Assignments {
+		steps := defaultSteps()
+		if len(assignment.Steps) > 0 {
+			steps = make([]coretask.Step, 0, len(assignment.Steps))
+			for _, title := range assignment.Steps {
+				title = strings.TrimSpace(title)
+				if title != "" {
+					steps = append(steps, coretask.Step{ID: "step-" + randomHex(8), Title: title, Status: "pending"})
+				}
+			}
+		}
+		built = append(built, coretask.Task{
+			ID: "task-" + randomHex(8), SessionID: assignment.SessionID,
+			ExecutorAgentID: assignment.ExecutorAgentID,
+			Title:           assignment.Title, Kind: "team", Status: coretask.StatusQueued,
+			Payload: firstNonEmptyWorkflow(assignment.Goal, input.Goal), Phases: defaultPhases(), Steps: steps,
+			Progress: 0, Attempt: 1, Mode: "plan", BatchID: batchID, Goal: firstNonEmptyWorkflow(assignment.Goal, input.Goal),
+			Inputs: append([]string(nil), assignment.Inputs...), Constraints: append([]string(nil), assignment.Constraints...),
+			OrderIndex: index, BudgetJSON: m.newBudgetJSON(), CreatedAt: now, UpdatedAt: now,
+		})
+	}
+
+	messageText := fmt.Sprintf("已为团队 %s 的 %d 位成员并行分派任务", input.TeamID, len(built))
+	replay := false
+	err := m.createTasksWithDirs(ctx, func(tx *sql.Tx) ([]coretask.Task, error) {
+		err := tx.QueryRowContext(ctx, `SELECT id,message_id FROM task_batches WHERE session_id=? AND client_mutation_id=?`,
+			input.SessionID, input.ClientMutationID).Scan(&batchID, &messageID)
+		if err == nil {
+			replay = true
+			return nil, nil
+		}
+		if err != sql.ErrNoRows {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO task_batches
+			(id, session_id, client_mutation_id, task_count, message_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			batchID, input.SessionID, input.ClientMutationID, len(built), messageID, now); err != nil {
+			return nil, err
+		}
+		for _, task := range built {
+			if err := insertTaskAndSteps(ctx, tx, task); err != nil {
+				return nil, err
+			}
+			if task.ExecutorAgentID != "" {
+				if _, err := tx.ExecContext(ctx, `UPDATE tasks SET executor_agent_id=? WHERE id=?`, task.ExecutorAgentID, task.ID); err != nil {
+					return nil, err
+				}
+			}
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO messages
+			(id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id, finished_at, internal, batch_id)
+			VALUES (?, ?, 'agent', ?, ?, 'done', ?, '', '', '', 'task', '', ?, 0, ?)`,
+			messageID, input.SessionID, messageText, now, built[0].ID, now, batchID)
+		return built, err
+	})
+	if err != nil {
+		return coretask.TeamBatchCreateResult{}, fmt.Errorf("创建团队并行任务失败: %w", err)
+	}
+	if replay {
+		saved, err := m.tasksByBatch(ctx, batchID)
+		if err != nil {
+			return coretask.TeamBatchCreateResult{}, err
+		}
+		if !sameTeamAssignments(saved, input.Assignments) {
+			return coretask.TeamBatchCreateResult{}, newConvError(409, "team_batch_conflict", "幂等编号已用于不同的团队任务")
+		}
+		m.assignTaskExecutors(ctx, saved)
+		return coretask.TeamBatchCreateResult{BatchID: batchID, Tasks: saved, MessageID: messageID, Idempotent: true}, nil
+	}
+	for i := range built {
+		m.emit(ctx, eventlog.TypeTaskCreated, m.taskEventV2(ctx, built[i], nil))
+	}
+	m.emit(ctx, eventlog.TypeMessageCreated, map[string]any{
+		"id": messageID, "messageId": messageID, "sessionId": input.SessionID,
+		"role": "agent", "text": messageText, "category": "task",
+		"taskId": built[0].ID, "batchId": batchID, "taskCount": len(built), "at": now, "status": "done",
+	})
+	for _, task := range built {
+		m.afterCreate(ctx, task)
+	}
+	saved, err := m.tasksByBatch(ctx, batchID)
+	if err != nil {
+		return coretask.TeamBatchCreateResult{}, err
+	}
+	m.assignTaskExecutors(ctx, saved)
+	return coretask.TeamBatchCreateResult{BatchID: batchID, Tasks: saved, MessageID: messageID}, nil
+}
+
+func sameTeamAssignments(tasks []coretask.Task, assignments []coretask.TeamTaskAssignment) bool {
+	if len(tasks) != len(assignments) {
+		return false
+	}
+	type expected struct{ title, goal string }
+	want := make(map[string]expected, len(assignments))
+	for _, assignment := range assignments {
+		want[assignment.SessionID] = expected{title: assignment.Title, goal: firstNonEmptyWorkflow(assignment.Goal)}
+	}
+	for _, task := range tasks {
+		expected, ok := want[task.SessionID]
+		if !ok || expected.title != task.Title || expected.goal != task.Goal {
+			return false
+		}
+		delete(want, task.SessionID)
+	}
+	return len(want) == 0
 }
 
 func (m *Module) afterCreate(ctx context.Context, task coretask.Task) {

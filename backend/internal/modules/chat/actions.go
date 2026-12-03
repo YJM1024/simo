@@ -541,6 +541,9 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 			return nil, err
 		}
 		return map[string]any{"team": team, "members": teamMembers}, nil
+	case "team.tasks.dispatch":
+		return m.dispatchTeamTasks(ctx, sessionID, stringArg(args, "teamId"), stringArg(args, "clientMutationId"),
+			stringArg(args, "goal"), mapSliceArg(args, "assignments"))
 	case "team.template.upsert":
 		return m.upsertTeamTemplate(ctx, args)
 	case "team.template.get":

@@ -1418,6 +1418,20 @@ func stringArg(args map[string]any, key string) string {
 	return ""
 }
 
+func mapSliceArg(args map[string]any, key string) []map[string]any {
+	items, ok := args[key].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if object, ok := item.(map[string]any); ok {
+			out = append(out, object)
+		}
+	}
+	return out
+}
+
 func intArg(args map[string]any, key string, fallback int) int {
 	switch value := args[key].(type) {
 	case float64:

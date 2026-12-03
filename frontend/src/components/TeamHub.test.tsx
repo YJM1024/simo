@@ -11,6 +11,7 @@ beforeEach(() => {
     if (path === '/api/agents') return { agents: [{ id: 'writer', name: '写作助手', model: 'model-a' }] }
     if (path === '/api/sessions/main/team') return { team: null, members: [] }
     if (path === '/api/team?sessionId=main') return { members: [] }
+    if (path.startsWith('/api/team?sessionId=')) return { members: [] }
     throw new Error(`unexpected ${path}`)
   })
 })
@@ -35,6 +36,7 @@ it('creates a named team with child-session members then reloads the saved proje
       return { data: {} }
     }
     if (path === '/api/team?sessionId=main') return { members: [] }
+    if (path.startsWith('/api/team?sessionId=')) return { members: [] }
     if (path === '/api/sessions/main/team' && stored) return { team: { id: 'team-1', name: '评审组', leadSessionId: 'main', status: 'active' }, members: [{ id: 'member-1', sessionId: 'child-1', roleKey: 'member-1', agentId: 'agent:writer', name: '研究员', status: 'active' }, { id: 'member-2', sessionId: 'child-2', roleKey: 'member-2', agentId: 'agent:writer', name: '工程师', status: 'active' }] }
     if (path === '/api/sessions/main/team') return { team: null, members: [] }
     if (path === '/api/team?sessionId=main') return { members: [] }
@@ -79,6 +81,7 @@ it('saves a role template, applies it, sends a member message, and registers a t
       { id: 'm2', sessionId: 'child-2', roleKey: 'builder', agentId: 'agent:builder', name: '工程师', status: 'active' },
     ] } : { team: null, members: [] }
     if (path === '/api/team?sessionId=main') return { members: teamExists ? [{ agentId: 'writer', name: '研究员', role: 'session', status: 'active', progress: 0, sessionId: 'child-1' }, { agentId: 'builder', name: '工程师', role: 'session', status: 'active', progress: 0, sessionId: 'child-2' }] : [] }
+    if (path.startsWith('/api/team?sessionId=')) return { members: [] }
     if (path === '/api/teams/team-1/triggers') return { triggers: triggerExists ? [{ id: 'trigger-1', fromMemberId: 'm1', toMemberId: 'm2', status: 'active', onEvent: 'deliverable_ready', retryCount: 0, maxRetries: 2 }] : [] }
     if (path === '/api/teams/team-1/messages?sessionId=main') return { messages: messageSent ? [{ id: 'msg-1', fromSessionId: 'child-1', toSessionId: 'child-2', payload: { content: '请开始评审' }, status: 'delivered', createdAt: 1 }] : [] }
     if (path === '/api/actions/team.message.send') { messageSent = true; return { data: { status: 'delivered' } } }
@@ -110,6 +113,7 @@ it('keeps failures visible for team creation, template save, message delivery, a
       { id: 'm2', sessionId: 'c2', roleKey: 'writer', agentId: 'writer', name: '作者', status: 'active' },
     ] } : { team: null, members: [] }
     if (path === '/api/team?sessionId=main') return { members: [] }
+    if (path.startsWith('/api/team?sessionId=')) return { members: [] }
     if (path === '/api/teams/team-1/triggers') return { triggers: [] }
     if (path === '/api/teams/team-1/messages?sessionId=main') return { messages: [] }
     if (path === '/api/actions/team.create') { throw new Error('创建服务暂不可用') }
@@ -131,6 +135,7 @@ it('keeps failures visible for team creation, template save, message delivery, a
       { id: 'm2', sessionId: 'c2', roleKey: 'writer', agentId: 'writer', name: '作者', status: 'active' },
     ] } : { team: null, members: [] }
     if (path === '/api/team?sessionId=main') return { members: [] }
+    if (path.startsWith('/api/team?sessionId=')) return { members: [] }
     if (path === '/api/actions/team.create') { teamExists = true; return { data: {} } }
     if (path === '/api/teams/team-1/triggers') return { triggers: [] }
     if (path === '/api/teams/team-1/messages?sessionId=main') return { messages: [] }
