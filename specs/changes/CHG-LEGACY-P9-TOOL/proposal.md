@@ -1,11 +1,17 @@
 # PROPOSAL · CHG-LEGACY-P9-TOOL
 
+> 历史基线（2026-11-20）：本提案中 MCP/Skills/能力目录及 CLI 白名单的缺口反映当日审计。后续实现和当前 partial/full 判定以 [P9 产品规格](../../product/P9-TOOL/spec.md)、[P9 测试计划](../../test/P9-TOOL/test-plan.md) 和 [十域验收索引](../../../docs/product/TRACEABILITY.md) 为准。
+
+## 2026-12-04 当前状态补充
+
+本历史归档包所列未实现范围已经由后续 P9 工具能力实现承接。当前 P9 为 7/7 PRD implemented、14/14 AC full；六类产品工件逐 PRD 有路径，TEST 与独立验收单独留证。前端实际实现及组件契约为 [`SystemConsole.tsx` / COMP-system-console](../../COMP-system-console/spec.md)，后端落点见 [backend.md](backend.md) 当前补充，执行证据见 [P9 test-plan](../../test/P9-TOOL/test-plan.md)。QA 独立 Chrome 报告为 [`p9-runtime-header-refresh.k8B0P9`](../../../../验收记录/司墨后五域-20261203/qa/p9-runtime-header-refresh.k8B0P9/browser/p9/report.json)，对应共享 runner 提交 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c` 的 P9 文件；最终 Windows 冻结记录待 QA 补入。
+
 - 变更 ID：CHG-LEGACY-P9-TOOL
 - 类型：历史能力归档（docs-only）
 - Owner：backend
 - 日期：2026-11-20
 - 关联产品域：`specs/product/P9-TOOL/spec.md`
-- 状态：archived / partial（不表示 P9 已完整交付）
+- 历史包状态：archived（2026-11-20；当日产品映射为 partial，不代表当前 P9 状态）
 
 ## 1. 背景
 

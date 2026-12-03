@@ -1,7 +1,23 @@
 # BACKEND · CHG-LEGACY-P9-TOOL
 
+> 历史基线（2026-11-20）：本文中的“无 MCP/Skills/能力目录实现”仅是当日归档审计。当前能力实现与覆盖状态见 [P9 产品规格](../../product/P9-TOOL/spec.md)、[P9 测试计划](../../test/P9-TOOL/test-plan.md) 和 [十域验收索引](../../../docs/product/TRACEABILITY.md)。
+
+## 2026-12-04 当前后端实现契约
+
+本节描述当前实现，下面 §§1–7 为 2026-11-20 历史快照。
+
+| 能力 | 当前后端落点 | 契约/验证 |
+|---|---|---|
+| Tool/Skill/MCP/CLI catalog 与分级 | `backend/internal/modules/chat/capabilities.go`, `capabilities_http.go`, `capabilities_cli.go`, `capabilities_mcp.go`, `capabilities_mcp_http.go` | 按能力 ID 查询、分页、启停、schema/content 详情；不把未安装条目标成可运行 |
+| 权限/审批/执行/审计 | `tools.go`, `approval.go`, `permissions.go` | 服务端每次执行校验；ask/never 策略；approval ID 与回执可读；事件关联 tool/session |
+| MCP 安全边界 | `capabilities_mcp.go`, `capabilities_mcp_http.go` | trusted config，stdio/HTTP transport；工具发现及受限执行；无前端任意命令/凭据入口 |
+| Skills 与 CLI | `capabilities.go`, `capabilities_cli.go` | 本机目录/白名单发现和启用状态；CLI 使用受信路径与 sandbox 权限，不接受前端任意 executable |
+| Web 工具 | `tools.go` | SSRF 校验、审批和结构化结果；执行/失败进入既有审计路径 |
+
+独立 P9 Chrome 14/14 full；本机服务与原生工具证据由 P9 test plan/QA 报告索引。共享源码提交 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c`，QA 独立报告 [`p9-runtime-header-refresh.k8B0P9`](../../../../验收记录/司墨后五域-20261203/qa/p9-runtime-header-refresh.k8B0P9/browser/p9/report.json)；最终 Windows 冻结结果待回填。
+
 - Scope：`backend/internal/modules/chat/{tools.go,approval.go,actions.go,permissions.go}`、`platform/permission`、`platform/neutralize`
-- 状态：历史归档，无新增实现
+- 历史包状态：2026-11-20 归档快照；当时本包未新增后端实现
 
 ## 1. 代码地图
 
