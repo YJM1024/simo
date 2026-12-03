@@ -295,11 +295,12 @@ func TestUnitSol30ViewListScopesOutputAndDiscardsMalformedRows(t *testing.T) {
 	}
 }
 
-func sol30ViewRenderBoundary(f loopFixture, page, owner string, version, seq int, stable bool) {
+func sol30ViewRenderBoundary(f loopFixture, page, owner string, version, seq int, currentVersion bool, updates int) {
 	f.sql.ExpectQuery("SELECT COALESCE").WillReturnRows(sqlmock.NewRows([]string{"as_of"}).AddRow(seq))
-	f.sql.ExpectQuery("SELECT EXISTS").WithArgs(page, version, seq, eventlog.TypeViewRender, eventlog.TypeViewBindingFailed,
-		eventlog.TypeViewBindingDenied, eventlog.TypeViewRendererError, eventlog.TypeActionExecuted, owner, owner).
-		WillReturnRows(sqlmock.NewRows([]string{"stable"}).AddRow(stable))
+	f.sql.ExpectQuery(`SELECT EXISTS.*COUNT\(\*\) FILTER`).
+		WithArgs(page, version, owner, owner, seq, eventlog.TypeViewRender, eventlog.TypeViewBindingFailed,
+			eventlog.TypeViewBindingDenied, eventlog.TypeViewRendererError, eventlog.TypeActionExecuted).
+		WillReturnRows(sqlmock.NewRows([]string{"current_version", "updates"}).AddRow(currentVersion, updates))
 }
 
 func TestUnitSol30ViewRenderRetriesAtNewWatermark(t *testing.T) {
@@ -328,9 +329,13 @@ func TestUnitSol30ViewRenderRetriesAtNewWatermark(t *testing.T) {
 			}}
 			f.m.taskSvc = taskPort
 			sol30ViewRow(t, f, page, owner, "active", 1, older)
-			sol30ViewRenderBoundary(f, page, owner, 1, 7, false)
+			sol30ViewRenderBoundary(f, page, owner, 1, 7, false, 0)
 			sol30ViewRow(t, f, page, owner, "active", 2, newer)
-			sol30ViewRenderBoundary(f, page, owner, 2, 10, stable)
+			updates := 0
+			if !stable {
+				updates = 1
+			}
+			sol30ViewRenderBoundary(f, page, owner, 2, 10, true, updates)
 
 			path := "/api/views/" + page + "/render-state?sessionId=owner"
 			if !stable {
