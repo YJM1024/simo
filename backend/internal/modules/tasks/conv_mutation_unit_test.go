@@ -1,6 +1,8 @@
 package tasks
 
 import (
+	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"slices"
@@ -11,6 +13,31 @@ import (
 	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
 )
+
+type dependencyWakeEventFailure struct{}
+
+func (dependencyWakeEventFailure) Append(context.Context, string, any) (eventlog.Event, error) {
+	return eventlog.Event{}, errors.New("event append failed")
+}
+
+func (dependencyWakeEventFailure) AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error) {
+	return nil, errors.New("atomic event transaction failed")
+}
+
+func TestUnitDependencyWakeDoesNotDispatchWhenAtomicEventWriteFails(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = dependencyWakeEventFailure{}
+	task := unitTaskRow("dependent", "pending")
+	task.WaitingReason, task.Attempt = WaitingDependency, 2
+	u.triggerConvAttempt(u.ctx, task, false, 1, []string{"status", "waitingReason", "triggerCount"})
+
+	u.mu.Lock()
+	active := u.active[task.ID]
+	u.mu.Unlock()
+	if active != nil {
+		t.Fatalf("dependency work started after its atomic state/event write failed: %+v", active)
+	}
+}
 
 func TestUnitTaskRetryOwnershipAndRollback(t *testing.T) {
 	for _, scenario := range []string{"failed", "cancelled", "interrupted", "running", "done", "older attempt", "step reset fails", "write fails"} {
@@ -224,7 +251,7 @@ func TestUnitTaskDependencyJoinsRespectEachReceiptAndWaitingReason(t *testing.T)
 			if c.start {
 				u.mock.ExpectBegin()
 				u.readTask(task)
-				fields := map[string]driver.Value{"id": task.ID, "attempt": task.Attempt, "status": task.Status, "trigger_count": c.count + 1, "waiting_reason": "", "progress": 33}
+				fields := map[string]driver.Value{"id": task.ID, "attempt": task.Attempt, "status": "queued", "trigger_count": c.count + 1, "waiting_reason": "", "progress": 33}
 				if c.reset {
 					fields["attempt"] = task.Attempt + 1
 					fields["status"] = "queued"

@@ -17,6 +17,12 @@ type taskExecutorProbe struct {
 	observed []coretask.ExecutionRequest
 }
 
+type failingUnitTaskEvents struct{}
+
+func (failingUnitTaskEvents) Append(context.Context, string, any) (eventlog.Event, error) {
+	return eventlog.Event{}, errors.New("event store unavailable")
+}
+
 func (p *taskExecutorProbe) ExecuteTask(_ context.Context, req coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
 	p.observed = append(p.observed, req)
 	return p.result, p.failure
@@ -118,8 +124,8 @@ func TestUnitRealExecutorUsesRemainingBudgetAndCommitsOnlyOwningAttempt(t *testi
 					u.mock.ExpectQuery("SELECT id FROM workflows").WithArgs("").WillReturnRows(unitRows("id"))
 				}
 				if state == "done" {
-					u.expectSteps(task.ID, []driver.Value{"read", task.ID, 1, "读取", "done", "", "", 12, 33})
 					u.mock.ExpectQuery("SELECT task_id FROM task_deps").WithArgs(task.ID).WillReturnRows(unitRows("id"))
+					u.expectSteps(task.ID, []driver.Value{"read", task.ID, 1, "读取", "done", "", "", 12, 33})
 					u.mock.ExpectQuery("FROM task_deps d JOIN tasks").WithArgs(task.ID).WillReturnRows(unitRows("id mode state"))
 				}
 			}
@@ -157,5 +163,44 @@ func TestUnitRealExecutorUsesRemainingBudgetAndCommitsOnlyOwningAttempt(t *testi
 				t.Fatal(u.recorded.items)
 			}
 		})
+	}
+}
+
+func TestUnitRealExecutorDoesNotDispatchWhenStartEventsCannotPersist(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.StartDelay = 0
+	u.events = failingUnitTaskEvents{}
+	p := &taskExecutorProbe{}
+	u.SetExecutor(p)
+	task := unitTaskRow("no-dispatch", coretask.StatusRunning)
+	task.Progress, task.StartedAt, task.ReportMessageID = 5, 10, "started"
+	task.BudgetJSON = `{"maxSteps":3,"usedSteps":0,"maxTokens":100,"usedTokens":0}`
+	u.readTask(task)
+	a := sqlmock.AnyArg()
+	u.mock.ExpectBegin()
+	u.mock.ExpectExec("INSERT OR IGNORE INTO runtime_checkpoints").WithArgs(a, task.ID, task.Attempt, a, a, "dispatch", a).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectCommit()
+	u.mock.ExpectQuery("SELECT id, task_id, seq, title, status, summary, fail_reason, started_at, finished_at FROM task_steps").
+		WithArgs(task.ID).WillReturnRows(unitRows("id task seq title status summary reason started finished"))
+	u.mock.ExpectQuery("SELECT step_id, COUNT\\(\\*\\) FROM task_traces").
+		WithArgs(task.ID).WillReturnRows(unitRows("step_id count"))
+	u.mock.ExpectQuery("FROM task_artifacts WHERE task_id").WithArgs(task.ID).
+		WillReturnRows(unitRows("id task name mime size created kind scope rel"))
+	u.mock.ExpectBegin()
+	u.expectScope(task, coretask.StatusRunning, task.Attempt, "")
+	u.mock.ExpectExec("UPDATE task_steps SET status='failed'").WithArgs(a, a, task.ID).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	u.expectTaskSave(map[string]driver.Value{
+		"id": task.ID, "status": coretask.StatusFailed, "attempt": task.Attempt,
+		"fail_reason": "任务启动状态未能持久化，执行未开始", "outcome": "failed",
+	}).WillReturnResult(sqlmock.NewResult(0, 1))
+	u.expectTerminalNotice(task, coretask.StatusFailed)
+	u.mock.ExpectCommit()
+	u.mock.ExpectQuery("SELECT id FROM workflows").WithArgs("").WillReturnRows(unitRows("id"))
+
+	u.runRealAttemptWithDelay(u.ctx, task.ID, task.Attempt, 0)
+	if len(p.observed) != 0 {
+		t.Fatalf("executor ran despite failed durable start events: %+v", p.observed)
 	}
 }

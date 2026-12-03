@@ -137,12 +137,20 @@ func (m *Module) publishTaskCompletion(ctx context.Context, task coretask.Task, 
 	if text == "" {
 		return
 	}
-	m.emit(ctx, eventlog.TypeMessageCreated, map[string]any{
+	entries := []eventlog.Entry{{Type: eventlog.TypeMessageCreated, Payload: map[string]any{
 		"id": task.EndMessageID, "messageId": task.EndMessageID, "sessionId": task.SessionID,
 		"role": "agent", "text": text, "category": "progress",
 		"taskId": task.ID, "workflowId": task.WorkflowID, "at": task.UpdatedAt, "status": "done",
-	})
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"endMessageId"}))
+	}}, {Type: eventlog.TypeTaskUpdated, Payload: m.taskEventV2(ctx, task, []string{"endMessageId"})}}
+	if batched, ok := m.events.(batchTaskEvents); ok {
+		if _, err := batched.AppendWith(ctx, entries, nil); err != nil {
+			m.log.Error("写任务完成事件失败", "err", err, "taskId", task.ID)
+		}
+	} else {
+		for _, entry := range entries {
+			m.emit(ctx, entry.Type, entry.Payload)
+		}
+	}
 	m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
 }
 

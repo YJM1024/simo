@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -324,14 +325,19 @@ func (m *Module) appendTrace(ctx context.Context, task coretask.Task, stepID, ca
 
 // emitStepEvent 发一条 task.step，step 只带展示需要的字段。
 func (m *Module) emitStepEvent(ctx context.Context, task coretask.Task, step ConvStep) {
-	m.emit(ctx, eventlog.TypeTaskStep, map[string]any{
+	entry := taskStepEventEntry(task, step)
+	m.emit(ctx, entry.Type, entry.Payload)
+}
+
+func taskStepEventEntry(task coretask.Task, step ConvStep) eventlog.Entry {
+	return eventlog.Entry{Type: eventlog.TypeTaskStep, Payload: map[string]any{
 		"taskId": task.ID, "sessionId": task.SessionID, "stepId": step.ID,
 		"seq": step.Seq, "title": step.Title, "status": step.Status,
 		"summary": step.Summary, "failReason": step.FailReason,
 		"startedAt": step.StartedAt, "finishedAt": step.FinishedAt,
 		"traceCount":    step.TraceCount,
 		"displayStatus": displayStatus(task.Status),
-	})
+	}}
 }
 
 // recordPermissionDenied 记一条 403 轨迹（路径越界/工具白名单/禁网/禁子进程）。
@@ -2518,17 +2524,21 @@ func (m *Module) markDependencyReady(ctx context.Context, taskID string) {
 		if done == 0 {
 			return
 		}
-		m.triggerConvAttempt(ctx, task, false, 1, []string{"waitingReason", "triggerCount"})
+		m.triggerConvAttempt(ctx, task, false, 1, []string{"status", "waitingReason", "triggerCount"})
 	default: // all
 		if done != len(deps) {
 			return
 		}
-		m.triggerConvAttempt(ctx, task, false, 1, []string{"waitingReason", "triggerCount"})
+		m.triggerConvAttempt(ctx, task, false, 1, []string{"status", "waitingReason", "triggerCount"})
 	}
 }
 
 // triggerConvAttempt 清等待后启动一次执行；reset=true 表示 each 的下一轮（attempt 加一、步骤重置）。
 func (m *Module) triggerConvAttempt(ctx context.Context, observed coretask.Task, reset bool, triggerDelta int, changed []string) {
+	if batched, ok := m.events.(batchTaskEvents); ok {
+		m.triggerConvAttemptWithEvents(ctx, observed, reset, triggerDelta, changed, batched)
+		return
+	}
 	var task coretask.Task
 	claimed := false
 	err := m.store.Write(ctx, func(tx *sql.Tx) error {
@@ -2556,6 +2566,8 @@ func (m *Module) triggerConvAttempt(ctx context.Context, observed coretask.Task,
 				started_at=0,finished_at=0 WHERE task_id=?`, task.ID); err != nil {
 				return err
 			}
+		} else {
+			task.Status = coretask.StatusQueued
 		}
 		task.UpdatedAt = time.Now().UnixMilli()
 		claimed = true
@@ -2569,6 +2581,55 @@ func (m *Module) triggerConvAttempt(ctx context.Context, observed coretask.Task,
 		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, changed))
 		m.startDependencyAttempt(task.ID, task.Attempt)
 	}
+}
+
+var errDependencyAttemptAdvanced = errors.New("dependency attempt already advanced")
+
+func (m *Module) triggerConvAttemptWithEvents(ctx context.Context, observed coretask.Task, reset bool, triggerDelta int,
+	changed []string, events batchTaskEvents) {
+	task := observed
+	task.WaitingReason, task.WaitingSince = "", 0
+	task.TriggerCount += triggerDelta
+	if reset {
+		task.Attempt++
+		task.Status = coretask.StatusQueued
+		task.Progress = 0
+		task.Summary, task.Outcome, task.FailReason = "", "", ""
+		task.ReportMessageID, task.EndMessageID = "", ""
+		task.StartedAt, task.FinishedAt = 0, 0
+		task.Phases, task.Steps = resetPhases(task.Phases), resetSteps(task.Steps)
+		m.resetBudgetUsage(&task, false)
+	} else {
+		task.Status = coretask.StatusQueued
+	}
+	task.UpdatedAt = time.Now().UnixMilli()
+	entry := eventlog.Entry{Type: eventlog.TypeTaskUpdated, Payload: m.taskEventV2(ctx, task, changed)}
+	_, err := events.AppendWith(ctx, []eventlog.Entry{entry}, func(tx *sql.Tx) error {
+		current, err := scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", observed.ID))
+		if err != nil {
+			return err
+		}
+		if current.Attempt != observed.Attempt || current.TriggerCount != observed.TriggerCount ||
+			current.Status != observed.Status || current.WaitingReason != observed.WaitingReason ||
+			current.UpdatedAt != observed.UpdatedAt {
+			return errDependencyAttemptAdvanced
+		}
+		if reset {
+			if _, err := tx.ExecContext(ctx, `UPDATE task_steps SET status='pending',summary='',fail_reason='',
+				started_at=0,finished_at=0 WHERE task_id=?`, task.ID); err != nil {
+				return err
+			}
+		}
+		return saveTaskConvTx(ctx, tx, task)
+	})
+	if errors.Is(err, errDependencyAttemptAdvanced) {
+		return
+	}
+	if err != nil {
+		m.log.Error("保存依赖唤醒状态失败", "err", err, "taskId", observed.ID)
+		return
+	}
+	m.startDependencyAttempt(task.ID, task.Attempt)
 }
 
 // retriggerEach 在 each 任务完成后再看是否还有未消费的前置完成事件。

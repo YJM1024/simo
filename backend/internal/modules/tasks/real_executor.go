@@ -46,12 +46,11 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 	if !m.beginTaskNotice(ctx, &task, 5) {
 		return
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
-	m.emitStartProgress(ctx, task)
+	// Persist crash recovery state and the initial running step before dispatch.
+	// Start events are emitted together after request preparation, so their
+	// durable log flushes do not serialize several times on the hot path.
 	m.insertTaskCheckpoint(task, "dispatch")
-	// 真实执行分支同时维护 task_steps：执行期间有且只有当前步是 running，
-	// 确认后续跑时复用原来的 running 步，不再新建。
-	m.startRunningStep(ctx, &task)
+	stepEvent := m.prepareRunningStep(ctx, &task)
 
 	budget := m.budgetFor(task)
 	request := coretask.ExecutionRequest{
@@ -76,6 +75,26 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 	}
 	if artifacts, err := m.ListArtifacts(ctx, task.ID); err == nil {
 		request.Artifacts = artifacts
+	}
+	if !m.emitTaskStartEvents(ctx, task, stepEvent) {
+		if ctx.Err() != nil {
+			return
+		}
+		task.Status, task.Outcome = coretask.StatusFailed, "failed"
+		task.FailReason = "任务启动状态未能持久化，执行未开始"
+		task.Summary = task.FailReason
+		task.FinishedAt = clock.NowUnixMilli()
+		task.UpdatedAt = task.FinishedAt
+		if !m.saveExecution(ctx, &task, 0, nil, true) {
+			return
+		}
+		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
+		m.emitProgress(ctx, task)
+		if task.WorkflowID != "" {
+			m.publishWorkflowTaskReport(ctx, task, coretask.StatusFailed, task.Summary, "")
+			m.onWorkflowTaskFinished(task)
+		}
+		return
 	}
 
 	onAction := func(tool, text string) {
@@ -192,6 +211,9 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 	if !m.saveExecution(ctx, &task, 0, &result.Report, true) {
 		return
 	}
+	// Release dependencies after the durable completion receipt is published,
+	// before the remaining per-step and progress fanout.
+	m.notifyDependents(ctx, task.ID)
 	if steps, err := m.loadSteps(ctx, task.ID); err == nil {
 		for _, step := range steps {
 			m.emitStepEvent(ctx, task, step)
@@ -299,12 +321,6 @@ func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq
 	}
 	if err == nil && saved {
 		m.publishTaskCompletion(commitCtx, *task, notice)
-		// Publish the durable completion receipt before releasing dependent work
-		// so event replay always observes the prerequisite's terminal state first.
-		// The remaining step/progress fanout runs after this latency-sensitive path.
-		if task.Status == coretask.StatusDone {
-			m.notifyDependents(commitCtx, task.ID)
-		}
 		return true
 	}
 	return false
@@ -313,9 +329,15 @@ func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq
 // startRunningStep 保证执行期间有且只有当前步是 running：已有 running 步（确认后续跑）
 // 保持不动，否则把第一个 pending 步置为 running。
 func (m *Module) startRunningStep(ctx context.Context, task *coretask.Task) {
+	if step := m.prepareRunningStep(ctx, task); step != nil {
+		m.emitStepEvent(ctx, *task, *step)
+	}
+}
+
+func (m *Module) prepareRunningStep(ctx context.Context, task *coretask.Task) *ConvStep {
 	steps, err := m.loadSteps(ctx, task.ID)
 	if err != nil {
-		return
+		return nil
 	}
 	current := -1
 	for i, step := range steps {
@@ -328,19 +350,21 @@ func (m *Module) startRunningStep(ctx context.Context, task *coretask.Task) {
 		}
 	}
 	if current < 0 {
-		return
+		return nil
 	}
 	step := &steps[current]
+	var event *ConvStep
 	if step.Status != "running" {
 		step.Status = "running"
 		step.StartedAt = clock.NowUnixMilli()
 		if err := m.saveSteps(ctx, task.ID, steps); err != nil {
-			return
+			return nil
 		}
 		if err := m.mirrorSteps(ctx, task.ID); err != nil {
-			return
+			return nil
 		}
-		m.emitStepEvent(ctx, *task, *step)
+		copy := *step
+		event = &copy
 	}
 	// Subsequent budget, confirmation and failure saves use this same snapshot.
 	for i := range task.Steps {
@@ -350,6 +374,7 @@ func (m *Module) startRunningStep(ctx context.Context, task *coretask.Task) {
 			break
 		}
 	}
+	return event
 }
 
 // recordToolAction 把成功的工具调用写进当前 running 步的 action 轨迹。

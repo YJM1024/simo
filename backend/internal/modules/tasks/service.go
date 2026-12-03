@@ -56,6 +56,10 @@ type taskEvents interface {
 	Append(context.Context, string, any) (eventlog.Event, error)
 }
 
+type batchTaskEvents interface {
+	AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error)
+}
+
 // Module 同时实现 core/module.Module 与 core/task.Service。
 type Module struct {
 	store   taskStorage
@@ -199,15 +203,55 @@ func (m *Module) scheduleQueued() {
 // with an unchanged startup progress notification. Subsequent real progress
 // changes continue through emitProgress normally.
 func (m *Module) emitStartProgress(ctx context.Context, task coretask.Task) {
+	entry := m.startProgressEntry(task)
+	if entry != nil {
+		m.emit(ctx, entry.Type, entry.Payload)
+	}
+}
+
+func (m *Module) startProgressEntry(task coretask.Task) *eventlog.Entry {
 	m.progressMu.Lock()
 	if _, recovered := m.startupQueued[task.ID]; recovered {
 		delete(m.startupQueued, task.ID)
 		m.lastProgress[task.ID] = task.Progress
 		m.progressMu.Unlock()
-		return
+		return nil
 	}
+	prev, seen := m.lastProgress[task.ID]
+	if seen && prev == task.Progress {
+		m.progressMu.Unlock()
+		return nil
+	}
+	m.lastProgress[task.ID] = task.Progress
 	m.progressMu.Unlock()
-	m.emitProgress(ctx, task)
+	return &eventlog.Entry{Type: eventlog.TypeTaskProgress, Payload: map[string]any{
+		"id": task.ID, "taskId": task.ID, "sessionId": task.SessionID,
+		"progress": task.Progress, "updatedAtMs": task.UpdatedAt,
+	}}
+}
+
+func (m *Module) emitTaskStartEvents(ctx context.Context, task coretask.Task, step *ConvStep) bool {
+	entries := []eventlog.Entry{{Type: eventlog.TypeTaskUpdated, Payload: m.taskEvent(ctx, task, "", "")}}
+	if progress := m.startProgressEntry(task); progress != nil {
+		entries = append(entries, *progress)
+	}
+	if step != nil {
+		entries = append(entries, taskStepEventEntry(task, *step))
+	}
+	if batched, ok := m.events.(batchTaskEvents); ok {
+		if _, err := batched.AppendWith(ctx, entries, nil); err != nil {
+			m.log.Error("写任务启动事件失败", "err", err)
+			return false
+		}
+		return true
+	}
+	for _, entry := range entries {
+		if _, err := m.events.Append(ctx, entry.Type, entry.Payload); err != nil {
+			m.log.Error("写任务启动事件失败", "err", err, "type", entry.Type)
+			return false
+		}
+	}
+	return true
 }
 
 // recoverInterrupted 处理上次进程遗留的 running/queued：不能永久卡 running。
@@ -726,6 +770,7 @@ func (m *Module) runAttemptWithDelay(ctx context.Context, id string, attempt int
 	}
 	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	m.emitProgress(ctx, task)
+	m.notifyDependents(ctx, task.ID)
 	m.retriggerEach(ctx, task)
 	if task.WorkflowID != "" {
 		m.reportWorkflowTask(task, coretask.StatusDone, task.Summary)

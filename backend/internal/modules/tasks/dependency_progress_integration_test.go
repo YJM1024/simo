@@ -79,9 +79,25 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	case callbackAt = <-joinedStarted:
 	case <-time.After(500 * time.Millisecond):
 		stalled, readErr := s.tasks.Get(s.ctx, batch.Tasks[3].ID)
-		t.Fatalf("first completed any prerequisite did not start downstream within 500ms: gateReleasedAt=%s completedFinishedAt=%s completedObservedAt=%s releaseToObserved=%s target=%+v readErr=%v",
-			gateReleasedAt.Format(time.RFC3339Nano), time.UnixMilli(completed.FinishedAt).Format(time.RFC3339Nano),
-			completedObservedAt.Format(time.RFC3339Nano), completedObservedAt.Sub(gateReleasedAt), stalled, readErr)
+		var startNoticeAt, runningEventAt, progressEventAt, checkpointAt int64
+		_ = s.db.QueryRow(s.ctx, `SELECT COALESCE(MIN(at),0) FROM events WHERE type=? AND json_extract(payload,'$.taskId')=?`,
+			eventlog.TypeMessageCreated, batch.Tasks[3].ID).Scan(&startNoticeAt)
+		_ = s.db.QueryRow(s.ctx, `SELECT COALESCE(MIN(at),0) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.status')='running'`,
+			eventlog.TypeTaskUpdated, batch.Tasks[3].ID).Scan(&runningEventAt)
+		_ = s.db.QueryRow(s.ctx, `SELECT COALESCE(MIN(at),0) FROM events WHERE type=? AND json_extract(payload,'$.taskId')=?`,
+			eventlog.TypeTaskProgress, batch.Tasks[3].ID).Scan(&progressEventAt)
+		_ = s.db.QueryRow(s.ctx, `SELECT COALESCE(MIN(created_at),0) FROM runtime_checkpoints WHERE scope='task' AND ref_id=? AND attempt=?`,
+			batch.Tasks[3].ID, stalled.Attempt).Scan(&checkpointAt)
+		lateCallback := time.Time{}
+		select {
+		case lateCallback = <-joinedStarted:
+		case <-time.After(500 * time.Millisecond):
+		}
+		t.Fatalf("executor entry missed 500ms after any prerequisite finished: gateReleasedAt=%s finishedAt=%d observedTaskAt=%s observedDelay=%s startedAt=%d startNoticeEventAt=%d runningEventAt=%d progressEventAt=%d checkpointAt=%d lateCallbackAt=%s lateCallbackDelay=%s steps=%+v target=%+v readErr=%v",
+			gateReleasedAt.Format(time.RFC3339Nano), completed.FinishedAt,
+			completedObservedAt.Format(time.RFC3339Nano), completedObservedAt.Sub(time.UnixMilli(completed.FinishedAt)),
+			stalled.StartedAt, startNoticeAt, runningEventAt, progressEventAt, checkpointAt,
+			lateCallback.Format(time.RFC3339Nano), lateCallback.Sub(time.UnixMilli(completed.FinishedAt)), stalled.Steps, stalled, readErr)
 	}
 	joined = s.awaitTask(batch.Tasks[3].ID, func(task coretask.Task) bool { return task.StartedAt > 0 })
 	delay := time.Duration(joined.StartedAt-completed.FinishedAt) * time.Millisecond
@@ -96,7 +112,7 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 		eventlog.TypeTaskUpdated, batch.Tasks[0].ID).Scan(&prerequisiteDoneEvent); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db.QueryRow(s.ctx, `SELECT MIN(id) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.triggerCount')=1`,
+	if err := s.db.QueryRow(s.ctx, `SELECT MIN(id) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.triggerCount')=1 AND json_extract(payload,'$.status')='queued'`,
 		eventlog.TypeTaskUpdated, batch.Tasks[3].ID).Scan(&dependentReleaseEvent); err != nil {
 		t.Fatal(err)
 	}
