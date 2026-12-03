@@ -1,6 +1,14 @@
 @import "tailwindcss";
 @import "./styles/tokens.css";
 @import "./components/components.css";
+@import "./components/system-console.css";
 @import "./memory/memory.css";
 @import "./components/session-files.css";
 @import "./workbench/views.css";
+
+/* Keep the horizontally scrollable page tabs inside the space left by the
+   persistent top-right controls on narrow screens. */
+@media (max-width: 30em) {
+  .topbar .nav { flex: 1 1 0; width: 0; min-width: 0; }
+  .topbar .top-right { position: relative; z-index: 2; flex: 0 0 auto; }
+}
