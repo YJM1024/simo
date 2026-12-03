@@ -26,9 +26,10 @@ var Version = "m1"
 type Service struct {
 	cfg            config.Config
 	db             *sqlite.DB
-	events         *eventlog.Logger
 	runtimeLogs    *RuntimeLogs
 	backupSnapshot func(context.Context, string, func() error) error
+	verifyArchive  func(context.Context, string, string) error
+	verifySchema   func(context.Context, string, string) error
 	appendEvent    func(context.Context, string, any) (eventlog.Event, error)
 	auditRead      func(context.Context, int, int64) ([]auditEvent, int64, error)
 	portableSource func() (packageInfo, string)
@@ -38,7 +39,8 @@ type Service struct {
 }
 
 func New(cfg config.Config, db *sqlite.DB, events *eventlog.Logger) *Service {
-	s := &Service{cfg: cfg, db: db, events: events, now: time.Now, portableSource: portableInfo, writePortable: writePortableZip}
+	s := &Service{cfg: cfg, db: db, now: time.Now, portableSource: portableInfo, writePortable: writePortableZip,
+		verifyArchive: verifyBackup, verifySchema: sqlite.VerifyCompatibleSnapshot}
 	s.auditRead = s.auditPage
 	if db != nil {
 		s.backupSnapshot = func(ctx context.Context, image string, consume func() error) error {

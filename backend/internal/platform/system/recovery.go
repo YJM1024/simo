@@ -14,12 +14,17 @@ import (
 )
 
 type Recovery struct {
-	cfg    config.Config
-	result *recoveryResult
-	active *activeRecovery
+	cfg            config.Config
+	result         *recoveryResult
+	active         *activeRecovery
+	verifyArchive  func(context.Context, string, string) error
+	verifySchema   func(context.Context, string, string) error
+	snapshotLocked func(context.Context, string, string) error
 }
 
-func NewRecovery(cfg config.Config) *Recovery { return &Recovery{cfg: cfg} }
+func NewRecovery(cfg config.Config) *Recovery {
+	return &Recovery{cfg: cfg, verifyArchive: verifyBackup, verifySchema: sqlite.VerifyCompatibleSnapshot, snapshotLocked: sqlite.SnapshotLocked}
+}
 
 type activeRecovery struct {
 	dir     string
@@ -160,7 +165,7 @@ func (r *Recovery) prepare(ctx context.Context, dir, dbPath string, items []rest
 		return err
 	}
 	defer os.RemoveAll(temp)
-	if err := verifyBackup(ctx, filepath.Join(dir, id+".zip"), temp); err != nil {
+	if err := r.verifyArchive(ctx, filepath.Join(dir, id+".zip"), temp); err != nil {
 		return err
 	}
 	for _, item := range items {
@@ -192,11 +197,11 @@ func (r *Recovery) prepare(ctx context.Context, dir, dbPath string, items []rest
 		}
 	}
 	if journal.Existing[0] {
-		if err := sqlite.VerifyCompatibleSnapshot(ctx, filepath.Join(temp, "simo.db"), dbPath); err != nil {
+		if err := r.verifySchema(ctx, filepath.Join(temp, "simo.db"), dbPath); err != nil {
 			return err
 		}
 		_, err := makeBackup(ctx, r.cfg, dir, "rollback", func(image string, consume func() error) error {
-			if err := sqlite.SnapshotLocked(ctx, dbPath, image); err != nil {
+			if err := r.snapshotLocked(ctx, dbPath, image); err != nil {
 				return err
 			}
 			return consume()

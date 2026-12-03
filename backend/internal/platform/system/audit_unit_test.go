@@ -9,11 +9,14 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"simo/internal/core/eventlog"
+	"simo/internal/core/store"
 	"simo/internal/platform/config"
 	"simo/internal/platform/sqlite"
 )
 
-func TestUnitSystemAuditProjectionFailsClosedOnStorageFaultsAndHidesUnapprovedFields(t *testing.T) {
+func openUnitSystemDatabase(t *testing.T, path string) (*sqlite.DB, sqlmock.Sqlmock) {
+	t.Helper()
 	sqlDB, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
 	if err != nil {
 		t.Fatal(err)
@@ -23,7 +26,7 @@ func TestUnitSystemAuditProjectionFailsClosedOnStorageFaultsAndHidesUnapprovedFi
 	mock.ExpectExec("CREATE TABLE IF NOT EXISTS schema_migrations").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("INSERT OR IGNORE INTO schema_migrations").WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
-	database, err := sqlite.OpenWithConnector(filepath.Join(t.TempDir(), "audit.db"), func(string, string) (*sql.DB, error) {
+	database, err := sqlite.OpenWithConnector(path, func(string, string) (*sql.DB, error) {
 		return sqlDB, nil
 	})
 	if err != nil {
@@ -38,6 +41,11 @@ func TestUnitSystemAuditProjectionFailsClosedOnStorageFaultsAndHidesUnapprovedFi
 			t.Error(err)
 		}
 	})
+	return database, mock
+}
+
+func TestUnitSystemAuditProjectionFailsClosedOnStorageFaultsAndHidesUnapprovedFields(t *testing.T) {
+	database, mock := openUnitSystemDatabase(t, filepath.Join(t.TempDir(), "audit.db"))
 	s := New(config.Config{}, database, nil)
 	fixture := systemFixture{service: s, mux: http.NewServeMux()}
 	s.Register(fixture.mux)
@@ -81,5 +89,31 @@ func TestUnitSystemAuditProjectionFailsClosedOnStorageFaultsAndHidesUnapprovedFi
 	out = fixture.call(t, http.MethodGet, route, nil, http.StatusInternalServerError)
 	if strings.Contains(out.Body.String(), `"events"`) {
 		t.Fatalf("an interrupted database read exposed a partial success: %s", out.Body)
+	}
+}
+
+func TestUnitSystemRecoveryAuditRecordsOneSafeDecisionForEachFinalResult(t *testing.T) {
+	database, mock := openUnitSystemDatabase(t, filepath.Join(t.TempDir(), "audit.db"))
+	events := eventlog.New(store.New(database))
+	defer events.Close()
+	recovery := NewRecovery(config.Config{})
+	if err := recovery.Record(t.Context(), events); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		success bool
+		payload string
+	}{
+		{true, `{"action":"backup.restore","decision":"applied"}`},
+		{false, `{"action":"backup.restore","decision":"failed"}`},
+	} {
+		mock.ExpectBegin()
+		mock.ExpectExec("INSERT INTO events").WithArgs(sqlmock.AnyArg(), eventlog.TypeBackupApplied, tc.payload).WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+		mock.ExpectExec(`PRAGMA wal_checkpoint\(PASSIVE\)`).WillReturnResult(sqlmock.NewResult(0, 0))
+		recovery.result = &recoveryResult{Success: tc.success, Kind: "restore", Error: "private local path"}
+		if err := recovery.Record(t.Context(), events); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

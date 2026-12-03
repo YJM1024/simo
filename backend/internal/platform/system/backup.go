@@ -20,7 +20,6 @@ import (
 	"simo/internal/core/eventlog"
 	"simo/internal/platform/config"
 	"simo/internal/platform/httpserver"
-	"simo/internal/platform/sqlite"
 )
 
 var backupID = regexp.MustCompile(`^(manual|rollback|import)-[0-9a-f]{24}$`)
@@ -297,7 +296,7 @@ func (s *Service) importBackup(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_backup", "备份为空")
 		return
 	}
-	if err := verifyBackup(r.Context(), filename, filepath.Join(temp, "verify")); err != nil {
+	if err := s.verifyArchive(r.Context(), filename, filepath.Join(temp, "verify")); err != nil {
 		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_backup", "备份校验失败: "+err.Error())
 		return
 	}
@@ -399,11 +398,11 @@ func (s *Service) stageBackup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer os.RemoveAll(temp)
-		if err := verifyBackup(r.Context(), filepath.Join(dir, id+".zip"), temp); err != nil {
+		if err := s.verifyArchive(r.Context(), filepath.Join(dir, id+".zip"), temp); err != nil {
 			httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_backup", "备份校验失败: "+err.Error())
 			return
 		}
-		if err := sqlite.VerifyCompatibleSnapshot(r.Context(), filepath.Join(temp, "simo.db"), s.db.Path()); err != nil {
+		if err := s.verifySchema(r.Context(), filepath.Join(temp, "simo.db"), s.db.Path()); err != nil {
 			httpserver.WriteErrorCode(w, http.StatusConflict, "backup_schema_incompatible", err.Error())
 			return
 		}

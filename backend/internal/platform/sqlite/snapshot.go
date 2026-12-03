@@ -23,7 +23,11 @@ func (d *DB) Snapshot(ctx context.Context, target string, withImage func() error
 // SnapshotLocked captures an existing database that the caller has exclusively
 // locked with OpenAfterLock. SQLite includes any committed WAL records.
 func SnapshotLocked(ctx context.Context, source, target string) error {
-	db, err := sql.Open("sqlite", databaseURI(source)+"?mode=ro&_pragma=busy_timeout(5000)")
+	return snapshotLockedWithConnector(ctx, source, target, sql.Open)
+}
+
+func snapshotLockedWithConnector(ctx context.Context, source, target string, connect func(string, string) (*sql.DB, error)) error {
+	db, err := connect("sqlite", databaseURI(source)+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return err
 	}
@@ -40,11 +44,15 @@ func vacuumSnapshot(ctx context.Context, db *sql.DB, target string) error {
 
 // VerifySnapshot checks the full SQLite image before it can be staged.
 func VerifySnapshot(ctx context.Context, path string) error {
+	return verifySnapshotWithConnector(ctx, path, sql.Open)
+}
+
+func verifySnapshotWithConnector(ctx context.Context, path string, connect func(string, string) (*sql.DB, error)) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
-	db, err := sql.Open("sqlite", databaseURI(abs)+"?mode=ro&immutable=1")
+	db, err := connect("sqlite", databaseURI(abs)+"?mode=ro&immutable=1")
 	if err != nil {
 		return err
 	}
@@ -69,15 +77,19 @@ func VerifySnapshot(ctx context.Context, path string) error {
 // VerifyCompatibleSnapshot rejects an image that contains a newer schema than
 // the currently running service supports for any installed module.
 func VerifyCompatibleSnapshot(ctx context.Context, snapshot, current string) error {
+	return verifyCompatibleSnapshotWithConnector(ctx, snapshot, current, sql.Open)
+}
+
+func verifyCompatibleSnapshotWithConnector(ctx context.Context, snapshot, current string, connect func(string, string) (*sql.DB, error)) error {
 	if snapshot == current {
 		return errors.New("恢复镜像必须独立于当前数据库")
 	}
-	reference, err := sql.Open("sqlite", databaseURI(current)+"?mode=ro")
+	reference, err := connect("sqlite", databaseURI(current)+"?mode=ro")
 	if err != nil {
 		return err
 	}
 	defer reference.Close()
-	image, err := sql.Open("sqlite", databaseURI(snapshot)+"?mode=ro&immutable=1")
+	image, err := connect("sqlite", databaseURI(snapshot)+"?mode=ro&immutable=1")
 	if err != nil {
 		return err
 	}
