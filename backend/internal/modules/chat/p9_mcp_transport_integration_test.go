@@ -39,6 +39,7 @@ func TestIntegrationP9InterruptedTLSMCPResultDoesNotRepeatAnApprovedCall(t *test
 		incompleteEvent
 		oversizedEvent
 		excessiveNotifications
+		rejectedNotification
 	)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host || r.TLS == nil || r.Header.Get("X-API-Key") != secret {
@@ -101,6 +102,10 @@ func TestIntegrationP9InterruptedTLSMCPResultDoesNotRepeatAnApprovedCall(t *test
 			result = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{"tools": map[string]any{}},
 				"serverInfo": map[string]any{"version": "1.0.0"}}
 		case "notifications/initialized":
+			if probeInput.Load() == rejectedNotification {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			w.WriteHeader(http.StatusAccepted)
 			return
 		case "tools/list":
@@ -201,6 +206,7 @@ func TestIntegrationP9InterruptedTLSMCPResultDoesNotRepeatAnApprovedCall(t *test
 		{incompleteEvent, "消息已中断"},
 		{oversizedEvent, "消息超过大小上限"},
 		{excessiveNotifications, "超过回复前允许的消息数"},
+		{rejectedNotification, "HTTP 503"},
 	} {
 		probeInput.Store(scenario.mode)
 		assertProbeUnavailable(scenario.reason)
