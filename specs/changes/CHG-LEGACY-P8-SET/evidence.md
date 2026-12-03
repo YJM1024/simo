@@ -1,5 +1,7 @@
 # EVIDENCE · CHG-LEGACY-P8-SET
 
+> 历史基线（2026-11-20）：本文中的“未实现”结论只对应当日验收。当前 P8 产品与证据见 [P8 产品规格](../../product/P8-SET/spec.md)、[P8 测试计划](../../test/P8-SET/test-plan.md) 和 [十域验收索引](../../test/ten-domain-acceptance.md)。
+
 - 日期：2026-11-20
 - 执行者：backend（kernel-builder）
 - 结论：**PASS WITH NOTES**（相关平台与集成测试通过；SET-003/005/006、备份/恢复/安装未实现，P8 仍为 partial）

@@ -1,5 +1,7 @@
 # FRONTEND · CHG-LEGACY-P8-SET
 
+> 历史基线（2026-11-20）：本文中的“仓库没有设置页面/UI”描述当日状态，后续设置与系统前端已实现。当前交付与验收见 [P8 产品规格](../../product/P8-SET/spec.md)、[P8 测试计划](../../test/P8-SET/test-plan.md) 和 [十域验收索引](../../test/ten-domain-acceptance.md)。
+
 ## 结论
 
 **N/A（无前端交付）**。

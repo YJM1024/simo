@@ -1,5 +1,7 @@
 # TEST PLAN · CHG-LEGACY-P8-SET
 
+> 历史基线（2026-11-20）：本计划中的“不测试/未实现”只适用于本归档包当日范围。当前 P8 UI、主题语言、能力目录、备份与系统验收见 [P8 测试计划](../../test/P8-SET/test-plan.md) 和 [十域验收索引](../../test/ten-domain-acceptance.md)。
+
 Covers: AC-P8-01…AC-P8-08（共 8 条，逐条见下表）
 
 ## 1. 范围与策略

@@ -1,5 +1,7 @@
 # SPEC · CHG-LEGACY-P8-SET
 
+> 历史基线（2026-11-20）：本文中 SET-003/005/006 的未实现状态只反映当日审计，不是当前产品状态。当前 PRD/AC 状态见 [P8 产品规格](../../product/P8-SET/spec.md)、[P8 测试计划](../../test/P8-SET/test-plan.md) 和 [十域验收索引](../../test/ten-domain-acceptance.md)。
+
 Covers: AC-P8-01、AC-P8-02、AC-P8-03、AC-P8-04、AC-P8-05、AC-P8-06、AC-P8-07、AC-P8-08（本包 §3 的两段式历史 AC 编号，早于三段式命名规范）
 
 Implements: PRD-SET-001, PRD-SET-002, PRD-SET-003, PRD-SET-004, PRD-SET-005, PRD-SET-006, PRD-SYS-001, PRD-SYS-002, PRD-SYS-003, PRD-SYS-004, PRD-SYS-005, PRD-SYS-006

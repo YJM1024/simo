@@ -1,12 +1,12 @@
 # P8 · 设置与系统 测试计划
 
-状态：**active（2026-12-04：浏览器套件、域级边界与原生证据已实跑；用例状态按当前报告更新）** — 单条测试通过不等于 PRD 的全部 AC 覆盖。
+状态：**active（2026-12-04：按 P8/P9 同候选资格矩阵回写）** — 实现状态与 AC 覆盖独立统计；单条测试通过不等于 PRD 的全部 AC 覆盖。
 > 产品域 spec：[`../../product/P8-SET/spec.md`](../../product/P8-SET/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)；独立验收索引：[`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
 
 ## 1. 范围与证据口径
 
 - 覆盖本域 12 个 PRD；每个 PRD 至少一个主用例，另设空/错误/权限 3 个域级用例。
-- 自动化层级：component / integration / E2E；当前仅登记目标层级，**尚未接线到 CI**。
+- 自动化层级：Vitest unit / integration、isolated Chrome E2E；原生恢复/安装生命周期由独立进程验证。域级旧合同用例仍保留为窄范围测试，不代表 AC 验收矩阵。
 - 证据：没有实际执行记录就写 `missing`；存在旧测试计划只能写“文件存在，未执行”，不得写“通过”。
 - 数据：隔离 fixture + mock；不读取生产数据库/真实用户文件。
 - 不跳过：标 `skip` 的用例必须在“当前证据”说明原因与 owner；无原因视为未覆盖。
@@ -24,8 +24,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-SET-001-01` 主路径通过；`AC-SET-001-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：Vitest unit + integration；isolated Chrome E2E；适用项合并原生进程证据。
-- 当前证据：**partial** — AC-SET-001-01 full; AC-SET-001-02 partial。模型读取/保存后的真实重启应用已验；异常边界仍 partial。 精确 Chrome / 原生来源与复验命令见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 当前证据：**full** — AC-SET-001-01/02。真实模型选择、保存、进程重启后回读生效；空/加载/错误/403 清旧、禁保存并重试已验。精确证据和复验入口见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
+- 实现状态：`implemented`
 
 <a id="tc-p8-002"></a>
 #### TC-P8-002 · PRD-SET-002 权限·沙盒·审批
@@ -38,8 +38,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-SET-002-01` 主路径通过；`AC-SET-002-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：Vitest unit + integration；isolated Chrome E2E；适用项合并原生进程证据。
-- 当前证据：**partial** — AC-SET-002-01 full; AC-SET-002-02 partial。真实权限写入与确认已验；空/错误/权限组合仍 partial。 精确 Chrome / 原生来源与复验命令见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 当前证据：**full** — AC-SET-002-01/02。真实作用会话写入、拒绝及空/500/403 禁改和重试均已验；子会话保存不误写 main。精确证据和复验入口见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
+- 实现状态：`implemented`
 
 <a id="tc-p8-003"></a>
 #### TC-P8-003 · PRD-SET-003 外观·主题·语言
@@ -52,8 +52,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-SET-003-01` 主路径通过；`AC-SET-003-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：Vitest unit + integration；isolated Chrome E2E；适用项合并原生进程证据。
-- 当前证据：**partial** — AC-SET-003-01 partial; AC-SET-003-02 partial。中英文主要设置文案、主题与重载保持可见；完整全域语言覆盖和异常态仍 partial。 精确 Chrome / 原生来源与复验命令见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 当前证据：**full** — AC-SET-003-01/02。Chrome 验证中英文切换、六个主要产品域导航和主要操作、主题即时应用及刷新恢复；无偏好默认、设置首载等待、存储拒绝与重试。用户输入内容保留；不包含未翻译的用户生成文本。精确证据见验收索引。
+- 实现状态：`implemented`
 
 <a id="tc-p8-004"></a>
 #### TC-P8-004 · PRD-SET-005 快捷键·关于·版本
@@ -66,8 +66,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-SET-005-01` 主路径通过；`AC-SET-005-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：Vitest unit + integration；isolated Chrome E2E；适用项合并原生进程证据。
-- 当前证据：**partial** — AC-SET-005-01 full; AC-SET-005-02 partial。快捷键主路径与设置入口已由 Chrome 校验；边界矩阵仍 partial。 精确 Chrome / 原生来源与复验命令见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 当前证据：**full** — AC-SET-005-01/02。快捷键主路径、关于信息、版本空/加载/500/403 与重试均由真实浏览器验证；系统快捷键实测聚焦输入并以 Esc 中止真实持活流。精确证据见验收索引。
+- 实现状态：`implemented`
 
 <a id="tc-p8-005"></a>
 #### TC-P8-005 · PRD-SET-004 数据目录·备份·恢复
@@ -80,8 +80,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-SET-004-01` 主路径通过；`AC-SET-004-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：Vitest unit + integration；isolated Chrome E2E；适用项合并原生进程证据。
-- 当前证据：**partial** — AC-SET-004-01 partial; AC-SET-004-02 partial。真实备份 UI 与原生重启恢复、回滚、迁移有证据；设置域 AC 的异常状态仍 partial。 精确 Chrome / 原生来源与复验命令见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 当前证据：**full** — AC-SET-004-01/02。真实创建/导入/下载/恢复 UI，备份列表空/加载/无效 ZIP/403/重试及精确 ID 集合校验；原生重启恢复、回滚、迁移另有同候选证据。精确证据见验收索引。
+- 实现状态：`implemented`
 
 <a id="tc-p8-006"></a>
 #### TC-P8-006 · PRD-SET-006 能力管理（MCP/CLI/Skills/目录）
@@ -94,8 +94,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-SET-006-01` 主路径通过；`AC-SET-006-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：Vitest unit + integration；isolated Chrome E2E；适用项合并原生进程证据。
-- 当前证据：**partial** — AC-SET-006-01 full; AC-SET-006-02 partial。设置页跳转到能力管理真实入口已验；失败态组合仍 partial。 精确 Chrome / 原生来源与复验命令见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 当前证据：**full** — AC-SET-006-01/02。设置页入口、真实能力目录及空/加载/500/403 清旧、禁用旧操作和重试恢复原 ID 均已验证。精确证据见验收索引。
+- 实现状态：`implemented`
 
 <a id="tc-p8-007"></a>
 #### TC-P8-007 · PRD-SYS-001 本地单用户与鉴权边界
@@ -150,8 +150,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-SYS-003-01` 主路径通过；`AC-SYS-003-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：Vitest unit + integration；isolated Chrome E2E；适用项合并原生进程证据。
-- 当前证据：**partial** — AC-SYS-003-01 full; AC-SYS-003-02 partial。实时健康/运行态展示可验；所有故障/恢复边界仍 partial。 精确 Chrome / 原生来源与复验命令见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 当前证据：**full** — AC-SYS-003-01/02。健康、运行态、日志分别验证正常、空/在途、500/403 清旧与重试恢复。精确证据见验收索引。
+- 实现状态：`implemented`
 
 <a id="tc-p8-011"></a>
 #### TC-P8-011 · PRD-SYS-005 日志与审计
@@ -164,8 +164,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-SYS-005-01` 主路径通过；`AC-SYS-005-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：Vitest unit + integration；isolated Chrome E2E；适用项合并原生进程证据。
-- 当前证据：**partial** — AC-SYS-005-01 partial; AC-SYS-005-02 partial。审计与运行日志、分页及失败重试有浏览器路径；全错误/空态组合仍 partial。 精确 Chrome / 原生来源与复验命令见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 当前证据：**full** — AC-SYS-005-01/02。真实持久审计事件、50 项首屏和 cursor 后续页无重复；空/在途/500/403 后状态准确且可重试。精确证据见验收索引。
+- 实现状态：`implemented`
 
 <a id="tc-p8-012"></a>
 #### TC-P8-012 · PRD-SYS-006 安装·升级·便携包
@@ -178,8 +178,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-SYS-006-01` 主路径通过；`AC-SYS-006-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：Vitest unit + integration；isolated Chrome E2E；适用项合并原生进程证据。
-- 当前证据：**partial** — AC-SYS-006-01 partial; AC-SYS-006-02 full。同候选下载、校验包和平台指引可验；跨平台安装主证据未全在同一候选，故保留 partial。 精确 Chrome / 原生来源与复验命令见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 当前证据：**partial** — AC-SYS-006-01 partial; AC-SYS-006-02 full。Chrome 验证了真实校验包下载、平台指引、空/加载/不可用/500/403 与重试；Mac 原生包已验证。缺同候选 Windows 实际安装、升级、回退进程闭环。精确证据见验收索引。
+- 实现状态：`implemented`
 
 
 ### 2.x 域级边界用例
@@ -231,10 +231,10 @@
 ## 4. 未实现与缺口
 
 - **unimplemented**：无；实现尚不等同于全部 AC 已覆盖。
-- **精确 Chrome 证据**：候选 `52caf000` 的 P8 24/24 检查通过，其中 scope 为 full 的 10 条、partial 的 14 条。补充 `p8-entry` 2/2 full 将 SET-005-01、SET-006-01 提升为 full；`p8-boundaries` 4/4 full 将 SYS-001-02、SYS-002-02、SYS-004-02、SYS-006-02 提升为 full。24 个唯一 AC 合并为 16 full / 8 partial。另有同候选真机原生备份/恢复、审计和包证明，Windows 下载测试必须按其 exact SHA 分开记录。
-- **形式覆盖**：Vitest unit 236/236，4009/4208 行（95.27%）；Vitest integration 120/120，4002/4208 行（95.10%）。
-- **复现入口**：`node frontend/e2e/five/build.mjs <out>/build` 后运行 `node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p8,p8-entry,p8-boundaries`；本机平台对应原生启动证明见验收索引。
-- **边界**：partial AC 仍不得写为 full 或标记 PRD covered。
+- **精确 Chrome / 原生证据**：P8 候选 `cd23708` 的标准 Chrome 检查 24/24 通过，补充 `p8-entry`、`p8-boundaries`、`p8-ops`、`p8-about`、`p8-backup-input` 通过；同候选原生验证实际重启恢复、回滚、迁移和打包产物。资格矩阵为 **23/24 full，1 partial**，唯一 partial 为 `AC-SYS-006-01`（待同候选 Windows 原生生命周期闭环）。最终冻结候选 `1a8c67c` 为其后代；详见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
+- **形式覆盖**：source `a45b590`：Vitest unit 240/240，4112/4322 行（95.14%）；integration 123/123，4113/4322 行（95.16%）；`npm run typecheck` 通过。该源包含 P8 最新生产实现和断言修正。
+- **复现入口**：`node frontend/e2e/five/build.mjs <out>/build` 后运行 `node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p8,p8-entry,p8-boundaries,p8-ops,p8-about,p8-backup-input`；原生恢复/安装启动证据见验收索引。
+- **口径**：功能实现状态为 12 implemented；AC coverage 为 23 full/1 partial。不要把 24 个脚本断言通过写成 24 条 AC 全覆盖，也不要把 UI 下载等同于 Windows 原生安装验收。
 
 ## 5. 执行后的回写
 
