@@ -27,7 +27,7 @@ jobs:
           pnpm --dir frontend build
           New-Item -ItemType Directory -Force backend/internal/webui/dist | Out-Null
           Copy-Item frontend/dist/* backend/internal/webui/dist/ -Recurse -Force
-      - name: Verify Windows file scopes and generator failure recovery
+      - name: Verify Windows startup and common team recovery boundaries
         shell: pwsh
         timeout-minutes: 14
         run: |
@@ -37,7 +37,7 @@ jobs:
           $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
           $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
           $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
-          $groups = @(@{Name='integration'; Pattern='^(TestIntegrationP9ReadOnlySearchRebasesOnlyInRootWindowsLinks|TestIntegrationWindowsDocumentToolContainsRendererAndHelperFailures)$'})
+          $groups = @(@{Name='integration'; Pattern='^(TestIntegrationWindowsStartupReportsAndRecoversFromReadOnlyArtifactsDirectory|TestIntegrationI95TeamRosterReadFailsClosedAndRecoversAfterSQLiteRepair|TestIntegrationP6TeamRosterMembersIsolationTriggersAndBoardReload)$'})
           $status = foreach ($group in $groups) {
             $log = Join-Path $out ('go-' + $group.Name + '.jsonl')
             $profile = Join-Path $out ('go-' + $group.Name + '.cover')
