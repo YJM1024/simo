@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"simo/internal/core/eventlog"
 	"simo/internal/platform/config"
@@ -23,15 +24,31 @@ import (
 var Version = "m1"
 
 type Service struct {
-	cfg         config.Config
-	db          *sqlite.DB
-	events      *eventlog.Logger
-	runtimeLogs *RuntimeLogs
-	mu          sync.Mutex
+	cfg            config.Config
+	db             *sqlite.DB
+	events         *eventlog.Logger
+	runtimeLogs    *RuntimeLogs
+	backupSnapshot func(context.Context, string, func() error) error
+	appendEvent    func(context.Context, string, any) (eventlog.Event, error)
+	auditRead      func(context.Context, int, int64) ([]auditEvent, int64, error)
+	portableSource func() (packageInfo, string)
+	writePortable  func(context.Context, io.Writer, packageInfo, string) error
+	now            func() time.Time
+	mu             sync.Mutex
 }
 
 func New(cfg config.Config, db *sqlite.DB, events *eventlog.Logger) *Service {
-	return &Service{cfg: cfg, db: db, events: events}
+	s := &Service{cfg: cfg, db: db, events: events, now: time.Now, portableSource: portableInfo, writePortable: writePortableZip}
+	s.auditRead = s.auditPage
+	if db != nil {
+		s.backupSnapshot = func(ctx context.Context, image string, consume func() error) error {
+			return db.Snapshot(ctx, image, consume)
+		}
+	}
+	if events != nil {
+		s.appendEvent = events.Append
+	}
+	return s
 }
 
 func (s *Service) SetRuntimeLogs(logs *RuntimeLogs) { s.runtimeLogs = logs }
@@ -142,7 +159,10 @@ func (s *Service) putModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) record(ctx context.Context, kind string, payload map[string]any) {
-	_, _ = s.events.Append(ctx, kind, payload)
+	if s.appendEvent == nil {
+		return
+	}
+	_, _ = s.appendEvent(ctx, kind, payload)
 }
 
 func decodeJSON(r *http.Request, target any) error {
@@ -187,7 +207,11 @@ func (s *Service) audit(w http.ResponseWriter, r *http.Request) {
 		}
 		before = value
 	}
-	items, next, err := s.auditPage(r.Context(), limit, before)
+	read := s.auditRead
+	if read == nil {
+		read = s.auditPage
+	}
+	items, next, err := read(r.Context(), limit, before)
 	if err != nil {
 		httpserver.WriteError(w, http.StatusInternalServerError, "读取审计日志失败")
 		return

@@ -54,12 +54,20 @@ func (s *Service) registerPortable(mux *http.ServeMux) {
 }
 
 func (s *Service) packageInfo(w http.ResponseWriter, _ *http.Request) {
-	info, _ := portableInfo()
+	source := s.portableSource
+	if source == nil {
+		source = portableInfo
+	}
+	info, _ := source()
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "package": info})
 }
 
 func (s *Service) downloadPortable(w http.ResponseWriter, r *http.Request) {
-	info, executable := portableInfo()
+	source := s.portableSource
+	if source == nil {
+		source = portableInfo
+	}
+	info, executable := source()
 	if !info.Available {
 		httpserver.WriteErrorCode(w, http.StatusServiceUnavailable, "package_unavailable", info.Reason)
 		return
@@ -76,7 +84,11 @@ func (s *Service) downloadPortable(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.Remove(out.Name())
 	defer out.Close()
-	if err := writePortableZip(r.Context(), out, info, executable); err != nil {
+	write := s.writePortable
+	if write == nil {
+		write = writePortableZip
+	}
+	if err := write(r.Context(), out, info, executable); err != nil {
 		httpserver.WriteError(w, http.StatusInternalServerError, "生成便携包失败")
 		return
 	}

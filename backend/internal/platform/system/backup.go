@@ -219,7 +219,10 @@ func (s *Service) createBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	backup, err := makeBackup(r.Context(), s.cfg, dir, "manual", func(image string, consume func() error) error {
-		return s.db.Snapshot(r.Context(), image, consume)
+		if s.backupSnapshot == nil {
+			return errors.New("数据库快照存储不可用")
+		}
+		return s.backupSnapshot(r.Context(), image, consume)
 	})
 	if err != nil {
 		httpserver.WriteErrorCode(w, http.StatusInternalServerError, "backup_failed", "生成备份失败: "+err.Error())
@@ -407,5 +410,9 @@ func (s *Service) cancelBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.record(r.Context(), eventlog.TypeBackupStaged, map[string]any{"decision": "deny", "action": "backup.cancel"})
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": true, "at": time.Now().UnixMilli()})
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": true, "at": now().UnixMilli()})
 }

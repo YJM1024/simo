@@ -3,10 +3,11 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
-func TestP8UnitModelSelectionValidationRoundTripAndAtomicPermissions(t *testing.T) {
+func TestUnitP8ModelSelectionValidationRoundTripAndAtomicPermissions(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		value ModelSelection
@@ -38,8 +39,23 @@ func TestP8UnitModelSelectionValidationRoundTripAndAtomicPermissions(t *testing.
 		t.Fatalf("roundtrip = %+v, %v", got, err)
 	}
 	info, err := os.Stat(filepath.Join(home, ModelSelectionFile))
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("selection mode = %v, %v", info, err)
+	if err != nil {
+		t.Fatalf("stat selection: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		// Windows does not expose the file DACL through FileMode.Perm; its
+		// chmod semantics are limited to the read-only attribute. This model
+		// selection contains no provider secret, so Windows checks the normal
+		// non-executable settings file semantics here; privacy is inherited
+		// from the operator's SIMO_HOME ACL and is not asserted by this test.
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 != 0 {
+			t.Fatalf("Windows settings file has unexpected mode: %v", info.Mode())
+		}
+		if _, err := os.ReadFile(filepath.Join(home, ModelSelectionFile)); err != nil {
+			t.Fatalf("settings file is not readable: %v", err)
+		}
+	} else if info.Mode().Perm() != 0o600 {
+		t.Fatalf("selection mode = %v, want private 0600, %v", info.Mode().Perm(), err)
 	}
 	want = ModelSelection{Mode: ModelMock, Name: "replacement"}
 	if err := SaveModelSelection(home, want); err != nil {
@@ -55,7 +71,7 @@ func TestP8UnitModelSelectionValidationRoundTripAndAtomicPermissions(t *testing.
 	}
 }
 
-func TestP8UnitLoadModelSelectionKeepsDefaultsAndRejectsCorruptFiles(t *testing.T) {
+func TestUnitP8LoadModelSelectionKeepsDefaultsAndRejectsCorruptFiles(t *testing.T) {
 	home := t.TempDir()
 	cfg := Config{Home: home, ModelMode: ModelMock, LLM: LLMConfig{Model: "default"}}
 	if err := loadModelSelection(&cfg); err != nil {
@@ -87,7 +103,7 @@ func TestP8UnitLoadModelSelectionKeepsDefaultsAndRejectsCorruptFiles(t *testing.
 	}
 }
 
-func TestP8UnitAtomicWriteFailureLeavesOldFileAndCleansTemporaryFile(t *testing.T) {
+func TestUnitP8AtomicWriteFailureLeavesOldFileAndCleansTemporaryFile(t *testing.T) {
 	home := t.TempDir()
 	target := filepath.Join(home, "occupied")
 	if err := os.Mkdir(target, 0o700); err != nil {
