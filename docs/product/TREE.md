@@ -74,7 +74,7 @@ mindmap
 | [`P3`](#p3) | 工作台与视图 | `WORK` | 4 | 5 | 3 | 1 | 1 | [spec](../../specs/product/P3-WORK/spec.md) | [test](../../specs/test/P3-WORK/test-plan.md) |
 | [`P4`](#p4) | 文件与交付物 | `FILE` | 5 | 6 | 1 | 5 | 0 | [spec](../../specs/product/P4-FILE/spec.md) | [test](../../specs/test/P4-FILE/test-plan.md) |
 | [`P5`](#p5) | 记忆 | `MEM` | 3 | 6 | 0 | 5 | 1 | [spec](../../specs/product/P5-MEM/spec.md) | [test](../../specs/test/P5-MEM/test-plan.md) |
-| [`P6`](#p6) | 团队与智能体 | `TEAM` | 4 | 6 | 0 | 4 | 2 | [spec](../../specs/product/P6-TEAM/spec.md) | [test](../../specs/test/P6-TEAM/test-plan.md) |
+| [`P6`](#p6) | 团队与智能体 | `TEAM` | 4 | 6 | 6 | 0 | 0 | [spec](../../specs/product/P6-TEAM/spec.md) | [test](../../specs/test/P6-TEAM/test-plan.md) |
 | [`P7`](#p7) | 调度 | `SCHED` | 4 | 5 | 0 | 4 | 1 | [spec](../../specs/product/P7-SCHED/spec.md) | [test](../../specs/test/P7-SCHED/test-plan.md) |
 | [`P8`](#p8) | 设置与系统 | `SET`/`SYS` | 5 | 12 | 1 | 8 | 3 | [spec](../../specs/product/P8-SET/spec.md) | [test](../../specs/test/P8-SET/test-plan.md) |
 | [`P9`](#p9) | 工具与能力 | `TOOL` | 4 | 7 | 0 | 4 | 3 | [spec](../../specs/product/P9-TOOL/spec.md) | [test](../../specs/test/P9-TOOL/test-plan.md) |
@@ -281,27 +281,27 @@ mindmap
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-TEAM-001` | 智能体 roster 与模型 | P1 | `partial` | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-001) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TEAM](../team-contract.md) | — | [TC-P6-001](../../specs/test/P6-TEAM/test-plan.md#tc-p6-001) |
+| `PRD-TEAM-001` | 智能体 roster 与模型 | P1 | `implemented` | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-001) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TEAM](../team-contract.md) | — | [TC-P6-001](../../specs/test/P6-TEAM/test-plan.md#tc-p6-001) |
 
 #### L2 · 成员与隔离
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-TEAM-002` | 团队成员=子会话+负责人 | P1 | `partial` | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-002) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TEAM](../team-contract.md) | — | [TC-P6-002](../../specs/test/P6-TEAM/test-plan.md#tc-p6-002) |
-| `PRD-TEAM-005` | 团队内部消息隔离 | P0 | `partial` | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-005) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TEAM](../team-contract.md) | — | [TC-P6-003](../../specs/test/P6-TEAM/test-plan.md#tc-p6-003) |
+| `PRD-TEAM-002` | 团队成员=子会话+负责人 | P1 | `implemented` | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-002) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TEAM](../team-contract.md) | — | [TC-P6-002](../../specs/test/P6-TEAM/test-plan.md#tc-p6-002) |
+| `PRD-TEAM-005` | 团队内部消息隔离 | P0 | `implemented` | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-005) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TEAM](../team-contract.md) | — | [TC-P6-003](../../specs/test/P6-TEAM/test-plan.md#tc-p6-003) |
 
 #### L2 · 模板与触发器
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-TEAM-003` | 团队模板·角色·触发器 | P1 | `partial` | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-003) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [M10](../m10-contract.md) / [TEAM](../team-contract.md) | — | [TC-P6-004](../../specs/test/P6-TEAM/test-plan.md#tc-p6-004) |
+| `PRD-TEAM-003` | 团队模板·角色·触发器 | P1 | `implemented` | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-003) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [M10](../m10-contract.md) / [TEAM](../team-contract.md) | — | [TC-P6-004](../../specs/test/P6-TEAM/test-plan.md#tc-p6-004) |
 
 #### L2 · 投影与任务板
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-TEAM-004` | 团队只读投影与对话创建 | P1 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-004) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TEAM](../team-contract.md) | — | [TC-P6-005](../../specs/test/P6-TEAM/test-plan.md#tc-p6-005) |
-| `PRD-TEAM-006` | 子代理并行与团队任务板 | P2 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-006) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [M10](../m10-contract.md) | — | [TC-P6-006](../../specs/test/P6-TEAM/test-plan.md#tc-p6-006) |
+| `PRD-TEAM-004` | 团队只读投影与对话创建 | P1 | `implemented` | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-004) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TEAM](../team-contract.md) | — | [TC-P6-005](../../specs/test/P6-TEAM/test-plan.md#tc-p6-005) |
+| `PRD-TEAM-006` | 子代理并行与团队任务板 | P2 | `implemented` | [spec](../../specs/product/P6-TEAM/spec.md#prd-team-006) | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [M10](../m10-contract.md) | — | [TC-P6-006](../../specs/test/P6-TEAM/test-plan.md#tc-p6-006) |
 
 ### P7 · 调度
 <a id="p7"></a>

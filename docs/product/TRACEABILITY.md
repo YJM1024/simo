@@ -22,7 +22,7 @@
 | [`P3`](#p3) | 5 | 0 | 4 | 1 | [spec](../../specs/product/P3-WORK/spec.md) | [test](../../specs/test/P3-WORK/test-plan.md) |
 | [`P4`](#p4) | 6 | 0 | 2 | 4 | [spec](../../specs/product/P4-FILE/spec.md) | [test](../../specs/test/P4-FILE/test-plan.md) |
 | [`P5`](#p5) | 6 | 0 | 5 | 1 | [spec](../../specs/product/P5-MEM/spec.md) | [test](../../specs/test/P5-MEM/test-plan.md) |
-| [`P6`](#p6) | 6 | 0 | 4 | 2 | [spec](../../specs/product/P6-TEAM/spec.md) | [test](../../specs/test/P6-TEAM/test-plan.md) |
+| [`P6`](#p6) | 6 | 6 | 0 | 0 | [spec](../../specs/product/P6-TEAM/spec.md) | [test](../../specs/test/P6-TEAM/test-plan.md) |
 | [`P7`](#p7) | 5 | 0 | 4 | 1 | [spec](../../specs/product/P7-SCHED/spec.md) | [test](../../specs/test/P7-SCHED/test-plan.md) |
 | [`P8`](#p8) | 12 | 0 | 9 | 3 | [spec](../../specs/product/P8-SET/spec.md) | [test](../../specs/test/P8-SET/test-plan.md) |
 | [`P9`](#p9) | 7 | 0 | 4 | 3 | [spec](../../specs/product/P9-TOOL/spec.md) | [test](../../specs/test/P9-TOOL/test-plan.md) |
@@ -125,12 +125,12 @@
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
-| `PRD-TEAM-001` | 智能体 roster 与模型 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-001](../../specs/test/P6-TEAM/test-plan.md#tc-p6-001) | `partial` | V0 view 测试 pass；无前端/成员分页/权限。 |
-| `PRD-TEAM-002` | 团队成员=子会话+负责人 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-002](../../specs/test/P6-TEAM/test-plan.md#tc-p6-002) | `partial` | 内部路由测试 pass；无跨会话越权 E2E。 |
-| `PRD-TEAM-005` | 团队内部消息隔离 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-003](../../specs/test/P6-TEAM/test-plan.md#tc-p6-003) | `partial` | 隔离/WS 广播测试 pass；无泄漏/重连测试。 |
-| `PRD-TEAM-003` | 团队模板·角色·触发器 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-004](../../specs/test/P6-TEAM/test-plan.md#tc-p6-004) | `partial` | 模板/触发器测试 pass；无前端管理。 |
-| `PRD-TEAM-004` | 团队只读投影与对话创建 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-005](../../specs/test/P6-TEAM/test-plan.md#tc-p6-005) | `gap` | 只读投影未实现；无测试。 |
-| `PRD-TEAM-006` | 子代理并行与团队任务板 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-006](../../specs/test/P6-TEAM/test-plan.md#tc-p6-006) | `gap` | 子代理并行/任务板未实现；无测试。 |
+| `PRD-TEAM-001` | 智能体 roster 与模型 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-001](../../specs/test/P6-TEAM/test-plan.md#tc-p6-001) | `covered` | 前端空态/失败恢复、真实 roster/model 读取及 Chrome `AC-TEAM-001-01/02` 通过。 |
+| `PRD-TEAM-002` | 团队成员=子会话+负责人 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-002](../../specs/test/P6-TEAM/test-plan.md#tc-p6-002) | `covered` | 两条独立非主会话创建路径、角色 agent 持久化、子会话隔离与 Chrome `AC-TEAM-002-01/02` 通过。 |
+| `PRD-TEAM-005` | 团队内部消息隔离 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-003](../../specs/test/P6-TEAM/test-plan.md#tc-p6-003) | `covered` | 成员可读、非成员读写拒绝、刷新后持久唯一及 Chrome `AC-TEAM-005-01/02` 通过。 |
+| `PRD-TEAM-003` | 团队模板·角色·触发器 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-004](../../specs/test/P6-TEAM/test-plan.md#tc-p6-004) | `covered` | 角色模板保存/应用、触发器真实投递和错误重试及 Chrome `AC-TEAM-003-01/02` 通过。 |
+| `PRD-TEAM-004` | 团队只读投影与对话创建 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-005](../../specs/test/P6-TEAM/test-plan.md#tc-p6-005) | `covered` | 精确新会话对话创建、持久投影、离线恢复/375px/键盘及 Chrome `AC-TEAM-004-01/02` 通过。 |
+| `PRD-TEAM-006` | 子代理并行与团队任务板 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-006](../../specs/test/P6-TEAM/test-plan.md#tc-p6-006) | `covered` | 不同成员的真实并行任务、进度/终态、取消权限拒绝与恢复及 Chrome `AC-TEAM-006-01/02` 通过。 |
 ### P7 · 调度
 <a id="p7"></a>
 
@@ -209,7 +209,7 @@
 - **P3 工作台与视图**：`PRD-WORK-005`（unimplemented）
 - **P4 文件与交付物**：`PRD-FILE-001`（partial）、`PRD-FILE-005`（partial）、`PRD-FILE-002`（partial）、`PRD-FILE-006`（partial）
 - **P5 记忆**：`PRD-MEM-001`（partial）、`PRD-MEM-006`（unimplemented）、`PRD-MEM-002`（partial）、`PRD-MEM-003`（partial）、`PRD-MEM-004`（partial）、`PRD-MEM-005`（partial）
-- **P6 团队与智能体**：`PRD-TEAM-001`（partial）、`PRD-TEAM-002`（partial）、`PRD-TEAM-005`（partial）、`PRD-TEAM-003`（partial）、`PRD-TEAM-004`（unimplemented）、`PRD-TEAM-006`（unimplemented）
+- **P6 团队与智能体**：`PRD-TEAM-001`、`PRD-TEAM-002`、`PRD-TEAM-005`、`PRD-TEAM-003`、`PRD-TEAM-004`、`PRD-TEAM-006` 均为 `covered`（12/12 AC 真实 Chrome full；见 P6 测试计划报告链接）。
 - **P7 调度**：`PRD-SCHED-001`（partial）、`PRD-SCHED-002`（partial）、`PRD-SCHED-003`（partial）、`PRD-SCHED-004`（partial）、`PRD-SCHED-005`（unimplemented）
 - **P8 设置与系统**：`PRD-SET-001`（partial）、`PRD-SET-002`（partial）、`PRD-SET-003`（unimplemented）、`PRD-SET-005`（unimplemented）、`PRD-SET-004`（partial）、`PRD-SET-006`（unimplemented）、`PRD-SYS-001`（partial）、`PRD-SYS-002`（partial）、`PRD-SYS-004`（partial）、`PRD-SYS-003`（implemented）、`PRD-SYS-005`（partial）、`PRD-SYS-006`（partial）
 - **P9 工具与能力**：`PRD-TOOL-001`（partial）、`PRD-TOOL-002`（partial）、`PRD-TOOL-003`（gap/unimplemented）、`PRD-TOOL-005`（partial）、`PRD-TOOL-004`（unimplemented）、`PRD-TOOL-006`（partial）、`PRD-TOOL-007`（unimplemented）

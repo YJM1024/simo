@@ -8,14 +8,14 @@
 
 把“团队与智能体”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
 
-本域覆盖 6 个 L3 功能点：implemented 0、partial 4、unimplemented 2。
+本域覆盖 6 个 L3 功能点：implemented 6、partial 0、unimplemented 0。逐项证据与验收范围见测试计划；跨平台正式验收结果由 QA 汇总。
 
 ## 2. 非目标
 
 - 不在本 spec 定义具体组件视觉与代码结构；组件契约见 `specs/COMP-*`，变更开发 spec 见 `specs/changes/<CHG>/`。
 - 不把后端路由/数据库表存在等同于用户可用；没有入口或没有证据的能力最多算 `partial`。
 - 不为本域每个功能点新建独立 spec；功能点在本文档内以 PRD 章节维护。
-- 不在本轮修改代码、测试或部署。
+- 本文记录产品行为和当前实现状态；代码、自动化及浏览器证据以测试计划登记为准。
 
 ## 3. 场景
 
@@ -34,10 +34,10 @@
 <a id="prd-team-001"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P6-TEAM](../../changes/CHG-LEGACY-P6-TEAM/spec.md)；开发 [TEAM](../../../docs/team-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
-- 落地前差距（历史审计）：后端 roster/模型信息存在；前端无入口、
-- 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P6-TEAM/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
+- 落地前差距（历史审计）：后端 roster/模型信息存在；前端无入口。
+- 当前状态：入口、运行时 roster/model 展示、空态、失败提示和重试已实现；自动化与真实浏览器证据见 [test-plan](../../test/P6-TEAM/test-plan.md)。
 - 目标行为：系统在“团队与智能体 / 智能体 roster”中提供“智能体 roster 与模型”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-TEAM-001-01` 主路径：用户能完成“智能体 roster 与模型”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -49,10 +49,10 @@
 <a id="prd-team-002"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P6-TEAM](../../changes/CHG-LEGACY-P6-TEAM/spec.md)；开发 [TEAM](../../../docs/team-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：团队/成员后端存在；成员边界与负责人规则未产品化。
-- 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P6-TEAM/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
+- 当前状态：团队负责人、成员子会话、规范角色智能体选择与刷新持久化已实现；测试覆盖成员隔离、授权拒绝及重载回读，见 [test-plan](../../test/P6-TEAM/test-plan.md)。
 - 目标行为：系统在“团队与智能体 / 成员与隔离”中提供“团队成员=子会话+负责人”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-TEAM-002-01` 主路径：用户能完成“团队成员=子会话+负责人”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -62,10 +62,10 @@
 <a id="prd-team-005"></a>
 
 - 优先级：P0
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P6-TEAM](../../changes/CHG-LEGACY-P6-TEAM/spec.md)；开发 [TEAM](../../../docs/team-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：后端有隔离约束；无产品 AC、无越权/泄漏测试。
-- 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P6-TEAM/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
+- 当前状态：内部消息只对团队成员开放，拒绝外部/非成员读写；真实投递、持久化、刷新回读和失败重试均有测试，见 [test-plan](../../test/P6-TEAM/test-plan.md)。
 - 目标行为：系统在“团队与智能体 / 成员与隔离”中提供“团队内部消息隔离”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-TEAM-005-01` 主路径：用户能完成“团队内部消息隔离”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -77,10 +77,10 @@
 <a id="prd-team-003"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P6-TEAM](../../changes/CHG-LEGACY-P6-TEAM/spec.md)；开发 [M10](../../../docs/m10-contract.md) / [TEAM](../../../docs/team-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：模板/触发器仅后端契约；无 UI。
-- 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P6-TEAM/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
+- 当前状态：角色模板可保存、应用并持久回读；角色触发器可注册、失败后重试并真实投递，见 [test-plan](../../test/P6-TEAM/test-plan.md)。
 - 目标行为：系统在“团队与智能体 / 模板与触发器”中提供“团队模板·角色·触发器”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-TEAM-003-01` 主路径：用户能完成“团队模板·角色·触发器”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -92,11 +92,10 @@
 <a id="prd-team-004"></a>
 
 - 优先级：P1
-- 实现状态：`unimplemented`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P6-TEAM](../../changes/CHG-LEGACY-P6-TEAM/spec.md)；开发 [TEAM](../../../docs/team-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：只读投影/通过对话创建仍为设计；无验收。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前状态：由对话创建团队后读取真实只读投影；空态、离线错误、重试、375px 与键盘行为均已验证，见 [test-plan](../../test/P6-TEAM/test-plan.md)。
 
 - 目标行为：系统在“团队与智能体 / 投影与任务板”中提供“团队只读投影与对话创建”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
@@ -107,11 +106,10 @@
 <a id="prd-team-006"></a>
 
 - 优先级：P2
-- 实现状态：`unimplemented`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P6-TEAM](../../changes/CHG-LEGACY-P6-TEAM/spec.md)；开发 [M10](../../../docs/m10-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：子代理并行/任务板未实现；只有流程文档与契约。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前状态：复用任务服务在不同成员子会话创建并行任务，任务板读取真实状态/进度与结果；取消、权限拒绝及持久回读均有验证，见 [test-plan](../../test/P6-TEAM/test-plan.md)。
 
 - 目标行为：系统在“团队与智能体 / 投影与任务板”中提供“子代理并行与团队任务板”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
@@ -136,14 +134,14 @@
 
 | PRD | 功能点 | 状态 | 说明 |
 |---|---|---|---|
-| `PRD-TEAM-001` | 智能体 roster 与模型 | `partial` | 部分；后端 roster/模型信息存在；前端无入口、 |
-| `PRD-TEAM-002` | 团队成员=子会话+负责人 | `partial` | 部分；团队/成员后端存在；成员边界与负责人规则未产品化。 |
-| `PRD-TEAM-005` | 团队内部消息隔离 | `partial` | 部分；后端有隔离约束；无产品 AC、无越权/泄漏测试。 |
-| `PRD-TEAM-003` | 团队模板·角色·触发器 | `partial` | 部分；模板/触发器仅后端契约；无 UI。 |
-| `PRD-TEAM-004` | 团队只读投影与对话创建 | `unimplemented` | 设计；只读投影/通过对话创建仍为设计；无验收。 |
-| `PRD-TEAM-006` | 子代理并行与团队任务板 | `unimplemented` | 设计；子代理并行/任务板未实现；只有流程文档与契约。 |
+| `PRD-TEAM-001` | 智能体 roster 与模型 | `implemented` | 运行时 roster、模型、空态及错误重试均有前端和浏览器证据。 |
+| `PRD-TEAM-002` | 团队成员=子会话+负责人 | `implemented` | 非主会话建队、成员独立子会话、角色智能体持久化和权限边界均已验证。 |
+| `PRD-TEAM-005` | 团队内部消息隔离 | `implemented` | 成员可读已投递消息，非成员读写拒绝；刷新后消息唯一且持久。 |
+| `PRD-TEAM-003` | 团队模板·角色·触发器 | `implemented` | 模板角色可保存/应用，触发器注册和实际交接有端到端证据。 |
+| `PRD-TEAM-004` | 团队只读投影与对话创建 | `implemented` | 对话创建后真实投影可读；失败恢复、窄屏和键盘路径已验证。 |
+| `PRD-TEAM-006` | 子代理并行与团队任务板 | `implemented` | 复用任务执行器并行执行，任务板显示真实进度/结果，取消权限边界已验证。 |
 
-**未实现项（unimplemented）**：`PRD-TEAM-004` 团队只读投影与对话创建、`PRD-TEAM-006` 子代理并行与团队任务板。
+**未实现项（unimplemented）**：无。
 
 > 说明：`implemented` 只表示“有验收/可运行实现”的现状摘要；不等于本 spec 的 AC 已全部重跑。所有执行证据见测试计划的“当前证据”列。
 

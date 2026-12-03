@@ -17,7 +17,7 @@
 | P3 | 工作台与视图 | 5 | 0 | 4 | 1 | 散落：`/api/stats`、`/api/usage`、`/api/views`；前端 `WorkbenchChart`、`MetricsDashboard` | 5 条 PRD 里 3 条 implemented 但 0 条 covered，缺 AC 与证据 |
 | P4 | 文件与交付物 | 6 | 0 | 2 | 4 | 散落：`chat/files.go`、`attachments.go`、`filegen.go`、`tasks/deliverables.go` | 前端没有文件页，`FILE-004` 预览下载未验证 |
 | P5 | 记忆 | 6 | 0 | 5 | 1 | 有模块：`modules/memory`（14 文件，含 `recall_r2.go`、`vector_recall.go`） | 后端齐全但没有一个记忆界面 |
-| P6 | 团队与智能体 | 6 | 0 | 4 | 2 | 散落：`chat/team.go`、`/api/teams/{id}/*` 六条路由 | 团队成员边界未产品化，只读投影未实现 |
+| P6 | 团队与智能体 | 6 | 6 | 0 | 0 | `chat/team.go`、`TeamHub`、团队任务服务 | roster、成员隔离、模板触发器、只读投影与并行任务板均有自动化及真实浏览器验收 |
 | P7 | 调度 | 5 | 0 | 4 | 1 | 散落：`chat/schedules.go`（含真实 ticker 调度循环） | 没有调度页，定时任务只能靠 API 建 |
 | P8 | 设置与系统 | 12 | 0 | 9 | 3 | 散落：`/api/permissions`、`/api/approvals`、`/api/runtime/status`；无 `/api/settings` | 没有设置中心，模型 Provider 与权限只能改配置或调 API |
 | P9 | 工具与能力 | 7 | 0 | 4 | 3 | 散落：`chat/tools.go`、`chat/actions.go`、`/api/actions` 三条路由 | 没有能力视图；MCP 与 Skills 在代码里零命中 |
@@ -114,14 +114,14 @@
 
 | 功能点 | L2 分类 | 一句话 | 现状 | 依赖 | 优先级 | 批次 |
 |---|---|---|---|---|---|---|
-| PRD-TEAM-001 | 智能体 roster | 智能体 roster 与模型 | partial | TASK-005 | P1 | B3 |
-| PRD-TEAM-002 | 成员与隔离 | 团队成员=子会话+负责人 | partial | TASK-005 | P1 | B3 |
-| PRD-TEAM-005 | 成员与隔离 | 团队内部消息隔离 | partial | TEAM-002、SYS-002 | P0 | B3 |
-| PRD-TEAM-003 | 模板与触发器 | 团队模板、角色、触发器 | partial | TEAM-002 | P1 | B3 |
-| PRD-TEAM-004 | 投影与任务板 | 团队只读投影与对话创建 | gap（未建） | TEAM-002 | P1 | B3 |
-| PRD-TEAM-006 | 投影与任务板 | 子代理并行与团队任务板 | gap（未建） | TEAM-005 | P2 | B4 |
+| PRD-TEAM-001 | 智能体 roster | 智能体 roster 与模型 | implemented | TASK-005 | P1 | B3 |
+| PRD-TEAM-002 | 成员与隔离 | 团队成员=子会话+负责人 | implemented | TASK-005 | P1 | B3 |
+| PRD-TEAM-005 | 成员与隔离 | 团队内部消息隔离 | implemented | TEAM-002、SYS-002 | P0 | B3 |
+| PRD-TEAM-003 | 模板与触发器 | 团队模板、角色、触发器 | implemented | TEAM-002 | P1 | B3 |
+| PRD-TEAM-004 | 投影与任务板 | 团队只读投影与对话创建 | implemented | TEAM-002 | P1 | B3 |
+| PRD-TEAM-006 | 投影与任务板 | 子代理并行与团队任务板 | implemented | TEAM-005 | P2 | B4 |
 
-`TEAM-005` 是 P0 而其余是 P1，这个排序在 TREE 里成立，因为内部消息隔离是安全边界（`docs/product/TREE.md` §4 域边界写明"是安全边界不是 UI 折叠"）。但 B3 里它排在同批第三位，理由是隔离的判定对象是成员集合，成员未产品化之前无法写越权用例。后端证据：`chat/team.go:18-23` 六条只读路由（会话团队、团队详情、成员、消息、交付物、触发器），没有创建或写入路由，与 `TEAM-004` 的 `未建` 一致。
+`TEAM-005` 是 P0，因为内部消息隔离是安全边界（`docs/product/TREE.md` §4 域边界写明"是安全边界不是 UI 折叠"）。本域完成状态和逐项核验记录见 [P6 测试计划](../../specs/test/P6-TEAM/test-plan.md)；当前实现包含成员作用域的持久消息服务和团队视图。
 
 ### 2.7 P7 调度（5 个 PRD）
 
