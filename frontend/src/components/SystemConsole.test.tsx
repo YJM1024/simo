@@ -648,7 +648,7 @@ it('changes the active interface language and restores it when settings are reop
   expect(await screen.findByRole('heading', { name: 'Settings & system' })).toBeVisible()
   expect(screen.getByRole('button', { name: 'Model & permissions' })).toBeVisible()
   expect(document.documentElement.lang).toBe('en-US')
-  expect(screen.getByText(/English is available for navigation, system settings, schedules, team controls, and tool controls/)).toBeVisible()
+  expect(screen.getByText(/English is available for the main navigation and key controls in chat, workbench, schedules, teams, tools, and system settings/)).toBeVisible()
   first.unmount()
 
   render(<SettingsAndSystem />)

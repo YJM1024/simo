@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { request } from '../api';
-import { applyPreferences, preferenceText, savePreferences, useAppPreferences } from '../preferences';
+import { applyPreferences, preferenceText, savePreferencesWithStatus, useAppPreferences } from '../preferences';
 type Model = {
   mode: string;
   provider: string;
@@ -185,6 +185,7 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
   const [systemDataKnown, setSystemDataKnown] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [preferenceError, setPreferenceError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState<Backup | null>(null);
   const [sessionId, setSessionId] = useState('main');
@@ -355,7 +356,17 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
       setBusy(false);
     }
   }
-  function updatePrefs(patch: Partial<typeof prefs>) { savePreferences(patch); setNotice(english ? 'Preferences saved and applied.' : '偏好已保存并立即生效'); }
+  function updatePrefs(patch: Partial<typeof prefs>) {
+    const result = savePreferencesWithStatus(patch);
+    const nextEnglish = (patch.language ?? prefs.language) === 'en-US';
+    setPreferenceError(result.persisted ? '' : nextEnglish ? 'Applied for this session, but browser storage is unavailable. Retry to persist.' : '偏好已在本次会话应用，但浏览器存储不可用；可重试保存。');
+    setNotice(result.persisted ? nextEnglish ? 'Preferences saved and applied.' : '偏好已保存并立即生效' : '');
+  }
+  function retryPreferenceSave() {
+    const result = savePreferencesWithStatus(prefs);
+    setPreferenceError(result.persisted ? '' : text('浏览器存储仍不可用，请稍后重试。', 'Browser storage is still unavailable. Try again later.'));
+    setNotice(result.persisted ? text('偏好已保存并立即生效', 'Preferences saved and applied.') : '');
+  }
   async function refreshAudit() {
     setAuditLoading(true);
     setAuditKnown(false);
@@ -608,7 +619,8 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
             <option value="en-US">English</option>
           </select>
           </label>
-          <p className="muted">{english ? 'English is available for navigation, system settings, schedules, team controls, and tool controls. Chat and workbench content remain in Simplified Chinese; server supplied names, descriptions, and error details keep their original text. Theme and language preferences are restored from this browser after restart.' : '界面语言支持简体中文与 English；英文覆盖主导航、系统设置、调度、团队控制和工具控制。聊天与工作台内容仍为简体中文；服务端提供的名称、描述和错误详情保留原文。主题会立即应用，并在此浏览器保存、重启后恢复。'}</p>
+          {preferenceError && <p role="alert" className="system-alert error">{preferenceError} <button className="btn sm" type="button" onClick={retryPreferenceSave}>{text('重试保存偏好', 'Retry saving preferences')}</button></p>}
+          <p className="muted">{english ? 'English is available for the main navigation and key controls in chat, workbench, schedules, teams, tools, and system settings. User-authored content and server supplied names, descriptions, and error details keep their original text. Theme and language preferences are restored from this browser after restart.' : '界面语言支持简体中文与 English；英文覆盖主导航及对话、工作台、调度、团队、工具和系统设置的主要控件。用户编写内容以及服务端名称、描述和错误详情保留原文。主题会立即应用，并在浏览器保存后于重启时恢复。'}</p>
         </article>
         <article className="system-card">
           <span className="eyebrow">KEYBOARD</span>
@@ -643,7 +655,7 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
         <article className="system-card">
           <span className="eyebrow">ABOUT</span>
           <h2>{english ? 'About SIMO' : '关于司墨'}</h2>
-          <p>{english ? 'Local single-user workbench · version' : '本机单用户智能工作台 · 当前版本'} <strong>{info?.version || '读取中'}</strong>
+          <p>{english ? 'Local single-user workbench · version' : '本机单用户智能工作台 · 当前版本'} <strong>{info?.version || (loading ? text('读取中…', 'Loading…') : text('不可用；请刷新重试', 'Unavailable; refresh to retry'))}</strong>
           </p>
           <p className="muted">{text('运行时、安装包与数据目录信息见「运维与安装」。', 'Runtime, package, and data location details are in Operations & install.')}</p>
         </article>
@@ -865,7 +877,7 @@ export function ToolsCapabilities(): React.ReactNode {
   const [runResult, setRunResult] = useState('');
   const [detail, setDetail] = useState<Capability | null>(null);
   const load = useCallback(async () => {
-    setLoading(true); setError(''); setApprovalsKnown(false); setApprovals([]); try {
+    setLoading(true); setError(''); setApprovalsKnown(false); setApprovals([]); setItems([]); setCategories([]); setNextCursor(''); setRegistryKnown(false); setMcpKnown(false); setMcpServers([]); try {
       const query = searchTerm ? `?q=${encodeURIComponent(searchTerm)}` : '';
       const [caps, ap] = await Promise.all([request<{
         capabilities?: Capability[];
@@ -874,6 +886,7 @@ export function ToolsCapabilities(): React.ReactNode {
       }>(`/api/capabilities${query}`), request<{
         approvals?: Approval[];
       }>('/api/approvals?sessionId=' + encodeURIComponent(sessionId))]);
+      if (!Array.isArray(caps.capabilities)) throw new Error(english ? 'The server returned an invalid capability catalog. Refresh to retry.' : '服务未返回有效能力清单；请刷新重试');
       setItems(caps.capabilities ?? []);
       setCategories(caps.categories ?? []);
       setNextCursor(caps.nextCursor ?? '');
@@ -892,6 +905,7 @@ export function ToolsCapabilities(): React.ReactNode {
         const mcp = await request<{
           servers?: McpServer[];
         }>('/api/capabilities/mcp');
+        if (!Array.isArray(mcp.servers)) throw new Error(english ? 'The server returned an invalid MCP list. Refresh to retry.' : '服务未返回有效 MCP 清单；请刷新重试');
         setMcpServers(mcp.servers ?? []);
         setMcpKnown(true);
         setMcpError('');
@@ -902,7 +916,7 @@ export function ToolsCapabilities(): React.ReactNode {
       }
       setLoading(false);
     }
-  }, [sessionId, searchTerm]);
+  }, [english, sessionId, searchTerm]);
   useEffect(() => { void load(); }, [load]);
   async function toggle(item: Capability) {
     if (!item.available)
@@ -930,6 +944,7 @@ export function ToolsCapabilities(): React.ReactNode {
         categories?: CatalogCategory[];
         nextCursor?: string;
       }>('/api/capabilities/refresh', { method: 'POST' });
+      if (!Array.isArray(r.capabilities)) throw new Error(english ? 'The server returned an invalid capability catalog. Refresh to retry.' : '服务未返回有效能力清单；请刷新重试');
       setItems(r.capabilities ?? []);
       setCategories(r.categories ?? []);
       setNextCursor(r.nextCursor ?? '');

@@ -8,6 +8,7 @@ export const PREFERENCE_KEY = 'simo.preferences'
 const DEFAULTS: AppPreferences = { theme: 'light', language: 'zh-CN' }
 const DEFAULT_SNAPSHOT = JSON.stringify(DEFAULTS)
 const CHANGE_EVENT = 'simo-preferences-change'
+let transientSnapshot: string | null = null
 
 function valid(value: unknown): AppPreferences {
   if (!value || typeof value !== 'object') return DEFAULTS
@@ -19,11 +20,15 @@ function valid(value: unknown): AppPreferences {
 }
 
 export function readPreferences(): AppPreferences {
+  if (transientSnapshot) {
+    try { return valid(JSON.parse(transientSnapshot)) } catch { return DEFAULTS }
+  }
   try { return valid(JSON.parse(window.localStorage.getItem(PREFERENCE_KEY) || DEFAULT_SNAPSHOT)) }
   catch { return DEFAULTS }
 }
 
 function getSnapshot(): string {
+  if (transientSnapshot) return transientSnapshot
   try { return window.localStorage.getItem(PREFERENCE_KEY) || DEFAULT_SNAPSHOT }
   catch { return DEFAULT_SNAPSHOT }
 }
@@ -43,12 +48,26 @@ export function useAppPreferences(): AppPreferences {
 }
 
 export function savePreferences(patch: Partial<AppPreferences>): AppPreferences {
+  return savePreferencesWithStatus(patch).preferences
+}
+
+export function savePreferencesWithStatus(patch: Partial<AppPreferences>): { preferences: AppPreferences; persisted: boolean } {
   const next = { ...readPreferences(), ...patch }
-  try { window.localStorage.setItem(PREFERENCE_KEY, JSON.stringify(next)) } catch { /* privacy mode still keeps the live setting below */ }
+  const snapshot = JSON.stringify(next)
+  let persisted = true
+  try {
+    window.localStorage.setItem(PREFERENCE_KEY, snapshot)
+    transientSnapshot = null
+  } catch {
+    persisted = false
+    transientSnapshot = snapshot
+  }
   window.dispatchEvent(new Event(CHANGE_EVENT))
   applyPreferences(next)
-  return next
+  return { preferences: next, persisted }
 }
+
+export function resetTransientPreferences(): void { transientSnapshot = null }
 
 export function applyPreferences(prefs = readPreferences()): void {
   const dark = prefs.theme === 'dark' || (prefs.theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)

@@ -179,10 +179,10 @@ it('侧栏键盘选择与重命名贯通会话树，失败保留编辑稿，成�
   await launch()
   fireEvent.keyDown(row('child'), {key: 'Enter'})
   await screen.findByText('子会话消息')
-  fireEvent.click(sidebar().getByRole('button', {name: '折叠子会话：子会话'}))
+  fireEvent.click(sidebar().getByRole('button', {name: '折叠 子会话: 子会话'}))
   expect(row('grand')).toBeNull()
   expect(row('child')).toHaveAttribute('aria-current', 'page')
-  fireEvent.click(sidebar().getByRole('button', {name: '展开子会话：子会话'}))
+  fireEvent.click(sidebar().getByRole('button', {name: '展开 子会话: 子会话'}))
   expect(row('grand')).toHaveTextContent('孙会话')
 
   fireEvent.click(sidebar().getByRole('button', {name: '刷新会话'}))

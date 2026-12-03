@@ -1,4 +1,5 @@
 import { ErrorState, EmptyState, LoadingState, WorkbenchChart, formatTime, formatTokens } from '../components'
+import { useAppPreferences } from '../preferences'
 import type { PermissionState, Session, StatsBucket, StatsTotals } from '../types'
 
 interface Props {
@@ -30,6 +31,8 @@ export function WorkbenchSummary({
   retrySessions,
   open,
 }: Props) {
+  const english = useAppPreferences().language === 'en-US'
+  const text = (zh: string, en: string): string => english ? en : zh
   const live = sessions.filter((s) => !s.draft)
   const time = (s: Session) => activeAt[s.id] ?? s.createdAt
   const recent = [...live].sort((a, b) => time(b) - time(a)).slice(0, 6)
@@ -37,13 +40,13 @@ export function WorkbenchSummary({
   return (
     <>
       <div className="section-title">
-        <h2>用量</h2>
-        <span>当前实例</span>
+        <h2>{text('用量', 'Usage')}</h2>
+        <span>{text('当前实例', 'This instance')}</span>
       </div>
       {error ? (
-        <ErrorState title="工作台加载失败" description={error} onRetry={retry} />
+        <ErrorState title={text('工作台加载失败', 'Workbench could not load')} description={error} onRetry={retry} />
       ) : loading || !totals ? (
-        <LoadingState label="统计加载中…" />
+        <LoadingState label={text('统计加载中…', 'Loading statistics…')} />
       ) : (
         <>
           <div className="grid-3">
@@ -51,44 +54,44 @@ export function WorkbenchSummary({
               <span className="kicker">Token</span>
               <div className="metric">{formatTokens(totals.tokens)}</div>
               <p>
-                消息 {totals.messages} 条 · 任务 {totals.tasks} 个
+                {english ? `Messages ${totals.messages} · Tasks ${totals.tasks}` : `消息 ${totals.messages} 条 · 任务 ${totals.tasks} 个`}
               </p>
             </div>
             <div className="card">
-              <span className="kicker">会话</span>
+              <span className="kicker">{text('会话', 'Sessions')}</span>
               <div className="metric">{sessionLoading || sessionError ? '—' : live.length}</div>
-              <p>{totals.messages} 条统计消息</p>
+              <p>{totals.messages}{text(' 条统计消息', ' messages counted')}</p>
             </div>
             <div className="card">
-              <span className="kicker">权限</span>
+              <span className="kicker">{text('权限', 'Permissions')}</span>
               <div className="metric">{permissions?.sandbox ?? '—'}</div>
-              <p>{permissions ? '审批 ' + permissions.approval : '权限信息不可用'}</p>
+              <p>{permissions ? text('审批 ', 'Approval ') + permissions.approval : text('权限信息不可用', 'Permission information unavailable')}</p>
             </div>
           </div>
           <div className="section-title">
-            <h2>每日消息</h2>
-            {days.length > 0 && <span>最近 {days.length} 天</span>}
+            <h2>{text('每日消息', 'Messages by day')}</h2>
+            {days.length > 0 && <span>{english ? `Last ${days.length} days` : `最近 ${days.length} 天`}</span>}
           </div>
           {days.some((day) => day.messages > 0) ? (
             <WorkbenchChart buckets={days} />
           ) : (
-            <EmptyState title="暂无统计数据" description="有消息后每日趋势会出现在这里。" />
+            <EmptyState title={text('暂无统计数据', 'No statistics for this period')} description={text('有消息后每日趋势会出现在这里。', 'Daily trends will appear after messages are available.')} />
           )}
         </>
       )}
       <div className="section-title">
-        <h2>最近活动</h2>
-        {!sessionError && !sessionLoading && <span>{recent.length} 个会话</span>}
+        <h2>{text('最近活动', 'Recent activity')}</h2>
+        {!sessionError && !sessionLoading && <span>{english ? `${recent.length} sessions` : `${recent.length} 个会话`}</span>}
       </div>
       {sessionError ? (
-        <ErrorState title="最近活动加载失败" description={sessionError} onRetry={retrySessions} />
+        <ErrorState title={text('最近活动加载失败', 'Recent activity could not load')} description={sessionError} onRetry={retrySessions} />
       ) : sessionLoading ? (
-        <LoadingState label="最近活动加载中…" />
+        <LoadingState label={text('最近活动加载中…', 'Loading recent activity…')} />
       ) : recent.length ? (
         <div className="list">
           {recent.map((session) => (
             <button key={session.id} className="row" type="button" onClick={() => open(session.id)}>
-              <span className="kind">会话</span>
+              <span className="kind">{text('会话', 'Session')}</span>
               <span className="title">{session.title}</span>
               <time className="time" dateTime={new Date(time(session)).toISOString()}>
                 {formatTime(time(session))}
@@ -97,7 +100,7 @@ export function WorkbenchSummary({
           ))}
         </div>
       ) : (
-        <EmptyState title="暂无最近活动" description="新建或打开会话后会出现在这里。" />
+        <EmptyState title={text('暂无最近活动', 'No recent activity')} description={text('新建或打开会话后会出现在这里。', 'New or opened sessions will appear here.')} />
       )}
     </>
   )

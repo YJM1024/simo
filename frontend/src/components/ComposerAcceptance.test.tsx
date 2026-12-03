@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Composer } from './library'
+import { savePreferences } from '../preferences'
 
 const modeKey = 'simo.composer.sendMode'
 
@@ -12,6 +13,18 @@ afterEach(() => {
   cleanup()
   localStorage.clear()
   vi.unstubAllGlobals()
+})
+
+it('localizes primary chat controls and reports the unchanged user draft to its owner', async () => {
+  savePreferences({ language: 'en-US' })
+  const props = composerProps()
+  const onDraftChange = vi.fn()
+  render(<Composer {...props} draftValue="" onDraftChange={onDraftChange} />)
+  const input = screen.getByRole('textbox', { name: 'Message input' })
+  fireEvent.change(input, { target: { value: 'Keep this original note 司墨' } })
+  expect(onDraftChange).toHaveBeenLastCalledWith('Keep this original note 司墨')
+  fireEvent.click(screen.getByRole('button', { name: /^Send$/ }))
+  await waitFor(() => expect(props.onSend).toHaveBeenCalledExactlyOnceWith('Keep this original note 司墨'))
 })
 
 it.each([

@@ -46,7 +46,7 @@ import { MemoryEntry } from './memory/MemoryEntry'
 import { SessionFollowups, type FollowupLocation } from './components/SessionFollowups'
 import { ScheduleDashboard } from './components/ScheduleDashboard'
 import { SettingsAndSystem, ToolsCapabilities } from './components/SystemConsole'
-import { applyPreferences } from './preferences'
+import { applyPreferences, useAppPreferences } from './preferences'
 import { Composer, ConversationPanel, EmptyState, ErrorState, Icon, MessageItem, MetricsDashboard, RightPanel, Segmented, Sidebar, StatusBar, TimelineGroups, readInspCollapsed, saveInspCollapsed, type MessageTaskInfo, type RightTab, type TaskFilter } from './components'
 
 type Page = 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools'
@@ -155,6 +155,7 @@ function extractSessionId(payload: unknown): string | null {
 }
 
 export default function App(): React.ReactNode {
+  const english = useAppPreferences().language === 'en-US'
   useEffect(() => {
     const apply = (): void => applyPreferences()
     const media = window.matchMedia?.('(prefers-color-scheme: dark)')
@@ -169,6 +170,7 @@ export default function App(): React.ReactNode {
     }
   }, [])
   const [page, setPage] = useState<Page>('chat')
+  const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({})
   const [sessions, setSessions] = useState<Session[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(true)
   const [sessionsError, setSessionsError] = useState('')
@@ -1854,7 +1856,7 @@ export default function App(): React.ReactNode {
     }
   }
 
-  const emptyConversation = <EmptyState title="开始和司墨对话" description="说需求、记信息、派任务，过程和结果都会回流到这里。" action={<button className="btn sm" type="button" onClick={() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()}>发送第一条消息</button>} />
+  const emptyConversation = <EmptyState title={english ? 'Start a conversation with SIMO' : '开始和司墨对话'} description={english ? 'Share a request, save a note, or delegate a task. Progress and results will appear here.' : '说需求、记信息、派任务，过程和结果都会回流到这里。'} action={<button className="btn sm" type="button" onClick={() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()}>{english ? 'Send the first message' : '发送第一条消息'}</button>} />
 
   return (
     <div className="app">
@@ -1864,34 +1866,34 @@ export default function App(): React.ReactNode {
       </aside>
       <div className="main">
         <header className="topbar">
-          <div className="crumb">司墨 / <b>{page === 'chat' ? activeSession?.title ?? '未选择会话' : page === 'schedules' ? '调度' : page === 'settings' ? '设置与系统' : page === 'tools' ? '工具与能力' : page === 'team' ? '团队与智能体' : '工作台'}</b></div>
+          <div className="crumb">司墨 / <b>{page === 'chat' ? activeSession?.title ?? (english ? 'No session selected' : '未选择会话') : page === 'schedules' ? (english ? 'Schedules' : '调度') : page === 'settings' ? (english ? 'Settings & system' : '设置与系统') : page === 'tools' ? (english ? 'Tools & capabilities' : '工具与能力') : page === 'team' ? (english ? 'Teams & agents' : '团队与智能体') : (english ? 'Workbench' : '工作台')}</b></div>
           <Segmented value={page} onChange={setPage} />
           <div className="top-right">
             <MemoryEntry sessionId={activeId} />
             {page === 'chat' && taskCounts && taskCounts.all > 0 && (
-              <button type="button" className="topbar-task-graph" aria-label="任务图" title="任务图" aria-disabled={taskCounts.all === 0} onClick={openTaskGraph}>任务图</button>
+              <button type="button" className="topbar-task-graph" aria-label={english ? 'Task graph' : '任务图'} title={english ? 'Task graph' : '任务图'} aria-disabled={taskCounts.all === 0} onClick={openTaskGraph}>{english ? 'Task graph' : '任务图'}</button>
             )}
-            <span className="status"><i className={`connection-dot ${connection === 'open' ? 'open' : connection === 'error' || connection === 'closed' ? 'closed' : ''}`} />{connection === 'open' ? '已连接' : connection === 'reconnecting' ? '重连中' : connection === 'error' ? '订阅失败' : connection === 'closed' ? '连接已关闭' : '连接中'}</span>
-            <button type="button" className="icon-btn" aria-label="设置" title="设置" onClick={() => setPage('settings')}><Icon name="gear" /></button>
+            <span className="status"><i className={`connection-dot ${connection === 'open' ? 'open' : connection === 'error' || connection === 'closed' ? 'closed' : ''}`} />{connection === 'open' ? (english ? 'Connected' : '已连接') : connection === 'reconnecting' ? (english ? 'Reconnecting' : '重连中') : connection === 'error' ? (english ? 'Subscription failed' : '订阅失败') : connection === 'closed' ? (english ? 'Connection closed' : '连接已关闭') : (english ? 'Connecting' : '连接中')}</span>
+            <button type="button" className="icon-btn" aria-label={english ? 'Settings' : '设置'} title={english ? 'Settings' : '设置'} onClick={() => setPage('settings')}><Icon name="gear" /></button>
             <span className="ok-avatar">Y</span>
           </div>
         </header>
 
         {page === 'chat' ? (
-          <section className="page-chat" aria-label="对话">
+          <section className="page-chat" aria-label={english ? 'Chat' : '对话'}>
             <div className="context">
-              <div className="context-title"><h1>{activeSession?.title ?? '未选择会话'}</h1><span className="muted">主窗口 · 聚合视图</span>{activeSession?.archived ? <span className="badge warning">已归档 · 只读</span> : null}</div>
-              <span className="seg"><button type="button" className="active">仅本会话</button><button type="button" disabled title="当前版本仅加载当前会话">含子会话</button></span>
+              <div className="context-title"><h1>{activeSession?.title ?? (english ? 'No session selected' : '未选择会话')}</h1><span className="muted">{english ? 'Main window · aggregate view' : '主窗口 · 聚合视图'}</span>{activeSession?.archived ? <span className="badge warning">{english ? 'Archived · read-only' : '已归档 · 只读'}</span> : null}</div>
+              <span className="seg"><button type="button" className="active">{english ? 'This session' : '仅本会话'}</button><button type="button" disabled title={english ? 'This version loads the current session only' : '当前版本仅加载当前会话'}>{english ? 'Include child sessions' : '含子会话'}</button></span>
             </div>
             <div className="chat">
               <div className="chat-col">
-                <div className="chat-tabs"><span className="chat-chip">对话</span></div>
+                <div className="chat-tabs"><span className="chat-chip">{english ? 'Chat' : '对话'}</span></div>
                 <div className="chat-body">
                   <ConversationPanel
-                    timeline={<TimelineGroups messages={timelineGroupMessages} currentSessionId={activeId} activeMessageId={combinedMessages[activeMessage]?.id} onJump={(messageId) => { const index = combinedMessages.findIndex((message) => message.id === messageId); if (index >= 0) { jumpToMessage(index) } }} />}
+                    timeline={<TimelineGroups ariaLabel={english ? 'Message timeline' : '消息时间轴'} messages={timelineGroupMessages} currentSessionId={activeId} activeMessageId={combinedMessages[activeMessage]?.id} onJump={(messageId) => { const index = combinedMessages.findIndex((message) => message.id === messageId); if (index >= 0) { jumpToMessage(index) } }} />}
                     state={loadingMessages && messages.length === 0 ? 'loading' : error && messages.length === 0 ? 'error' : combinedMessages.length === 0 && !nextParent ? 'empty' : 'ready'}
                     empty={emptyConversation}
-                    error={<ErrorState title="消息加载失败" description={error} onRetry={() => void loadMessages(activeId)} />}
+                    error={<ErrorState title={english ? 'Could not load messages' : '消息加载失败'} description={error} onRetry={() => void loadMessages(activeId)} />}
                     onRetry={() => void loadMessages(activeId)}
                     scrollRef={scrollerRef}
                     onScroll={syncTimeline}
@@ -1911,7 +1913,7 @@ export default function App(): React.ReactNode {
                   </ConversationPanel>
                   {!atBottom && <button type="button" className="jump-bottom" onClick={scrollToBottom}>回到底部{unread > 0 ? ` · ${unread} 条新消息` : ''}</button>}
                 </div>
-                <Composer key={activeId} session={activeSession ?? undefined} disabled={!activeId || Boolean(activeSession?.archived)} streaming={messages.some((message) => message.status === 'streaming')} onSend={send} onStop={stopStreaming} prefill={composerPrefill ?? undefined} />
+                <Composer key={activeId} session={activeSession ?? undefined} disabled={!activeId || Boolean(activeSession?.archived)} streaming={messages.some((message) => message.status === 'streaming')} onSend={send} onStop={stopStreaming} prefill={composerPrefill ?? undefined} draftValue={composerDrafts[activeId] ?? ''} onDraftChange={value => setComposerDrafts(current => ({ ...current, [activeId]: value }))} />
               </div>
               <RightPanel
                 session={activeSession}
@@ -1989,9 +1991,9 @@ export default function App(): React.ReactNode {
         ) : page === 'tools' ? (
           <ToolsCapabilities />
         ) : (
-          <section className="page-workbench" aria-label="工作台">
+          <section className="page-workbench" aria-label={english ? 'Workbench' : '工作台'}>
             <div className="page"><div className="page-inner">
-              <div className="page-head"><h1>工作台</h1></div>
+              <div className="page-head"><h1>{english ? 'Workbench' : '工作台'}</h1></div>
               <MetricsDashboard
                 state={metricsLoading ? 'loading' : metricsError ? 'error' : metrics && (metrics.totals.turns > 0 || metrics.totals.messages > 0 || metrics.totals.tasks > 0) ? 'ready' : 'empty'}
                 windowKind={metricsRange}

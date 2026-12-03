@@ -100,6 +100,8 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
   /** 置顶入口：草稿与主会话不渲染菜单，因此不会触发；成功与否由上层刷新列表/toast 呈现。 */
   onPin: (id: string, pinned: boolean) => void
 }): React.ReactNode {
+  const english = useAppPreferences().language === 'en-US'
+  const text = (zh: string, en: string): string => english ? en : zh
   const [editing, setEditing] = useState<string | null>(null)
   const [showArchived, setShowArchived] = useState(false)
   const [menuId, setMenuId] = useState<string | null>(null)
@@ -155,7 +157,7 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
     >
       {hasChildren ? (
         <button type="button" className="session-toggle" aria-expanded={!collapsed.has(session.id)}
-          aria-label={`${collapsed.has(session.id) ? '展开' : '折叠'}子会话：${session.title}`}
+          aria-label={`${collapsed.has(session.id) ? text('展开', 'Expand') : text('折叠', 'Collapse')} ${text('子会话', 'child sessions')}: ${session.title}`}
           onClick={(event) => { event.stopPropagation(); toggleCollapse(session.id) }}>
           {collapsed.has(session.id) ? '▸' : '▾'}
         </button>
@@ -174,12 +176,12 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
           }}
           onClick={(event) => event.stopPropagation()}
           onDoubleClick={(event) => event.stopPropagation()}
-          aria-label="重命名会话"
+          aria-label={text('重命名会话', 'Rename session')}
         />
-      ) : <><span className="session-title" title={session.title}>{session.title}</span>{typeof session.messageCount === 'number' && <span className="session-count">{session.messageCount}</span>}{session.hasUnread === true && <span className="session-unread" data-unread="true" aria-label="未读" />}{!isMain && !isDraft && <button type="button" className="session-more" aria-label="会话操作" onClick={(event) => { event.stopPropagation(); setMenuId((value) => value === session.id ? null : session.id) }}>⋯</button>}</>}
+      ) : <><span className="session-title" title={session.title}>{session.title}</span>{typeof session.messageCount === 'number' && <span className="session-count">{session.messageCount}</span>}{session.hasUnread === true && <span className="session-unread" data-unread="true" aria-label={text('未读', 'Unread')} />}{!isMain && !isDraft && <button type="button" className="session-more" aria-label={text('会话操作', 'Session actions')} onClick={(event) => { event.stopPropagation(); setMenuId((value) => value === session.id ? null : session.id) }}>⋯</button>}</>}
       {/* 主会话不可归档：菜单整体不出现（本轮也没有删除入口——产品裁决只允许归档）。 */}
       {/* AC-CONV-001-04：仅未归档会话可置顶，归档行菜单只保留「恢复」。 */}
-      {menuId === session.id && !isMain && !isDraft && <div className="session-menu">{!session.archived && <button type="button" onClick={(event) => { event.stopPropagation(); onPin(session.id, !session.pinned); setMenuId(null) }}>{session.pinned ? '取消置顶' : '置顶'}</button>}<button type="button" onClick={(event) => { event.stopPropagation(); onArchive(session.id, !session.archived); setMenuId(null) }}>{session.archived ? '恢复' : '归档'}</button></div>}
+      {menuId === session.id && !isMain && !isDraft && <div className="session-menu">{!session.archived && <button type="button" onClick={(event) => { event.stopPropagation(); onPin(session.id, !session.pinned); setMenuId(null) }}>{session.pinned ? text('取消置顶', 'Unpin') : text('置顶', 'Pin')}</button>}<button type="button" onClick={(event) => { event.stopPropagation(); onArchive(session.id, !session.archived); setMenuId(null) }}>{session.archived ? text('恢复', 'Restore') : text('归档', 'Archive')}</button></div>}
     </div>
   )
   }
@@ -217,37 +219,38 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
     <>
       <div className="ws">
         <i>S</i>
-        <div><b>主工作区</b><span>{connection === 'open' ? '本地环境' : connection === 'reconnecting' ? '重连中…' : connection === 'error' ? '订阅失败' : connection === 'closed' ? '已关闭' : '连接中…'}</span></div>
-        <button type="button" title="新建会话" aria-label="新建会话" onClick={onCreate}><Icon name="plus" /></button>
+        <div><b>{text('主工作区', 'Workspace')}</b><span>{connection === 'open' ? text('本地环境', 'Local') : connection === 'reconnecting' ? text('重连中…', 'Reconnecting…') : connection === 'error' ? text('订阅失败', 'Subscription failed') : connection === 'closed' ? text('已关闭', 'Closed') : text('连接中…', 'Connecting…')}</span></div>
+        <button type="button" title={text('新建会话', 'New session')} aria-label={text('新建会话', 'New session')} onClick={onCreate}><Icon name="plus" /></button>
       </div>
       <div className="search">
         <Icon name="search" />
-        <input value={searchQuery} onChange={(event) => onSearch(event.target.value)} placeholder="搜索会话标题…" aria-label="搜索会话" />
+        <input value={searchQuery} onChange={(event) => onSearch(event.target.value)} placeholder={text('搜索会话标题…', 'Search session titles…')} aria-label={text('搜索会话', 'Search sessions')} />
         <kbd>⌘K</kbd>
       </div>
       <div className="sidebar-scroll">
         <div className="side-label">
-          <span className="grow">会话</span>
+          <span className="grow">{text('会话', 'Sessions')}</span>
           {/* 口径：这里只报“当前可见行数”（已按归档/标题过滤、含任意深度）；总数与归档数在底部 quota-note 分开报。 */}
           <span title={`当前可见 ${visibleCount} 个会话（归档 ${archivedCount} 个）`} aria-label={`当前可见 ${visibleCount} 个会话`}>{loading || error ? '—' : visibleCount}</span>
-          <button type="button" aria-pressed={showArchived} onClick={() => setShowArchived((value) => !value)}>显示归档</button>
-          <button type="button" title="刷新会话" aria-label="刷新会话" onClick={onRefresh}><Icon name="refresh" size={12} /></button>
-          <button type="button" title="新建会话" aria-label="新建会话" onClick={onCreate}>＋</button>
+          <button type="button" aria-pressed={showArchived} onClick={() => setShowArchived((value) => !value)}>{text('显示归档', 'Show archived')}</button>
+          <button type="button" title={text('刷新会话', 'Refresh sessions')} aria-label={text('刷新会话', 'Refresh sessions')} onClick={onRefresh}><Icon name="refresh" size={12} /></button>
+          <button type="button" title={text('新建会话', 'New session')} aria-label={text('新建会话', 'New session')} onClick={onCreate}>＋</button>
         </div>
-        {loading && visibleTree.length === 0 && <LoadingState label="会话加载中…" />}
-        {!loading && error && <ErrorState title="会话加载失败" description={error} onRetry={onRefresh} />}
-        {!loading && !error && searchFailed && <ErrorState title="搜索失败，请重试" description={searchError} onRetry={onRetrySearch} />}
-        {!loading && !error && !searchFailed && visibleTree.length === 0 && <div className="side-empty">{searching ? '搜索中…' : term ? '没有匹配的会话' : '暂无会话'}</div>}
+        {loading && visibleTree.length === 0 && <LoadingState label={text('会话加载中…', 'Loading sessions…')} />}
+        {!loading && error && <ErrorState title={text('会话加载失败', 'Could not load sessions')} description={error} onRetry={onRefresh} />}
+        {!loading && !error && searchFailed && <ErrorState title={text('搜索失败，请重试', 'Search failed. Try again.')} description={searchError} onRetry={onRetrySearch} />}
+        {!loading && !error && !searchFailed && visibleTree.length === 0 && <div className="side-empty">{searching ? text('搜索中…', 'Searching…') : term ? text('没有匹配的会话', 'No matching sessions') : text('暂无会话', 'No sessions yet')}</div>}
         {!searchFailed && renderTree(visibleTree, 0)}
       </div>
-      <div className="quota"><div className="quota-row"><span>本月用量</span><span>{usageTotal === null ? '—' : formatTokens(usageTotal)}</span></div><div className="quota-bar"><i className={`q${quotaPct}`} /></div><div className="quota-note">{statsError ? '统计加载失败' : `${sessionCount} 个会话 · 归档 ${archivedCount} · ${messageCount === null ? '—' : messageCount} 条消息`}</div></div>
-      <div className="user"><span className="avatar">Y</span><div><b>本地用户</b><span>主工作区 · Owner</span></div></div>
+      <div className="quota"><div className="quota-row"><span>{text('本月用量', 'Usage this month')}</span><span>{usageTotal === null ? '—' : formatTokens(usageTotal)}</span></div><div className="quota-bar"><i className={`q${quotaPct}`} /></div><div className="quota-note">{statsError ? text('统计加载失败', 'Could not load usage') : english ? `${sessionCount} sessions · ${archivedCount} archived · ${messageCount ?? '—'} messages` : `${sessionCount} 个会话 · 归档 ${archivedCount} · ${messageCount === null ? '—' : messageCount} 条消息`}</div></div>
+      <div className="user"><span className="avatar">Y</span><div><b>{text('本地用户', 'Local user')}</b><span>{text('主工作区', 'Workspace')} · Owner</span></div></div>
     </>
   )
 }
 
 export function StatusBar({ connection }: { connection: string }): React.ReactNode {
-  return <footer className="statusbar"><span>{connection === 'open' ? '就绪' : connection === 'reconnecting' ? '重连中' : connection === 'error' ? '订阅失败' : connection === 'closed' ? '连接已关闭' : '连接中'}</span><span>V4.1 Flash · 读/写权限按策略</span></footer>
+  const english = useAppPreferences().language === 'en-US'
+  return <footer className="statusbar"><span>{connection === 'open' ? (english ? 'Ready' : '就绪') : connection === 'reconnecting' ? (english ? 'Reconnecting' : '重连中') : connection === 'error' ? (english ? 'Subscription failed' : '订阅失败') : connection === 'closed' ? (english ? 'Connection closed' : '连接已关闭') : (english ? 'Connecting' : '连接中')}</span><span>{english ? 'V4.1 Flash · Read/write follows policy' : 'V4.1 Flash · 读/写权限按策略'}</span></footer>
 }
 
 type TableAlign = 'left' | 'center' | 'right'
@@ -1062,8 +1065,10 @@ export function TimelineGroups({ messages, currentSessionId, activeMessageId, on
   )
 }
 
-export function Composer({ session, disabled, streaming, onSend, onStop, sendError, prefill }: { session?: Session; disabled: boolean; streaming: boolean; onSend: (text: string, attachments?: string[]) => Promise<void>; onStop: () => void; sendError?: string; prefill?: { text: string; seq: number } }): React.ReactNode {
-  const [text, setText] = useState('')
+export function Composer({ session, disabled, streaming, onSend, onStop, sendError, prefill, draftValue, onDraftChange }: { session?: Session; disabled: boolean; streaming: boolean; onSend: (text: string, attachments?: string[]) => Promise<void>; onStop: () => void; sendError?: string; prefill?: { text: string; seq: number }; draftValue?: string; onDraftChange?: (value: string) => void }): React.ReactNode {
+  const english = useAppPreferences().language === 'en-US'
+  const [text, setText] = useState(draftValue ?? '')
+  const setDraft = (value: string): void => { setText(value); onDraftChange?.(value) }
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [sending, setSending] = useState(false)
   const [localError, setLocalError] = useState('')
@@ -1096,7 +1101,7 @@ export function Composer({ session, disabled, streaming, onSend, onStop, sendErr
   // 直接重发 /api/chat 会多落一条用户消息（chat/loop.go startTurn 每次新建），所以交给用户确认后发送。
   useEffect(() => {
     if (!prefill) return
-    setText(prefill.text)
+    setDraft(prefill.text)
     setLocalError('')
     const area = textareaRef.current
     if (area) {
@@ -1139,7 +1144,7 @@ export function Composer({ session, disabled, streaming, onSend, onStop, sendErr
   async function submit(): Promise<void> {
     const value = text.trim()
     if (!value || disabled || sending || uploading || streaming) return
-    setText('')
+    setDraft('')
     setLocalError('')
     setSending(true)
     try {
@@ -1147,19 +1152,20 @@ export function Composer({ session, disabled, streaming, onSend, onStop, sendErr
       else await onSend(value)
       setAttachments([])
     } catch (err) {
-      setText(value)
-      setLocalError(err instanceof Error ? err.message : '发送失败，请重试')
+      setDraft(value)
+      setLocalError(err instanceof Error ? err.message : english ? 'Could not send. Try again.' : '发送失败，请重试')
     } finally {
       setSending(false)
     }
   }
-  const hint = sendMode === 'enter' ? 'Enter 发送，Shift+Enter 换行' : 'Enter 换行，Shift+Enter 发送'
-  const ariaAction = sendMode === 'enter' ? '切换发送方式，当前 Enter 发送；按下后改为 Shift+Enter 发送' : '切换发送方式，当前 Shift+Enter 发送；按下后改为 Enter 发送'
+  useEffect(() => { if (draftValue !== undefined) setText(draftValue) }, [draftValue])
+  const hint = english ? (sendMode === 'enter' ? 'Enter to send · Shift+Enter for a new line' : 'Enter for a new line · Shift+Enter to send') : (sendMode === 'enter' ? 'Enter 发送，Shift+Enter 换行' : 'Enter 换行，Shift+Enter 发送')
+  const ariaAction = english ? (sendMode === 'enter' ? 'Change send shortcut; Enter sends now, Shift+Enter will send' : 'Change send shortcut; Shift+Enter sends now, Enter will send') : (sendMode === 'enter' ? '切换发送方式，当前 Enter 发送；按下后改为 Shift+Enter 发送' : '切换发送方式，当前 Shift+Enter 发送；按下后改为 Enter 发送')
   return (
     <div className="composer">
       <div className="composer-box">
-        {attachments.length > 0 && <div className="attachment-chips" aria-label="待发送附件">{attachments.map(file => <span key={file.id}>{file.name}<button type="button" aria-label={`移除 ${file.name}`} disabled={sending} onClick={() => setAttachments(current => current.filter(item => item.id !== file.id))}>×</button></span>)}</div>}
-        <textarea ref={textareaRef} value={text} onChange={(event) => setText(event.target.value)} placeholder="给司墨发消息…" aria-label="消息输入框" disabled={disabled}
+        {attachments.length > 0 && <div className="attachment-chips" aria-label={english ? 'Attachments to send' : '待发送附件'}>{attachments.map(file => <span key={file.id}>{file.name}<button type="button" aria-label={`${english ? 'Remove' : '移除'} ${file.name}`} disabled={sending} onClick={() => setAttachments(current => current.filter(item => item.id !== file.id))}>×</button></span>)}</div>}
+        <textarea ref={textareaRef} value={text} onChange={(event) => setDraft(event.target.value)} placeholder={english ? 'Message SIMO…' : '给司墨发消息…'} aria-label={english ? 'Message input' : '消息输入框'} disabled={disabled}
           onCompositionStart={() => { composingRef.current = true }}
           onCompositionEnd={() => { composingRef.current = false; compositionEndAtRef.current = Date.now() }}
           onKeyDown={(event) => {
@@ -1176,9 +1182,9 @@ export function Composer({ session, disabled, streaming, onSend, onStop, sendErr
         {(localError || sendError) && <p className="composer-error" role="alert">{localError || sendError}</p>}
         <div className="composer-foot">
           <div className="composer-left">{session && <>
-            <UploadButton sessionId={session.id} label="添加附件" remaining={5 - attachments.length} disabled={disabled || sending || attachments.length >= 5} onBusy={setUploading} onUploaded={files => setAttachments(current => [...current, ...files])} />
+            <UploadButton sessionId={session.id} label={english ? 'Add attachment' : '添加附件'} remaining={5 - attachments.length} disabled={disabled || sending || attachments.length >= 5} onBusy={setUploading} onUploaded={files => setAttachments(current => [...current, ...files])} />
             <MobileFiles session={session} renderMarkdown={renderFileMarkdown} />
-          </>}<span className="composer-format-hint">支持 Markdown 格式</span></div>
+          </>}<span className="composer-format-hint">{english ? 'Markdown supported' : '支持 Markdown 格式'}</span></div>
           <div className="composer-right">
             <span className="composer-hint-group">
               {!disabled && <button className="composer-hint-icon" type="button" aria-pressed={sendMode === 'shift-enter'} aria-label={ariaAction} onClick={() => setMode(sendMode === 'enter' ? 'shift-enter' : 'enter')}>
@@ -1186,8 +1192,8 @@ export function Composer({ session, disabled, streaming, onSend, onStop, sendErr
               </button>}
               <span className="composer-hint composer-send-mode-hint" aria-live="polite">{hint}</span>
             </span>
-            {streaming && <button className="btn sm composer-stop" type="button" onClick={onStop}>停止</button>}
-            <button className="send" type="button" disabled={disabled || sending || uploading || streaming || !text.trim()} onClick={() => void submit()}>{sending ? '发送中…' : '发送'}</button>
+            {streaming && <button className="btn sm composer-stop" type="button" onClick={onStop}>{english ? 'Stop' : '停止'}</button>}
+            <button className="send" type="button" disabled={disabled || sending || uploading || streaming || !text.trim()} onClick={() => void submit()}>{sending ? (english ? 'Sending…' : '发送中…') : (english ? 'Send' : '发送')}</button>
           </div>
         </div>
       </div>
@@ -1910,6 +1916,8 @@ export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, err
   onWindowChange?: (value: '7d' | '30d') => void
   onRetry?: () => void
 }): React.ReactNode {
+  const english = useAppPreferences().language === 'en-US'
+  const text = (zh: string, en: string): string => english ? en : zh
   const ms = (value: number | null | undefined): string => value == null ? '—' : `${value}ms`
   const latency = (key: 'replySpeed' | 'ttft', latencyKey: 'reply' | 'ttft'): { value: string; note: string } => {
     const avail = data?.availability?.[key]
@@ -1947,12 +1955,12 @@ export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, err
   const alertValue = alertMetric === 'failures' ? data?.totals.failures : alertMetric === 'replyP90' ? data?.totals.durationP90Ms : data?.totals.ttftP90Ms
   const alertLabel = alertMetric === 'failures' ? '失败数' : alertMetric === 'replyP90' ? '回复耗时 p90' : 'TTFT p90'
   return (
-    <section className="metrics-dashboard" aria-label="指标仪表盘">
-      <div className="metrics-head"><div><h3 className="insp-label">指标仪表盘</h3><p className="insp-text">{data ? `${data.range} · ${data.timezone} · ${new Date(data.from).toLocaleDateString('zh-CN')} → ${new Date(data.to).toLocaleString('zh-CN')}${data.partialToday ? ' · 今日未完整' : ''}` : '7/30 天窗口 · 只读聚合'}</p></div><div className="metrics-head-actions"><div className="metrics-window" role="group" aria-label="指标窗口"><button type="button" className={windowKind === '7d' ? 'active' : ''} onClick={() => onWindowChange?.('7d')}>7天</button><button type="button" className={windowKind === '30d' ? 'active' : ''} onClick={() => onWindowChange?.('30d')}>30天</button></div><button type="button" className="btn sm" onClick={() => setCompareEnabled(value => !value)} aria-pressed={compareEnabled}>{compareEnabled ? '关闭对比' : '对比周期'}</button><button type="button" className="btn sm" onClick={exportRows} disabled={!data || state === 'error' || state === 'loading'}>导出 CSV</button><button type="button" className="btn sm" onClick={onRetry} disabled={!onRetry}>刷新指标</button></div></div>
+    <section className="metrics-dashboard" aria-label={text('指标仪表盘', 'Metrics dashboard')}>
+      <div className="metrics-head"><div><h3 className="insp-label">{text('指标仪表盘', 'Metrics dashboard')}</h3><p className="insp-text">{data ? `${data.range} · ${data.timezone} · ${new Date(data.from).toLocaleDateString(english ? 'en-US' : 'zh-CN')} → ${new Date(data.to).toLocaleString(english ? 'en-US' : 'zh-CN')}${data.partialToday ? text(' · 今日未完整', ' · Today is incomplete') : ''}` : text('7/30 天窗口 · 只读聚合', '7/30 day window · read-only aggregates')}</p></div><div className="metrics-head-actions"><div className="metrics-window" role="group" aria-label={text('指标窗口', 'Metrics range')}><button type="button" className={windowKind === '7d' ? 'active' : ''} onClick={() => onWindowChange?.('7d')}>{text('7天', '7 days')}</button><button type="button" className={windowKind === '30d' ? 'active' : ''} onClick={() => onWindowChange?.('30d')}>{text('30天', '30 days')}</button></div><button type="button" className="btn sm" onClick={() => setCompareEnabled(value => !value)} aria-pressed={compareEnabled}>{compareEnabled ? text('关闭对比', 'Close comparison') : text('对比周期', 'Compare periods')}</button><button type="button" className="btn sm" onClick={exportRows} disabled={!data || state === 'error' || state === 'loading'}>{text('导出 CSV', 'Export CSV')}</button><button type="button" className="btn sm" onClick={onRetry} disabled={!onRetry}>{text('刷新指标', 'Refresh metrics')}</button></div></div>
       {alertLimit > 0 && alertValue != null && alertValue >= alertLimit && <p className="metrics-alert" role="alert">{alertLabel}达到告警阈值：{alertValue} / {alertLimit}</p>}
-      {state === 'loading' && <LoadingState label="指标加载中…" />}
-      {state === 'error' && <ErrorState title="指标暂不可用" description={errorMessage ?? '无法读取指标，请重试。'} onRetry={onRetry} />}
-      {state === 'empty' && <EmptyState title="窗口内暂无指标" description="有 turn/消息/任务后这里会显示聚合数据。" />}
+      {state === 'loading' && <LoadingState label={text('指标加载中…', 'Loading metrics…')} />}
+      {state === 'error' && <ErrorState title={text('指标暂不可用', 'Metrics unavailable')} description={errorMessage ?? text('无法读取指标，请重试。', 'Could not read metrics. Try again.')} onRetry={onRetry} />}
+      {state === 'empty' && <EmptyState title={text('窗口内暂无指标', 'No metrics in this window')} description={text('有 turn/消息/任务后这里会显示聚合数据。', 'Aggregates will appear after turns, messages, or tasks are recorded.')} />}
       {data?.availability && Object.values(data.availability).some((value) => value === 'missing') && <p className="insp-text">待埋点：{Object.entries(data.availability).filter(([, value]) => value === 'missing').map(([key]) => ({ replySpeed: '回复耗时', ttft: '首字延迟', taskReopen: '任务重开', taskAttempts: '任务尝试', taskCompletion: '任务完成', topics: '话题', sessions: '会话', taskQuality: '任务质量', tokens: 'Token' } as Record<string,string>)[key] ?? key).join('、')}</p>}
       {data?.availability && Object.values(data.availability).some((value) => value === 'partial') && <p className="insp-text">部分数据：{Object.entries(data.availability).filter(([, value]) => value === 'partial').map(([key]) => ({ replySpeed: '回复耗时', ttft: '首字延迟', taskReopen: '任务重开', taskAttempts: '任务尝试', taskCompletion: '任务完成', sessions: '会话' } as Record<string,string>)[key] ?? key).join('、')}</p>}
       {(state === 'ready' || state === 'partial') && (

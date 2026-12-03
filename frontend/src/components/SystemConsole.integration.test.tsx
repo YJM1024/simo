@@ -236,6 +236,8 @@ it('treats empty system info and permission responses as unknown, locks stale pe
   fireEvent.click(screen.getByRole('button',{name:'安全与备份'}))
   expect(await screen.findByText('访问状态未知；请刷新重试')).toBeVisible()
   expect(screen.queryByText('访问令牌已配置')).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'外观与快捷键'}))
+  expect(await screen.findByText('不可用；请刷新重试')).toBeVisible()
   fireEvent.click(screen.getByRole('button',{name:'模型与权限'}))
   const sandbox=screen.getByLabelText('文件与命令沙盒')
   const policy=screen.getByLabelText('操作审批')
@@ -260,6 +262,35 @@ it('treats empty system info and permission responses as unknown, locks stale pe
   await waitFor(()=>expect(screen.getByLabelText('文件与命令沙盒')).toBeEnabled())
   expect(screen.getByLabelText('文件与命令沙盒')).toHaveValue('read-only')
   expect(screen.getByLabelText('操作审批')).toHaveValue('ask')
+})
+
+it('shows when a preference only applies in memory and persists it when storage recovers', async () => {
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/api/settings/model') return { model }
+    if (path === '/api/system/info') return info
+    if (path === '/api/system/backups') return { backups: [] }
+    if (path === '/api/permissions?sessionId=main') return { sandbox: 'read-only', approval: 'ask' }
+    if (path === '/api/health') return { ready: true }
+    if (path === '/api/runtime/status') return { uptimeMs: 1000, activeTasks: 0, recovering: false }
+    if (path.startsWith('/api/system/audit')) return { events: [], nextBefore: 0 }
+    if (path.startsWith('/api/system/logs')) return { entries: [] }
+    if (path === '/api/system/package') return { package: { available: false, version: '5', os: 'darwin', arch: 'arm64' } }
+    throw new Error(`unexpected ${path}`)
+  })
+  render(<SettingsAndSystem />)
+  await screen.findByText('mock / integration-model')
+  fireEvent.click(screen.getByRole('button', { name: '外观与快捷键' }))
+  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('storage denied') })
+  fireEvent.change(screen.getByLabelText('主题'), { target: { value: 'dark' } })
+  expect(await screen.findByRole('alert')).toHaveTextContent('浏览器存储不可用')
+  expect(screen.getByLabelText('主题')).toHaveValue('dark')
+  expect(document.documentElement.dataset.theme).toBe('dark')
+
+  write.mockRestore()
+  fireEvent.click(screen.getByRole('button', { name: '重试保存偏好' }))
+  await screen.findByText('偏好已保存并立即生效')
+  expect(JSON.parse(localStorage.getItem('simo.preferences') ?? '{}')).toMatchObject({ theme: 'dark' })
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 it('recovers diagnostic logs, reads an older audit page, and downloads the available native package', async () => {

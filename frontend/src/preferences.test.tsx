@@ -1,11 +1,22 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { applyPreferences, readPreferences, savePreferences } from './preferences'
+import { applyPreferences, readPreferences, resetTransientPreferences, savePreferences, savePreferencesWithStatus } from './preferences'
 
 afterEach(() => {
+  resetTransientPreferences()
   localStorage.clear()
   document.documentElement.removeAttribute('data-theme')
   document.documentElement.removeAttribute('lang')
   vi.unstubAllGlobals()
+})
+
+it('keeps a live preference when storage is denied and reports persistence accurately', () => {
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('blocked') })
+  const result = savePreferencesWithStatus({ theme: 'dark', language: 'en-US' })
+  expect(result.persisted).toBe(false)
+  expect(result.preferences).toEqual({ theme: 'dark', language: 'en-US' })
+  expect(readPreferences()).toEqual({ theme: 'dark', language: 'en-US' })
+  expect(document.documentElement.dataset.theme).toBe('dark')
+  expect(document.documentElement.lang).toBe('en-US')
 })
 
 it('persists language and theme selections and reapplies them to the document on startup', () => {

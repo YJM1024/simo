@@ -240,9 +240,9 @@ it('会话树按命中和归档状态显示嵌套行，菜单键盘与重命名�
   const row = () => screen.getByText('账目核查').closest('[data-session-id]')!
   expect(screen.getByLabelText('未读')).toBeVisible()
   expect(screen.queryByText('历年核查')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: '折叠子会话：主页' }))
+  fireEvent.click(screen.getByRole('button', { name: '折叠 子会话: 主页' }))
   expect(screen.queryByText('账目核查')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: '展开子会话：主页' }))
+  fireEvent.click(screen.getByRole('button', { name: '展开 子会话: 主页' }))
   const menu = within(row() as HTMLElement).getByRole('button', { name: '会话操作' })
   fireEvent.keyDown(menu, { key: 'Enter' })
   expect(props.onSelect).not.toHaveBeenCalled()
