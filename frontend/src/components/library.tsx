@@ -7,6 +7,7 @@ import type { RefObject } from 'react'
 import type { Artifact, Card, DeliverableGroup, Message, Session, StatsBucket, Task, TaskCounts, TaskDetailPayload, TaskFile, TaskGraphPayload, TaskView } from '../types'
 import { badgeLabel } from '../taskEvents'
 import { DeliverablesTab, TaskBadge, TaskDetailLayer, TaskGraphDialog, TaskMessageCard, TaskSummaryCard, TasksTab, type TaskFilter } from './tasks'
+import { preferenceText, useAppPreferences } from '../preferences'
 
 const CATEGORY_LABEL: Record<string, string> = {
   progress: '进度汇报',
@@ -44,14 +45,15 @@ export function Icon({ name, size = 16 }: { name: string; size?: number }): Reac
 }
 
 export function Segmented({ value, onChange }: { value: 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools'; onChange: (value: 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools') => void }): React.ReactNode {
+  const { language } = useAppPreferences()
   return (
-    <nav className="nav" aria-label="页面">
-      <button type="button" className={`nav-chip ${value === 'chat' ? 'is-active' : ''}`} onClick={() => onChange('chat')}>对话</button>
-      <button type="button" className={`nav-chip ${value === 'workbench' ? 'is-active' : ''}`} onClick={() => onChange('workbench')}>工作台</button>
-      <button type="button" className={`nav-chip ${value === 'schedules' ? 'is-active' : ''}`} onClick={() => onChange('schedules')}>调度</button>
-      <button type="button" className={`nav-chip ${value === 'team' ? 'is-active' : ''}`} onClick={() => onChange('team')}>团队与智能体</button>
-      <button type="button" className={`nav-chip ${value === 'tools' ? 'is-active' : ''}`} onClick={() => onChange('tools')}>工具与能力</button>
-      <button type="button" className={`nav-chip ${value === 'settings' ? 'is-active' : ''}`} onClick={() => onChange('settings')}>设置与系统</button>
+    <nav className="nav" aria-label={language === 'en-US' ? 'Pages' : '页面'}>
+      <button type="button" className={`nav-chip ${value === 'chat' ? 'is-active' : ''}`} onClick={() => onChange('chat')}>{preferenceText('对话', language)}</button>
+      <button type="button" className={`nav-chip ${value === 'workbench' ? 'is-active' : ''}`} onClick={() => onChange('workbench')}>{preferenceText('工作台', language)}</button>
+      <button type="button" className={`nav-chip ${value === 'schedules' ? 'is-active' : ''}`} onClick={() => onChange('schedules')}>{preferenceText('调度', language)}</button>
+      <button type="button" className={`nav-chip ${value === 'team' ? 'is-active' : ''}`} onClick={() => onChange('team')}>{preferenceText('团队与智能体', language)}</button>
+      <button type="button" className={`nav-chip ${value === 'tools' ? 'is-active' : ''}`} onClick={() => onChange('tools')}>{preferenceText('工具与能力', language)}</button>
+      <button type="button" className={`nav-chip ${value === 'settings' ? 'is-active' : ''}`} onClick={() => onChange('settings')}>{preferenceText('设置与系统', language)}</button>
     </nav>
   )
 }
@@ -1230,43 +1232,61 @@ export function DeliverableItem({ artifact, onOpen, downloadUrl }: { artifact: A
 
 export function ExecutionGroup({ title, tasks, total, defaultCount, tone, emptyTitle, emptyDescription, onTaskClick, onExpandAll, groupError, onRetryGroup, sessionId }: { sessionId?: string; title: string; tasks: ExecutionTask[]; total?: number; defaultCount: number; tone: 'done' | 'running' | 'pending'; emptyTitle: string; emptyDescription: string; onTaskClick?: (task: ExecutionTask) => void; onExpandAll?: () => void; groupError?: string; onRetryGroup?: () => void }): React.ReactNode {
   const [expanded, setExpanded] = useState(false)
-  // Only the opened group needs extra pages. A failed page keeps all rows already read.
-  const [extra, setExtra] = useState<{ base: ExecutionTask[]; rows: ExecutionTask[]; complete: boolean } | null>(null)
+  const [pageIndex, setPageIndex] = useState(0)
+  const [extra, setExtra] = useState<{ key: string; pages: ExecutionTask[][] } | null>(null)
+  const [pageBusy, setPageBusy] = useState(false)
   const [pageError, setPageError] = useState('')
-  const [retry, setRetry] = useState(0)
-  const cursor = useRef<{ base: ExecutionTask[]; rows: ExecutionTask[]; after: string } | null>(null)
+  const cursor = useRef<{ key: string; after: string } | null>(null)
+  const pageRequest = useRef<AbortController | null>(null)
+  const pageKey = `${sessionId ?? ''}:${tasks.length}:${tasks[0]?.id ?? ''}:${tasks[tasks.length - 1]?.id ?? ''}`
   useEffect(() => {
+    pageRequest.current?.abort()
+    pageRequest.current = null
     setPageError('')
-    if (!expanded || !sessionId || tasks.length !== 50 || (total ?? 0) <= tasks.length) return
-    if (cursor.current?.base !== tasks) cursor.current = { base: tasks, rows: [], after: tasks[tasks.length - 1].id }
-    const current = cursor.current
-    const controller = new AbortController()
-    const load = async () => {
-      while (current.after && !controller.signal.aborted) {
-        const url = `/api/sessions/${encodeURIComponent(sessionId)}/spec-projection/tasks/${tone}?after=${encodeURIComponent(current.after)}`
-        const page = await request<{items: ExecutionTask[]; nextAfter: string}>(url, { signal: controller.signal })
-        if (controller.signal.aborted) return
-        if (page.nextAfter && page.nextAfter === current.after) throw new Error('任务列表未前进，请重试')
-        current.rows = [...current.rows, ...page.items]
-        current.after = page.nextAfter
-        setExtra({ base: tasks, rows: current.rows, complete: !current.after })
-      }
-    }
-    void load().catch((err: unknown) => {
-      if (!controller.signal.aborted) setPageError(err instanceof Error ? err.message : '读取更多任务失败')
-    })
-    return () => controller.abort()
-  }, [expanded, sessionId, tasks, total, tone, retry])
-  const all = extra?.base === tasks ? [...tasks, ...extra.rows] : tasks
-  const totalCount = extra?.base === tasks && extra.complete ? all.length : Math.max(total ?? tasks.length, all.length)
-  const visible = expanded ? all : tasks.slice(0, defaultCount)
+    setPageBusy(false)
+    setPageIndex(0)
+    setExtra(null)
+    cursor.current = tasks.length ? { key: pageKey, after: tasks.length >= 50 ? tasks[tasks.length - 1].id : '' } : null
+    return () => pageRequest.current?.abort()
+  }, [pageKey])
+  const pages = extra?.key === pageKey ? extra.pages : []
+  const visible = !expanded ? tasks.slice(0, defaultCount) : pageIndex === 0 ? tasks.slice(0, 50) : (pages[pageIndex - 1] ?? [])
+  const totalCount = Math.max(total ?? tasks.length, tasks.length + pages.reduce((count, page) => count + page.length, 0))
+  const canLoadNext = Boolean(sessionId && tasks.length >= 50 && (cursor.current?.key === pageKey ? cursor.current.after : tasks[tasks.length - 1]?.id) && (total ?? 0) > tasks.length + pages.reduce((count, page) => count + page.length, 0))
   const shown = visible.length
   const error = groupError || pageError
-  // 展开时若接口只返回了首页（total > items），先请上层按合同上限补取；补取后展开态沿用，计数随 items 变为 n/n。
+  const loadNextPage = async (): Promise<void> => {
+    if (pageBusy) return
+    if (pageIndex < pages.length) { setPageIndex((index) => index + 1); return }
+    if (!canLoadNext || !sessionId) return
+    const current = cursor.current?.key === pageKey ? cursor.current : { key: pageKey, after: tasks[tasks.length - 1].id }
+    const controller = new AbortController()
+    pageRequest.current = controller
+    setPageBusy(true)
+    setPageError('')
+    try {
+      const url = `/api/sessions/${encodeURIComponent(sessionId)}/spec-projection/tasks/${tone}?after=${encodeURIComponent(current.after)}`
+      const result = await request<{items: ExecutionTask[]; nextAfter: string}>(url, { signal: controller.signal })
+      if (controller.signal.aborted || cursor.current?.key !== pageKey) return
+      if (!result.items?.length || (result.nextAfter && result.nextAfter === current.after)) throw new Error('任务列表未前进，请重试')
+      cursor.current = { key: pageKey, after: result.nextAfter }
+      setExtra((previous) => {
+        const prior = previous?.key === pageKey ? previous.pages : []
+        return { key: pageKey, pages: [...prior, result.items] }
+      })
+      setPageIndex((index) => index + 1)
+    } catch (err) {
+      if (!controller.signal.aborted) setPageError(err instanceof Error ? err.message : '读取更多任务失败')
+    } finally {
+      if (!controller.signal.aborted) setPageBusy(false)
+    }
+  }
+  const hasNextPage = pageIndex < pages.length || canLoadNext
   const toggle = (): void => {
     const next = !expanded
     setExpanded(next)
-    if (next && tasks.length < totalCount) onExpandAll?.()
+    if (next && tasks.length < 50 && tasks.length < totalCount) onExpandAll?.()
+    if (!next) setPageIndex(0)
   }
   return (
     <div className={`exec-group ${expanded ? 'is-expanded' : ''}`}>

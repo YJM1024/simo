@@ -290,3 +290,20 @@ it('reports an API failure as a failure state instead of claiming an empty capab
   expect(screen.getByText(/MCP 服务状态读取失败/)).toBeTruthy()
 })
 
+
+it('changes the active interface language and restores it when settings are reopened', async () => {
+  const first = render(<SettingsAndSystem />)
+  await screen.findByText('mock / simo-test')
+  fireEvent.click(screen.getByRole('button', { name: '外观与快捷键' }))
+  fireEvent.change(screen.getByLabelText('界面语言'), { target: { value: 'en-US' } })
+  expect(await screen.findByRole('heading', { name: 'Settings & system' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Model & permissions' })).toBeVisible()
+  expect(document.documentElement.lang).toBe('en-US')
+  expect(screen.getByText(/Chat, workbench, schedules, teams, and tool details remain in Simplified Chinese/)).toBeVisible()
+  first.unmount()
+
+  render(<SettingsAndSystem />)
+  expect(await screen.findByRole('heading', { name: 'Settings & system' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Appearance & shortcuts' }))
+  expect(screen.getByLabelText('Interface language')).toHaveValue('en-US')
+})

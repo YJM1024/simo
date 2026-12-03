@@ -1178,7 +1178,7 @@ it('原生同源广播驱动 App 切换后按祖先所属域取数，重复和�
   }
 })
 
-it('当前会话执行组超过50时用游标追加；第二批失败保留100行，重试同一游标到113项并可收起', async () => {
+it('当前会话执行组超过50时默认仅显示3项；显式分页最多显示50项并可重试和往返', async () => {
   const id = (n: number) => String(n).padStart(4, '0')
   const all = Array.from({ length: 113 }, (_, i) => ({
     id: id(i + 1),
@@ -1216,18 +1216,35 @@ it('当前会话执行组超过50时用游标追加；第二批失败保留100�
   const first = screen.getByRole('button', { name: /已完成.*3\/113/ })
   const group = first.parentElement!
   fireEvent.click(first)
+  const next = await within(group).findByRole('button', { name: '下一页' })
+  expect(await within(group).findByRole('button', { name: /已完成.*50\/113/ })).toBeVisible()
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
+  fireEvent.click(next)
+  await within(group).findByText('监测项 0051')
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
+  fireEvent.click(next)
   await within(group).findByRole('alert')
-  expect(within(group).getByRole('button', { name: /已完成.*100\/113/ })).toBeVisible()
-  expect(group.querySelectorAll('.task-row')).toHaveLength(100)
+  expect(within(group).getByRole('button', { name: /已完成.*50\/113/ })).toBeVisible()
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
   fail = false
   fireEvent.click(within(group).getByRole('button', { name: '重试' }))
-  const complete = await within(group).findByRole('button', { name: /已完成.*113\/113/ })
-  expect(group.querySelectorAll('.task-row')).toHaveLength(113)
+  await within(group).findByText('监测项 0113')
+  expect(within(group).getByRole('button', { name: '上一页' })).toBeEnabled()
+  expect(group.querySelectorAll('.task-row')).toHaveLength(13)
   expect(cursors).toEqual(['0050', '0100', '0100'])
+  fireEvent.click(within(group).getByRole('button', { name: '上一页' }))
+  await within(group).findByText('监测项 0051')
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
+  fireEvent.click(within(group).getByRole('button', { name: '下一页' }))
+  await within(group).findByText('监测项 0113')
+  const complete = within(group).getByRole('button', { name: /已完成.*13\/113/ })
   fireEvent.click(complete)
   expect(group.querySelectorAll('.task-row')).toHaveLength(3)
   fireEvent.click(first)
-  expect(group.querySelectorAll('.task-row')).toHaveLength(113)
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
+  fireEvent.click(within(group).getByRole('button', { name: '下一页' }))
+  await within(group).findByText('监测项 0051')
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
   expect(cursors).toHaveLength(3)
 })
 

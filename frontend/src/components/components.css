@@ -567,6 +567,9 @@ body { overflow: hidden; }
 .exec-group-error { display: flex; align-items: center; gap: var(--space-6); margin: 0 0 var(--space-6); padding: 3px var(--space-6); border: 1px solid var(--line-soft); border-radius: 4px; font-size: var(--font-11); color: var(--danger); }
 .exec-group-error-text { flex: 1; min-width: 0; }
 .exec-group-error .btn { flex: none; }
+.exec-pagination { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); margin-top: var(--space-8); padding-top: var(--space-6); border-top: 1px solid var(--line-soft); color: var(--muted); font-size: var(--font-10); }
+.exec-pagination > span { text-align: center; }
+.exec-pagination .btn { flex: none; }
 
 /* 卡片 */
 .card-block { border: 1px solid var(--line); border-radius: var(--r-10); background: var(--surface); padding: var(--space-14) var(--sp-16); margin: var(--sp-8) 0 var(--sp-4); max-width: var(--msg-width); }

@@ -46,6 +46,7 @@ import { MemoryEntry } from './memory/MemoryEntry'
 import { SessionFollowups, type FollowupLocation } from './components/SessionFollowups'
 import { ScheduleDashboard } from './components/ScheduleDashboard'
 import { SettingsAndSystem, ToolsCapabilities } from './components/SystemConsole'
+import { applyPreferences } from './preferences'
 import { Composer, ConversationPanel, EmptyState, ErrorState, Icon, MessageItem, MetricsDashboard, RightPanel, Segmented, Sidebar, StatusBar, TimelineGroups, readInspCollapsed, saveInspCollapsed, type MessageTaskInfo, type RightTab, type TaskFilter } from './components'
 
 type Page = 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools'
@@ -154,6 +155,19 @@ function extractSessionId(payload: unknown): string | null {
 }
 
 export default function App(): React.ReactNode {
+  useEffect(() => {
+    const apply = (): void => applyPreferences()
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)')
+    apply()
+    media?.addEventListener?.('change', apply)
+    window.addEventListener('storage', apply)
+    window.addEventListener('simo-preferences-change', apply)
+    return () => {
+      media?.removeEventListener?.('change', apply)
+      window.removeEventListener('storage', apply)
+      window.removeEventListener('simo-preferences-change', apply)
+    }
+  }, [])
   const [page, setPage] = useState<Page>('chat')
   const [sessions, setSessions] = useState<Session[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(true)
@@ -639,7 +653,6 @@ export default function App(): React.ReactNode {
   // 展开任务组时若只拿到首页（total > items），按合同上限补取一次；silent 保住展开态，
   // 否则 loading 会卸载右栏内容，ExecutionGroup 的展开 state 随之丢失。
   const expandRightGroup = useCallback((group: string): void => {
-    if (rightTaskLimitRef.current >= 50) return
     rightTaskLimitRef.current = 50
     setRightGroupError(null)
     void loadRight(activeIdRef.current, 50, true, group)
