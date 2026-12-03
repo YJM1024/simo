@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"simo/internal/core/eventlog"
 	"simo/internal/core/store"
@@ -920,4 +921,91 @@ func TestIntegrationSystemBackupRetainsOnlyCompleteOutputsAcrossWorkspaceReadFai
 		t.Fatalf("failed backup left intermediate files: %+v %v", visited, err)
 	}
 	assertSystemData(t, f, "current")
+}
+
+func TestIntegrationSystemBackupLeasePreventsCompetingOperationsBeforePublication(t *testing.T) {
+	fixture := openSystemFixture(t, t.TempDir(), false)
+	writeSystemData(t, fixture, "published only after snapshot")
+	original := fixture.service.backupSnapshot
+	started := make(chan struct{})
+	release, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fixture.service.backupSnapshot = func(ctx context.Context, path string, consume func() error) error {
+		close(started)
+		<-release.Done()
+		return original(ctx, path, consume)
+	}
+	const route = "/api/system/backups"
+	const missing = "manual-0123456789abcdef01234567"
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8787"+route, nil)
+	request.RemoteAddr = "127.0.0.1:9329"
+	out := httptest.NewRecorder()
+	complete := make(chan struct{})
+	go func() {
+		defer close(complete)
+		fixture.mux.ServeHTTP(out, request)
+	}()
+	select {
+	case <-started:
+	case <-complete:
+		t.Fatalf("backup stopped before taking its SQLite image: %d %s", out.Code, out.Body)
+	case <-time.After(5 * time.Second):
+		t.Fatal("backup did not reach its snapshot operation")
+	}
+	for _, attempt := range []struct{ method, endpoint, body string }{
+		{http.MethodPost, route, ""},
+		{http.MethodPost, route + "/import", ""},
+		{http.MethodPost, route + "/" + missing + "/restore", `{"confirm":true}`},
+		{http.MethodDelete, route + "/pending", ""},
+	} {
+		conflict := fixture.call(t, attempt.method, attempt.endpoint, []byte(attempt.body), http.StatusConflict)
+		if !strings.Contains(conflict.Body.String(), `"code":"backup_busy"`) {
+			t.Fatalf("competing operation received the wrong conflict: %s", conflict.Body)
+		}
+	}
+	if list := fixture.call(t, http.MethodGet, route, nil, http.StatusOK); !strings.Contains(list.Body.String(), `"backups":[]`) {
+		t.Fatalf("an unfinished snapshot appeared in the operator inventory: %s", list.Body)
+	}
+	cancel()
+	select {
+	case <-complete:
+	case <-time.After(5 * time.Second):
+		t.Fatal("released SQLite snapshot did not publish")
+	}
+	if out.Code != http.StatusCreated {
+		t.Fatalf("backup failed after releasing its operation: %d %s", out.Code, out.Body)
+	}
+	backup := decodeSystem[struct{ Backup backupSummary }](t, out).Backup
+	fixture.call(t, http.MethodGet, route+"/"+backup.ID+"/download", nil, http.StatusOK)
+	assertSystemData(t, fixture, "published only after snapshot")
+}
+
+func TestIntegrationSystemInventoryReportsDamagedArchivesAndAllowsExplicitCancellation(t *testing.T) {
+	fixture := openSystemFixture(t, t.TempDir(), false)
+	writeSystemData(t, fixture, "original operations receipt")
+	const route = "/api/system/backups"
+	created := fixture.call(t, http.MethodPost, route, nil, http.StatusCreated)
+	backup := decodeSystem[struct{ Backup backupSummary }](t, created).Backup
+	dir := backupDir(fixture.cfg)
+	const damaged = "manual-0123456789abcdef01234567"
+	if err := os.Mkdir(filepath.Join(dir, damaged+".zip"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listing := decodeSystem[struct{ Backups []backupSummary }](t, fixture.call(t, http.MethodGet, route, nil, http.StatusOK))
+	if len(listing.Backups) != 2 || listing.Backups[0].ID != backup.ID || listing.Backups[1].ID != damaged ||
+		listing.Backups[1].Available || listing.Backups[1].Reason == "" {
+		t.Fatalf("operator lost the working backup or was not warned of the damaged one: %+v", listing.Backups)
+	}
+	fixture.call(t, http.MethodGet, route+"/"+damaged+"/download", nil, http.StatusNotFound)
+	fixture.call(t, http.MethodPost, route+"/"+damaged+"/restore", []byte(`{"confirm":true}`), http.StatusNotFound)
+	pending := filepath.Join(dir, "pending.json")
+	if err := os.WriteFile(pending, []byte(`{"id":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.call(t, http.MethodGet, route, nil, http.StatusInternalServerError)
+	fixture.call(t, http.MethodPost, route+"/"+backup.ID+"/restore", []byte(`{"confirm":true}`), http.StatusInternalServerError)
+	fixture.call(t, http.MethodDelete, route+"/pending", nil, http.StatusOK)
+	fixture.call(t, http.MethodGet, route, nil, http.StatusOK)
+	fixture.call(t, http.MethodPost, route+"/"+backup.ID+"/restore", []byte(`{"confirm":true}`), http.StatusAccepted)
+	assertSystemData(t, fixture, "original operations receipt")
 }

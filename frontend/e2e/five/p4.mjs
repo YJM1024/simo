@@ -6,7 +6,7 @@ function formatFixture(name, mimeType, data) {
   return { name, mimeType, buffer: Buffer.isBuffer(data) ? data : Buffer.from(data) }
 }
 
-export async function run({ page, context, check, snapshot }) {
+export async function run({ page, context, baseURL, check, snapshot }) {
   const suffix = randomUUID().slice(0, 8)
   const data = {
     note: formatFixture('季度核对-' + suffix + '.txt', 'text/plain', Buffer.from('校验内容 ' + suffix + '\n'.padEnd(1024)).subarray(0, 1024)),
@@ -86,18 +86,34 @@ export async function run({ page, context, check, snapshot }) {
     await panel.getByRole('region',{name:'文件预览 '+data.note.name}).getByText('校验内容 '+suffix,{exact:true}).waitFor()
     assert.match(await panel.getByRole('link',{name:'下载 '+data.note.name,exact:true}).getAttribute('href'),/^\/api\/uploads\//)
   }})
-  await check({id:'AC-FILE-001-04',title:'浏览器断网时显示请求错误，恢复网络后重试得到原五条记录',run:async()=>{
+  await check({id:'AC-FILE-001-04',title:'单次文件读取返回 500，错误期间没有旧行，点击重试仅发出一次新请求',scope:'full',run:async()=>{
+    const sessionId=await page.locator('.session-row.is-active').getAttribute('data-session-id')
+    const endpoint='/api/sessions/'+encodeURIComponent(sessionId)+'/files'
+    const matches=url=>url.pathname===endpoint
+    let requests=0
+    async function firstFailure(route) {
+      requests++
+      if (requests!==1) return route.continue()
+      return route.fulfill({status:500,json:{ok:false,error:{message:'真实文件重试验收的受控错误'}}})
+    }
+    await page.route(matches,firstFailure)
     try {
-      await context.setOffline(true)
+      const failed=page.waitForResponse(response=>matches(new URL(response.url())))
       await panel.getByRole('button',{name:'刷新文件'}).click()
-      await panel.getByRole('alert').filter({hasText:'网络请求失败'}).waitFor()
+      assert.equal((await failed).status(),500)
+      await panel.getByRole('alert').filter({hasText:'真实文件重试验收的受控错误'}).waitFor()
       assert.equal(await panel.locator('li.file-row').count(),0)
-      await snapshot('断网加载错误')
-    } finally {await context.setOffline(false)}
-    const network=page.waitForResponse(r=>r.request().method()==='GET' && /\/api\/sessions\/[^/]+\/files$/.test(new URL(r.url()).pathname))
-    await panel.getByRole('button',{name:'重试',exact:true}).click()
-    assert.equal((await network).status(),200)
-    await panel.locator('li.file-row').nth(4).waitFor()
+      assert.equal(requests,1)
+      await snapshot('文件列表一次500且清除旧文件行')
+      const network=page.waitForResponse(response=>matches(new URL(response.url())))
+      await panel.getByRole('button',{name:'重试',exact:true}).click()
+      assert.equal((await network).status(),200)
+      await panel.locator('li.file-row').nth(4).waitFor()
+      assert.equal(requests,2)
+      assert.equal(await panel.getByRole('alert').count(),0)
+      await snapshot('仅一次重试恢复真文件')
+      return {failedStatus:500,retryStatus:200,requests}
+    } finally { await page.unroute(matches,firstFailure) }
   }})
   await check({id:'AC-FILE-001-01',title:'文件标签可按会话聚合已上传的五个文件',run:async()=>{
     await panel.getByRole('combobox').selectOption('')
@@ -239,10 +255,20 @@ export async function run({ page, context, check, snapshot }) {
     if (!visibleWithin) {
       const result=JSON.parse((await response.json()).result)
       assert.equal(result.artifact.name,name)
+      const list=page.waitForResponse(reply=>reply.request().method()==='GET' && new URL(reply.url()).pathname==='/api/deliverables')
       await page.getByRole('navigation',{name:'页面'}).getByRole('button',{name:'工作台'}).click()
+      const listed=await list
+      assert.equal(listed.status(),200)
+      const expected=(await listed.json()).deliverables.find(item=>item.id===result.artifact.id)
+      assert(expected?.previewUrl)
       const visible=page.getByRole('region',{name:'工作台交付物'}).locator('.file-row[data-file-id="'+result.artifact.id+'"]')
       await visible.waitFor()
-      visibleWithin={name,elapsedMs:Date.now()-readyAt,id:result.artifact.id}
+      const elapsedMs=Date.now()-readyAt
+      const preview=await page.request.get(baseURL+expected.previewUrl)
+      assert.equal(preview.status(),200)
+      assert((await preview.body()).subarray(0,spec.header.length).equals(spec.header))
+      visibleWithin={name,elapsedMs,id:result.artifact.id,previewStatus:preview.status()}
+      await snapshot('审批完成后的工作台真实产物及预览入口')
       await page.getByRole('navigation',{name:'页面'}).getByRole('button',{name:'对话'}).click()
       await selectFiles()
     }
@@ -288,6 +314,9 @@ export async function run({ page, context, check, snapshot }) {
   }})
   await check({id:'AC-FILE-006-03',title:'生成返回后五秒内工作台呈现同一文件',scope:'full',run:async()=>{
     assert(visibleWithin && visibleWithin.elapsedMs<=5000, JSON.stringify(visibleWithin))
+    const preview=await page.request.get(baseURL+'/api/artifacts/'+encodeURIComponent(visibleWithin.id)+'/content')
+    assert.equal(preview.status(),200)
+    await snapshot('生成时间与预览均核对后的文件入口')
     return visibleWithin
   }})
   await check({id:'AC-FILE-006-04',title:'重复生成同名文件三次后初始文件不变',scope:'full',run:async()=>{

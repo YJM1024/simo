@@ -1,20 +1,19 @@
 name: e2e
 
-# Frontend end-to-end tests (Playwright + system Chrome).
-# Isolated stack: empty SIMO_HOME, port 19201, mock model; never touches live 8787.
+# Product acceptance uses system Chrome and a separate local SIMO_HOME per suite.
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, codex/simo-last-five-windows-v3]
     paths:
       - 'frontend/**'
       - 'backend/**'
-      - 'deploy/ci.ps1'
+      - 'deploy/**'
       - '.github/workflows/e2e.yml'
   pull_request:
     paths:
       - 'frontend/**'
       - 'backend/**'
-      - 'deploy/ci.ps1'
+      - 'deploy/**'
       - '.github/workflows/e2e.yml'
   workflow_dispatch:
 
@@ -28,12 +27,19 @@ env:
 
 jobs:
   e2e:
-    name: windows / playwright + system chrome
+    name: windows / ${{ matrix.acceptance }}
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        acceptance: [chrome, portable]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The existing upgrade suite loads a SHA-verified historical data fixture.
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -47,11 +53,9 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Setup pnpm
-        shell: pwsh
-        run: |
-          corepack enable
-          corepack prepare pnpm@latest --activate
-          pnpm --version
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -59,51 +63,132 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install E2E dependencies
+        if: matrix.acceptance == 'chrome'
         working-directory: frontend\e2e
         shell: pwsh
         run: pnpm install --frozen-lockfile --ignore-scripts --node-linker=hoisted
 
-      # Builds frontend (embedded into backend) + simo.exe at .tmp\ci-<GUID>\simo.exe.
-      # Evals/package/docker are skipped: this job only needs a runnable binary.
-      - name: Build web + backend
+      - name: Install native document readers
+        if: matrix.acceptance == 'chrome'
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File deploy\ci.ps1 -SkipEvals -SkipPackage -SkipDocker
+        run: python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx
 
-      - name: Locate built exe
-        id: exe
+      # The separate CI workflow verifies Go and mock evals for the same revision.
+      - name: Build browser acceptance artifact
+        id: build
+        shell: pwsh
+        run: node frontend/e2e/five/build.mjs .tmp/simo-browser-acceptance
+
+      - name: Verify the native portable install, upgrade and rollback
+        if: matrix.acceptance == 'portable'
+        timeout-minutes: 15
         shell: pwsh
         run: |
-          $exe = Get-ChildItem .tmp\ci-*\simo.exe | Sort-Object LastWriteTime | Select-Object -Last 1
-          if (-not $exe) { throw 'simo.exe not found under .tmp\ci-*' }
-          "path=$($exe.FullName)" >> $env:GITHUB_OUTPUT
-          Write-Host "E2E_BACKEND_EXE=$($exe.FullName)"
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $root = (Get-Location).Path
+          $out = Join-Path $root '.tmp/simo-browser-acceptance'
+          $proof = Join-Path $out 'native'
+          New-Item -Type Directory $proof | Out-Null
+          Start-Transcript -Path (Join-Path $proof 'portable.log')
+          $installed = Join-Path $proof 'install'
+          $data = Join-Path $proof 'data'
+          $current = Join-Path $installed 'current.json'
+          $build = Get-Content (Join-Path $out 'build.json') -Raw | ConvertFrom-Json
+          $old = git merge-base HEAD origin/main
+          if ($old -eq $build.sourceHead) { $old = git rev-parse HEAD^ }
+          $previous = Join-Path $out 'previous-source'
+          $previousExe = Join-Path $out 'previous-simo.exe'
+          $port = 39481
+          $base = "http://127.0.0.1:$port"
 
-      - name: Run Playwright E2E
-        working-directory: frontend
+          function Start-Installed {
+            $state = Get-Content $current -Raw | ConvertFrom-Json
+            powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $state.appDir 'start.ps1') -DataDir $data -Listen "127.0.0.1:$port" -Background -Model mock | Out-Host
+            if (-not (Invoke-RestMethod "$base/api/health" -TimeoutSec 15).ready) { throw 'The installed process did not report ready' }
+            return $state
+          }
+
+          try {
+            Write-Host "Building prior revision $old on the native Windows runner"
+            git worktree add --detach $previous $old
+            $oldLock = Join-Path $previous 'frontend/pnpm-lock.yaml'
+            $currentLock = Join-Path $root 'frontend/pnpm-lock.yaml'
+            if ((Get-FileHash $oldLock).Hash -ne (Get-FileHash $currentLock).Hash) {
+              Push-Location (Join-Path $previous 'frontend')
+              try { pnpm install --frozen-lockfile } finally { Pop-Location }
+            } else {
+              New-Item -ItemType Junction -Path (Join-Path $previous 'frontend/node_modules') -Target (Join-Path $root 'frontend/node_modules') | Out-Null
+            }
+            node (Join-Path $previous 'frontend/build.mjs')
+            $embed = Join-Path $previous 'backend/internal/webui/dist'
+            New-Item -Type Directory -Force $embed | Out-Null
+            Copy-Item (Join-Path $previous 'frontend/dist/*') $embed -Recurse -Force
+            Push-Location (Join-Path $previous 'backend')
+            try { go build -o $previousExe ./cmd/simo } finally { Pop-Location }
+
+            $oldVersion = $old.Substring(0,12)
+            $newVersion = $build.sourceHead.Substring(0,12)
+            $packages = Join-Path $proof 'packages'
+            Write-Host "Packaging $oldVersion and $newVersion"
+            powershell -NoProfile -ExecutionPolicy Bypass -File deploy/package.ps1 -SkipBuild -Exe $previousExe -Version $oldVersion -OutDir $packages
+            powershell -NoProfile -ExecutionPolicy Bypass -File deploy/package.ps1 -SkipBuild -Exe $build.binary -Version $newVersion -OutDir $packages
+            powershell -NoProfile -ExecutionPolicy Bypass -File deploy/install.ps1 -Package (Join-Path $packages "simo-$oldVersion-win-x64.zip") -InstallDir $installed -DataDir $data -Port $port
+            $oldState = Start-Installed
+            $marker = "Windows native acceptance $newVersion"
+            Invoke-RestMethod "$base/api/chat" -TimeoutSec 15 -Method Post -ContentType 'application/json' -Body (@{ sessionId='main'; text=$marker } | ConvertTo-Json) | Out-Null
+
+            Write-Host "Upgrading the installed $oldVersion to $newVersion"
+            powershell -NoProfile -ExecutionPolicy Bypass -File deploy/upgrade.ps1 -Package (Join-Path $packages "simo-$newVersion-win-x64.zip") -InstallDir $installed
+            $newState = Start-Installed
+            $nativeExe = Join-Path $newState.appDir 'simo.exe'
+            $nativeHash = (Get-FileHash $nativeExe -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($newState.version -ne $newVersion -or $nativeHash -ne $build.sha256) { throw 'Installed candidate identity mismatch' }
+            $version = & $nativeExe version
+            if ($version -notmatch '^simo ') { throw 'The native version command did not succeed' }
+            $upgraded = (Invoke-RestMethod "$base/api/sessions/main/messages" -TimeoutSec 15).messages.text -contains $marker
+            if (-not $upgraded) { throw 'The installed candidate lost the earlier native session message' }
+
+            Write-Host "Rolling back to $oldVersion and verifying the same session message"
+            powershell -NoProfile -ExecutionPolicy Bypass -File deploy/upgrade.ps1 -Rollback -InstallDir $installed
+            $rolledBack = Start-Installed
+            $restored = (Invoke-RestMethod "$base/api/sessions/main/messages" -TimeoutSec 15).messages.text -contains $marker
+            if ($rolledBack.version -ne $oldState.version -or -not $restored) { throw 'Native rollback did not restore the prior package and data' }
+            [ordered]@{
+              revision=$build.sourceHead; priorRevision=$old; os='Windows'; versionCommand=$version;
+              installedBinarySHA256=$nativeHash; installedVersion=$newVersion; rolledBackVersion=$rolledBack.version;
+              priorMessageSurvivedUpgrade=$upgraded; priorMessageSurvivedRollback=$restored
+            } | ConvertTo-Json | Set-Content (Join-Path $proof 'portable.json')
+          } finally {
+            if (Test-Path $current) {
+              $state = Get-Content $current -Raw | ConvertFrom-Json
+              powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $state.appDir 'start.ps1') -DataDir $data -Stop
+            }
+            Stop-Transcript
+          }
+
+      - name: Run all ten domains in system Chrome
+        if: matrix.acceptance == 'chrome'
         shell: pwsh
-        env:
-          E2E_BACKEND_EXE: ${{ steps.exe.outputs.path }}
-          # windows-latest has Chrome at this path; override here if the image changes.
-          E2E_CHROME: C:\Program Files\Google\Chrome\Application\chrome.exe
-        run: pnpm test:e2e
+        run: |
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $env:CHROME_BIN = $env:SIMO_CHROME
+          node frontend/e2e/five/isolated.mjs .tmp/simo-browser-acceptance/build.json .tmp/simo-browser-acceptance/browser 39291 all
 
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-report
+          name: ${{ matrix.acceptance == 'chrome' && 'e2e-report' || 'portable-acceptance' }}
           path: |
-            frontend/e2e/report/html
-            frontend/e2e/report/results.json
-            frontend/e2e/report/test-results
+            .tmp/simo-browser-acceptance/build.json
+            .tmp/simo-browser-acceptance/browser/
+            .tmp/simo-browser-acceptance/native/portable.*
+            .tmp/simo-browser-acceptance/native/packages/*.sha256
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Upload stack logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-stack-logs
-          path: .tmp/e2e-run-*/api.log
-          if-no-files-found: warn
-          retention-days: 7
+          include-hidden-files: true

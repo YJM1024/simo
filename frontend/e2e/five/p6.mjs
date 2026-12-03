@@ -127,7 +127,7 @@ export async function run({ page, context, check, snapshot }) {
     await button('团队与智能体').click()
     await page.getByRole('region', { name: '成员与隔离' }).getByText('P6 Acceptance Team', { exact: true }).waitFor()
     await page.getByText('deliverable_ready · active').waitFor()
-    await page.getByRole('region', { name: '团队只读投影与任务板' }).getByText('研究员', { exact: true }).waitFor()
+    await page.getByRole('region', { name: '成员与隔离' }).getByText('研究员', { exact: true }).waitFor()
     await snapshot('刷新后从持久化团队投影恢复')
     return { sessionId, team: await members.innerText() }
   } })
