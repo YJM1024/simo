@@ -1,0 +1,103 @@
+name: qa-windows-p6
+
+on:
+  push:
+    branches: [codex/simo-last-five-windows-p6]
+  workflow_dispatch:
+
+jobs:
+  chrome:
+    name: Windows Chrome isolated P6 and process samples
+    runs-on: windows-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Install browser harness dependencies
+        working-directory: frontend/e2e
+        run: pnpm install --frozen-lockfile --ignore-scripts --node-linker=hoisted
+      - name: Build Chrome acceptance binary
+        run: node frontend/e2e/five/build.mjs .tmp/p6-focus
+      - name: Replay P6 in system Chrome with process samples
+        timeout-minutes: 14
+        shell: pwsh
+        run: |
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $env:CHROME_BIN = $env:SIMO_CHROME
+          $env:SIMO_EXPECT_SCOPED_OWNER = '1'
+          $out = Join-Path $env:GITHUB_WORKSPACE '.tmp/p6-focus'
+          $sampler = Start-Job -ArgumentList (Join-Path $out 'process-samples.jsonl') -ScriptBlock {
+            param($path)
+            while ($true) {
+              $processes = @(Get-Process -Name 'simo','chrome','node' -ErrorAction SilentlyContinue |
+                Select-Object ProcessName,Id,CPU,WorkingSet64)
+              @{ at = (Get-Date).ToUniversalTime().ToString('o'); processes = $processes } |
+                ConvertTo-Json -Depth 3 -Compress | Add-Content -LiteralPath $path -Encoding utf8
+              Start-Sleep -Seconds 2
+            }
+          }
+          try {
+            node frontend/e2e/five/isolated.mjs "$out/build.json" "$out/browser" 39560 p6
+            $code = $LASTEXITCODE
+          } finally {
+            Stop-Job $sampler -ErrorAction SilentlyContinue
+            Receive-Job $sampler -ErrorAction SilentlyContinue
+            Remove-Job $sampler -ErrorAction SilentlyContinue
+          }
+          exit $code
+      - name: Preserve original screenshots and server timing
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-p6-focus
+          path: |
+            .tmp/p6-focus/build.json
+            .tmp/p6-focus/process-samples.jsonl
+            .tmp/p6-focus/browser/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 14
+
+  linux:
+    name: Linux Node 22 focused frontend integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Exercise real integration component events
+        working-directory: frontend
+        run: |
+          mkdir -p ../.tmp/timing-evidence
+          node --version > ../.tmp/timing-evidence/node-version.txt
+          pnpm exec vitest run src/components/TeamHub.integration.test.tsx --reporter=json --outputFile=../.tmp/timing-evidence/linux-node22-tests.json
+      - name: Preserve focused frontend report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-node22-p6
+          path: .tmp/timing-evidence/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 14
