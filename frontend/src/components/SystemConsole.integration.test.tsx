@@ -9,6 +9,31 @@ afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); vi.unst
 const model = {mode:'mock',provider:'mock',name:'integration-model',maxOutputTokens:2048,credentialConfigured:false,editable:true,modeEditable:true,nameEditable:true,restartRequired:false}
 const info = {version:'5.0.0',os:'darwin',arch:'arm64',listenAddress:'127.0.0.1:8787',localOnly:true,dataDirectory:'/tmp/simo',databasePath:'/tmp/simo/simo.db',backupDirectory:'/tmp/simo/backups'}
 
+it('fails closed on an empty model response, then retries and reads the real editable configuration', async () => {
+  let modelReads = 0
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/api/settings/model') return ++modelReads === 1 ? {} : { model }
+    if (path === '/api/system/info') return info
+    if (path === '/api/system/backups') return { backups: [] }
+    if (path === '/api/permissions?sessionId=main') return { sandbox: 'read-only', approval: 'ask' }
+    if (path === '/api/health') return { ready: true }
+    if (path === '/api/runtime/status') return { uptimeMs: 1, activeTasks: 0 }
+    if (path.startsWith('/api/system/audit')) return { events: [], nextBefore: 0 }
+    if (path === '/api/system/logs?limit=50') return { entries: [] }
+    if (path === '/api/system/package') return { package: { version: '5.0.0', os: 'darwin', arch: 'arm64', available: false } }
+    throw new Error(`unexpected API request ${path}`)
+  })
+  render(<SettingsAndSystem />)
+  const errorMessage = await screen.findByText('服务未返回有效模型配置；请刷新重试')
+  const failed = errorMessage.closest('[role="alert"]') as HTMLElement
+  expect(within(document.querySelector('.model-active') as HTMLElement).getAllByText('读取失败').length).toBe(3)
+  expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled()
+  fireEvent.click(within(failed).getByRole('button', { name: '重试' }))
+  expect(await screen.findByText('mock / integration-model')).toBeVisible()
+  expect(screen.getByRole('button', { name: '保存模型设置' })).toBeEnabled()
+  expect(modelReads).toBe(2)
+})
+
 it('integrates settings, preferences, and validated backup recovery with the local API', async () => {
   const calls:string[]=[]
   let pendingRestore=false
@@ -647,6 +672,9 @@ it('recovers catalog, MCP, detail, policy, approval and execution failures witho
 
   fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('catalog scan failed')
+  expect(screen.queryByText('Inspect native')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Inspect native启用' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Inspect native停用' })).toBeNull()
   refreshFails = false
   fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
   await screen.findByText('能力清单')

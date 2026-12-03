@@ -8,7 +8,70 @@ export async function run({page,context,check,snapshot}) {
   await nav.waitFor()
   const checks=[
     ['AC-SET-001-01','模型与权限','模型选择保存后于真实重启应用并保持运行模型准确',async()=>{await visit('模型与权限');const body=await page.locator('.model-active').innerText();assert.match(body,/运行中[\s\S]+Provider 凭据/);const input=page.getByLabel('模型名称');assert.equal(await input.isDisabled(),false,'model name must be editable when startup flags do not lock it');const savedModel='acceptance-model-'+Date.now();await input.fill(savedModel);const save=page.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname==='/api/settings/model');await page.getByRole('button',{name:'保存模型设置'}).click();const response=await save;assert.equal(response.status(),200);const result=await response.json();assert.equal(result.model.pending?.name,savedModel);assert.equal(result.model.restartRequired,true);await page.getByText(/配置已暂存/).waitFor();await snapshot('P8模型选择已保存待重启');return {observed:body,savedModel,pending:result.model.pending,restartRequired:result.model.restartRequired,nativeEvidence:'P8 isolation runner restarts the same unlocked server after restore and checks the selected model is applied'}}],
-    ['AC-SET-001-02','模型与权限','模型设置错误和重试可见且不伪报成功',async()=>{await visit('模型与权限');await context.setOffline(true);try{await tab('刷新状态').click();await page.getByRole('alert').first().waitFor();await snapshot('P8模型服务离线错误')}finally{await context.setOffline(false)}await tab('刷新状态').click();await page.getByText('正在读取设置与运行状态…').waitFor({state:'hidden'});await snapshot('P8模型服务恢复');}],
+    ['AC-SET-001-02','模型与权限','模型空值、在途、500、403 和网络错误均 fail-closed 并可重试',async()=>{
+      await visit('模型与权限')
+      const path='/api/settings/model'
+      const matches=url=>url.pathname===path
+      const current=await page.evaluate(async()=>fetch('/api/settings/model').then(response=>response.json()))
+      assert.ok(current.model?.name,'the initial model must come from the real service')
+      const activeName=current.model.name
+      const activeLabel=current.model.provider+' / '+activeName
+      const refresh=()=>tab('刷新状态').click()
+      const loading=page.getByText('正在读取设置与运行状态…',{exact:true})
+      const modelSave=page.getByRole('button',{name:'保存模型设置',exact:true})
+      const error=page.locator('.system-alert.error[role="alert"]').first()
+      await context.setOffline(true)
+      try {
+        await refresh()
+        await error.waitFor()
+        assert.ok(await modelSave.count()===0 || await modelSave.isDisabled(),
+          'the save model action must be absent while loading or disabled after a failed read')
+        await snapshot('P8模型服务离线错误')
+      } finally { await context.setOffline(false) }
+      await refresh()
+      await loading.waitFor({state:'hidden'})
+      assert.equal(await page.getByText(activeLabel,{exact:true}).count(),1)
+      await snapshot('P8模型服务恢复')
+      let release
+      const gate=new Promise(resolve=>{release=resolve})
+      const hold=async route=>{await gate;await route.continue()}
+      await page.route(matches,hold)
+      let requestStarted=false
+      const requested=page.waitForRequest(request=>request.method()==='GET'&&matches(new URL(request.url()))).then(()=>{requestStarted=true})
+      const response=page.waitForResponse(result=>result.request().method()==='GET'&&matches(new URL(result.url())))
+      try {
+        await refresh()
+        await requested
+        await loading.waitFor()
+        assert.equal(await modelSave.count(),0)
+        await snapshot('模型读取在途时不显示旧配置控件')
+      } finally {
+        release()
+        if(requestStarted) await response
+        await page.unroute(matches,hold)
+      }
+      await loading.waitFor({state:'hidden'})
+      const checkFailure=async(status,json)=>{
+        const fail=route=>route.fulfill({status,json})
+        await page.route(matches,fail)
+        try {
+          const responseForCode=page.waitForResponse(result=>result.request().method()==='GET'&&matches(new URL(result.url()))&&result.status()===status)
+          await Promise.all([responseForCode,refresh()])
+          await error.waitFor()
+          assert.equal(await page.getByRole('status').filter({hasText:'模型设置已保存'}).count(),0)
+          assert.equal(await modelSave.isDisabled(),true,'failed reads must disable model saves')
+          await snapshot('模型读取 '+status+' 错误清空旧值并禁用保存')
+        } finally { await page.unroute(matches,fail) }
+        await error.getByRole('button',{name:'重试',exact:true}).click()
+        await loading.waitFor({state:'hidden'})
+        assert.equal(await page.getByText(activeLabel,{exact:true}).count(),1)
+        await snapshot('模型读取 '+status+' 后重试恢复真实值')
+      }
+      await checkFailure(200,{})
+      await checkFailure(500,{code:'qa_model_failure'})
+      await checkFailure(403,{code:'qa_model_forbidden'})
+      return {modelName:activeName,emptyRejected:true,failedStatuses:[0,200,403,500],inFlightLoading:true,retriesRestoredSameModel:true}
+    }],
     ['AC-SET-002-01','模型与权限','权限页面读取沙盒和审批策略并保存服务端变更',async()=>{await visit('模型与权限');const sandbox=page.getByLabel('文件与命令沙盒');const before=await sandbox.inputValue();await sandbox.selectOption(before==='read-only'?'workspace-write':'read-only');await page.getByRole('status').filter({hasText:'权限策略已保存'}).waitFor();const after=await sandbox.inputValue();await snapshot('P8服务端权限策略更新');await sandbox.selectOption(before);await page.getByRole('status').filter({hasText:'权限策略已保存'}).waitFor();return {before,after,restored:await sandbox.inputValue()===before}}],
     ['AC-SET-002-02','模型与权限','权限策略读取失败有重试入口',async()=>{await visit('模型与权限');await context.setOffline(true);try{await tab('刷新状态').click();await page.getByRole('alert').first().waitFor();await snapshot('P8权限读取错误')}finally{await context.setOffline(false)}await tab('刷新状态').click();await page.locator('.system-grid').waitFor();}],
     ['AC-SET-003-01','外观与快捷键','语言切换驱动六域主要控件、保留草稿并在重载后恢复；主题即时应用并跨重启跟随系统',async()=>{await visit('外观与快捷键');const theme=page.getByLabel('主题');await theme.selectOption('system');await page.emulateMedia({colorScheme:'dark'});await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');await page.emulateMedia({colorScheme:'light'});await page.waitForFunction(()=>document.documentElement.dataset.theme==='light');const language=page.getByLabel('界面语言');await language.selectOption('en-US');await page.getByRole('heading',{name:'Settings & system'}).waitFor();assert.equal(await page.evaluate(()=>document.documentElement.lang),'en-US');for(const label of ['Chat','Workbench','Schedules','Teams & agents','Tools & capabilities','Settings & system']){const route=page.getByRole('button',{name:label,exact:true});await route.waitFor();await route.click();if(label==='Chat'){await page.getByRole('textbox',{name:'Message input'}).waitFor();await page.getByRole('button',{name:'Send',exact:true}).waitFor()}if(label==='Workbench'){await page.getByRole('heading',{name:'Workbench',exact:true}).waitFor();await page.getByRole('region',{name:'Metrics dashboard'}).getByRole('button',{name:'Refresh metrics'}).waitFor()}if(label==='Schedules'){const schedule=page.locator('.schedule-dashboard');await schedule.getByLabel('Name').waitFor();await schedule.getByRole('button',{name:'Create task'}).waitFor()}if(label==='Teams & agents'){await page.getByLabel('Team name').waitFor();await page.getByRole('button',{name:'Create team and child sessions'}).waitFor()}if(label==='Tools & capabilities'){await page.getByRole('heading',{name:'Tools & capabilities'}).waitFor();await page.getByLabel('Search capabilities').waitFor();await page.getByRole('button',{name:'Search',exact:true}).waitFor()}if(label==='Settings & system'){await page.getByRole('heading',{name:label}).waitFor();await page.getByRole('button',{name:'Refresh status'}).waitFor()}}await page.getByRole('button',{name:'Chat',exact:true}).click();const composer=page.getByRole('textbox',{name:'Message input'});await composer.fill('Draft survives language switch 司墨');await page.getByRole('button',{name:'Settings & system',exact:true}).click();await page.getByRole('button',{name:'Workbench',exact:true}).click();await page.getByRole('heading',{name:'Workbench',exact:true}).waitFor();await page.getByRole('region',{name:'Metrics dashboard'}).getByRole('button',{name:'Refresh metrics'}).waitFor();await page.getByRole('button',{name:'Chat',exact:true}).click();assert.equal(await composer.inputValue(),'Draft survives language switch 司墨');await snapshot('六域英文导航操作控件与原文草稿保留');await page.reload({waitUntil:'domcontentloaded'});assert.equal(await page.evaluate(()=>document.documentElement.lang),'en-US');assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),'light');await page.getByRole('button',{name:'Settings & system',exact:true}).click();await page.getByRole('heading',{name:'Settings & system'}).waitFor();await page.getByRole('button',{name:'Appearance & shortcuts'}).click();assert.equal(await page.getByLabel('Interface language').inputValue(),'en-US');await page.getByLabel('Theme').selectOption('light');await page.getByLabel('Interface language').selectOption('zh-CN');await page.getByRole('button',{name:'设置与系统',exact:true}).waitFor();await snapshot('P8重载后恢复并还原默认偏好');return {language:'en-US',theme:'system',reloaded:true,draftPreserved:true,localizationScope:'main navigation and primary controls in chat, workbench, schedules, teams, tools, and system settings; user-authored text and server supplied text remain unchanged'}}],
@@ -71,7 +134,80 @@ export async function run({page,context,check,snapshot}) {
     ['AC-SET-005-01','外观与快捷键','快捷键、关于和实际版本信息可见',async()=>{await visit('外观与快捷键');await page.getByRole('heading',{name:'快捷键'}).waitFor();const body=await page.locator('.system-grid').innerText();assert.match(body,/关于司墨[\s\S]+当前版本/);await snapshot('P8快捷键与版本信息');return {observed:body.slice(0,800)}}],
     ['AC-SET-005-02','外观与快捷键','窄屏下快捷键与关于卡片可浏览',async()=>{await page.setViewportSize({width:375,height:812});await visit('外观与快捷键');const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth);assert.equal(overflow,false);await page.keyboard.press('Tab');await snapshot('P8窄屏键盘焦点');await page.setViewportSize({width:1600,height:1000});}],
     ['AC-SET-006-01','工具与能力','工具入口展示真实注册能力和可用状态',async()=>{await tools.click();await page.getByRole('heading',{name:'能力清单'}).waitFor();const rows=page.locator('.capability-row');const count=await rows.count();assert.ok(count>=0);await snapshot('P8能力管理入口与真实清单');return {capabilityRows:count}}],
-    ['AC-SET-006-02','工具与能力','无能力数据时呈现服务端空态且可重试',async()=>{await tools.click();await tab('刷新').click();await page.getByRole('heading',{name:'能力清单'}).waitFor();await snapshot('P8能力目录重试入口')}],
+    ['AC-SET-006-02','工具与能力','能力目录空态、加载、500、403 均不保留旧操作且可恢复',async()=>{
+      await tools.click()
+      await page.getByRole('heading',{name:'能力清单'}).waitFor()
+      const path='/api/capabilities'
+      const matches=url=>url.pathname===path
+      const list=page.locator('.system-card-wide').filter({has:page.getByRole('heading',{name:'能力清单',exact:true})})
+      const rows=list.locator('.capability-row')
+      const refresh=tab('刷新')
+      const loading=page.getByText('正在读取本机能力清单…',{exact:true})
+      const failure=page.locator('.page-workbench[aria-label="工具与能力"] .system-alert[role="alert"]')
+      const baseline=await page.evaluate(async()=>fetch('/api/capabilities').then(response=>response.json()))
+      const originalIds=(baseline.capabilities??[]).map(item=>item.id).sort()
+      assert.ok(originalIds.length>0,'the empty and failure transitions start from a real nonempty catalog')
+      const clear=page.getByRole('button',{name:'清除搜索',exact:true})
+      if(await clear.count()) await clear.click()
+      await refresh.click()
+      await loading.waitFor({state:'hidden'})
+      const renderedIds=async()=>page.locator('.capability-row .capability-id').allTextContents().then(ids=>ids.sort())
+      assert.deepEqual(await renderedIds(),originalIds)
+      let release
+      const held=new Promise(resolve=>{release=resolve})
+      const gate=async route=>{await held;await route.continue()}
+      await page.route(matches,gate)
+      let started=false
+      const requested=page.waitForRequest(request=>request.method()==='GET'&&matches(new URL(request.url()))).then(()=>{started=true})
+      const completed=page.waitForResponse(response=>response.request().method()==='GET'&&matches(new URL(response.url())))
+      try {
+        await refresh.click()
+        await requested
+        await loading.waitFor()
+        assert.equal(await rows.count(),0,'the old capability operations must be cleared while a new catalog is pending')
+        assert.equal(await list.getByText('服务端没有返回此类型的能力。',{exact:true}).count(),0)
+        await snapshot('P8能力目录在途时不显示旧能力或假空态')
+      } finally {
+        release()
+        if(started) await completed
+        await page.unroute(matches,gate)
+      }
+      await loading.waitFor({state:'hidden'})
+      const empty=route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({capabilities:[],categories:[]})})
+      await page.route(matches,empty)
+      try {
+        const received=page.waitForResponse(response=>response.request().method()==='GET'&&matches(new URL(response.url()))&&response.status()===200)
+        await Promise.all([received,refresh.click()])
+        await list.getByText('服务端没有返回此类型的能力。',{exact:true}).waitFor()
+        assert.equal(await rows.count(),0)
+        await snapshot('P8服务端真实返回空能力列表')
+      } finally { await page.unroute(matches,empty) }
+      const retryAndCompare=async()=>{
+        const ids=page.waitForResponse(response=>response.request().method()==='GET'&&matches(new URL(response.url()))&&response.status()===200)
+        await Promise.all([ids,refresh.click()])
+        await loading.waitFor({state:'hidden'})
+        assert.deepEqual(await renderedIds(),originalIds,'a retry must restore the same server IDs exactly once')
+      }
+      await retryAndCompare()
+      for(const status of [500,403]){
+        const fail=route=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({code:'qa_catalog_read'})})
+        await page.route(matches,fail)
+        try {
+          const response=page.waitForResponse(result=>result.request().method()==='GET'&&matches(new URL(result.url()))&&result.status()===status)
+          await Promise.all([response,refresh.click()])
+          await failure.waitFor()
+          await loading.waitFor({state:'hidden'})
+          assert.equal(await rows.count(),0,'failed catalog reads must leave no stale capability toggle or run action')
+          assert.equal(await list.getByText('服务端没有返回此类型的能力。',{exact:true}).count(),0)
+          await snapshot('P8能力目录读取 '+status+' 时清除旧操作并给出重试')
+        } finally { await page.unroute(matches,fail) }
+        await failure.getByRole('button',{name:'重试',exact:true}).click()
+        await loading.waitFor({state:'hidden'})
+        assert.deepEqual(await renderedIds(),originalIds)
+        await snapshot('P8能力目录读取 '+status+' 后恢复原服务端清单')
+      }
+      return {startingRows:originalIds.length,emptyState:true,loadingState:true,failedStatuses:[500,403],retryIds:originalIds}
+    }],
     ['AC-SYS-001-01','安全与备份','显示本机访问边界和真实监听地址',async()=>{await visit('安全与备份');const body=await page.locator('.system-grid').innerText();assert.match(body,/本机访问|令牌保护/);assert.match(body,/127\.0\.0\.1|0\.0\.0\.0|localhost/);await snapshot('P8本地鉴权边界')}],
     ['AC-SYS-001-02','安全与备份','系统信息读取错误提供恢复路径',async()=>{await visit('安全与备份');await context.setOffline(true);try{await tab('刷新状态').click();await page.getByRole('alert').waitFor();await snapshot('P8安全信息错误态')}finally{await context.setOffline(false)}await tab('刷新状态').click();}],
     ['AC-SYS-002-01','模型与权限','权限 fail-closed 由服务端策略和会话作用域显示',async()=>{await visit('模型与权限');assert.equal(await page.getByLabel('作用会话').inputValue(),'main');assert.ok(['ask','auto','never'].includes(await page.getByLabel('操作审批').inputValue()));await snapshot('P8权限审批策略与会话作用域')}],
@@ -85,6 +221,6 @@ export async function run({page,context,check,snapshot}) {
     ['AC-SYS-006-01','运维与安装','安装证据展示真实版本、系统并下载校验便携包',async()=>{await visit('运维与安装');const body=await page.locator('.system-grid').innerText();assert.match(body,/INSTALLATION EVIDENCE/);assert.match(body,/本机单用户|令牌保护/);const packageInfo=await page.evaluate(async()=>fetch('/api/system/package').then(r=>r.json()));assert.equal(packageInfo.package.available,true,'current native package should be offered for download');const downloadEvent=page.waitForEvent('download');await page.getByRole('button',{name:'下载校验版便携包'}).click();const download=await downloadEvent;assert.match(download.suggestedFilename(),/\.zip$/);await snapshot('P8校验版便携包已下载');return {version:packageInfo.package.version,platform:packageInfo.package.os+'/'+packageInfo.package.arch,filename:download.suggestedFilename(),nativeEvidence:'TestUnitSystemPortableZipContainsByteVerifiedBinaryAndLauncher; core/native-smoke.json (downloaded launcher booted)'}}],
     ['AC-SYS-006-02','运维与安装','安装说明准确指向平台对应的离线安装与升级方法',async()=>{await visit('运维与安装');const pkg=await page.evaluate(async()=>fetch('/api/system/package').then(r=>r.json()));assert.equal(typeof pkg.package.available,'boolean');const body=await page.locator('.system-grid').innerText();if(pkg.package.os==='windows'){assert.match(body,/deploy\/install\.ps1 -Package/);assert.match(body,/deploy\/upgrade\.ps1 -Package/);assert.match(body,/deploy\/upgrade\.ps1 -Rollback/)}else{assert.match(body,/macOS\/Linux：解压便携 ZIP/);assert.match(body,/随包启动脚本/);assert.match(body,/离线部署脚本/)}await snapshot('P8平台安装与离线升级说明');return {platform:pkg.package.os,available:pkg.package.available,instructions:body.match(/Windows：[\s\S]+|macOS\/Linux：[\s\S]+/)?.[0]}}],
   ]
-  const critical=new Set(['AC-SET-001-01','AC-SET-002-01','AC-SYS-001-01','AC-SYS-001-02','AC-SYS-002-01','AC-SYS-002-02','AC-SYS-004-01','AC-SYS-004-02','AC-SYS-006-01','AC-SYS-006-02'])
+  const critical=new Set(['AC-SET-001-01','AC-SET-001-02','AC-SET-002-01','AC-SET-003-01','AC-SET-003-02','AC-SET-006-02','AC-SYS-001-01','AC-SYS-001-02','AC-SYS-002-01','AC-SYS-002-02','AC-SYS-004-01','AC-SYS-004-02','AC-SYS-006-01','AC-SYS-006-02'])
   for(const [id,section,title,run] of checks) await check({id,scope:critical.has(id)?'full':'partial',title,run})
 }

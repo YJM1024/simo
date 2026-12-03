@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { request } from '../api';
 import { applyPreferences, preferenceText, savePreferencesWithStatus, useAppPreferences } from '../preferences';
 type Model = {
@@ -16,6 +16,18 @@ type Model = {
   };
   restartRequired: boolean;
 };
+function isModel(value: unknown): value is Model {
+  if (!value || typeof value !== 'object') return false;
+  const model = value as Partial<Model>;
+  const pending = model.pending;
+  return typeof model.mode === 'string' && typeof model.provider === 'string' &&
+    typeof model.name === 'string' && typeof model.maxOutputTokens === 'number' &&
+    Number.isFinite(model.maxOutputTokens) && model.maxOutputTokens >= 0 &&
+    typeof model.credentialConfigured === 'boolean' && typeof model.editable === 'boolean' &&
+    typeof model.modeEditable === 'boolean' && typeof model.nameEditable === 'boolean' &&
+    typeof model.restartRequired === 'boolean' && (pending == null ||
+      (typeof pending.mode === 'string' && typeof pending.name === 'string'));
+}
 type Permission = {
   mode?: string;
   policy?: string;
@@ -192,6 +204,9 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
+    setModel(null);
+    setMode('mock');
+    setName('');
     setPermission(null);
     setPermissionError('');
     setInfo(null);
@@ -207,9 +222,7 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
     setLogsError('');
     try {
       const [modelRes, infoResponse, backupRes] = await Promise.all([
-        request<{
-          model: Model;
-        }>('/api/settings/model'),
+        request<unknown>('/api/settings/model'),
         request<unknown>('/api/system/info'),
         request<{
           backups?: Backup[];
@@ -219,10 +232,13 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
           };
         }>('/api/system/backups'),
       ]);
+      if (!modelRes || typeof modelRes !== 'object' || !isModel((modelRes as { model?: unknown }).model))
+        throw new Error(text('服务未返回有效模型配置；请刷新重试', 'The server returned an invalid model configuration. Refresh to retry.'));
+      const selectedModel = (modelRes as { model: Model }).model;
       if (!isSystemInfo(infoResponse)) throw new Error('系统信息服务未返回有效状态；请刷新重试');
-      setModel(modelRes.model);
-      setMode(modelRes.model.mode);
-      setName(modelRes.model.name);
+      setModel(selectedModel);
+      setMode(selectedModel.mode);
+      setName(selectedModel.pending?.name ?? selectedModel.name);
       setInfo(infoResponse);
       setNextBefore(0);
       setBackups(backupRes.backups ?? []);
@@ -243,6 +259,9 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
       }
     }
     catch (cause) {
+      setModel(null);
+      setMode('mock');
+      setName('');
       setPermission(null);
       setPermissionError('');
       setInfo(null);
@@ -876,6 +895,7 @@ export function ToolsCapabilities(): React.ReactNode {
   const [args, setArgs] = useState('{}');
   const [runResult, setRunResult] = useState('');
   const [detail, setDetail] = useState<Capability | null>(null);
+  const skipCatalogEffect = useRef(false);
   const load = useCallback(async () => {
     setLoading(true); setError(''); setApprovalsKnown(false); setApprovals([]); setItems([]); setCategories([]); setNextCursor(''); setRegistryKnown(false); setMcpKnown(false); setMcpServers([]); try {
       const query = searchTerm ? `?q=${encodeURIComponent(searchTerm)}` : '';
@@ -917,7 +937,13 @@ export function ToolsCapabilities(): React.ReactNode {
       setLoading(false);
     }
   }, [english, sessionId, searchTerm]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (skipCatalogEffect.current) {
+      skipCatalogEffect.current = false;
+      return;
+    }
+    void load();
+  }, [load]);
   async function toggle(item: Capability) {
     if (!item.available)
       return; setBusy(item.id); setError(''); try {
@@ -938,7 +964,9 @@ export function ToolsCapabilities(): React.ReactNode {
     }
   }
   async function refresh() {
-    setError(''); setBusy('refresh'); setSearchInput(''); setSearchTerm(''); try {
+    setError(''); setBusy('refresh'); setSearchInput('');
+    if (searchTerm) { skipCatalogEffect.current = true; setSearchTerm(''); }
+    setItems([]); setCategories([]); setNextCursor(''); setRegistryKnown(false); setDetail(null); setRunTarget(null); try {
       const r = await request<{
         capabilities?: Capability[];
         categories?: CatalogCategory[];
@@ -1091,7 +1119,7 @@ export function ToolsCapabilities(): React.ReactNode {
             <h2>{text('能力清单', 'Capabilities')} <small>{registryKnown && items.length ? text(`${items.length} 项`, `${items.length} items`) : ''}</small>
             </h2>
           </div>
-        </div>{loading ? <p role="status">{text('正在读取本机能力清单…', 'Loading the local capability catalog…')}</p> : !registryKnown ? <p className="system-empty">{text('能力目录读取失败；重试以读取服务端状态。', 'Could not load the capability catalog. Retry to read the server state.')}</p> : shown.length === 0 ? <p className="system-empty">{text('服务端没有返回此类型的能力。', 'The server returned no capabilities for this type.')}</p> : <div className="capability-list">{shown.map(item => <article className={`capability-row ${!item.available ? 'unavailable' : ''}`} key={item.id}>
+        </div>{loading ? <p role="status">{text('正在读取本机能力清单…', 'Loading the local capability catalog…')}</p> : busy === 'refresh' ? <p role="status">{text('正在扫描本机能力目录…', 'Scanning the local capability catalog…')}</p> : !registryKnown ? <p className="system-empty">{text('能力目录读取失败；重试以读取服务端状态。', 'Could not load the capability catalog. Retry to read the server state.')}</p> : shown.length === 0 ? <p className="system-empty">{text('服务端没有返回此类型的能力。', 'The server returned no capabilities for this type.')}</p> : <div className="capability-list">{shown.map(item => <article className={`capability-row ${!item.available ? 'unavailable' : ''}`} key={item.id}>
           <div className="capability-main">
             <div className="capability-name">
               <strong>{item.name}</strong>
