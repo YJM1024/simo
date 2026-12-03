@@ -150,6 +150,9 @@ func (r *Recovery) prepare(ctx context.Context, dir, dbPath string, items []rest
 	}
 	id := journal.Pending.ID
 	if _, err := archiveMetadata(dir, id); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("备份文件不存在")
+		}
 		return err
 	}
 	temp, err := os.MkdirTemp(dir, ".apply-")

@@ -35,6 +35,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\package.ps1 -SkipBuil
 
 ### 2.2 安装（目标机）
 
+Windows 上可从「设置 → 运维与安装」下载 ZIP，直接作为本发行版 `deploy/install.ps1 -Package` 和 `deploy/upgrade.ps1 -Package` 的输入。直接解压启动也可使用包内 `start.cmd`。
+
+安装器校验 ZIP 中每个清单文件的大小及 SHA-256，并校验随附的 `.sha256` 文件。受管理的安装使用同发行版部署脚本自带的 `start.ps1`，验过的原始清单保留为 `package-manifest.json`。
+
 ```powershell
 # 解压 zip 后也可以直接双击 start.cmd（默认 mock 模式，无需 Key）
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy\install.ps1 `

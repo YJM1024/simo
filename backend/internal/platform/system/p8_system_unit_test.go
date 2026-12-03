@@ -179,7 +179,7 @@ func TestUnitP8RecoveryMissingDirectoryAndMalformedPendingAreSafe(t *testing.T) 
 	if err := json.Unmarshal(mustRead(t, filepath.Join(backupDir(cfg), "last-result.json")), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Success || result.ID != "manual-aaaaaaaaaaaaaaaaaaaaaaaa" || !strings.Contains(result.Error, "no such file") {
+	if result.Success || result.ID != "manual-aaaaaaaaaaaaaaaaaaaaaaaa" || result.Error != "备份文件不存在" {
 		t.Fatalf("missing archive result=%+v", result)
 	}
 	if _, err := os.Stat(filepath.Join(backupDir(cfg), "pending.json")); !errors.Is(err, os.ErrNotExist) {

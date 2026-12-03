@@ -23,6 +23,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'portable-package.ps1')
 function Fail([string]$m) { Write-Host ("[upgrade] ERROR: " + $m); exit 1 }
 function Info([string]$m) { Write-Host ("[upgrade] " + $m) }
 
@@ -76,57 +77,43 @@ if (-not $Package) { Fail "pass -Package <simo-...-win-x64.zip>" }
 $Package = [System.IO.Path]::GetFullPath($Package)
 if (-not (Test-Path $Package)) { Fail "package not found: $Package" }
 
-# ---------------------------------------------------------------- verify package
-$shaFile = $Package + '.sha256'
-if (Test-Path $shaFile) {
-  $expected = ((Get-Content $shaFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
-  $actual = (Get-FileHash -Path $Package -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($expected -ne $actual) { Fail "zip sha256 mismatch (expected $expected, got $actual)" }
-  Info "zip sha256 ok"
-}
-$stage = Join-Path ([System.IO.Path]::GetTempPath()) ("simo-upgrade-" + [guid]::NewGuid().ToString('N').Substring(0, 10))
-New-Item -ItemType Directory -Force -Path $stage | Out-Null
-Expand-Archive -Path $Package -DestinationPath $stage -Force
-$manifestPath = Join-Path $stage 'manifest.json'
-if (-not (Test-Path $manifestPath)) { Fail "manifest.json missing in package" }
-$manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
-$newVersion = [string]$manifest.version
-if ($newVersion -notmatch '^[A-Za-z0-9][0-9A-Za-z._-]{0,63}$') { Fail "package has an invalid version identifier" }
-if ($newVersion -eq [string]$cur.version) { Fail "package version already installed: $newVersion" }
-if (-not (Test-Path (Join-Path $stage 'start.ps1'))) { Fail "start.ps1 missing in package" }
-$exeStage = Join-Path $stage 'simo.exe'
-if (-not (Test-Path $exeStage)) { Fail "simo.exe missing in package" }
-if (-not $manifest.exeSha256 -or ((Get-FileHash -Path $exeStage -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$manifest.exeSha256).ToLowerInvariant())) {
-  Fail "simo.exe sha256 mismatch against manifest"
-}
-Info "target version: $newVersion (current: $($cur.version))"
+$stage = Join-Path ([System.IO.Path]::GetTempPath()) ("simo-upgrade-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+  $manifest = Expand-SimoPortablePackage $Package $stage
+  $newVersion = [string]$manifest.version
+  if ($newVersion -eq [string]$cur.version) { Fail "package version already installed: $newVersion" }
+  Info "target version: $newVersion (current: $($cur.version))"
 
-# ---------------------------------------------------------------- stop + backup
-Stop-Installed $startPs1
+  # ---------------------------------------------------------------- stop + backup
+  Stop-Installed $startPs1
 
-$backupZip = ''
-if (-not $SkipBackup -and (Test-Path $backupPs1)) {
-  Info "pre-upgrade backup ..."
-  $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $backupPs1 -DataDir $DataDir -Name 'pre-upgrade' 2>&1 | Out-String
-  $m = [regex]::Match($out, '(?m)^BACKUP_ZIP=(.+?)\s*$')
-  if ($m.Success) { $backupZip = $m.Groups[1].Value.Trim() }
-  if (-not $backupZip) {
-    $m2 = [regex]::Match($out, '(?m)^\[backup\]\s+zip:\s+(.+?)\s+\(')
-    if ($m2.Success) { $backupZip = $m2.Groups[1].Value.Trim() }
+  $backupZip = ''
+  if (-not $SkipBackup -and (Test-Path $backupPs1)) {
+    Info "pre-upgrade backup ..."
+    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $backupPs1 -DataDir $DataDir -Name 'pre-upgrade' 2>&1 | Out-String
+    $m = [regex]::Match($out, '(?m)^BACKUP_ZIP=(.+?)\s*$')
+    if ($m.Success) { $backupZip = $m.Groups[1].Value.Trim() }
+    if (-not $backupZip) {
+      $m2 = [regex]::Match($out, '(?m)^\[backup\]\s+zip:\s+(.+?)\s+\(')
+      if ($m2.Success) { $backupZip = $m2.Groups[1].Value.Trim() }
+    }
+    if (-not $backupZip -or -not (Test-Path $backupZip)) {
+      Fail ("pre-upgrade backup failed (no BACKUP_ZIP path captured). Aborting before any version switch. Output: " + $out)
+    }
+    Info ("backup: " + $backupZip)
+  } elseif (-not $SkipBackup) {
+    Fail "backup.ps1 missing; the data snapshot is required before an upgrade"
   }
-  if (-not $backupZip -or -not (Test-Path $backupZip)) {
-    Fail ("pre-upgrade backup failed (no BACKUP_ZIP path captured). Aborting before any version switch. Output: " + $out)
-  }
-  Info ("backup: " + $backupZip)
-} elseif (-not $SkipBackup) {
-  Fail "backup.ps1 missing; the data snapshot is required before an upgrade"
-}
 
-# ---------------------------------------------------------------- install new version
-$versionsRoot = Join-Path $InstallDir 'versions'
-$newApp = Join-Path $versionsRoot $newVersion
-New-Item -ItemType Directory -Force -Path $newApp | Out-Null
-Copy-Item -Path (Join-Path $stage '*') -Destination $newApp -Recurse -Force
+  # ---------------------------------------------------------------- install new version
+  $versionsRoot = Join-Path $InstallDir 'versions'
+  $newApp = Join-Path $versionsRoot $newVersion
+  New-Item -ItemType Directory -Force -Path $newApp | Out-Null
+  Copy-Item -Path (Join-Path $stage '*') -Destination $newApp -Recurse -Force
+} finally {
+  Remove-Item -LiteralPath $stage -Recurse -Force
+}
 
 $prevRecord = [ordered]@{
   version = [string]$cur.version; appDir = [string]$cur.appDir; dataDir = $DataDir; port = $Port

@@ -207,6 +207,11 @@ to point to another data directory. On a fresh installation without credentials
 the launcher writes a mock-mode configuration. To use a provisioned provider,
 configure your local credentials and select the model in Settings.
 
+On Windows the downloaded ZIP also works with the trusted deployment scripts
+supplied with your Simo release. Pass it to deploy\install.ps1 -Package for a
+fresh install or deploy\upgrade.ps1 -Package for an upgrade. The previous
+version and its data backup are available through deploy\upgrade.ps1 -Rollback.
+
 For an offline upgrade, first create a backup from Settings. Stop Simo, extract
 the new release separately, then start it with the same SIMO_HOME. The previous
 binary remains in its previous directory. Keep the verified data backup with
