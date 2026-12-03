@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	coretask "simo/internal/core/task"
 )
@@ -23,12 +24,31 @@ func TestIntegrationP4RealTaskPublishesStableArtifactsSeparateFromEditableWorksp
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
-	site := i95TaskModelSite(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var formalWriteArgs atomic.Value
+	site := i95TaskModelSite(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request i95ModelRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, "could not decode the model request", http.StatusBadRequest)
+			return
+		}
+		if len(request.Messages) > 0 && strings.HasPrefix(request.Messages[0].Content, "判断用户消息是否已引出") {
+			i95ModelEvents(w, `{"choices":[{"delta":{"content":"{}"}}]}`, "[DONE]")
+			return
+		}
 		switch calls.Add(1) {
 		case 1:
 			i95ModelEvents(w, fmt.Sprintf(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"publish-ledger","type":"function","function":{"name":"write","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args), "[DONE]")
 		case 2:
 			i95ModelEvents(w, fmt.Sprintf(`{"choices":[{"delta":{"content":%q}}]}`, summary), "[DONE]")
+		case 3:
+			parameters, _ := formalWriteArgs.Load().(string)
+			if parameters == "" {
+				http.Error(w, "missing formal artifact input", http.StatusInternalServerError)
+				return
+			}
+			i95ModelEvents(w, fmt.Sprintf(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"rewrite-formal","type":"function","function":{"name":"write","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, parameters), "[DONE]")
+		case 4:
+			i95ModelEvents(w, `{"choices":[{"delta":{"content":"正式交付物保持原样。"}}]}`, "[DONE]")
 		default:
 			http.Error(w, "task replayed after completion", 500)
 		}
@@ -82,6 +102,36 @@ func TestIntegrationP4RealTaskPublishesStableArtifactsSeparateFromEditableWorksp
 		t.Fatal("formal snapshot did not preserve the approved source bytes")
 	}
 	report := loadArtifact(coretask.ArtifactDeliveryKindInternal, "_internal", "report-attempt-1.md")
+	published, err := site.sandbox.ResolveArtifact(filepath.FromSlash(user.relative))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRequest, err := json.Marshal(map[string]string{"file_path": published, "content": "an attempted replacement"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	formalWriteArgs.Store(string(writeRequest))
+	i95HTTP(t, site, "POST", "/api/chat", map[string]string{"sessionId": "main", "text": "检查刚交付的台账。"}, 202)
+	i95AwaitWithin(t, "formal artifact protection receipt", 30*time.Second, func() bool {
+		var denied, replied int
+		err := site.db.QueryRow(t.Context(), `SELECT
+			(SELECT COUNT(*) FROM events WHERE type='tool.call' AND json_extract(payload,'$.sessionId')='main'
+				AND json_extract(payload,'$.tool')='write' AND json_extract(payload,'$.decision')='deny'
+				AND json_extract(payload,'$.result') LIKE '%已发布的任务产物只读%'),
+			(SELECT COUNT(*) FROM messages WHERE session_id='main' AND role='agent' AND status='done'
+				AND text='正式交付物保持原样。')`).Scan(&denied, &replied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return denied == 1 && replied == 1
+	})
+	if data, err := os.ReadFile(published); err != nil || sha256.Sum256(data) != user.checksum {
+		t.Fatalf("write attempt changed the official artifact: %q (%v)", data, err)
+	}
+	var pending int
+	if err := site.db.QueryRow(t.Context(), `SELECT COUNT(*) FROM approvals WHERE status='pending'`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("write against a formal artifact opened an approval: %d (%v)", pending, err)
+	}
 	seed := p4Site{site.app, t}
 	seed.addArtifact("prior-workspace", "main", "旧工作区.md", "main/output/旧工作区.md", "workspace", "user_delivery", []byte("旧工作区内容"), 1)
 	seed.addArtifact("prior-legacy", "main", "旧交付.md", "旧交付.md", "legacy_artifacts", "user_delivery", []byte("旧归档内容"), 2)
@@ -169,7 +219,7 @@ func TestIntegrationP4RealTaskPublishesStableArtifactsSeparateFromEditableWorksp
 	i95HTTP(t, site, "POST", approve, map[string]string{"decision": "allow_once"}, 409)
 	var currentRows int
 	if err := site.db.QueryRow(t.Context(), "SELECT count(*) FROM task_artifacts WHERE task_id=?", task.ID).Scan(&currentRows); err != nil ||
-		currentRows != 2 || calls.Load() != 2 {
+		currentRows != 2 || calls.Load() != 4 {
 		t.Fatalf("restart or approval replay changed published rows: %d (%v), model calls=%d", currentRows, err, calls.Load())
 	}
 }

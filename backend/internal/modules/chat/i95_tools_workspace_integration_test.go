@@ -69,6 +69,26 @@ func TestIntegrationI95ToolsWorkspaceEditUsesFreshSessionObservation(t *testing.
 		t.Fatalf("root session reused child's read observation: %q", got)
 	}
 	assertPath(original)
+	requested := fiveCall(t, site.chat, site.work, "edit", map[string]any{
+		"path": name, "old_string": "item", "new_string": "checked", "replace_all": true,
+	})
+	vanished := getPending(site.work, requested)
+	parked := path + ".parked"
+	if err := os.Rename(path, parked); err != nil {
+		t.Fatal(err)
+	}
+	response := fiveHTTP(t, mux, "POST", "/api/approvals/"+vanished+"?sessionId="+site.work,
+		map[string]string{"decision": "allow_once"}, http.StatusOK)
+	if outcome, _ := response["result"].(string); !strings.Contains(outcome, "FS_STALE_VERSION") {
+		t.Fatalf("approval after removing the observed file did not report its stale version: %v", response)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("approving the stale edit recreated the original path: %v", err)
+	}
+	if err := os.Rename(parked, path); err != nil {
+		t.Fatal(err)
+	}
+	assertPath(original)
 	write(latest)
 	if got := edit(site.work, "item", true); !strings.Contains(got, "FS_STALE_VERSION") {
 		t.Fatalf("stale approval overwrote a changed file: %q", got)

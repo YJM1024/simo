@@ -215,6 +215,13 @@ func TestIntegrationP9ModelDiscoversScopedDocumentationAndReassemblesBoundedDeta
 	if !strings.Contains(metadata, "workspace-read") || strings.Contains(metadata, "本月分类账") {
 		t.Fatalf("metadata-only load included unrequested content or omitted requested permissions: %s", metadata)
 	}
+	content := model(site.work, "catalog_load", map[string]any{"id": id, "include": []string{"content"}})
+	if !strings.Contains(content, "本月分类账") || strings.Contains(content, "workspace-read") || strings.Contains(content, `"permissions"`) {
+		t.Fatalf("content-only load returned unrelated permissions: %s", content)
+	}
+	if listing := model(site.work, "catalog_list", map[string]any{"budget": 1}); !strings.Contains(listing, "catalog_budget_exceeded") {
+		t.Fatalf("root taxonomy exceeded an explicit model budget: %s", listing)
+	}
 	const budget = 300
 	offset := 0
 	assembled := strings.Builder{}
@@ -246,7 +253,18 @@ func TestIntegrationP9ModelDiscoversScopedDocumentationAndReassemblesBoundedDeta
 	if raw := model(site.work, "catalog_load", map[string]any{"id": id, "budget": 1}); !strings.Contains(raw, "catalog_budget_exceeded") {
 		t.Fatalf("a one-byte budget yielded an unbounded result: %q", raw)
 	}
+	if raw := model(site.work, "catalog_load", map[string]any{"id": id, "offset": unicodeOffset - 1, "budget": 145}); !strings.Contains(raw, "catalog_budget_exceeded") {
+		t.Fatalf("a page unable to fit the next complete UTF-8 rune returned %q", raw)
+	}
+	page := p9Request(t, mux, "GET", base+"?limit=1", nil, 200)
+	cursor, _ := page["nextCursor"].(string)
+	if cursor == "" {
+		t.Fatalf("operator could not retain a resume position before catalog change: %v", page)
+	}
 	p9Request(t, mux, "PUT", base+"/"+id, map[string]bool{"enabled": false}, 200)
+	if raw := model(site.work, "catalog_list", map[string]any{"cursor": cursor}); !strings.Contains(raw, "目录已变化") || !strings.Contains(raw, "catalog_failed") {
+		t.Fatalf("stale model cursor did not report directory refresh required: %q", raw)
+	}
 	if raw := model(site.work, "catalog_load", map[string]any{"id": id}); !strings.Contains(raw, "catalog_not_found") {
 		t.Fatalf("disabled capability remained model-visible: %q", raw)
 	}
