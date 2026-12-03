@@ -184,6 +184,57 @@ func TestIntegrationP8PendingRestoreRepairsAMissingDatabase(t *testing.T) {
 	}
 }
 
+func TestIntegrationP8RecoveryKeepsLiveDataIfCandidateMetadataFailsAtStartup(t *testing.T) {
+	current := openSystemFixture(t, t.TempDir(), false)
+	candidate := openSystemFixture(t, t.TempDir(), false)
+	const backups = "/api/system/backups"
+	const startupError = "candidate metadata is temporarily unwritable"
+	writeSystemData(t, current, "original operator data")
+	writeSystemData(t, candidate, "verified but unstartable candidate")
+	if err := candidate.db.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `CREATE TRIGGER refuse_platform_metadata BEFORE INSERT ON schema_migrations
+			WHEN NEW.module='__platform__'
+			BEGIN SELECT RAISE(ABORT, 'candidate metadata is temporarily unwritable'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	exported := decodeSystem[systemBackupResponse](t, candidate.call(t, http.MethodPost, backups, nil, 201)).Backup
+	archive := candidate.call(t, http.MethodGet, backups+"/"+exported.ID+"/download", nil, 200).Body.Bytes()
+	imported := decodeSystem[systemBackupResponse](t, current.call(t, http.MethodPost, backups+"/import", archive, 201)).Backup
+	current.call(t, http.MethodPost, backups+"/"+imported.ID+"/restore", []byte(`{"confirm":true}`), 202)
+	if err := current.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	recovery := NewRecovery(current.cfg)
+	prepared := false
+	db, err := sqlite.OpenWithMaintenance(current.cfg.DBPath, func(path string) error {
+		if err := recovery.Prepare(t.Context(), path); err != nil {
+			return err
+		}
+		prepared = true
+		return nil
+	}, recovery.RollbackUncommitted)
+	if db != nil {
+		_ = db.Close()
+	}
+	if db != nil || !prepared || err == nil || !strings.Contains(err.Error(), startupError) {
+		t.Fatalf("the prepared candidate was accepted or rejected before metadata initialization: db=%v prepared=%v err=%v", db, prepared, err)
+	}
+
+	reopened := openSystemFixture(t, current.cfg.Home, true)
+	assertSystemData(t, reopened, "original operator data")
+	response := decodeSystem[systemBackupResponse](t, reopened.call(t, http.MethodGet, backups, nil, 200))
+	if response.Pending != nil || response.LastResult == nil || response.LastResult.ID != imported.ID || response.LastResult.Success ||
+		!strings.Contains(response.LastResult.Error, "已保留原数据") {
+		t.Fatalf("metadata failure did not produce the operator's actual recovery receipt: %+v", response)
+	}
+	if actual := reopened.call(t, http.MethodGet, backups+"/"+imported.ID+"/download", nil, 200).Body.Bytes(); !bytes.Equal(actual, archive) {
+		t.Fatal("failed startup modified the imported archive")
+	}
+}
+
 func TestIntegrationP8RestoreStorageFailuresKeepCurrentDataAndAllowVerifiedRetry(t *testing.T) {
 	for _, scenario := range []struct {
 		name      string
