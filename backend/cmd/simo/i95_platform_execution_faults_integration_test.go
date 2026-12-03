@@ -62,10 +62,22 @@ func TestIntegrationOfflineWorkerRecoversItsAtomicTaskAndStepWrites(t *testing.T
 			site := i95OpenOfflineFaultSite(t, cfg, &capture)
 			i95ExecSQL(t, site.db, `CREATE TRIGGER refuse_offline_transition `+fault.sql+
 				` BEGIN SELECT RAISE(ABORT,'offline transition storage unavailable'); END`)
+			startedAt := time.Now()
 			item := i95StartTask(t, site, fault.title)
+			trace := os.Getenv("SIMO_QA_OFFLINE_WORKER_TRACE") == "1"
+			if trace {
+				t.Logf("offline worker trigger=%q task=%s submitted_at=%s", fault.name, item.ID, startedAt.Format(time.RFC3339Nano))
+				defer func() {
+					i95LogOfflineTaskState(t, site, item.ID, startedAt,
+						strings.Contains(capture.snapshot(), "offline transition storage unavailable"))
+				}()
+			}
 			i95Await(t, "the offline worker encountered its configured SQLite fault", func() bool {
 				return strings.Contains(capture.snapshot(), "offline transition storage unavailable")
 			})
+			if trace {
+				i95LogOfflineTaskState(t, site, item.ID, startedAt, true)
+			}
 			base := "/api/sessions/main/tasks/" + item.ID
 			if fault.freshAttempt {
 				i95ReadTask(t, site, item.ID, func(task coretask.Task) bool { return task.Status == coretask.StatusFailed && task.EndMessageID != "" })
@@ -91,7 +103,13 @@ func TestIntegrationOfflineWorkerRecoversItsAtomicTaskAndStepWrites(t *testing.T
 				}
 				site = i95OpenOfflineFaultSite(t, cfg, &i95LogCapture{})
 			}
+			status := ""
 			after := i95ReadTask(t, site, item.ID, func(task coretask.Task) bool {
+				if trace && task.Status != status {
+					t.Logf("offline worker resumed HTTP status=%s attempt=%d report=%s end=%s elapsed=%s",
+						task.Status, task.Attempt, task.ReportMessageID, task.EndMessageID, time.Since(startedAt))
+					status = task.Status
+				}
 				return task.Status == fault.final && task.EndMessageID != ""
 			})
 			wantStarts := 1
@@ -118,6 +136,40 @@ func TestIntegrationOfflineWorkerRecoversItsAtomicTaskAndStepWrites(t *testing.T
 				}
 			}
 		})
+	}
+}
+
+func i95LogOfflineTaskState(t *testing.T, site i95LiveSite, id string, started time.Time, injected bool) {
+	t.Helper()
+	path := "/api/sessions/main/tasks/" + id
+	resp, data, httpErr := i95HTTPCall(t.Context(), site, "GET", path, nil)
+	var visible struct{ Task coretask.Task }
+	decodeErr := json.Unmarshal(data, &visible)
+	var status, waiting, begin, end string
+	var attempt int
+	sqlErr := site.db.QueryRow(t.Context(), `SELECT status,waiting_reason,attempt,report_message_id,end_message_id
+		FROM tasks WHERE id=?`, id).Scan(&status, &waiting, &attempt, &begin, &end)
+	t.Logf("offline worker observation elapsed=%s fault_injected=%t HTTP=%d status=%s attempt=%d raw_http_err=%v decode_err=%v SQLite=(status=%s waiting=%s attempt=%d begin=%s end=%s err=%v)",
+		time.Since(started), injected, resp, visible.Task.Status, visible.Task.Attempt, httpErr, decodeErr,
+		status, waiting, attempt, begin, end, sqlErr)
+	rows, err := site.db.Query(t.Context(), `SELECT id,at,type FROM events WHERE
+		json_extract(payload,'$.taskId')=? OR json_extract(payload,'$.id')=? ORDER BY id`, id, id)
+	if err != nil {
+		t.Logf("offline worker event query: %v", err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var seq, at int64
+		var kind string
+		if err := rows.Scan(&seq, &at, &kind); err != nil {
+			t.Logf("offline worker event read: %v", err)
+			return
+		}
+		t.Logf("offline worker event id=%d at_ms=%d type=%s", seq, at, kind)
+	}
+	if err := rows.Err(); err != nil {
+		t.Logf("offline worker event iteration: %v", err)
 	}
 }
 

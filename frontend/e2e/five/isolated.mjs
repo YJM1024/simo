@@ -112,7 +112,7 @@ for (const [index,suite] of suites.entries()) {
     if (build[key]) env[key]=build[key]
   }
   if (suite==='p5-ranking') Object.assign(env,{SIMO_RECALL_R2:'0',SIMO_RECALL_VECTOR:'0'})
-  const modelFixture=suite==='p2-recovery-restart'?'p2-recovery':suite
+  const modelFixture=suite==='p2-recovery-restart'?'p2-recovery':suite==='p9-boundaries'?'p9':suite
   const productURL='http://'+address
   const provider=['p1-progress','p1-content','p1-stop','p1-wire','p1-queues','p2-file','p2-recovery','p4-more','p8','p9'].includes(modelFixture)
     ?await startFixture(modelFixture,suite==='p1-stop'?productURL:undefined):null

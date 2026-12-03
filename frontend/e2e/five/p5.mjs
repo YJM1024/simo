@@ -17,12 +17,19 @@ export async function run({ page, context, check, snapshot }) {
     await close()
     const chat = page.getByRole('textbox', { name: '消息输入框' })
     await page.locator('aside.inspector[data-session="'+sessionId+'"]').waitFor()
+    await button('停止').waitFor({state:'hidden',timeout:30000})
     const sessionMessages=page.locator('.conversation-scroll [data-session-id="'+sessionId+'"]')
     const previous = await sessionMessages.and(page.locator('.from-agent')).count()
+    const accepted=page.waitForResponse(response=>response.request().method()==='POST' &&
+      new URL(response.url()).pathname==='/api/chat' &&
+      response.request().postDataJSON().sessionId===sessionId,{timeout:35000})
     await chat.fill(text)
-    await page.getByRole('button', { name: '发送', exact: true }).click()
+    const [response]=await Promise.all([accepted,button('发送').click({timeout:30000})])
+    assert.equal(response.status(),202)
     await sessionMessages.and(page.locator('.from-user')).filter({ hasText:text }).waitFor()
-    await sessionMessages.and(page.locator('.from-agent')).nth(previous).waitFor()
+    await sessionMessages.and(page.locator('.from-agent')).nth(previous).locator('.msg-text')
+      .filter({hasText:/\S/}).waitFor({timeout:30000})
+    await button('停止').waitFor({state:'hidden',timeout:30000})
   }
   await check({id:'AC-MEM-001-01',scope:'full',title:'通过对话写入记忆并按作用域检索同一条事实',run:async()=>{
     await page.locator('aside.inspector[data-session="main"]').waitFor()

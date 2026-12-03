@@ -247,9 +247,9 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     }
     await request.waitFor({timeout:1000})
     if(index===1) await snapshot('生成审批-'+spec.kind)
-    const decision=page.waitForResponse(response=>response.request().method()==='POST' && new URL(response.url()).pathname.startsWith('/api/approvals/'))
-    await request.getByRole('button',{name:'允许本次生成'}).click()
-    const response=await decision
+    const decision=page.waitForResponse(response=>response.request().method()==='POST' &&
+      new URL(response.url()).pathname.startsWith('/api/approvals/'),{timeout:40000})
+    const [response]=await Promise.all([decision,request.getByRole('button',{name:'允许本次生成'}).click()])
     const readyAt=Date.now()
     assert.equal(response.status(),200)
     if (!visibleWithin) {

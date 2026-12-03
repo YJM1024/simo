@@ -21,7 +21,7 @@ async function install(baseURL) {
   const dbPath=realpathSync(path.join(home,'simo.db'))
   assert.equal(path.dirname(dbPath),home)
   const sessions={}
-  for (const label of ['详情','空角标','十个','十一个','混合筛选','三个分组','六四分组','八节点','二十一节点']) {
+  for (const label of ['详情','空角标','十个','十一个','混合筛选','三个分组','六四分组','五十一项分页','八节点','二十一节点']) {
     const title='状态样例-'+label+'-'+randomUUID().slice(0,8)
     const res=await fetch(new URL('/api/sessions',baseURL),{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({title,parentId:'main',draft:false})})
@@ -84,6 +84,10 @@ async function install(baseURL) {
     for (const [status,size] of [['done',6],['running',4]]) {
       for(const index of sequence(size)) task(sessions['六四分组'],index,'核对 '+status+' '+index,status)
     }
+    const paged=sequence(51).map(index=>{
+      const title='已完成分页任务 '+String(index).padStart(2,'0')
+      return {id:task(sessions['五十一项分页'],index,title,'done'),title}
+    })
     const graph=[]
     for(const [i,state] of ['done','done','done','done','running','pending','failed','pending'].entries()) {
       graph.push(task(sessions['八节点'],i,'复核节点 '+(i+1),state,'plan',[],i===7?[graph[6]]:[]))
@@ -104,7 +108,7 @@ async function install(baseURL) {
     for (const [label,session] of Object.entries(sessions))
       fixture.sessions[label]={id:session.id,...count.get({session:session.id})}
     db.exec('COMMIT')
-    return {sessions,plan,explore,steps,graph,large,mixed,groups,now,fixture}
+    return {sessions,plan,explore,steps,graph,large,mixed,groups,paged,now,fixture}
   } catch(error) {
     db.exec('ROLLBACK')
     throw error
@@ -233,8 +237,8 @@ export async function run({page,baseURL,check,snapshot}) {
     }
     return {session:f.sessions['混合筛选'].id,observed,sampleMs:300}
   }})
-  await check({id:'AC-TASK-001-01',scope:'partial',method,
-    title:'从任务页按执行状态分组，未展开的三组与页面自然加载的 taskLimit=3 投影逐项一致',run:async()=>{
+  await check({id:'AC-TASK-001-01',scope:'full',method,
+    title:'默认三行和任务投影响应一致，展开最多50条，显式下一页可读第51条并还原顺序',run:async()=>{
     const session=f.sessions['三个分组'].id
     const response=page.waitForResponse(r=>{
       const u=new URL(r.url())
@@ -248,6 +252,8 @@ export async function run({page,baseURL,check,snapshot}) {
     await rows.nth(2).waitFor()
     assert.equal(await rows.count(),3)
     assert.equal(await groups.locator('.task-row').count(),3)
+    assert.equal(projection.taskItems.length,3)
+    assert.deepEqual((await groups.locator('.exec-title').allInnerTexts()).sort(),projection.taskItems.map(item=>item.title).sort())
     const observed=[]
     for (const [label,state] of [['已完成','done'],['进行中','running'],['未开始','pending']]) {
       const row=rows.filter({has:page.getByText(label,{exact:true})})
@@ -262,7 +268,47 @@ export async function run({page,baseURL,check,snapshot}) {
     }
     await snapshot('任务页的三个执行状态分组与真实投影一致')
     await pane.getByRole('button',{name:'返回任务列表'}).click()
-    return {session,source:res.url(),taskLimit:3,observed}
+    const large=f.sessions['五十一项分页'].id
+    await selectTasks('五十一项分页')
+    await pane.getByRole('button',{name:'按执行状态分组',exact:true}).click()
+    const done=groups.locator('.exec-group').filter({has:page.getByText('已完成',{exact:true})})
+    await done.locator('.exec-count').getByText('3/51',{exact:true}).waitFor()
+    assert.equal(await done.locator('.task-row').count(),3)
+    const firstResponse=page.waitForResponse(r=>{
+      const u=new URL(r.url())
+      return r.status()===200 && u.pathname==='/api/sessions/'+large+'/spec-projection' && u.searchParams.get('taskLimit')==='50'
+    })
+    await done.locator('.exec-head').click()
+    const largeProjection=(await (await firstResponse).json()).tasks.done
+    await done.locator('.exec-count').getByText('50/51',{exact:true}).waitFor()
+    const idByTitle=new Map(f.paged.map(item=>[item.title,item.id]))
+    const ordered=async()=> (await done.locator('.task-row .exec-title').allInnerTexts())
+      .map(title=>({title,id:idByTitle.get(title)}))
+    const first=await ordered()
+    assert.equal(first.length,50)
+    assert.deepEqual(first,largeProjection.items.map(item=>({id:item.id,title:item.title})))
+    await snapshot('默认3项展开后上限严格为50项')
+    const secondResponse=page.waitForResponse(r=>{
+      const u=new URL(r.url())
+      return r.status()===200 && u.pathname==='/api/sessions/'+large+'/spec-projection/tasks/done'
+    })
+    const [tailResponse]=await Promise.all([secondResponse,done.getByRole('button',{name:'下一页',exact:true}).click()])
+    assert.equal(new URL(tailResponse.url()).searchParams.get('after'),first.at(-1).id)
+    const tail=await tailResponse.json()
+    assert.equal(tail.items.length,1)
+    await done.locator('.exec-count').getByText('1/51',{exact:true}).waitFor()
+    const second=await ordered()
+    assert.deepEqual(second,tail.items.map(item=>({id:item.id,title:item.title})))
+    assert.deepEqual([...first,...second].map(item=>item.id).sort(),f.paged.map(item=>item.id).sort())
+    assert.equal(await done.getByRole('button',{name:'下一页',exact:true}).isDisabled(),true)
+    await snapshot('实际下一页显示单独的第51条任务')
+    await done.getByRole('button',{name:'上一页',exact:true}).click()
+    await done.locator('.exec-count').getByText('50/51',{exact:true}).waitFor()
+    assert.deepEqual(await ordered(),first)
+    await snapshot('上一页原有50条标识和顺序完整保留')
+    await pane.getByRole('button',{name:'返回任务列表'}).click()
+    return {session,source:res.url(),taskLimit:3,observed,paged:{session:large,firstCount:first.length,secondCount:second.length,
+      firstIds:first.map(item=>item.id),tail:second[0],previousPageRetained:true}}
   }})
   await check({id:'AC-CONV-008-05',scope:'full',method,title:'六项和四项任务都在一秒内展开，补取 500 保持此前三条且可原位重试',run:async()=>{
     const session=f.sessions['六四分组'].id

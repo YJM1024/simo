@@ -28,7 +28,7 @@ export async function startFixture(scenario,browserTarget) {
       res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(stops))
       return
     }
-    if(scenario==='p1-stop' && req.method==='GET' && req.url==='/acceptance/streams') {
+    if(['p1-stop','p1-queues'].includes(scenario) && req.method==='GET' && req.url==='/acceptance/streams') {
       res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(
         Object.fromEntries([...streams].map(([key,stream])=>[key,{openedAt:stream.openedAt,disconnectedAt:stream.disconnectedAt,released:stream.released}]))))
       return
@@ -41,6 +41,18 @@ export async function startFixture(scenario,browserTarget) {
       }
       stream.released=true
       stream.response.end(frame({content:'并行查看继续完成。'})+frame({},'stop')+'data: [DONE]\n\n')
+      res.writeHead(204).end()
+      return
+    }
+    const release=scenario==='p1-queues' && req.method==='POST' && /^\/acceptance\/release\/([a-z0-9-]+)$/.exec(req.url)
+    if(release) {
+      const stream=streams.get(release[1])
+      if(!stream || stream.disconnectedAt || stream.released) {
+        res.writeHead(409).end()
+        return
+      }
+      stream.released=true
+      stream.response.end(frame({content:'前置验收任务已完成。'})+frame({},'stop')+'data: [DONE]\n\n')
       res.writeHead(204).end()
       return
     }

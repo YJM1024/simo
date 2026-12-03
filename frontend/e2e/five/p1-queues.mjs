@@ -68,6 +68,71 @@ export async function run({page,baseURL,check,snapshot}) {
     await page.getByRole('button',{name:'关闭任务详情'}).click()
     return {session,taskId:task.id,history:history.length,elapsed,context:actual.context}
   }})
+  await check({id:'AC-CONV-009-14',scope:'full',title:'独立释放真实前置执行流，记录 all、any、each 的任务开始时间和累计次数',run:async()=>{
+    const model=new URL(process.env.SIMO_BASE_URL)
+    const observations=[]
+    for(const mode of ['all','any','each']){
+      const session=await create('依赖启动语义 '+mode)
+      await pick(session,true)
+      const keys=[1,2,3].map(number=>mode+'-'+number)
+      const {tasks:created}=await body('POST',tasks(session),201,{mode:'plan',tasks:[
+        ...keys.map(key=>({key,title:'前置任务 QA-PREREQ-'+key})),
+        {key:'join',title:'依赖合并 '+mode,dependsOn:keys,joinMode:mode},
+      ]})
+      assert.equal(created.length,4)
+      const joined=created.at(-1)
+      const loaded=async()=> (await detail(session,joined.id)).task
+      await poll(async()=>{
+        const response=await fetch(new URL('/acceptance/streams',model),{signal:AbortSignal.timeout(2000)})
+        assert.equal(response.status,200)
+        const streams=await response.json()
+        return keys.every(key=>streams[key]?.openedAt && !streams[key].released)
+      },Date.now()+18000,'三个实际前置执行流未各自等在调度点')
+      const finished=[]
+      const attempts=[]
+      for(const [index,key] of keys.entries()){
+        const release=await fetch(new URL('/acceptance/release/'+key,model),{method:'POST',signal:AbortSignal.timeout(2000)})
+        assert.equal(release.status,204)
+        const before=await poll(async()=>{
+          const {task}=await detail(session,created[index].id)
+          return task.status==='done' && task.finishedAt?task:false
+        },Date.now()+18000,'释放的实际前置没有结束')
+        finished.push(before.finishedAt)
+        const mustRun=mode==='each' || mode==='all' && index===2 || mode==='any' && index===0
+        if(mustRun){
+          const expected=mode==='each'?index+1:1
+          const complete=await poll(async()=>{
+            const task=await loaded()
+            return task.status==='done' && task.triggerCount===expected?task:false
+          },Date.now()+18000,'依赖任务没有完成预期触发 '+mode+' '+expected)
+          assert(complete.startedAt>=before.finishedAt)
+          attempts.push({predecessorFinishedAt:before.finishedAt,startedAt:complete.startedAt,
+            delay:complete.startedAt-before.finishedAt,attempt:complete.attempt,triggerCount:complete.triggerCount})
+        } else if(mode==='all'){
+          const task=await loaded()
+          assert.equal(task.startedAt??0,0)
+          assert.equal(task.waitingReason,'dependency')
+        }
+      }
+      const terminal=await loaded()
+      assert.equal(terminal.triggerCount,mode==='each'?3:1)
+      assert.equal(terminal.attempt,mode==='each'?4:1)
+      const button=page.getByRole('button',{name:'任务图',exact:true})
+      await button.click()
+      const graph=page.getByRole('dialog',{name:'任务图'})
+      await graph.locator('.task-graph-node').filter({hasText:'依赖合并 '+mode}).waitFor()
+      await snapshot('三个前置实际结束后的任务依赖图 '+mode)
+      await graph.getByRole('button',{name:'关闭任务图'}).click()
+      observations.push({mode,session,joined:joined.id,finished,attempts})
+    }
+    const any=observations.find(item=>item.mode==='any').attempts[0]
+    if(any.delay>500) {
+      const error=new Error('首个前置结束到实际 any 任务 startedAt 为 '+any.delay+'ms，超过合同的 500ms。')
+      error.observed=observations
+      throw error
+    }
+    return observations
+  }})
   await check({id:'AC-CONV-009-15',scope:'full',title:'接口取消前置任务后完整观察 30 秒，下游仍未开始且页面只有一张对应汇总卡',run:async()=>{
     const session=await create('取消后下游保持等待')
     await pick(session,true)
