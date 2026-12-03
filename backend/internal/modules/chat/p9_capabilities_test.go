@@ -892,6 +892,7 @@ func TestIntegrationP9WebUsesValidatedAddressAndProvidesNetworkErrorBoundaries(t
 	site := newFollowupSite(t, llm.NewMock())
 	site.chat.mockMode = false
 	var pinned []string
+	const unreachable = "93.184.216.36:80"
 	site.chat.webResolver = webResolveFunc(func(_ context.Context, hostname string) ([]net.IPAddr, error) {
 		switch hostname {
 		case "public.fixture.test":
@@ -900,13 +901,17 @@ func TestIntegrationP9WebUsesValidatedAddressAndProvidesNetworkErrorBoundaries(t
 			return []net.IPAddr{{IP: net.ParseIP("100.64.0.10")}}, nil
 		case "empty.fixture.test":
 			return nil, nil
+		case "invalid-dns.fixture.test":
+			return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}, {}}, nil
+		case "offline.fixture.test":
+			return []net.IPAddr{{IP: net.ParseIP("93.184.216.36")}}, nil
 		}
 		return nil, fmt.Errorf("no known fixture for %s", hostname)
 	})
 	site.chat.webDial = func(_ context.Context, _, address string) (net.Conn, error) {
 		pinned = append(pinned, address)
-		if address == "93.184.216.34:80" {
-			return nil, fmt.Errorf("first validated address unavailable")
+		if address == "93.184.216.34:80" || address == unreachable {
+			return nil, fmt.Errorf("validated address unavailable")
 		}
 		conn, response := net.Pipe()
 		go func() {
@@ -924,6 +929,8 @@ func TestIntegrationP9WebUsesValidatedAddressAndProvidesNetworkErrorBoundaries(t
 				fmt.Fprint(response, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 0\r\n\r\n")
 			case "/server-error":
 				fmt.Fprint(response, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+			case "/incomplete":
+				fmt.Fprint(response, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 40\r\n\r\nshort body")
 			case "/loop":
 				fmt.Fprint(response, "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n")
 			case "/private":
@@ -939,10 +946,15 @@ func TestIntegrationP9WebUsesValidatedAddressAndProvidesNetworkErrorBoundaries(t
 		{"http://public.fixture.test/limited", "code=rate_limited"},
 		{"http://public.fixture.test/binary", "code=unsupported_content"},
 		{"http://public.fixture.test/server-error", "code=upstream_error"},
+		{"http://public.fixture.test/incomplete", "读取正文失败"},
 		{"http://public.fixture.test/loop", "code=redirect_limit"},
 		{"http://public.fixture.test/private", "code=ssrf_denied"},
 		{"http://unroutable.fixture.test/", "code=ssrf_denied"},
 		{"http://empty.fixture.test/", "code=network_error"},
+		{"http://invalid-dns.fixture.test/", "拒绝内网解析结果"},
+		{"http://public.fixture.test:1080/public", "拒绝内网地址或非公开 HTTP 端口"},
+		{"http://offline.fixture.test/", "连接公开网页失败"},
+		{"http://public.fixture.test/public", "public bytes"},
 	} {
 		reservation := p9Request(t, mux, "POST", "/api/capabilities/web_fetch/run", map[string]any{
 			"sessionId": site.work, "arguments": map[string]any{"url": fixture.url},
@@ -955,10 +967,16 @@ func TestIntegrationP9WebUsesValidatedAddressAndProvidesNetworkErrorBoundaries(t
 	if len(pinned) < 2 || pinned[0] != "93.184.216.34:80" || pinned[1] != "93.184.216.35:80" {
 		t.Fatalf("transport didn't connect to validated IP addresses: %v", pinned)
 	}
+	offlineAttempts := 0
 	for _, address := range pinned {
-		if address != "93.184.216.34:80" && address != "93.184.216.35:80" {
+		if address == unreachable {
+			offlineAttempts++
+		} else if address != "93.184.216.34:80" && address != "93.184.216.35:80" {
 			t.Fatalf("transport attempted unvalidated address %s", address)
 		}
+	}
+	if offlineAttempts != 1 {
+		t.Fatalf("an approved but failed connection made %d attempts, want one", offlineAttempts)
 	}
 }
 
@@ -1086,6 +1104,24 @@ func TestIntegrationP9StreamableHTTPSNegotiatesSessionAcrossActualApprovedToolFl
 	})
 	mux := http.NewServeMux()
 	site.chat.Register(mux)
+	// Connecting the server and discovering its tools must not enable them
+	// until the operator's setting can be persisted.
+	p9Request(t, mux, "GET", "/api/capabilities/mcp", nil, 200)
+	blockedSettings := filepath.Join(site.chat.sandbox.Home, "capabilities.local.json")
+	if err := os.Mkdir(blockedSettings, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p9Request(t, mux, "PUT", "/api/capabilities/mcp/stream", map[string]any{"enabled": true}, 500)
+	p9Request(t, mux, "POST", "/api/capabilities/mcp.stream.echo/run", map[string]any{
+		"sessionId": site.work, "arguments": map[string]any{},
+	}, 404)
+	if len(calls) != 3 || calls[2] != "tools/list" {
+		t.Fatalf("failed settings write had effects beyond discovery: %v", calls)
+	}
+	if err := os.Remove(blockedSettings); err != nil {
+		t.Fatal(err)
+	}
+	calls = calls[:0]
 	enabled := p9Request(t, mux, "PUT", "/api/capabilities/mcp/stream", map[string]any{"enabled": true}, 200)["server"].(map[string]any)
 	if enabled["toolCount"] != float64(1) {
 		t.Fatalf("streamable HTTPS discovery failed: %v", enabled)

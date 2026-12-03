@@ -58,6 +58,48 @@ func TestIntegrationP8RecoveryRejectsADifferentValidArchiveReusingTheConfirmedNa
 	}
 }
 
+func TestIntegrationP8RecoveryKeepsCurrentDataWhenTheConfirmedArchiveDisappears(t *testing.T) {
+	home := t.TempDir()
+	fixture := openSystemFixture(t, home, false)
+	const route, confirm = "/api/system/backups", `{"confirm":true}`
+	writeSystemData(t, fixture, "保存到另一个磁盘的备份")
+	backup := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route, nil, 201)).Backup
+	portable := fixture.call(t, http.MethodGet, route+"/"+backup.ID+"/download", nil, 200).Body.Bytes()
+	writeSystemData(t, fixture, "操作员正在使用的现有数据")
+	fixture.call(t, http.MethodPost, route+"/"+backup.ID+"/restore", []byte(confirm), 202)
+	if err := os.Remove(filepath.Join(backupDir(fixture.cfg), backup.ID+".zip")); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	firstRestart := openSystemFixture(t, home, true)
+	assertSystemData(t, firstRestart, "操作员正在使用的现有数据")
+	state := decodeSystem[systemBackupResponse](t, firstRestart.call(t, http.MethodGet, route, nil, 200))
+	if len(state.Backups) != 0 || state.Pending != nil || state.LastResult == nil || state.LastResult.Success ||
+		state.LastResult.ID != backup.ID || !strings.Contains(state.LastResult.Error, "备份文件不存在") {
+		t.Fatalf("missing file did not leave a clear recovery outcome: %+v", state)
+	}
+	imported := decodeSystem[systemBackupResponse](t, firstRestart.call(t, http.MethodPost, route+"/import", portable, 201)).Backup
+	if imported.ID == backup.ID || !imported.Available {
+		t.Fatalf("new operator import must be a separate available backup: %+v", imported)
+	}
+	state = decodeSystem[systemBackupResponse](t, firstRestart.call(t, http.MethodGet, route, nil, 200))
+	if state.Pending != nil {
+		t.Fatalf("new import reused the old user's confirmation: %+v", state.Pending)
+	}
+	firstRestart.call(t, http.MethodPost, route+"/"+imported.ID+"/restore", []byte(confirm), 202)
+	if err := firstRestart.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	secondRestart := openSystemFixture(t, home, true)
+	assertSystemData(t, secondRestart, "保存到另一个磁盘的备份")
+	state = decodeSystem[systemBackupResponse](t, secondRestart.call(t, http.MethodGet, route, nil, 200))
+	if state.Pending != nil || state.LastResult == nil || !state.LastResult.Success || state.LastResult.ID != imported.ID {
+		t.Fatalf("a newly approved import was not restored on restart: %+v", state)
+	}
+}
+
 func TestIntegrationP8RecoveryRestoresCurrentGenerationAfterARealDirectorySwapFailure(t *testing.T) {
 	home := t.TempDir()
 	fixture := openSystemFixture(t, home, false)
