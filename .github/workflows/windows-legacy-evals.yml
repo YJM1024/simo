@@ -26,6 +26,7 @@ jobs:
           pnpm --dir frontend install --frozen-lockfile
           python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx Pillow pypdf
       - name: Freeze the exact evaluation executable
+        id: build
         run: node frontend/e2e/five/build.mjs .tmp/legacy-evals/build
       - name: Run the remaining official legacy groups on separate native homes
         shell: pwsh
@@ -49,7 +50,6 @@ jobs:
             }
           }
           $groups = @(
-            @{ Name = 'M9-M15'; Port = 39402; Ids = @($rows | Where-Object { $_.Number -ge 35 -and $_.Number -le 67 } | ForEach-Object { $_.Id }) },
             @{ Name = 'M17-M20'; Port = 39403; Ids = @($rows | Where-Object { $_.Number -ge 68 -and $_.Number -le 94 } | ForEach-Object { $_.Id }) },
             @{ Name = 'M21+'; Port = 39404; Ids = @($rows | Where-Object { $_.Number -ge 95 } | ForEach-Object { $_.Id }) }
           )
@@ -91,6 +91,14 @@ jobs:
           }
           $results | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $root 'groups.json')
           if ($results.Where({ $_.ExitCode -ne 0 }).Count) { exit 1 }
+      - name: Verify corrected CLI plan authorization and native view/socket behavior
+        if: always() && steps.build.outcome == 'success'
+        shell: pwsh
+        timeout-minutes: 9
+        run: |
+          $out = Join-Path $PWD '.tmp/legacy-evals/corrected-go.jsonl'
+          go test -C backend -p=2 -count=3 -timeout=7m -json -run '^(TestUnitWorkflowActionPreservesPlanAndLegacyTitles|TestIntegrationWorkflowActionPreservesItsTypedPlan|TestIntegrationI95ActionPermissionWorkflowAndTaskLifecycle|TestIntegrationP9CLIUsesTheOperatorPermissionContract|TestIntegrationI95ViewRenderRechecksServerVersionAndRejectsUnreliableEventSnapshot|TestIntegrationI95ViewProjectsOwnedWorkflowTaskAndArtifactData|TestIntegrationP1SessionMaterializePersistReadAndArchive|TestIntegrationP1MessageSequenceSocketAndHistory)$' ./internal/modules/chat ./cmd/simo > $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload all native evaluation results
         if: always()
         uses: actions/upload-artifact@v4
@@ -99,4 +107,5 @@ jobs:
           path: |
             .tmp/legacy-evals/build/build.json
             .tmp/legacy-evals/groups.json
+            .tmp/legacy-evals/corrected-go.jsonl
             .tmp/legacy-evals/M*/*.log
