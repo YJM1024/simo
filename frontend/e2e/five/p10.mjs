@@ -5,7 +5,10 @@ import path from 'node:path'
 export async function run({page, check, snapshot, out}) {
   const button=name=>page.getByRole('button',{name,exact:true})
   await button('工作台').click()
-  await page.getByRole('region',{name:'指标仪表盘'}).getByText('窗口内暂无指标').waitFor()
+  const initialDashboard=page.getByRole('region',{name:'指标仪表盘'})
+  await initialDashboard.getByText('窗口内暂无指标').waitFor()
+  const initialMetricsText=await initialDashboard.innerText()
+  assert.doesNotMatch(initialMetricsText,/完成率\s+\d+\.\d+%|一次完成\s+\d+\.\d+%/,'empty metric windows must not invent task-quality percentages')
   await snapshot('P10真实空窗口反馈')
   await button('对话').click()
   const marker='验收指标样本-'+Date.now()
@@ -120,6 +123,9 @@ export async function run({page, check, snapshot, out}) {
     const csv=readFileSync(target,'utf8')
     assert.ok(statSync(target).size>20,'downloaded CSV must have durable content')
     assert.match(csv,/date,messages,turns,tasks,failures,totalTokens/)
+    const csvRows=csv.replace(/^\uFEFF/,'').trim().split(/\r?\n/)
+    assert.equal(csvRows.length,8,'7-day export must include seven data rows plus the header')
+    assert.ok(csvRows.slice(1).some(row=>row.split(',').slice(1).some(value=>Number(value)>0)),'CSV must contain the real sampled metrics rather than only a header')
     await snapshot('P10对比告警与CSV导出')
     await page.reload(); await button('工作台').click()
     const dashboardAfterReload=page.getByRole('region',{name:'指标仪表盘'})
@@ -129,36 +135,71 @@ export async function run({page, check, snapshot, out}) {
     await dashboardAfterReload.getByRole('alert').filter({hasText:'回复耗时 p90达到告警阈值'}).waitFor()
     return {download:target,filename:download.suggestedFilename(),bytes:statSync(target).size,header:csv.split(/\r?\n/)[0],alertThreshold:await persisted.inputValue(),alertMetric:await dashboardAfterReload.getByLabel('告警指标').inputValue()}
   }})
-  await check({id:'AC-METRIC-001-02',scope:'partial',title:'指标导出可用且空缺以明确状态显示',run:async()=>{
-    const dashboard=page.getByRole('region',{name:'指标仪表盘'})
-    const text=await dashboard.innerText()
-    assert.match(text,/无数据|样本不足|部分数据|指标仪表盘/)
-    await snapshot('P10样本状态与异常反馈')
-    return {hasVisibleState:true}
-  }})
-  await check({id:'AC-METRIC-002-02',scope:'partial',title:'任务质量样本不足保持显式而不显示虚假比例',run:async()=>{
+  await check({id:'AC-METRIC-002-02',scope:'full',title:'零样本无虚假质量比率且真实任务计入质量分母',run:async()=>{
     const text=await page.getByRole('region',{name:'指标仪表盘'}).innerText()
-    assert.match(text,/无数据|样本不足|部分数据/)
+    assert.match(initialMetricsText,/窗口内暂无指标/)
+    assert.doesNotMatch(initialMetricsText,/完成率\s+\d+\.\d+%|一次完成\s+\d+\.\d+%/)
+    assert.match(text,/完成率 .*\(1\/2\)|完成率 .*\(\d+\/\d+\)/)
     await snapshot('P10任务质量边界')
     return {visible:true}
   }})
-  await check({id:'AC-METRIC-003-02',scope:'partial',title:'指标读取错误显示错误态和重试入口',run:async()=>{
+  let serviceErrorVerified=false
+  let permissionErrorVerified=false
+  let permissionExportBlocked=false
+  let offlineMessageVerified=false
+  await check({id:'AC-METRIC-003-02',scope:'full',title:'服务错误、权限拒绝和离线状态都安全可辨并可重试',run:async()=>{
     await page.route('**/api/metrics*',route=>route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({ok:false,error:'验收模拟读取失败'})}))
-    await button('对话').click(); await button('工作台').click()
     const dashboard=page.getByRole('region',{name:'指标仪表盘'})
-    const error=dashboard.getByRole('alert').filter({hasText:'指标暂不可用'})
-    await error.waitFor()
-    await error.getByText('指标服务暂不可用，请稍后重试。').waitFor()
-    assert.doesNotMatch(await error.innerText(),/验收模拟读取失败|internal|stack/i,'metrics errors must not expose backend details')
+    await dashboard.getByRole('button',{name:'刷新指标'}).click()
+    const assertFailure=async(message,privateMarker)=>{
+      const alert=dashboard.getByRole('alert').filter({hasText:'指标暂不可用'})
+      await alert.waitFor()
+      await alert.getByText(message).waitFor()
+      const visible=await alert.innerText()
+      assert.doesNotMatch(visible,new RegExp(privateMarker,'i'),'metrics errors must not expose backend details')
+      assert.equal(await dashboard.getByRole('button',{name:'导出 CSV'}).isDisabled(),true,'stale metric rows cannot be exported during a failed refresh')
+      return alert
+    }
+    let error=await assertFailure('指标服务暂不可用，请稍后重试。','验收模拟读取失败')
+    serviceErrorVerified=true
     const retry=error.getByRole('button',{name:'重试'})
     await retry.waitFor()
     await snapshot('P10指标接口错误和重试')
     await page.unroute('**/api/metrics*')
     await retry.click()
     await page.getByRole('heading',{name:'每日趋势'}).waitFor()
-    return {errorAndRetry:true,recoveredAfterRetry:true}
+    await page.route('**/api/metrics*',route=>route.fulfill({status:403,contentType:'application/json',body:JSON.stringify({error:'insufficient_scope',detail:'internal-forbidden-detail'})}))
+    await dashboard.getByRole('button',{name:'刷新指标'}).click()
+    error=await assertFailure('当前账号没有查看指标的权限。','internal-forbidden-detail')
+    permissionErrorVerified=true
+    permissionExportBlocked=await dashboard.getByRole('button',{name:'导出 CSV'}).isDisabled()
+    await snapshot('P10指标403权限错误')
+    await page.unroute('**/api/metrics*')
+    await error.getByRole('button',{name:'重试'}).click()
+    await page.getByRole('heading',{name:'每日趋势'}).waitFor()
+    await page.route('**/api/metrics*',route=>route.abort('failed'))
+    await dashboard.getByRole('button',{name:'刷新指标'}).click()
+    error=await assertFailure('网络连接失败，请检查连接后重试。','ERR_FAILED')
+    offlineMessageVerified=true
+    await snapshot('P10指标断网错误')
+    await page.unroute('**/api/metrics*')
+    await error.getByRole('button',{name:'重试'}).click()
+    await page.getByRole('heading',{name:'每日趋势'}).waitFor()
+    return {serviceError:true,forbiddenError:true,offlineError:true,permissionExportBlocked,offlineMessageVerified,recoveredAfterRetry:true}
   }})
-  await check({id:'AC-METRIC-004-02',scope:'partial',title:'指标窄屏键盘可达且无外层横向溢出',run:async()=>{
+  await check({id:'AC-METRIC-001-02',scope:'full',title:'空窗口不造假且服务错误、权限和断网可恢复',run:async()=>{
+    const dashboard=page.getByRole('region',{name:'指标仪表盘'})
+    const text=await dashboard.innerText()
+    assert.match(initialMetricsText,/窗口内暂无指标/)
+    assert.doesNotMatch(initialMetricsText,/完成率\s+\d+\.\d+%|一次完成\s+\d+\.\d+%/)
+    assert.match(text,/无数据|样本不足|部分数据|指标仪表盘/)
+    assert.equal(serviceErrorVerified,true)
+    assert.equal(permissionErrorVerified,true)
+    assert.equal(offlineMessageVerified,true)
+    await snapshot('P10样本状态与异常恢复')
+    return {emptyState:true,serviceErrorVerified,permissionErrorVerified,offlineMessageVerified}
+  }})
+  await check({id:'AC-METRIC-004-02',scope:'full',title:'指标窄屏键盘可达且无外层横向溢出',run:async()=>{
     await page.setViewportSize({width:375,height:812})
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth)
     assert.equal(overflow,false,'指标页面不得造成外层横向溢出')
@@ -167,16 +208,28 @@ export async function run({page, check, snapshot, out}) {
     await page.setViewportSize({width:1600,height:1000})
     return {horizontalOverflow:overflow,keyboard:true}
   }})
-  await check({id:'AC-METRIC-005-02',scope:'partial',title:'明细错误与无数据状态可见',run:async()=>{
-    const text=await page.getByRole('region',{name:'指标仪表盘'}).innerText()
-    assert.match(text,/明细|暂无趋势数据/)
-    await snapshot('P10明细边界状态')
-    return {detailsVisible:true}
+  await check({id:'AC-METRIC-005-02',scope:'full',title:'明细在错误状态隐藏旧数据并可重试恢复',run:async()=>{
+    const dashboard=page.getByRole('region',{name:'指标仪表盘'})
+    await page.route('**/api/metrics*',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'fixture-detail-unavailable'})}))
+    await dashboard.getByRole('button',{name:'刷新指标'}).click()
+    const error=dashboard.getByRole('alert').filter({hasText:'指标暂不可用'})
+    await error.waitFor()
+    assert.match(await error.innerText(),/指标服务暂不可用/)
+    assert.equal(await dashboard.getByRole('table').count(),0,'stale details must be hidden while metrics are unavailable')
+    assert.equal(await dashboard.getByRole('button',{name:'导出 CSV'}).isDisabled(),true)
+    await snapshot('P10明细错误隐藏旧快照')
+    await page.unroute('**/api/metrics*')
+    await error.getByRole('button',{name:'重试'}).click()
+    await dashboard.getByRole('table').first().waitFor()
+    await snapshot('P10明细重试恢复')
+    return {detailsHiddenDuringFailure:true,restoredAfterRetry:true}
   }})
-  await check({id:'AC-METRIC-006-02',scope:'partial',title:'CSV 导出异常与权限提示边界',run:async()=>{
+  await check({id:'AC-METRIC-006-02',scope:'full',title:'错误和403权限状态禁止导出旧指标，恢复后仍可导出',run:async()=>{
     const button=page.getByRole('region',{name:'指标仪表盘'}).getByRole('button',{name:'导出 CSV'})
     assert.equal(await button.isEnabled(),true)
+    assert.equal(permissionExportBlocked,true,'403 must remove access to stale CSV data')
+    assert.equal(offlineMessageVerified,true,'offline must be distinguished from service errors')
     await snapshot('P10导出入口和可用状态')
-    return {exportAvailable:true,permissionBoundary:'backend export route is not applicable; download is generated in browser'}
+    return {exportAvailable:true,permissionExportBlocked,offlineMessageVerified}
   }})
 }

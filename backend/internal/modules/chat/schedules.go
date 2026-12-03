@@ -421,7 +421,7 @@ func (m *Module) fireSchedule(s Schedule, due int64, manual bool) error {
 		err = tx.QueryRowContext(ctx, `UPDATE schedules SET last_run_at = MAX(?, last_run_at + 1),
 			last_status = 'running', run_count = run_count + 1, next_run_at = ?,
 			enabled = CASE WHEN trigger_type = 'once' THEN 0 ELSE enabled END, updated_at = ?
-			WHERE id = ? AND (? OR (enabled=1 AND next_run_at=?))
+			WHERE id = ? AND last_status <> 'running' AND (? OR (enabled=1 AND next_run_at=?))
 			RETURNING last_run_at`, now, next, now, s.ID, manual, due).Scan(&s.LastRunAt)
 		if err != nil {
 			return err
@@ -431,7 +431,10 @@ func (m *Module) fireSchedule(s Schedule, due int64, manual bool) error {
 		claimed = err == nil
 		return err
 	})
-	if !manual && errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
+		// A competing request already claimed this run (or another run is still
+		// active). The transaction rolls back its ignored fire row, so retries
+		// remain idempotent even when their wall-clock milliseconds differ.
 		return nil
 	}
 	if err != nil || !claimed {

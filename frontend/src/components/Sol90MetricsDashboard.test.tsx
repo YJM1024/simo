@@ -28,7 +28,7 @@ it('指标缺测和部分采样有明确标注，明细保留公开字段并跳�
   }
   const switchWindow = vi.fn()
   metricMock.getMetrics.mockResolvedValue({ ...data, range: '30d' })
-  render(<MetricsDashboard state="partial" data={data} onWindowChange={switchWindow} />)
+  const { rerender } = render(<MetricsDashboard state="partial" data={data} onWindowChange={switchWindow} />)
   expect(screen.getByText(/今日未完整/)).toBeVisible()
   expect(screen.getByText('待埋点：首字延迟、任务重开')).toBeVisible()
   expect(screen.getByText('部分数据：任务完成、会话')).toBeVisible()
@@ -65,4 +65,13 @@ it('指标缺测和部分采样有明确标注，明细保留公开字段并跳�
   fireEvent.click(within(latency).getByText('延迟分位'))
   expect(within(latency).getByText('暂无数据')).toBeVisible()
   expect(within(latency).queryByRole('table')).toBeNull()
+
+  const retry = vi.fn()
+  rerender(<MetricsDashboard state="error" data={data} errorMessage="当前账号没有查看指标的权限。" onRetry={retry} />)
+  expect(screen.getByText('指标暂不可用')).toBeVisible()
+  expect(screen.getByText('当前账号没有查看指标的权限。')).toBeVisible()
+  expect(screen.getByRole('button', { name: '重试' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: '导出 CSV' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  expect(retry).toHaveBeenCalledOnce()
 })

@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
-import path from 'node:path'
 
-export async function run({page, check, snapshot, out}) {
+export async function run({page, check, snapshot}) {
   const button = name => page.getByRole('button',{name,exact:true})
   const goSchedules = async () => { await button('调度').click(); await page.getByRole('region',{name:'调度任务'}).waitFor() }
-  let failedScheduleTitle=''
   let failedSessionId=''
+  let emptyScheduleListSeen=false
   await check({id:'AC-SCHED-001-01',scope:'full',title:'真实创建、编辑、暂停与删除定时任务',run:async()=>{
     await button('调度').click()
     await page.getByRole('heading',{name:'新建定时任务'}).waitFor()
+    const empty=page.getByRole('region',{name:'调度任务'}).getByText('暂无定时任务')
+    if (await empty.count()) { await empty.waitFor(); emptyScheduleListSeen=true; await snapshot('P7调度真实空列表') }
     const title='验收调度-' + Date.now()
     await page.getByLabel('名称').fill(title)
     await page.getByLabel('执行内容').fill('仅用于验收的轻量执行')
@@ -30,50 +30,82 @@ export async function run({page, check, snapshot, out}) {
     return {title,deleted:true}
   }})
   await check({id:'AC-SCHED-002-01',scope:'full',title:'列表显示任务时区和下次运行时间',run:async()=>{
+    const form=page.locator('.schedule-form')
+    await form.getByLabel('重复规则').selectOption('daily')
+    await form.getByLabel('规则值').fill('09:00')
+    await form.getByLabel('时区').fill('America/Los_Angeles')
     const title='验收下次运行-'+Date.now()
-    await page.getByLabel('名称').fill(title)
-    await page.getByLabel('执行内容').fill('验证时区与下次运行时间')
-    await page.getByRole('button',{name:'创建任务'}).click()
+    await form.getByLabel('名称').fill(title)
+    await form.getByLabel('执行内容').fill('验证时区与下次运行时间')
+    const post=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/schedules')
+    await form.getByRole('button',{name:'创建任务'}).click()
+    const created=(await (await post).json()).schedule
     const card=page.locator('.schedule-card').filter({hasText:title})
     await card.waitFor()
     const body=await card.innerText()
     assert.match(body,/下次运行/)
-    assert.match(body,/Asia\/Shanghai|UTC/)
+    assert.match(body,/America\/Los_Angeles/)
+    const local=await page.evaluate(timestamp=>{
+      const parts=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'2-digit',minute:'2-digit',hourCycle:'h23',weekday:'short'}).formatToParts(new Date(timestamp))
+      return Object.fromEntries(parts.map(part=>[part.type,part.value]))
+    },created.nextRunAt)
+    assert.equal(local.hour,'09','next run must retain the selected IANA wall-clock hour')
+    assert.equal(local.minute,'00','next run must retain the selected IANA wall-clock minute')
+    assert.ok(created.nextRunAt>Date.now(),'next run must be in the future')
     await snapshot('P7下次运行与时区')
     page.once('dialog',d=>d.accept()); await card.getByRole('button',{name:'删除'}).click(); await card.waitFor({state:'detached'})
-    return {observed:body.slice(0,500)}
+    return {observed:body.slice(0,500),nextRunAt:created.nextRunAt,timezone:'America/Los_Angeles',localHour:local.hour,localMinute:local.minute}
   }})
-  await check({id:'AC-SCHED-003-01',scope:'full',title:'定时执行、立即运行和服务端执行计数',run:async()=>{
-    await page.locator('.schedule-form').getByLabel('重复规则').selectOption('interval')
-    await page.locator('.schedule-form').getByLabel('规则值').fill('5')
+  await check({id:'AC-SCHED-003-01',scope:'full',title:'真实到期调度完成并记录唯一执行结果',run:async()=>{
+    await page.locator('.schedule-form').getByLabel('重复规则').selectOption('once')
+    await page.locator('.schedule-form').getByLabel('规则值').fill(new Date(Date.now()+7000).toISOString())
     await page.locator('.schedule-form').getByLabel('时区').fill('UTC')
-    const title='验收立即运行-'+Date.now()
+    const title='验收到期调度-'+Date.now()
     await page.getByLabel('名称').fill(title)
-    await page.getByLabel('执行内容').fill('验收 run now')
+    await page.getByLabel('执行内容').fill('仅回复“调度执行完成”，不要调用工具。')
     const createdResponse=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/schedules')
     await page.getByRole('button',{name:'创建任务'}).click()
     const created=await (await createdResponse).json()
     const card=page.locator('.schedule-card').filter({hasText:title})
     await card.waitFor()
-    await page.waitForFunction(async(id)=>{const r=await fetch('/api/schedules');const d=await r.json();return d.schedules?.some(s=>s.id===id&&s.runCount>0)},created.schedule.id,{timeout:35000,polling:1000})
-    await card.getByRole('button',{name:'立即运行'}).click()
-    await page.getByRole('status').filter({hasText:'已触发运行'}).waitFor()
+    await page.waitForFunction(async(id)=>{const r=await fetch('/api/schedules');const d=await r.json();const s=d.schedules?.find(item=>item.id===id);return s?.lastStatus==='done'&&s.runCount===1},created.schedule.id,{timeout:45000,polling:500})
+    const automaticState=await page.evaluate(async id=>fetch('/api/schedules').then(r=>r.json()).then(d=>d.schedules.find(item=>item.id===id)),created.schedule.id)
+    assert.equal(automaticState.enabled,false,'one-time schedules must disable after their due execution')
     await page.getByRole('button',{name:'刷新',exact:true}).click()
     await snapshot('P7立即运行状态')
     const serverState=await (await page.evaluate(async()=>fetch('/api/schedules').then(r=>r.json()))).schedules.find(s=>s.id===created.schedule.id)
     page.once('dialog',d=>d.accept()); await card.getByRole('button',{name:'删除'}).click(); await card.waitFor({state:'detached'})
-    return {title,serverState}
+    assert.equal(serverState.lastStatus,'done')
+    assert.equal(serverState.runCount,1)
+    assert.equal(serverState.enabled,false)
+    return {title,serverState,execution:'real scheduled due tick completed',automaticState}
   }})
-  await check({id:'AC-SCHED-004-01',scope:'partial',title:'重复规则表单提供 IANA 时区与 cron 规则',run:async()=>{
+  await check({id:'AC-SCHED-004-01',scope:'full',title:'Cron 周期按照配置时区实际计算下次运行',run:async()=>{
     const form=page.locator('.schedule-form')
     await form.getByLabel('重复规则').selectOption('cron')
     await form.getByLabel('规则值').fill('0 9 * * 1-5')
     await form.getByLabel('时区').fill('America/Los_Angeles')
-    assert.equal(await form.getByLabel('时区').inputValue(),'America/Los_Angeles')
+    const title='验收洛杉矶Cron-'+Date.now()
+    await form.getByLabel('名称').fill(title)
+    await form.getByLabel('执行内容').fill('验证工作日 Cron 与洛杉矶时区')
+    const post=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/schedules')
+    await form.getByRole('button',{name:'创建任务'}).click()
+    const created=(await (await post).json()).schedule
+    const card=page.locator('.schedule-card').filter({hasText:title})
+    await card.waitFor()
+    assert.equal(created.trigger.timezone,'America/Los_Angeles')
+    const local=await page.evaluate(timestamp=>{
+      const parts=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'2-digit',minute:'2-digit',hourCycle:'h23',weekday:'short'}).formatToParts(new Date(timestamp))
+      return Object.fromEntries(parts.map(part=>[part.type,part.value]))
+    },created.nextRunAt)
+    assert.equal(local.hour,'09'); assert.equal(local.minute,'00')
+    assert.ok(['Mon','Tue','Wed','Thu','Fri'].includes(local.weekday),'cron next run must fall on a weekday in local time')
+    assert.match(await card.innerText(),/America\/Los_Angeles/)
     await snapshot('P7Cron时区配置')
-    return {trigger:'0 9 * * 1-5',timezone:'America/Los_Angeles'}
+    page.once('dialog',d=>d.accept()); await card.getByRole('button',{name:'删除'}).click(); await card.waitFor({state:'detached'})
+    return {trigger:'0 9 * * 1-5',timezone:'America/Los_Angeles',nextRunAt:created.nextRunAt,local}
   }})
-  await check({id:'AC-SCHED-004-02',scope:'partial',title:'非法时区与规则给出可见错误并允许修正',run:async()=>{
+  await check({id:'AC-SCHED-004-02',scope:'full',title:'非法时区与规则错误可见并可修正后保存',run:async()=>{
     const form=page.locator('.schedule-form')
     await form.getByLabel('重复规则').selectOption('daily')
     await form.getByLabel('规则值').fill('25:99')
@@ -85,7 +117,16 @@ export async function run({page, check, snapshot, out}) {
     await alert.waitFor()
     await snapshot('P7非法时区错误反馈')
     assert.match(await alert.innerText(),/失败|请求失败|时区|非法/)
-    return {error:(await alert.innerText()).slice(0,250)}
+    const error=(await alert.innerText()).slice(0,250)
+    await form.getByLabel('规则值').fill('09:00')
+    await form.getByLabel('时区').fill('Asia/Shanghai')
+    await form.getByLabel('名称').fill('修正后的有效规则')
+    await form.getByRole('button',{name:'创建任务'}).click()
+    const card=page.locator('.schedule-card').filter({hasText:'修正后的有效规则'})
+    await card.waitFor()
+    await snapshot('P7修正规则成功')
+    page.once('dialog',d=>d.accept()); await card.getByRole('button',{name:'删除'}).click(); await card.waitFor({state:'detached'})
+    return {error,recovered:true,createdAfterCorrection:true}
   }})
   await check({id:'AC-SCHED-005-01',scope:'full',title:'真实失败生成持久会话通知并提供重试入口',run:async()=>{
     await button('对话').click()
@@ -105,7 +146,6 @@ export async function run({page, check, snapshot, out}) {
     // pages should preserve its linked schedule target even if the sidebar tree
     // refresh is still settling.
     const title='失败通知-'+Date.now()
-    failedScheduleTitle=title
     const form=page.locator('.schedule-form')
     await form.getByLabel('名称').fill(title)
     await form.getByLabel('执行内容').fill('验证失败通知和重试定位')
@@ -121,23 +161,44 @@ export async function run({page, check, snapshot, out}) {
     await page.waitForFunction(async id=>{const r=await fetch('/api/schedules');const d=await r.json();return d.schedules?.some(s=>s.id===id&&s.lastStatus==='failed')},schedule.id,{timeout:15000,polling:500})
     await card.getByRole('alert').waitFor({timeout:12000})
     await snapshot('P7真实失败通知与重试入口')
-    await card.getByRole('button',{name:'重试'}).click()
-    await page.getByRole('status').filter({hasText:'已触发运行'}).waitFor()
-    await page.reload(); await button('调度').click()
-    const recovered=page.locator('.schedule-card').filter({hasText:title})
-    await recovered.getByRole('alert').waitFor({timeout:12000})
-    await recovered.getByRole('button',{name:'查看执行通知'}).click()
+    await card.getByRole('button',{name:'查看执行通知'}).click()
     await page.getByText(/定时任务投递失败/).first().waitFor()
-    await snapshot('P7重启后从会话读回失败回执')
-    return {scheduleId:schedule.id,sessionId,recoveredNotification:true,retry:true}
-  }})
-  await check({id:'AC-SCHED-001-02',scope:'partial',title:'调度列表空态与接口错误恢复入口',run:async()=>{
+    await snapshot('P7通知可从会话入口发现')
     await goSchedules()
-    await page.getByRole('button',{name:'刷新',exact:true}).click()
-    await page.getByRole('region',{name:'调度任务'}).waitFor()
-    await snapshot('P7列表恢复入口')
+    const restored=page.locator('.schedule-card').filter({hasText:title})
+    const unarchive=await page.evaluate(async id=>{
+      const response=await fetch(`/api/sessions/${encodeURIComponent(id)}/unarchive`,{method:'POST'})
+      return {status:response.status,body:await response.json()}
+    },sessionId)
+    assert.equal(unarchive.status,200,'the retry fixture must restore the associated session to writable state')
+    await restored.getByRole('button',{name:'重试'}).click()
+    await page.getByRole('status').filter({hasText:'已触发运行'}).waitFor()
+    await page.waitForFunction(async id=>{const response=await fetch('/api/schedules');if(!response.ok)return false;const item=(await response.json()).schedules?.find(row=>row.id===id);return item?.lastStatus==='done'&&item.runCount===2},schedule.id,{timeout:20000,polling:250})
+    const retryHistory=await page.evaluate(async id=>fetch(`/api/sessions/${encodeURIComponent(id)}/messages?scope=all`).then(r=>r.json()),sessionId)
+    const failureReceipts=(retryHistory.messages??[]).filter(message=>message.text?.includes('定时任务投递失败'))
+    const successfulReplies=(retryHistory.messages??[]).filter(message=>message.role==='agent'&&message.status==='done'&&!message.text?.includes('定时任务投递失败'))
+    assert.equal(failureReceipts.length,1,'retry must not duplicate the original failure notification')
+    assert.ok(successfulReplies.length>0,'successful retry must leave a durable assistant result in its linked session')
+    await snapshot('P7失败通知后重试成功')
+    return {scheduleId:schedule.id,sessionId,recoveredNotification:true,retry:true,retryResult:'done',failureReceiptCount:failureReceipts.length,successfulReplies:successfulReplies.length}
   }})
-  await check({id:'AC-SCHED-002-02',scope:'partial',title:'调度视图支持窄屏且错误可见',run:async()=>{
+  await check({id:'AC-SCHED-001-02',scope:'full',title:'空列表、接口错误提示和恢复入口真实可用',run:async()=>{
+    await goSchedules()
+    const region=page.getByRole('region',{name:'调度任务'})
+    assert.equal(emptyScheduleListSeen,true,'the new-user schedule state was observed before creating the first record')
+    await page.route('**/api/schedules',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'schedule fixture unavailable'})}))
+    await region.getByRole('button',{name:'刷新',exact:true}).click()
+    const error=region.getByRole('alert')
+    await error.waitFor()
+    assert.match(await error.innerText(),/失败|请求失败|读取/)
+    await snapshot('P7列表接口错误和重试')
+    await page.unroute('**/api/schedules')
+    await error.getByRole('button',{name:'重试'}).click()
+    await region.getByText(/暂无定时任务|失败通知-/).waitFor()
+    await snapshot('P7列表恢复入口')
+    return {emptyBeforeCreate:emptyScheduleListSeen,errorVisible:true,recovered:true}
+  }})
+  await check({id:'AC-SCHED-002-02',scope:'full',title:'时区列表在窄屏和键盘路径仍可完整操作',run:async()=>{
     await goSchedules()
     await page.setViewportSize({width:375,height:812})
     await page.getByRole('button',{name:'刷新',exact:true}).click()
@@ -149,22 +210,61 @@ export async function run({page, check, snapshot, out}) {
     await page.keyboard.press('Tab')
     await snapshot('P7窄屏键盘状态')
     await page.setViewportSize({width:1600,height:1000})
-    return {horizontalOverflow:overflow,navOverflow:navStyle.overflowX,labelsWrap:navStyle.wrap,keyboard:true}
+    return {horizontalOverflow:overflow,navOverflow:navStyle.overflowX,labelsWrap:navStyle.wrap,keyboard:true,timezoneList:await page.locator('.schedule-card').count()}
   }})
-  await check({id:'AC-SCHED-003-02',scope:'partial',title:'重复执行的幂等与权限错误边界',run:async()=>{
+  await check({id:'AC-SCHED-003-02',scope:'full',title:'不同时间戳重复提交只创建一条活动执行',run:async()=>{
     await goSchedules()
-    const body=await page.getByRole('region',{name:'调度任务'}).innerText()
-    assert.match(body,/状态|错误|下次运行/)
-    await snapshot('P7执行幂等边界说明')
-    return {backendIdempotenceCoveredBy:'TestUnitSol95ScheduleRecoversMissingRunsAndDeduplicatesClaims', permissionUI:'not exposed'}
+    const form=page.locator('.schedule-form')
+    await form.getByLabel('重复规则').selectOption('interval')
+    await form.getByLabel('规则值').fill('3600')
+    await form.getByLabel('时区').fill('UTC')
+    const title='验收重复立即运行-'+Date.now()
+    await form.getByLabel('名称').fill(title)
+    await form.getByLabel('执行内容').fill('请回复“单次执行完成”，不要调用工具。')
+    const post=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/schedules')
+    await form.getByRole('button',{name:'创建任务'}).click()
+    const schedule=(await (await post).json()).schedule
+    const card=page.locator('.schedule-card').filter({hasText:title})
+    await card.waitFor()
+    const runResponse=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===`/api/schedules/${schedule.id}/run-now`)
+    await card.getByRole('button',{name:'立即运行'}).click()
+    assert.equal((await runResponse).status(),200)
+    const duplicateStatuses=await page.evaluate(async id=>{
+      const url=`/api/schedules/${encodeURIComponent(id)}/run-now`
+      const first=await fetch(url,{method:'POST'})
+      await new Promise(resolve=>setTimeout(resolve,20))
+      const second=await fetch(url,{method:'POST'})
+      return [first.status,second.status]
+    },schedule.id)
+    assert.deepEqual(duplicateStatuses,[200,200])
+    await page.waitForFunction(async id=>{
+      const response=await fetch('/api/schedules');if(!response.ok)return false
+      const item=(await response.json()).schedules?.find(row=>row.id===id)
+      return item?.lastStatus==='done'&&item.runCount===1
+    },schedule.id,{timeout:20000,polling:250})
+    const state=await page.evaluate(async id=>fetch('/api/schedules').then(r=>r.json()).then(d=>d.schedules.find(item=>item.id===id)),schedule.id)
+    assert.equal(state.runCount,1,'rapid repeated API requests must not deliver a second turn')
+    assert.equal(state.lastStatus,'done')
+    await snapshot('P7不同毫秒重复触发幂等')
+    page.once('dialog',d=>d.accept()); await card.getByRole('button',{name:'删除'}).click(); await card.waitFor({state:'detached'})
+    return {duplicateStatuses,runCount:state.runCount,lastStatus:state.lastStatus}
   }})
-  await check({id:'AC-SCHED-005-02',scope:'full',title:'失败回执在刷新后可恢复且重试操作可回读',run:async()=>{
-    await goSchedules()
-    const failed=page.locator('.schedule-card').filter({hasText:failedScheduleTitle})
-    await failed.getByRole('button',{name:'查看执行通知'}).click()
+  await check({id:'AC-SCHED-005-02',scope:'full',title:'重启后可在关联会话读回失败回执和成功重试结果',run:async()=>{
+    await page.reload()
+    await button('对话').click()
+    await button('刷新会话').click()
+    const sessionRow=page.locator(`.session-row[data-session-id="${failedSessionId}"]`)
+    await sessionRow.waitFor()
+    await sessionRow.click()
     await page.getByText(/定时任务投递失败/).first().waitFor()
+    await page.getByText(/收到：|已收到|调度执行完成|确定性回复/).first().waitFor()
     assert.ok(failedSessionId)
-    await snapshot('P7刷新后回读持久失败回执')
-    return {persisted:true,retryResultLocatedInOriginalSession:true,sessionId:failedSessionId}
+    const history=await page.evaluate(async id=>fetch(`/api/sessions/${encodeURIComponent(id)}/messages?scope=all`).then(r=>r.json()),failedSessionId)
+    const failureReceipts=(history.messages??[]).filter(message=>message.text?.includes('定时任务投递失败'))
+    const replies=(history.messages??[]).filter(message=>message.role==='agent'&&message.status==='done'&&!message.text?.includes('定时任务投递失败'))
+    assert.equal(failureReceipts.length,1)
+    assert.ok(replies.length>0)
+    await snapshot('P7重启后回读失败回执与重试结果')
+    return {persisted:true,retryResultLocatedInOriginalSession:true,sessionId:failedSessionId,failureReceiptCount:failureReceipts.length,retryReplies:replies.length}
   }})
 }

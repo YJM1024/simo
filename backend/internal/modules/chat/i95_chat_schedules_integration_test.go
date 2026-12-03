@@ -326,6 +326,65 @@ func TestIntegrationI95SchedulerRetriesSilentCompletionWithoutAdmittingAnotherTu
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM messages WHERE session_id=? AND status='done' AND text IN (?,?)", 2, session, prompt, "Completed the calendar review.")
 }
 
+func TestIntegrationI95RunNowDeduplicatesDifferentWallClockClaimsWhileActive(t *testing.T) {
+	m, mux := generationSite(t)
+	session := i95ChatSession(t, mux, "main", "Schedule idempotency inbox")
+	timer := &i95ScheduleClock{now: time.Date(2026, time.January, 5, 16, 9, 0, 0, time.UTC)}
+	m.schedClock = timer
+	started, release := make(chan struct{}), make(chan struct{})
+	var starts atomic.Int32
+	m.schedTurn = func(ctx context.Context, _ string, _ string) error {
+		if starts.Add(1) == 1 {
+			close(started)
+		}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	schedule := sol30Object(t, fiveHTTP(t, mux, "POST", "/api/schedules", map[string]any{
+		"sessionId": session, "title": "Deduplicate running manual execution", "trigger": map[string]string{
+			"type": "interval", "expr": "3600", "timezone": "UTC",
+		}, "prompt": "Complete the deterministic schedule fixture",
+	}, 201)["schedule"])
+	id := stringArg(schedule, "id")
+	path := "/api/schedules/" + id
+	first := fiveHTTP(t, mux, "POST", path+"/run-now", nil, 200)
+	if first["scheduleId"] != id {
+		t.Fatal(first)
+	}
+	awaitChatTest(t, started, "first run admitted")
+	timer.mu.Lock()
+	timer.now = timer.now.Add(time.Millisecond)
+	timer.mu.Unlock()
+	second := fiveHTTP(t, mux, "POST", path+"/run-now", nil, 200)
+	if second["scheduleId"] != id {
+		t.Fatal(second)
+	}
+	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM schedule_fires WHERE schedule_id=?", 1, id)
+	if current := sol30Object(t, fiveHTTP(t, mux, "GET", path, nil, 200)["schedule"]); current["runCount"] != float64(1) || current["lastStatus"] != "running" {
+		t.Fatalf("duplicate run changed active schedule state: %#v", current)
+	}
+	close(release)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		current := sol30Object(t, fiveHTTP(t, mux, "GET", path, nil, 200)["schedule"])
+		if current["lastStatus"] == "done" {
+			if current["runCount"] != float64(1) || starts.Load() != 1 {
+				t.Fatalf("one request produced duplicate work: runCount=%v starts=%d", current["runCount"], starts.Load())
+			}
+			assertDeliveryCount(t, m, "SELECT COUNT(*) FROM schedule_run_intents WHERE schedule_id=?", 0, id)
+			assertDeliveryCount(t, m, "SELECT COUNT(*) FROM turns WHERE session_id=?", 0, session)
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	current := sol30Object(t, fiveHTTP(t, mux, "GET", path, nil, 200)["schedule"])
+	t.Fatalf("deterministic scheduled turn never completed: %#v", current)
+}
+
 func (s *i95ScheduleObservedStore) Write(ctx context.Context, action func(*sql.Tx) error) error {
 	err := s.chatStore.Write(ctx, action)
 	if err == nil {
