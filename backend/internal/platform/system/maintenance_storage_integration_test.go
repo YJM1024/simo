@@ -107,6 +107,44 @@ func TestIntegrationP8RuntimeLogKeepsLongRedactedMessagesReadable(t *testing.T) 
 	}
 }
 
+func TestIntegrationP8MovedBackupVolumeReturnsItsOriginalArchiveWhenRestored(t *testing.T) {
+	f := openSystemFixture(t, t.TempDir(), false)
+	writeSystemData(t, f, "active sqlite and workspace")
+	f.cfg.Home = filepath.Join(t.TempDir(), "configured-backup-volume")
+	if err := os.Mkdir(f.cfg.Home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.service = New(f.cfg, f.db, eventlog.New(store.New(f.db)))
+	f.mux = http.NewServeMux()
+	f.service.Register(f.mux)
+	const backups = "/api/system/backups"
+	created := decodeSystem[systemBackupResponse](t, f.call(t, http.MethodPost, backups, nil, 201)).Backup
+	download := backups + "/" + created.ID + "/download"
+	expected := f.call(t, http.MethodGet, download, nil, 200).Body.Bytes()
+
+	displaced := f.cfg.Home + "-displaced"
+	if err := os.Rename(f.cfg.Home, displaced); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{backups, download} {
+		response := f.call(t, http.MethodGet, path, nil, http.StatusInternalServerError)
+		if !strings.Contains(response.Body.String(), "无法访问备份目录") || response.Header().Get("Content-Disposition") != "" {
+			t.Fatalf("unmounted storage returned a successful inventory or download: %s", response.Body)
+		}
+	}
+	assertSystemData(t, f, "active sqlite and workspace")
+	if err := os.Rename(displaced, f.cfg.Home); err != nil {
+		t.Fatal(err)
+	}
+	state := decodeSystem[systemBackupResponse](t, f.call(t, http.MethodGet, backups, nil, 200))
+	if len(state.Backups) != 1 || !state.Backups[0].Available || state.Backups[0].ID != created.ID || state.Pending != nil {
+		t.Fatalf("restoring the volume lost the validated archive: %+v", state)
+	}
+	if recovered := f.call(t, http.MethodGet, download, nil, 200).Body.Bytes(); !bytes.Equal(recovered, expected) {
+		t.Fatal("reconnecting backup storage changed the existing archive")
+	}
+}
+
 func TestIntegrationP8PendingRestoreRepairsAMissingDatabase(t *testing.T) {
 	home := t.TempDir()
 	fixture := openSystemFixture(t, home, false)
