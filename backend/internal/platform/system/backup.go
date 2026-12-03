@@ -76,10 +76,13 @@ func checkBackupLayout(cfg config.Config) error {
 	// The lease lives beside the configured database path. Resolve the parent so
 	// a directory alias cannot place that lease inside a tree we will replace.
 	physicalParent, err := filepath.EvalSymlinks(filepath.Dir(database))
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	physical := filepath.Join(physicalParent, filepath.Base(database))
+	physical := database
+	if err == nil {
+		physical = filepath.Join(physicalParent, filepath.Base(database))
+	}
 	for _, root := range backupRoots(cfg) {
 		dir, err := filepath.Abs(root.path)
 		if err != nil {
