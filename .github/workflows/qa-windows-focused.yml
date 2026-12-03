@@ -1,0 +1,55 @@
+name: qa-windows-focused
+
+on:
+  push:
+    branches: [codex/simo-last-five-windows-v9-focused]
+
+jobs:
+  processes:
+    name: Windows focused product recovery
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Freeze executable
+        run: node frontend/e2e/five/build.mjs .tmp/qa-windows-focused
+      - name: Run exact focused tests and event diagnostics
+        working-directory: backend
+        shell: pwsh
+        run: |
+          $out = "../.tmp/qa-windows-focused"
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome required' }
+          $name = '^TestIntegrationI95ProjectionFollowupInputRecoveryReusesAuthorizedParentEvidence$'
+          go test ./internal/modules/chat -run $name -count=4 -timeout=3m -json | Tee-Object -FilePath "$out/followup-original.jsonl"
+          $originalResult = $LASTEXITCODE
+          $env:SIMO_QA_FOLLOWUP_DIAGNOSTICS = '1'
+          go test ./internal/modules/chat -run $name -count=4 -timeout=4m -json | Tee-Object -FilePath "$out/followup-diagnostics.jsonl"
+          $diagnosticResult = $LASTEXITCODE
+          go test ./cmd/simo ./internal/modules/chat ./internal/platform/system -run '^Test(Integration(ServiceShutdownDeadlineStillPreservesCommittedData|SocketProtocolMismatchLeavesConversationAvailableAfterReconnect|I95WebSocketWithoutReplayOnlyDeliversLiveScopedMessages|SystemRefusesDatabaseLeasedThroughAnAlias|P8StartupRollsBackArchiveWhenCandidateMigrationsFail|SystemRecoveryCancelsPendingBackup|SystemRestartsAfterAProcess)|UnitP8(BackupLayout|RecoveryBinds))' -count=1 -timeout=4m -json | Tee-Object -FilePath "$out/runtime-recovery.jsonl"
+          $recoveryResult = $LASTEXITCODE
+          Write-Host "original=$originalResult diagnostic=$diagnosticResult recovery=$recoveryResult"
+          if ($originalResult -or $diagnosticResult -or $recoveryResult) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-focused
+          path: |
+            .tmp/qa-windows-focused/*.json
+            .tmp/qa-windows-focused/*.jsonl
+          if-no-files-found: warn

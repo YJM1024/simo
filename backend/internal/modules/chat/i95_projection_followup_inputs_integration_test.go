@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
 	"simo/internal/platform/llm"
 )
@@ -74,10 +75,17 @@ func TestIntegrationI95ProjectionFollowupInputRecoveryReusesAuthorizedParentEvid
 				i95ChatExec(t, site.chat, "ALTER TABLE retained_handoff_sources RENAME TO session_followups")
 			}
 			path := "/api/sessions/" + child + "/tasks/" + id
-			fiveHTTP(t, mux, "POST", path+"/retry", nil, http.StatusOK)
-			recovered := waitI95ToolTask(t, site, id, func(task coretask.Task) bool {
+			retry := func() { fiveHTTP(t, mux, "POST", path+"/retry", nil, http.StatusOK) }
+			terminal := func(task coretask.Task) bool {
 				return task.Attempt > failed.Attempt && task.EndMessageID != ""
-			})
+			}
+			var recovered coretask.Task
+			if os.Getenv("SIMO_QA_FOLLOWUP_DIAGNOSTICS") == "1" {
+				recovered = observeFollowupRetry(t, site, mux, path, id, retry, terminal)
+			} else {
+				retry()
+				recovered = waitI95ToolTask(t, site, id, terminal)
+			}
 			requests := model.Requests()
 			if recovered.Status != coretask.StatusDone || recovered.Summary != completion || len(requests) != 1 {
 				t.Fatalf("redelivery of the repaired inputs did not complete: %+v requests=%d", recovered, len(requests))
@@ -97,6 +105,71 @@ func TestIntegrationI95ProjectionFollowupInputRecoveryReusesAuthorizedParentEvid
 				t.Fatalf("recovered worker result is missing from its owning child: %v", after)
 			}
 		})
+	}
+}
+
+func observeFollowupRetry(t *testing.T, site *followupSite, mux *http.ServeMux, path, id string, retry func(), terminal func(coretask.Task) bool) coretask.Task {
+	t.Helper()
+	stream, unsubscribe := site.chat.events.Subscribe(t.Context())
+	defer unsubscribe()
+	started := time.Now()
+	retry()
+	accepted := time.Now()
+	t.Logf("follow-up retry accepted by HTTP in %s", accepted.Sub(started))
+	sample := func(phase string) coretask.Task {
+		t.Helper()
+		task, err := site.tasks.Get(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		api := sol30Object(t, fiveHTTP(t, mux, "GET", path, nil, http.StatusOK)["task"])
+		var status, end string
+		var attempt int
+		err = site.store.QueryRow(t.Context(), "SELECT status,attempt,end_message_id FROM tasks WHERE id=?", id).Scan(&status, &attempt, &end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("follow-up retry %s elapsed=%s HTTP status=%v waiting=%v progress=%v end=%v SQLite status=%s attempt=%d end=%q",
+			phase, time.Since(accepted), api["status"], api["waitingReason"], api["progress"], api["endMessageId"], status, attempt, end)
+		return task
+	}
+	check := func() coretask.Task {
+		t.Helper()
+		task, err := site.tasks.Get(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	atBudget := time.NewTimer(3 * time.Second)
+	defer atBudget.Stop()
+	atDeadline := time.NewTimer(20 * time.Second)
+	defer atDeadline.Stop()
+	for {
+		select {
+		case event, open := <-stream:
+			if !open {
+				t.Fatal("fixture event stream closed during retry")
+			}
+			if event.Type == eventlog.TypeTaskUpdated || event.Type == eventlog.TypeTaskReport {
+				if strings.Contains(string(event.Payload), id) {
+					t.Logf("follow-up retry event %s id=%d elapsed=%s", event.Type, event.ID, time.Since(accepted))
+					if task := check(); terminal(task) {
+						return sample("terminal")
+					}
+				}
+			}
+		case <-atBudget.C:
+			if task := sample("at-original-fixture-deadline"); terminal(task) {
+				return task
+			}
+		case <-atDeadline.C:
+			task := sample("at-diagnostic-deadline")
+			if !terminal(task) {
+				t.Fatal("follow-up task did not reach a terminal result in the diagnostic window")
+			}
+			return task
+		}
 	}
 }
 
