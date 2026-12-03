@@ -27,17 +27,19 @@
       "timeoutMs": 90000,
       "until": { "path": "json.workflow.tasks", "matchSome": { "title": "汇总产出", "status": "done" } }
     },
-    { "type": "capture", "from": "detail.json.workflow.tasks", "where": { "title": "收集与梳理资料" }, "pick": "reportMessageId", "saveAs": "repId1" },
-    { "type": "capture", "from": "detail.json.workflow.tasks", "where": { "title": "形成草稿" }, "pick": "reportMessageId", "saveAs": "repId2" },
-    { "type": "capture", "from": "detail.json.workflow.tasks", "where": { "title": "汇总产出" }, "pick": "reportMessageId", "saveAs": "repId3" },
+    { "type": "capture", "from": "detail.json.workflow.tasks", "where": { "title": "收集与梳理资料", "status": "done" }, "saveAs": "collectTask" },
+    { "type": "capture", "from": "detail.json.workflow.tasks", "where": { "title": "形成草稿", "status": "done" }, "saveAs": "draftTask" },
+    { "type": "capture", "from": "detail.json.workflow.tasks", "where": { "title": "汇总产出", "status": "done" }, "saveAs": "finalTask" },
     { "type": "http", "method": "GET", "path": "/api/messages?sessionId={{caseSession}}", "expectStatus": 200, "saveAs": "msgs" }
   ],
   "graders": [
-    { "type": "state_delta", "collection": "msgs.json.messages", "where": { "id": "{{@repId1}}" }, "expect": { "role": "agent" }, "atLeast": 1 },
-    { "type": "state_delta", "collection": "msgs.json.messages", "where": { "id": "{{@repId2}}" }, "expect": { "role": "agent" }, "atLeast": 1 },
-    { "type": "state_delta", "collection": "msgs.json.messages", "where": { "id": "{{@repId3}}" }, "expect": { "role": "agent" }, "atLeast": 1 },
+    { "type": "state_delta", "collection": "msgs.json.messages", "where": { "id": "{{@collectTask.endMessageId}}" }, "expect": { "role": "agent", "status": "done", "taskId": "{{@collectTask.id}}", "workflowId": "{{@workflowId}}" }, "exactly": 1 },
+    { "type": "state_delta", "collection": "msgs.json.messages", "where": { "id": "{{@draftTask.endMessageId}}" }, "expect": { "role": "agent", "status": "done", "taskId": "{{@draftTask.id}}", "workflowId": "{{@workflowId}}" }, "exactly": 1 },
+    { "type": "state_delta", "collection": "msgs.json.messages", "where": { "id": "{{@finalTask.endMessageId}}" }, "expect": { "role": "agent", "status": "done", "taskId": "{{@finalTask.id}}", "workflowId": "{{@workflowId}}" }, "exactly": 1 },
     { "type": "state_delta", "collection": "msgs.json.messages", "where": { "role": "agent" }, "atLeast": 3 },
-    { "type": "regex", "target": "msgs.body", "pattern": "【任务汇报】" },
+    { "type": "regex", "target": "msgs.body", "pattern": "任务结束：收集与梳理资料" },
+    { "type": "regex", "target": "msgs.body", "pattern": "任务结束：形成草稿" },
+    { "type": "regex", "target": "msgs.body", "pattern": "任务结束：汇总产出" },
     { "type": "regex", "target": "msgs.body", "pattern": "\"taskId\"\\s*:\\s*\"task-" },
     { "type": "regex", "target": "msgs.body", "pattern": "\"workflowId\"\\s*:\\s*\"wf-" }
   ]

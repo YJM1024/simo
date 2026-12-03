@@ -15,13 +15,13 @@
       "collectAfterText": "{{probe}}",
       "chat": { "text": "{{probe}} mock:escalate" },
       "saveAs": "escStream",
-      "until": { "type": ["reply.done", "message.done", "error"], "timeoutMs": 30000 },
+      "until": { "type": ["reply.done", "message.done"], "timeoutMs": 30000 },
       "drainMs": 1500
     },
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "pendingEsc",
       "intervalMs": 200,
       "timeoutMs": 10000,
@@ -31,7 +31,7 @@
     {
       "type": "http",
       "method": "POST",
-      "path": "/api/approvals/{{@escId}}",
+      "path": "/api/approvals/{{@escId}}?sessionId={{caseSession}}",
       "body": { "decision": "allow" },
       "expectStatus": 200,
       "saveAs": "escAllow"
@@ -39,7 +39,7 @@
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "approvedEsc",
       "intervalMs": 200,
       "timeoutMs": 15000,
@@ -53,10 +53,10 @@
       "collectAfterText": "{{probe}}",
       "chat": { "text": "{{probe}} mock:escalate-jump" },
       "saveAs": "jumpStream",
-      "until": { "type": ["reply.done", "message.done", "error"], "timeoutMs": 30000 },
+      "until": { "type": ["reply.done", "message.done"], "timeoutMs": 30000 },
       "drainMs": 2000
     },
-    { "type": "http", "method": "GET", "path": "/api/approvals", "expectStatus": 200, "saveAs": "apprJump" }
+    { "type": "http", "method": "GET", "path": "/api/approvals?sessionId={{caseSession}}", "expectStatus": 200, "saveAs": "apprJump" }
   ],
   "graders": [
     { "type": "regex", "target": "pendingEsc.body", "pattern": "(justification|reason)" },

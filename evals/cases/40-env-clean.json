@@ -13,13 +13,13 @@
       "collectAfterText": "{{probe}}",
       "chat": { "text": "{{probe}} mock:pwsh-env" },
       "saveAs": "envStream",
-      "until": { "type": ["reply.done", "message.done", "error"], "timeoutMs": 30000 },
+      "until": { "type": ["reply.done", "message.done"], "timeoutMs": 30000 },
       "drainMs": 1500
     },
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "pendingEnv",
       "intervalMs": 200,
       "timeoutMs": 10000,
@@ -29,7 +29,7 @@
     {
       "type": "http",
       "method": "POST",
-      "path": "/api/approvals/{{@envId}}",
+      "path": "/api/approvals/{{@envId}}?sessionId={{caseSession}}",
       "body": { "decision": "allow" },
       "expectStatus": 200,
       "saveAs": "envAllow",
@@ -38,7 +38,7 @@
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "approvedEnv",
       "intervalMs": 200,
       "timeoutMs": 15000,

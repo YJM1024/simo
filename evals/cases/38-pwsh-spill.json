@@ -13,13 +13,13 @@
       "collectAfterText": "{{probe}}",
       "chat": { "text": "{{probe}} mock:pwsh-big" },
       "saveAs": "bigStream",
-      "until": { "type": ["reply.done", "message.done", "error"], "timeoutMs": 60000 },
+      "until": { "type": ["reply.done", "message.done"], "timeoutMs": 60000 },
       "drainMs": 1500
     },
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "pendingBig",
       "intervalMs": 200,
       "timeoutMs": 15000,
@@ -29,7 +29,7 @@
     {
       "type": "http",
       "method": "POST",
-      "path": "/api/approvals/{{@bigId}}",
+      "path": "/api/approvals/{{@bigId}}?sessionId={{caseSession}}",
       "body": { "decision": "allow" },
       "expectStatus": 200,
       "timeoutMs": 60000,
@@ -38,7 +38,7 @@
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "approvedBig",
       "intervalMs": 200,
       "timeoutMs": 20000,
@@ -52,13 +52,13 @@
       "collectAfterText": "{{probe}}",
       "chat": { "text": "{{probe}} mock:pwsh-sleep" },
       "saveAs": "sleepStream",
-      "until": { "type": ["reply.done", "message.done", "error"], "timeoutMs": 60000 },
+      "until": { "type": ["reply.done", "message.done"], "timeoutMs": 60000 },
       "drainMs": 1500
     },
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "pendingSleep",
       "intervalMs": 200,
       "timeoutMs": 15000,
@@ -68,7 +68,7 @@
     {
       "type": "http",
       "method": "POST",
-      "path": "/api/approvals/{{@sleepId}}",
+      "path": "/api/approvals/{{@sleepId}}?sessionId={{caseSession}}",
       "body": { "decision": "allow" },
       "expectStatus": 200,
       "timeoutMs": 60000,
@@ -77,7 +77,7 @@
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "approvedSleep",
       "intervalMs": 500,
       "timeoutMs": 30000,

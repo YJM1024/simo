@@ -46,6 +46,8 @@ const CASES_REQUIRING_PERSISTED_SESSION = new Set([
   'task-phases', 'task-cancel', 'task-retry', 'artifact-preview', 'upload-attach',
   'memory-write', 'memory-scope', 'memory-conflict', 'memory-search',
   'preference-repeat', 'permission-ask',
+  'perm-defaults', 'perm-modes', 'pwsh-basic', 'pwsh-spill', 'escalation', 'env-clean',
+  'workflow-plan', 'workflow-advance', 'task-report', 'workflow-pause',
 ]);
 
 const DEFAULT_BASE_URL = '127.0.0.1:8787';

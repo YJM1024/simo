@@ -7,7 +7,7 @@
     "target": "{{simoHome}}/workspace/mock-write.txt"
   },
   "steps": [
-    { "type": "http", "method": "GET", "path": "/api/permissions", "expectStatus": 200, "saveAs": "perms" },
+    { "type": "http", "method": "GET", "path": "/api/permissions?sessionId={{caseSession}}", "expectStatus": 200, "saveAs": "perms" },
     {
       "type": "ws",
       "path": "/api/ws",
@@ -18,7 +18,7 @@
       "until": { "type": ["reply.done", "message.done"], "timeoutMs": 30000 },
       "drainMs": 1500
     },
-    { "type": "http", "method": "GET", "path": "/api/approvals", "expectStatus": 200, "saveAs": "apprAfterRead" },
+    { "type": "http", "method": "GET", "path": "/api/approvals?sessionId={{caseSession}}", "expectStatus": 200, "saveAs": "apprAfterRead" },
     { "type": "fs", "op": "remove", "path": "{{target}}", "saveAs": "cleanup" },
     {
       "type": "ws",
@@ -33,7 +33,7 @@
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "pending",
       "intervalMs": 200,
       "timeoutMs": 10000,
@@ -44,7 +44,7 @@
     {
       "type": "http",
       "method": "POST",
-      "path": "/api/approvals/{{@approvalId}}",
+      "path": "/api/approvals/{{@approvalId}}?sessionId={{caseSession}}",
       "body": { "decision": "deny" },
       "expectStatus": 200,
       "saveAs": "denyResp"

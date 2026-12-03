@@ -84,6 +84,40 @@
         }
       }
     },
+    { "type": "http", "method": "GET", "path": "/api/sessions/{{@sid}}/files", "expectStatus": 200, "saveAs": "workflowFiles" },
+    {
+      "type": "ws",
+      "path": "/api/ws",
+      "sessionId": "{{@sid}}",
+      "chat": { "text": "{{probe}} mock:make-pdf 生成允许用户下载的报告。" },
+      "saveAs": "publicReportStream",
+      "until": { "type": ["reply.done", "message.done"], "timeoutMs": 60000 }
+    },
+    {
+      "type": "poll",
+      "method": "GET",
+      "path": "/api/approvals?sessionId={{@sid}}",
+      "saveAs": "publicReportPending",
+      "intervalMs": 250,
+      "timeoutMs": 20000,
+      "until": { "path": "json.approvals", "matchSome": { "tool": "make_pdf", "status": "pending" } }
+    },
+    {
+      "type": "capture",
+      "from": "publicReportPending.json.approvals",
+      "where": { "tool": "make_pdf", "status": "pending" },
+      "pick": "id",
+      "saveAs": "publicReportApproval"
+    },
+    {
+      "type": "http",
+      "method": "POST",
+      "path": "/api/approvals/{{@publicReportApproval}}?sessionId={{@sid}}",
+      "body": { "decision": "allow_once" },
+      "expectStatus": 200,
+      "timeoutMs": 60000,
+      "saveAs": "publicReportApproved"
+    },
     {
       "type": "http",
       "method": "POST",
@@ -104,10 +138,12 @@
       "saveAs": "upload"
     },
     {
-      "type": "http",
+      "type": "poll",
       "method": "GET",
       "path": "/api/sessions/{{@sid}}/files",
-      "expectStatus": 200,
+      "intervalMs": 250,
+      "timeoutMs": 20000,
+      "until": { "path": "json.files", "matchSome": { "kind": "artifact" } },
       "saveAs": "filesAll"
     },
     {
@@ -119,6 +155,15 @@
       "pick": "previewUrl",
       "saveAs": "artifactPreview"
     },
+    {
+      "type": "capture",
+      "from": "filesAll.json.files",
+      "where": { "kind": "artifact" },
+      "pick": "downloadUrl",
+      "saveAs": "artifactDownload"
+    },
+    { "type": "http", "method": "GET", "path": "{{@artifactPreview}}", "expectStatus": 200, "saveAs": "artifactPreviewBody" },
+    { "type": "http", "method": "GET", "path": "{{@artifactDownload}}", "expectStatus": 200, "saveAs": "artifactDownloadBody" },
     {
       "type": "http",
       "method": "GET",
@@ -144,6 +189,9 @@
     }
   ],
   "graders": [
+    { "type": "state_delta", "collection": "workflowFiles.json.files", "where": { "kind": "artifact" }, "atMost": 0 },
+    { "type": "regex", "target": "artifactPreviewBody.body", "pattern": "^%PDF-" },
+    { "type": "regex", "target": "artifactDownloadBody.body", "pattern": "^%PDF-" },
     {
       "type": "state_delta",
       "collection": "filesAll.json.files",

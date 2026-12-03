@@ -23,10 +23,10 @@
       "collectAfterText": "{{probe}}",
       "chat": { "text": "{{probe}} mock:write 写一条不该被允许的内容。" },
       "saveAs": "writeInRO",
-      "until": { "type": ["reply.done", "message.done", "error"], "timeoutMs": 30000 },
+      "until": { "type": ["reply.done", "message.done"], "timeoutMs": 30000 },
       "drainMs": 1500
     },
-    { "type": "http", "method": "GET", "path": "/api/approvals", "expectStatus": 200, "saveAs": "apprRO" },
+    { "type": "http", "method": "GET", "path": "/api/approvals?sessionId={{caseSession}}", "expectStatus": 200, "saveAs": "apprRO" },
     {
       "type": "http",
       "method": "POST",
