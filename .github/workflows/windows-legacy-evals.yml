@@ -1,0 +1,102 @@
+name: windows legacy evaluation acceptance
+
+on:
+  push:
+    branches: [codex/simo-last-five-windows-evals]
+
+jobs:
+  evals:
+    runs-on: windows-latest
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install application dependencies and native document helpers
+        shell: pwsh
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx Pillow pypdf
+      - name: Freeze the exact evaluation executable
+        run: node frontend/e2e/five/build.mjs .tmp/legacy-evals/build
+      - name: Run the remaining official legacy groups on separate native homes
+        shell: pwsh
+        timeout-minutes: 24
+        run: |
+          $root = Join-Path $PWD '.tmp/legacy-evals'
+          $build = Get-Content -Raw (Join-Path $root 'build/build.json') | ConvertFrom-Json
+          $binary = $build.binary
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $env:SIMO_LLM = 'mock'
+          $env:SIMO_MODEL = 'mock'
+          $env:SIMO_DEBUG = '1'
+          $env:SIMO_MAX_CONCURRENCY = '8'
+          $env:SIMO_WORKFLOW_CONCURRENCY = '8'
+          $rows = Get-ChildItem evals/cases -Filter '*.json' | Sort-Object Name | ForEach-Object {
+            if ($_.Name -match '^(\d+)-') {
+              @{ Number = [int]$Matches[1]; Id = (Get-Content -Raw $_.FullName | ConvertFrom-Json).id }
+            }
+          }
+          $groups = @(
+            @{ Name = 'M9-M15'; Port = 39402; Ids = @($rows | Where-Object { $_.Number -ge 35 -and $_.Number -le 67 } | ForEach-Object { $_.Id }) },
+            @{ Name = 'M17-M20'; Port = 39403; Ids = @($rows | Where-Object { $_.Number -ge 68 -and $_.Number -le 94 } | ForEach-Object { $_.Id }) },
+            @{ Name = 'M21+'; Port = 39404; Ids = @($rows | Where-Object { $_.Number -ge 95 } | ForEach-Object { $_.Id }) }
+          )
+          $results = foreach ($group in $groups) {
+            $path = Join-Path $root $group.Name
+            New-Item -ItemType Directory -Force -Path $path | Out-Null
+            $env:SIMO_HOME = Join-Path $path 'home'
+            New-Item -ItemType Directory -Force -Path $env:SIMO_HOME | Out-Null
+            $base = 'http://127.0.0.1:' + $group.Port
+            $proc = $null
+            $code = 2
+            try {
+              if ($group.Ids.Count -eq 0) { throw 'No official cases in this group' }
+              $proc = Start-Process -FilePath $binary -ArgumentList @('serve','-addr',('127.0.0.1:' + $group.Port),'-model','mock') -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $path 'service.out.log') -RedirectStandardError (Join-Path $path 'service.err.log')
+              $ready = $false
+              $readyBy = (Get-Date).AddSeconds(60)
+              while (-not $proc.HasExited -and (Get-Date) -lt $readyBy) {
+                try {
+                  if ((Invoke-RestMethod "$base/api/health" -TimeoutSec 2).ready) { $ready = $true; break }
+                } catch { }
+                Start-Sleep -Milliseconds 300
+              }
+              if (-not $ready) { throw 'Isolated process did not report ready' }
+              $ids = $group.Ids -join ','
+              Write-Host "$($group.Name) starting $($group.Ids.Count) exact official cases"
+              $savedPreference = $ErrorActionPreference
+              $ErrorActionPreference = 'Continue'
+              try {
+                & node evals/run.mjs --base-url $base --cli $binary --only $ids > (Join-Path $path 'evals.out.log') 2> (Join-Path $path 'evals.err.log')
+                $code = $LASTEXITCODE
+              } finally { $ErrorActionPreference = $savedPreference }
+              Get-Content (Join-Path $path 'evals.out.log') -Tail 16 | Out-Host
+            } catch {
+              Get-Error -InputObject $_ | Out-String | Set-Content (Join-Path $path 'runner-error.log')
+            } finally {
+              if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            }
+            [PSCustomObject]@{ Group = $group.Name; ExitCode = $code; CaseCount = $group.Ids.Count; Cases = $group.Ids }
+          }
+          $results | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $root 'groups.json')
+          if ($results.Where({ $_.ExitCode -ne 0 }).Count) { exit 1 }
+      - name: Upload all native evaluation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-legacy-evals
+          path: |
+            .tmp/legacy-evals/build/build.json
+            .tmp/legacy-evals/groups.json
+            .tmp/legacy-evals/M*/*.log
