@@ -120,8 +120,12 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       await page.getByRole('button', { name: '移除 ' + receipt, exact: true }).waitFor()
       const task = '请分三步核对这张凭证。1. 检查附件 2. 核对日期 3. 汇总核对结果。'
       await page.getByRole('textbox', { name: '消息输入框' }).fill(task)
+      const accepted = page.waitForResponse(response => response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/chat', {timeout:30000})
       await button('发送').click()
-      await button('确认执行').click()
+      assert.equal((await accepted).status(), 202, '附件和任务请求必须先由服务端接收')
+      const plan = page.locator('.msg-plan-card[data-complexity="C2"][data-status="pending"]')
+      await plan.getByRole('button', {name:'确认执行', exact:true}).click({timeout:30000})
       await page.locator('button[data-tab="tasks"]').click()
       await page
         .locator('button.task-card .task-status[data-status="done"]')

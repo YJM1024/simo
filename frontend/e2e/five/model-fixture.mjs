@@ -39,7 +39,7 @@ export async function startFixture(scenario) {
       const {messages}=JSON.parse(raw)
       const system=messages[0]?.content || ''
       const lastTool=messages.filter(message=>message.role==='tool').at(-1)
-      const held=scenario==='p1-stop' && /QA-STOP-(TARGET|SURVIVOR)/.exec(String(messages.at(-1)?.content??''))
+      const held=['p1-stop','p1-wire'].includes(scenario) && /QA-STOP-(TARGET|SURVIVOR)/.exec(String(messages.at(-1)?.content??''))
       let delta
       if(system.startsWith('判断用户消息')) delta={content:'{}'}
       else if(held) {

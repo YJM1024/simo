@@ -41,7 +41,7 @@ export async function run({ page, context, check, snapshot }) {
     { code:'001', pending:bench.getByText('统计加载中…',{exact:true}), empty:emptyTrend,
       failed:failedStats, denied:'/api/stats', title:'返回对话时保持原会话' },
     { code:'002', pending:metrics.getByText('指标加载中…',{exact:true}), empty:emptyMetrics,
-      failed:metrics.getByText('指标加载失败',{exact:true}).locator('..'), denied:'/api/metrics', title:'真实零消息与未加载区分' },
+      failed:metrics.getByRole('alert').filter({hasText:/指标暂不可用|网络连接失败|没有查看指标的权限/}), denied:'/api/metrics', title:'真实零消息与未加载区分' },
     { code:'003', pending:bench.getByText('统计加载中…',{exact:true}), empty:emptyTrend,
       failed:failedStats, denied:'/api/stats', title:'空库趋势与状态提示互斥' },
     { code:'004', pending:deliveries.getByText('交付物加载中…',{exact:true}), empty:emptyDeliveries,

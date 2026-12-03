@@ -64,6 +64,34 @@ function Stop-Installed($directory, $dataDirectory) {
   }
 }
 
+function Invoke-CapturedLauncher($launcher, $arguments, $operation) {
+  $start = [System.Diagnostics.ProcessStartInfo]::new()
+  $start.FileName = (Get-Command powershell -ErrorAction Stop).Source
+  $start.UseShellExecute = $false
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  foreach ($argument in (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher) + $arguments)) {
+    $start.ArgumentList.Add($argument)
+  }
+  $elapsed = [System.Diagnostics.Stopwatch]::StartNew()
+  $process = [System.Diagnostics.Process]::Start($start)
+  try {
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit(25000)) { throw "Captured launcher did not exit: $operation" }
+    if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($stdout, $stderr), 5000)) {
+      throw "Captured launcher exited but its stdout/stderr pipe did not reach EOF: $operation"
+    }
+    $stdout.Result | Set-Content -LiteralPath (Join-Path $proof "portable-$operation.stdout.log")
+    $stderr.Result | Set-Content -LiteralPath (Join-Path $proof "portable-$operation.stderr.log")
+    if ($process.ExitCode -ne 0) { throw "Captured launcher failed: $operation ($($process.ExitCode))" }
+    return [ordered]@{ operation = $operation; exitCode = $process.ExitCode; bothPipesReachedEOF = $true; elapsedMs = $elapsed.ElapsedMilliseconds }
+  } finally {
+    if (-not $process.HasExited) { $process.Kill() }
+    $process.Dispose()
+  }
+}
+
 function Verify-Binary($state, $expectedVersion, $expectedHash, $expectedCLI) {
   $exe = Join-Path $state.appDir 'simo.exe'
   $digest = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -137,9 +165,19 @@ try {
 
   Write-Host "Installing the unmodified product download into a fresh directory"
   & powershell -NoProfile -ExecutionPolicy Bypass -File deploy/install.ps1 -Package $newPackagePath -InstallDir $freshInstall -DataDir $freshData -Port $freshPort
-  $freshState = Start-Installed $freshInstall $freshData $freshPort
+  $freshState = Read-Pointer $freshInstall
+  $freshLauncher = Join-Path $freshState.appDir 'start.ps1'
+  $captureStart = Invoke-CapturedLauncher $freshLauncher @('-DataDir', $freshData, '-Listen', "127.0.0.1:$freshPort", '-Background', '-Model', 'mock') 'start-captured'
+  Wait-Ready "http://127.0.0.1:$freshPort"
+  $instance = Get-Content (Join-Path $freshData '.simo-instance.json') -Raw | ConvertFrom-Json
+  $nativeProcess = Get-Process -Id ([int]$instance.pid)
+  $nativePath = $nativeProcess.Path
+  if ($nativePath -ne (Join-Path $freshState.appDir 'simo.exe') -or $nativePath -ne $instance.exe) {
+    throw 'The PID recorded after redirected start does not belong to the installed executable'
+  }
   $freshVersion = Verify-Binary $freshState $newVersion $build.sha256 "simo $newVersion"
-  Stop-Installed $freshInstall $freshData
+  $captureStop = Invoke-CapturedLauncher $freshLauncher @('-DataDir', $freshData, '-Stop') 'stop-captured'
+  if (Get-Process -Id ([int]$instance.pid) -ErrorAction SilentlyContinue) { throw 'The redirected stop did not exit its recorded process' }
 
   Write-Host "Creating native session data on the installed prior revision $oldVersion"
   & powershell -NoProfile -ExecutionPolicy Bypass -File deploy/install.ps1 -Package (Join-Path $packages "simo-$oldVersion-win-x64.zip") -InstallDir $installed -DataDir $data -Port $port
@@ -168,7 +206,8 @@ try {
     downloadedFilename = $package.filename; downloadedSHA256 = $zipHash; installedBinarySHA256 = $build.sha256;
     freshVersionCommand = $freshVersion; upgradedVersionCommand = $upgradedVersion; rollbackVersionCommand = $rollbackVersion;
     freshVersion = $freshState.version; upgradedVersion = $newState.version; rollbackVersion = $rolledBack.version;
-    priorMessageSurvivedUpgrade = $upgraded; priorMessageSurvivedRollback = $restored
+    priorMessageSurvivedUpgrade = $upgraded; priorMessageSurvivedRollback = $restored;
+    capturedStart = $captureStart; capturedStop = $captureStop; capturedServicePID = $instance.pid; capturedServiceExecutable = $nativePath;
   } | ConvertTo-Json | Set-Content (Join-Path $proof 'portable.json')
 } finally {
   try {

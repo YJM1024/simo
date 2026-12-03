@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -63,9 +64,9 @@ async function verifyService(processHandle,address) {
   }
   return assets
 }
-async function stop(processHandle,exited) {
+async function stop(processHandle,exited,signal='SIGTERM') {
   if (!processHandle || processHandle.exitCode!==null) return
-  processHandle.kill('SIGTERM')
+  processHandle.kill(signal)
   const timer=setTimeout(()=>processHandle.kill('SIGKILL'),5000)
   try { await exited } finally { clearTimeout(timer) }
 }
@@ -75,7 +76,7 @@ const replay={manifest:path.resolve(buildFile),entry:'frontend/e2e/five/isolated
 
 for (const [index,suite] of suites.entries()) {
   const domain=/^p(?:10|[1-9])(?=-|$)/.exec(suite)?.[0]
-  assert(domain && (knownSuite(domain,suite) || ['p5-r1','p5-r2','p5-ranking','p5-upgrade-restart','p1-persistence-restart'].includes(suite)), 'Unknown suite: '+suite)
+  assert(domain && (knownSuite(domain,suite) || ['p5-r1','p5-r2','p5-ranking','p5-upgrade-restart','p1-persistence-restart','p1-wire-restart'].includes(suite)), 'Unknown suite: '+suite)
   const port=firstPort+index
   const address='127.0.0.1:'+port
   const probe=net.createServer()
@@ -100,7 +101,7 @@ for (const [index,suite] of suites.entries()) {
     if (build[key]) env[key]=build[key]
   }
   if (suite==='p5-ranking') Object.assign(env,{SIMO_RECALL_R2:'0',SIMO_RECALL_VECTOR:'0'})
-  const provider=['p1-progress','p1-content','p1-stop','p2-file','p4-more'].includes(suite)?await startFixture(suite):null
+  const provider=['p1-progress','p1-content','p1-stop','p1-wire','p2-file','p4-more'].includes(suite)?await startFixture(suite):null
   if (provider) Object.assign(env,{SIMO_BASE_URL:provider.url,SIMO_API_KEY:'fixture-only',SIMO_MODEL:'real',SIMO_LLM:'real',SIMO_LLM_MODEL:'local-fixture',
     SIMO_TEST_MODEL:'scripted-loopback',SIMO_PROVIDER:'deepseek',DEEPSEEK_BASE_URL:provider.url,DEEPSEEK_API_KEY:'fixture-only'})
   if (suite==='p2-budget') env.SIMO_TASK_MAX_STEPS='1'
@@ -151,7 +152,18 @@ for (const [index,suite] of suites.entries()) {
     summary.error=String(err?.message || err)
     summary.exit=1
   } finally {
-    await Promise.all([stop(server,exited),stop(comparison,comparisonExit)])
+    const interrupted=path.join(dir,'restart-fixture.json')
+    const crash=suite==='p1-wire' && fs.existsSync(interrupted)
+    await Promise.all([stop(server,exited,crash?'SIGKILL':'SIGTERM'),stop(comparison,comparisonExit)])
+    if(crash) {
+      const fixture=JSON.parse(fs.readFileSync(interrupted,'utf8'))
+      const db=new DatabaseSync(path.join(home,'simo.db'),{readOnly:true})
+      try {
+        const persisted=db.prepare('SELECT status FROM messages WHERE id=? AND session_id=?').get(fixture.replyId,'main')
+        summary.crash={processId:server.pid,signal:server.signalCode,replyId:fixture.replyId,persistedStatus:persisted?.status??null}
+        fs.writeFileSync(path.join(dir,'crash-observed.json'),JSON.stringify(summary.crash,null,2)+'\n')
+      } finally { db.close() }
+    }
     if (provider) await provider.close()
     summary.finishedAt=new Date().toISOString()
     summaries.push(summary)

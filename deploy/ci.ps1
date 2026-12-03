@@ -31,7 +31,9 @@ param(
   [switch]$SkipDocker,
   [string]$Only = '',
   [int]$PortBase = 19000,
-  [string]$Version = ''
+  [string]$Version = '',
+  [ValidateRange(0, 32)][int]$GoPackageJobs = 0,
+  [ValidatePattern('^[1-9][0-9]*[smh]$')][string]$GoTestTimeout = '10m'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -75,17 +77,31 @@ function Run-Stage([string]$name, [scriptblock]$body) {
   }
 }
 function Write-Log([string]$path, [string]$text) { Set-Content -Path $path -Value $text -Encoding UTF8 }
-function Invoke-Go([string[]]$goArgs, [string]$logFile) {
+function Invoke-Go([string[]]$goArgs, [string]$logFile, [switch]$LiveTestProgress) {
   Push-Location (Join-Path $repo 'backend')
   try {
     $oldEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-      if (Test-Path $goPs1) { $out = & $goPs1 @goArgs 2>&1 | Out-String } elseif (Test-Path $goBin) { $out = & $goBin @goArgs 2>&1 | Out-String } else { $out = & go @goArgs 2>&1 | Out-String }
+      $tool = if (Test-Path $goPs1) { $goPs1 } elseif (Test-Path $goBin) { $goBin } else { 'go' }
+      if ($LiveTestProgress) {
+        & $tool @goArgs 2>&1 | ForEach-Object { [string]$_ } | Tee-Object -FilePath $logFile | ForEach-Object {
+          if ($_ -match '"Action":"(start|pass|fail|skip)","Package":"([^"]+)"(?:,"Elapsed":([0-9.]+))?\}$') {
+            Write-Host ("[ci] go test {0}: {1} {2}" -f $Matches[1], $Matches[2], $Matches[3])
+          } elseif ($_ -match '--- FAIL:|panic: test timed out') {
+            Write-Host $_
+          }
+        }
+      } else {
+        $out = & $tool @goArgs 2>&1 | Out-String
+      }
       $code = $LASTEXITCODE
     } finally { $ErrorActionPreference = $oldEap }
-    Write-Log $logFile $out
-    if ($code -ne 0) { Write-Host $out; return $false }
+    if (-not $LiveTestProgress) {
+      Write-Log $logFile $out
+      if ($code -ne 0) { Write-Host $out }
+    }
+    if ($code -ne 0) { return $false }
     return $true
   } finally { Pop-Location }
 }
@@ -134,8 +150,11 @@ if ($SkipGo) {
   $goOk = Run-Stage 'go' {
     $vet = Invoke-Go @('vet', './...') (Join-Path $logs 'go-vet.log')
     if (-not $vet) { throw 'go vet failed (see go-vet.log)' }
-    $test = Invoke-Go @('test', './...') (Join-Path $logs 'go-test.log')
-    if (-not $test) { throw 'go test failed (see go-test.log)' }
+    $testArgs = @('test', '-count=1', "-timeout=$GoTestTimeout", '-json')
+    if ($GoPackageJobs -gt 0) { $testArgs += "-p=$GoPackageJobs" }
+    Write-Host ("[ci] go " + ($testArgs -join ' ') + ' ./...')
+    $test = Invoke-Go ($testArgs + './...') (Join-Path $logs 'go-test.jsonl') -LiveTestProgress
+    if (-not $test) { throw 'go test failed (see go-test.jsonl)' }
     $true
   }
 }

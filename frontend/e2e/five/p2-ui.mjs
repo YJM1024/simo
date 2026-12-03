@@ -108,7 +108,7 @@ export async function run({page,baseURL,check,snapshot}) {
     assert.equal(task.id,childTask)
     assert.equal(task.sessionId,child)
     const msg=page.locator('.conversation-scroll .msg[data-session-id="'+child+'"][data-task-id="'+childTask+'"]').filter({hasText:'任务结束'})
-    await msg.waitFor()
+    await msg.waitFor({timeout:30000})
     await rail.locator('button.task-card[data-task-id="'+childTask+'"]').click()
     const detail=page.locator('[aria-label="任务详情"]')
     await detail.waitFor()
