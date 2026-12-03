@@ -896,8 +896,16 @@ func TestIntegrationWorkflowBudgetHoldResumesBeforePassingVerifiedDependencyToMo
 	}
 	i95HTTP(t, site, "POST", "/api/workflows/"+created.ID+"/resume", nil, 200)
 	i95HTTP(t, site, "POST", "/api/sessions/main/tasks/"+source.ID+"/resume", map[string]string{"reason": "补充订单预算"}, 200)
+	lastObserved := waiting
+	defer func() {
+		t.Logf("budget workflow final observation: status=%s progress=%d modelCalls=%d", lastObserved.Status, lastObserved.Progress, calls.Load())
+		for _, task := range lastObserved.Tasks {
+			t.Logf("budget workflow task: title=%q status=%s waiting=%q attempt=%d startedAt=%d finishedAt=%d completionRecorded=%t", task.Title, task.Status, task.WaitingReason, task.Attempt, task.StartedAt, task.FinishedAt, task.EndMessageID != "")
+		}
+	}()
 	i95AwaitWithin(t, "both real model tasks to finish in dependency order", 16*time.Second, func() bool {
-		return i95WorkflowHTTP(t, site, created.ID).Status == "done"
+		lastObserved = i95WorkflowHTTP(t, site, created.ID)
+		return lastObserved.Status == "done"
 	})
 	finished := i95WorkflowHTTP(t, site, created.ID)
 	if finished.Progress != 100 || len(finished.Tasks) != 2 || finished.Tasks[0].Attempt != 1 ||

@@ -110,6 +110,7 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	joined = s.awaitTask(batch.Tasks[3].ID, func(task coretask.Task) bool { return task.StartedAt > 0 })
 	delay := time.Duration(joined.StartedAt-completed.FinishedAt) * time.Millisecond
 	callbackDelay := callbackAt.Sub(time.UnixMilli(completed.FinishedAt))
+	t.Logf("verified dependency timestamps: predecessorFinishedAt=%d taskStartedAt=%d durableDelay=%s callbackDelay=%s attempt=%d triggerCount=%d", completed.FinishedAt, joined.StartedAt, delay, callbackDelay, joined.Attempt, joined.TriggerCount)
 	if joined.Attempt != 1 || joined.TriggerCount != 1 || delay < 0 || delay > 500*time.Millisecond || callbackDelay < 0 || callbackDelay > 500*time.Millisecond {
 		t.Fatalf("any release state=%+v predecessor=%+v durableDelay=%s executorCallbackAt=%s callbackDelay=%s gateReleasedAt=%s completedObservedAt=%s",
 			joined, completed, delay, callbackAt.Format(time.RFC3339Nano), callbackDelay,
@@ -154,6 +155,7 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 		t.Fatalf("event replay ordering lost prerequisite completion before dependent release/start: done=%d release=%d startMessage=%d running=%d",
 			prerequisiteDoneEvent, dependentReleaseEvent, dependentStartMessageEvent, dependentRunningEvent)
 	}
+	t.Logf("verified ordered dispatch receipts: doneEvent=%d releaseEvent=%d startMessageEvent=%d runningEvent=%d traceStepCount=%d checkpoints=%d", prerequisiteDoneEvent, dependentReleaseEvent, dependentStartMessageEvent, dependentRunningEvent, runningSteps, checkpointCount)
 	close(joinedRelease)
 	for _, key := range []string{"前置乙", "前置丙"} {
 		close(gates[key])
