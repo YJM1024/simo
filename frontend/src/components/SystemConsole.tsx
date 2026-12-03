@@ -137,6 +137,12 @@ function isSystemInfo(value: unknown): value is SystemInfo {
     .every(key => typeof record[key] === 'string' && (record[key] as string).length > 0) &&
     typeof record.localOnly === 'boolean';
 }
+function isRuntimeInfo(value: unknown): value is RuntimeInfo {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return Number.isFinite(record.uptimeMs) && Number.isFinite(record.activeTasks) &&
+    (record.recovering === undefined || typeof record.recovering === 'boolean');
+}
 function humanBytes(bytes: number) {
   if (!Number.isFinite(bytes) || bytes < 0)
     return '大小未知'; if (bytes < 1024)
@@ -151,13 +157,21 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
   const [permission, setPermission] = useState<Permission | null>(null);
   const [permissionError, setPermissionError] = useState('');
   const [info, setInfo] = useState<SystemInfo | null>(null);
-  const [health, setHealth] = useState(false);
+  const [health, setHealth] = useState<boolean | null>(null);
+  const [healthError, setHealthError] = useState('');
+  const [healthLoading, setHealthLoading] = useState(false);
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
+  const [runtimeError, setRuntimeError] = useState('');
+  const [runtimeLoading, setRuntimeLoading] = useState(false);
   const [systemPackage, setSystemPackage] = useState<SystemPackage | null>(null);
   const [packageError, setPackageError] = useState('');
   const [events, setEvents] = useState<AuditEvent[]>([]);
+  const [auditKnown, setAuditKnown] = useState(false);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState('');
   const [logs, setLogs] = useState<RuntimeLog[]>([]);
   const [logsError, setLogsError] = useState('');
+  const [logsLoading, setLogsLoading] = useState(false);
   const [nextBefore, setNextBefore] = useState(0);
   const [backups, setBackups] = useState<Backup[]>([]);
   const [pendingBackup, setPendingBackup] = useState<{
@@ -181,16 +195,21 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
     setPermissionError('');
     setInfo(null);
     setSystemDataKnown(false);
+    setHealth(null);
+    setHealthError('');
+    setRuntime(null);
+    setRuntimeError('');
+    setEvents([]);
+    setAuditKnown(false);
+    setAuditError('');
+    setLogs([]);
+    setLogsError('');
     try {
-      const [modelRes, infoResponse, auditRes, backupRes, healthRes, runtimeRes] = await Promise.all([
+      const [modelRes, infoResponse, backupRes] = await Promise.all([
         request<{
           model: Model;
         }>('/api/settings/model'),
         request<unknown>('/api/system/info'),
-        request<{
-          events?: AuditEvent[];
-          nextBefore?: number;
-        }>('/api/system/audit?limit=50'),
         request<{
           backups?: Backup[];
           pending?: {
@@ -198,25 +217,18 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
             kind: string;
           };
         }>('/api/system/backups'),
-        request<{
-          ready?: boolean;
-        }>('/api/health'),
-        request<RuntimeInfo>('/api/runtime/status'),
       ]);
       if (!isSystemInfo(infoResponse)) throw new Error('系统信息服务未返回有效状态；请刷新重试');
       setModel(modelRes.model);
       setMode(modelRes.model.mode);
       setName(modelRes.model.name);
       setInfo(infoResponse);
-      setEvents(auditRes.events ?? []);
-      setNextBefore(auditRes.nextBefore ?? 0);
+      setNextBefore(0);
       setBackups(backupRes.backups ?? []);
       setPendingBackup(backupRes.pending ?? null);
-      setHealth(Boolean(healthRes.ready));
-      setRuntime(runtimeRes);
       setSystemDataKnown(true);
       await loadSessionPermission('main');
-      void refreshLogs();
+      await Promise.all([refreshAudit(), refreshHealth(), refreshRuntime(), refreshLogs()]);
       try {
         const pkg = await request<{
           package: SystemPackage;
@@ -234,6 +246,11 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
       setPermissionError('');
       setInfo(null);
       setSystemDataKnown(false);
+      setHealth(null);
+      setRuntime(null);
+      setEvents([]);
+      setAuditKnown(false);
+      setLogs([]);
       setError(apiMessage(cause));
     }
     finally {
@@ -241,16 +258,52 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
     }
   }, []);
   async function refreshLogs() {
+    setLogsLoading(true);
+    setLogs([]);
+    setLogsError('');
     try {
       const r = await request<{
         entries?: RuntimeLog[];
       }>('/api/system/logs?limit=50');
+      if (!r || !Array.isArray(r.entries)) throw new Error('服务未返回有效运行日志；请刷新重试');
       setLogs(r.entries ?? []);
-      setLogsError('');
     }
     catch (e) {
+      setLogs([]);
       setLogsError(apiMessage(e));
     }
+    finally { setLogsLoading(false); }
+  }
+  async function refreshHealth() {
+    setHealthLoading(true);
+    setHealth(null);
+    setHealthError('');
+    try {
+      const r = await request<unknown>('/api/health');
+      if (!r || typeof r !== 'object' || typeof (r as { ready?: unknown }).ready !== 'boolean')
+        throw new Error('服务未返回有效健康状态；请刷新重试');
+      setHealth((r as { ready: boolean }).ready);
+    }
+    catch (cause) {
+      setHealth(null);
+      setHealthError(apiMessage(cause));
+    }
+    finally { setHealthLoading(false); }
+  }
+  async function refreshRuntime() {
+    setRuntimeLoading(true);
+    setRuntime(null);
+    setRuntimeError('');
+    try {
+      const r = await request<unknown>('/api/runtime/status');
+      if (!isRuntimeInfo(r)) throw new Error('服务未返回有效运行时状态；请刷新重试');
+      setRuntime(r);
+    }
+    catch (cause) {
+      setRuntime(null);
+      setRuntimeError(apiMessage(cause));
+    }
+    finally { setRuntimeLoading(false); }
   }
   useEffect(() => { void load(); applyPreferences(prefs); }, [load]);
   async function saveModel(e: React.FormEvent) {
@@ -287,7 +340,7 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
     setPermission(null);
     setPermissionError('');
     try {
-      const res: unknown = await request<unknown>('/api/permissions', { method: 'POST', body: JSON.stringify({ sessionId: 'main', ...patch, ...(needsFullAccessConfirmation ? { confirm: true } : {}) }) });
+      const res: unknown = await request<unknown>('/api/permissions', { method: 'POST', body: JSON.stringify({ sessionId, ...patch, ...(needsFullAccessConfirmation ? { confirm: true } : {}) }) });
       if (!isPermission(res)) throw new Error('服务未返回有效权限策略；请刷新重试');
       setPermission(res);
       setPermissionError('');
@@ -304,17 +357,27 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
   }
   function updatePrefs(patch: Partial<typeof prefs>) { savePreferences(patch); setNotice(english ? 'Preferences saved and applied.' : '偏好已保存并立即生效'); }
   async function refreshAudit() {
-    setError(''); try {
+    setAuditLoading(true);
+    setAuditKnown(false);
+    setAuditError('');
+    setEvents([]);
+    setNextBefore(0);
+    try {
       const r = await request<{
         events?: AuditEvent[];
         nextBefore?: number;
       }>('/api/system/audit?limit=50');
+      if (!r || !Array.isArray(r.events)) throw new Error('服务未返回有效审计记录；请刷新重试');
       setEvents(r.events ?? []);
       setNextBefore(r.nextBefore ?? 0);
-      setSystemDataKnown(true);
+      setAuditKnown(true);
     }
       catch (e) {
-        setError(apiMessage(e));
+        setEvents([]);
+        setAuditError(apiMessage(e));
+      }
+      finally {
+        setAuditLoading(false);
       }
   }
   async function moreAudit() {
@@ -646,7 +709,7 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
             </div>
             <button className="btn sm" type="button" onClick={() => void refreshAudit()}>刷新</button>
           </div>
-          <p className="muted">仅展示本机服务保存的权限、工具、模型与备份事件；不会展示密钥内容。</p>{!systemDataKnown ? <p className="system-empty">审计记录读取失败</p> : events.length === 0 ? <p className="system-empty">暂无审计事件</p> : <div className="audit-table-wrap">
+          <p className="muted">仅展示本机服务保存的权限、工具、模型与备份事件；不会展示密钥内容。</p>{auditLoading ? <p role="status" className="system-empty">正在读取审计记录…</p> : auditError ? <p role="alert" className="system-empty">审计记录读取失败：{auditError} <button className="btn sm" type="button" onClick={() => void refreshAudit()}>重试</button></p> : !auditKnown ? <p className="system-empty">审计记录状态未知</p> : events.length === 0 ? <p className="system-empty">暂无审计事件</p> : <div className="audit-table-wrap">
             <table className="audit-table">
               <thead>
                 <tr>
@@ -676,17 +739,21 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
       </div>}
       {section === '运维与安装' && <div className="system-grid">
         <article className="system-card system-card-wide">
-          <span className="eyebrow">RUNTIME STATUS</span>
-          <h2>健康检查与运行时状态</h2>
+          <div className="system-card-title">
+            <div><span className="eyebrow">RUNTIME STATUS</span><h2>健康检查与运行时状态</h2></div>
+            <button className="btn sm" type="button" onClick={() => { void refreshHealth(); void refreshRuntime(); }}>刷新运行状态</button>
+          </div>
           <div className="runtime-status">
             <div>
-              <span className="health-dot" style={{ background: health ? 'var(--success)' : 'var(--danger)' }} />{health ? '健康检查通过' : '健康检查未通过'}</div>
+              <span className="health-dot" style={{ background: health === null ? 'var(--muted)' : health ? 'var(--success)' : 'var(--danger)' }} />{healthLoading ? '健康状态读取中' : healthError ? `健康状态读取失败：${healthError}` : health === null ? '健康状态未知' : health ? '健康检查通过' : '健康检查未通过'}</div>
             <span>版本 {info?.version}</span>
             <span>{info?.os} · {info?.arch}</span>
             <span>地址 {info?.listenAddress}</span>
-            <span>活动任务 {runtime?.activeTasks ?? '读取失败'}</span>
-            <span>运行时 {runtime?.recovering ? '恢复中' : '正常'}</span>
-            <span>运行时长 {runtime?.uptimeMs == null ? '读取失败' : `${Math.floor(runtime.uptimeMs / 1000)} 秒`}</span>
+            {runtimeLoading ? <span role="status">正在读取运行时状态…</span> : runtimeError ? <span role="alert">运行时状态读取失败：{runtimeError}</span> : runtime ? <>
+              <span>活动任务 {runtime.activeTasks}</span>
+              <span>运行时 {runtime.recovering ? '恢复中' : '正常'}</span>
+              <span>运行时长 {`${Math.floor((runtime.uptimeMs ?? 0) / 1000)} 秒`}</span>
+            </> : <span>运行时状态未知</span>}
           </div>
           <p className="muted">健康状态来自 <code>/api/health</code>，活动任务与运行时来自 <code>/api/runtime/status</code>。</p>
         </article>
@@ -737,7 +804,7 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
             </div>
             <button className="btn sm" type="button" onClick={() => void refreshLogs()}>刷新日志</button>
           </div>
-          <p className="muted">来自服务端的有界运行记录；敏感值由服务端过滤。</p>{logsError ? <p className="system-empty">运行日志读取失败：{logsError}</p> : logs.length === 0 ? <p className="system-empty">暂无运行日志</p> : <div className="audit-table-wrap">
+          <p className="muted">来自服务端的有界运行记录；敏感值由服务端过滤。</p>{logsLoading ? <p role="status" className="system-empty">正在读取运行日志…</p> : logsError ? <p role="alert" className="system-empty">运行日志读取失败：{logsError}</p> : logs.length === 0 ? <p className="system-empty">暂无运行日志</p> : <div className="audit-table-wrap">
             <table className="audit-table">
               <thead>
                 <tr>

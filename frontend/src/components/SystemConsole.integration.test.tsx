@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { SettingsAndSystem, ToolsCapabilities } from './SystemConsole'
 
 const api = vi.hoisted(() => ({ request: vi.fn() }))
@@ -300,6 +300,87 @@ it('recovers diagnostic logs, reads an older audit page, and downloads the avail
   fireEvent.click(screen.getByRole('button',{name:'下载校验版便携包'}))
   expect(await screen.findByText(/便携包已下载/)).toBeVisible()
   expect(fetch).toHaveBeenCalledWith('/api/system/package/download')
+})
+
+it('clears stale runtime, audit and log data during failed reads and shows loading before retry', async () => {
+  let failRuntime = false
+  let failHealth = false
+  let failAudit = false
+  let failLogs = false
+  let holdAudit = false
+  let holdLogs = false
+  let releaseAudit: (() => void) | undefined
+  let releaseLogs: (() => void) | undefined
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/api/settings/model') return { model }
+    if (path === '/api/permissions?sessionId=main') return { sandbox: 'read-only', approval: 'ask' }
+    if (path === '/api/system/info') return info
+    if (path === '/api/system/backups') return { backups: [] }
+    if (path === '/api/system/package') return { package: { version: '5', os: 'darwin', arch: 'arm64', available: false } }
+    if (path === '/api/health') {
+      if (failHealth) throw new Error('health denied')
+      return { ready: true }
+    }
+    if (path === '/api/runtime/status') {
+      if (failRuntime) throw new Error('runtime denied')
+      return { uptimeMs: 2000, activeTasks: 2, recovering: false }
+    }
+    if (path.startsWith('/api/system/audit')) {
+      if (holdAudit) return new Promise(resolve => { releaseAudit = () => resolve({ events: [{ id: 11, type: 'permission.changed', at: 1800000000000 }], nextBefore: 0 }) })
+      if (failAudit) throw new Error('audit denied')
+      return { events: [{ id: 10, type: 'tool.call', at: 1800000000000 }], nextBefore: 0 }
+    }
+    if (path.startsWith('/api/system/logs')) {
+      if (holdLogs) return new Promise(resolve => { releaseLogs = () => resolve({ entries: [{ id: 12, at: 1800000000000, level: 'info', message: 'logs restored' }] }) })
+      if (failLogs) throw new Error('logs denied')
+      return { entries: [{ id: 9, at: 1800000000000, level: 'info', message: 'old log' }] }
+    }
+    throw new Error(`unexpected ${path}`)
+  })
+
+  render(<SettingsAndSystem />)
+  await screen.findByText('mock / integration-model')
+  fireEvent.click(screen.getByRole('button', { name: '安全与备份' }))
+  expect(await screen.findByText('tool.call')).toBeVisible()
+  holdAudit = true
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+  expect(await screen.findByRole('status')).toHaveTextContent('正在读取审计记录')
+  expect(screen.queryByText('tool.call')).toBeNull()
+  await act(async () => { releaseAudit?.() })
+  expect(await screen.findByText('permission.changed')).toBeVisible()
+  holdAudit = false
+  failAudit = true
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('audit denied')
+  expect(screen.queryByText('permission.changed')).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: '运维与安装' }))
+  expect(await screen.findByText('活动任务 2')).toBeVisible()
+  expect(screen.getByText('运行时 正常')).toBeVisible()
+  failRuntime = true
+  failHealth = true
+  fireEvent.click(screen.getByRole('button', { name: '刷新运行状态' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('runtime denied')
+  expect(screen.queryByText('运行时 正常')).toBeNull()
+  expect(screen.getByText(/健康状态读取失败：health denied/)).toBeVisible()
+  failRuntime = false
+  failHealth = false
+  fireEvent.click(screen.getByRole('button', { name: '刷新运行状态' }))
+  expect(await screen.findByText('活动任务 2')).toBeVisible()
+  expect(screen.getByText('健康检查通过')).toBeVisible()
+
+  expect(await screen.findByText('old log')).toBeVisible()
+  holdLogs = true
+  fireEvent.click(screen.getByRole('button', { name: '刷新日志' }))
+  expect(await screen.findByRole('status')).toHaveTextContent('正在读取运行日志')
+  expect(screen.queryByText('old log')).toBeNull()
+  await act(async () => { releaseLogs?.() })
+  expect(await screen.findByText('logs restored')).toBeVisible()
+  holdLogs = false
+  failLogs = true
+  fireEvent.click(screen.getByRole('button', { name: '刷新日志' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('logs denied')
+  expect(screen.queryByText('logs restored')).toBeNull()
 })
 
 it('keeps the active model visible after a failed save, then stages the accepted model for restart', async () => {

@@ -295,6 +295,49 @@ it('fails closed on malformed system and permission responses, then reloads the 
   expect(screen.getByLabelText('文件与命令沙盒')).toHaveValue('read-only')
 })
 
+it('writes permission changes only to the selected session scope', async () => {
+  const policies: Record<string, { sandbox: string; approval: string }> = {
+    main: { sandbox: 'read-only', approval: 'ask' },
+    child: { sandbox: 'workspace-write', approval: 'ask' },
+  }
+  const writes: Array<Record<string, string>> = []
+  api.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/api/settings/model') return { model }
+    if (path === '/api/system/info') return info
+    if (path === '/api/system/backups') return { backups: [] }
+    if (path === '/api/health') return { ready: true }
+    if (path === '/api/runtime/status') return { uptimeMs: 1000, activeTasks: 0, recovering: false }
+    if (path.startsWith('/api/system/audit')) return { events: [], nextBefore: 0 }
+    if (path.startsWith('/api/system/logs')) return { entries: [] }
+    if (path === '/api/system/package') return { package: { version: '5', os: 'darwin', arch: 'arm64', available: false } }
+    if (path.startsWith('/api/permissions?sessionId=')) {
+      const id = decodeURIComponent(path.split('sessionId=')[1] ?? 'main')
+      return policies[id]
+    }
+    if (path === '/api/permissions' && init?.method === 'POST') {
+      const write = JSON.parse(String(init.body)) as Record<string, string>
+      writes.push(write)
+      const { sessionId, ...patch } = write
+      policies[sessionId] = { ...policies[sessionId], ...patch }
+      return policies[sessionId]
+    }
+    throw new Error(`unexpected ${init?.method ?? 'GET'} ${path}`)
+  })
+
+  render(<SettingsAndSystem />)
+  await screen.findByText('mock / simo-test')
+  const session = screen.getByLabelText('作用会话')
+  fireEvent.change(session, { target: { value: 'child' } })
+  fireEvent.blur(session)
+  await waitFor(() => expect(screen.getByLabelText('文件与命令沙盒')).toHaveValue('workspace-write'))
+  fireEvent.change(screen.getByLabelText('操作审批'), { target: { value: 'never' } })
+  await screen.findByText('权限策略已保存')
+
+  expect(writes).toEqual([expect.objectContaining({ sessionId: 'child', approval: 'never' })])
+  expect(policies.main).toEqual({ sandbox: 'read-only', approval: 'ask' })
+  expect(policies.child).toEqual({ sandbox: 'workspace-write', approval: 'never' })
+})
+
 it('handles restored backup download, import and API failures with explicit messages', async () => {
   api.request.mockImplementation(async(path:string,init?:RequestInit)=>{
     if(path==='/api/settings/model')return {model}
