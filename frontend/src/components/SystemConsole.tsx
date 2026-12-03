@@ -150,6 +150,7 @@ export function SettingsAndSystem(): React.ReactNode {
   } | null>(null);
   const prefs = useAppPreferences();
   const english = prefs.language === 'en-US';
+  const text = (zh: string, en: string): string => english ? en : zh;
   const [loading, setLoading] = useState(true);
   const [systemDataKnown, setSystemDataKnown] = useState(false);
   const [error, setError] = useState('');
@@ -437,51 +438,51 @@ export function SettingsAndSystem(): React.ReactNode {
       <button type="button" className="btn sm" onClick={() => void load()} disabled={loading}>{english ? 'Refresh status' : '刷新状态'}</button>
     </header>
     <nav className="system-tabs" aria-label={english ? 'Settings sections' : '设置分类'}>{SETTINGS_SECTIONS.map(item => <button key={item} type="button" className={section === item ? 'active' : ''} aria-current={section === item ? 'page' : undefined} onClick={() => setSection(item)}>{preferenceText(item, prefs.language)}</button>)}</nav>
-    {error && <div className="system-alert error" role="alert"><span>{error}</span><button className="btn sm" type="button" onClick={() => void load()}>重试</button></div>}{notice && <p className="system-alert success" role="status">{notice}</p>}
-    {loading ? <p role="status" className="system-loading">正在读取设置与运行状态…</p> : <>
+    {error && <div className="system-alert error" role="alert"><span>{error}</span><button className="btn sm" type="button" onClick={() => void load()}>{text('重试', 'Retry')}</button></div>}{notice && <p className="system-alert success" role="status">{notice}</p>}
+    {loading ? <p role="status" className="system-loading">{text('正在读取设置与运行状态…', 'Loading settings and runtime status…')}</p> : <>
       {section === '模型与权限' && <div className="system-grid">
-        <article className="system-card system-card-wide"><div className="system-card-title"><div><span className="eyebrow">MODEL ROUTING</span><h2>模型与 Provider</h2></div><span className={`state-pill ${model?.restartRequired ? 'warn' : 'good'}`}>{model?.restartRequired ? '等待重启应用' : '当前运行中'}</span></div>
+        <article className="system-card system-card-wide"><div className="system-card-title"><div><span className="eyebrow">MODEL ROUTING</span><h2>{text('模型与 Provider', 'Model and provider')}</h2></div><span className={`state-pill ${model?.restartRequired ? 'warn' : 'good'}`}>{model?.restartRequired ? text('等待重启应用', 'Restart required') : text('当前运行中', 'Running')}</span></div>
           <div className="model-active">
             <div>
-              <span>运行中</span>
-              <strong>{model ? `${model.provider} / ${model.name}` : '读取失败'}</strong>
+              <span>{text('运行中', 'Active model')}</span>
+              <strong>{model ? `${model.provider} / ${model.name}` : text('读取失败', 'Unavailable')}</strong>
             </div>
             <div>
-              <span>最大输出</span>
-              <strong>{model ? model.maxOutputTokens.toLocaleString() : '读取失败'}</strong>
+              <span>{text('最大输出', 'Maximum output')}</span>
+              <strong>{model ? model.maxOutputTokens.toLocaleString() : text('读取失败', 'Unavailable')}</strong>
             </div>
             <div>
-              <span>Provider 凭据</span>
-              <strong>{model ? (model.credentialConfigured ? '已配置' : '未配置') : '读取失败'}</strong>
+              <span>Provider {text('凭据', 'credential')}</span>
+              <strong>{model ? (model.credentialConfigured ? text('已配置', 'Configured') : text('未配置', 'Not configured')) : text('读取失败', 'Unavailable')}</strong>
             </div>
           </div>
-          {model?.pending && <p className="pending-model">待应用：{model.pending.mode} / {model.pending.name} · 重启后生效；当前请求继续使用运行中配置。</p>}
+          {model?.pending && <p className="pending-model">{text('待应用：', 'Pending: ')}{model.pending.mode} / {model.pending.name} · {text('重启后生效；当前请求继续使用运行中配置。', 'Applies after restart. Current requests keep using the active configuration.')}</p>}
           <form className="system-form" onSubmit={saveModel}>
-            <label>运行模式<select value={mode} disabled={!model?.modeEditable || busy} onChange={e => setMode(e.target.value)}>
-              <option value="mock">Mock（本地测试）</option>
-              <option value="real" disabled={!model?.credentialConfigured}>真实 Provider</option>
+            <label>{text('运行模式', 'Runtime mode')}<select value={mode} disabled={!model?.modeEditable || busy} onChange={e => setMode(e.target.value)}>
+              <option value="mock">Mock ({text('本地测试', 'local testing')})</option>
+              <option value="real" disabled={!model?.credentialConfigured}>{text('真实 Provider', 'Live provider')}</option>
             </select>
-              <small>{model?.modeEditable ? '切换模式会暂存到下次重启。' : '此模式由启动参数锁定。'}</small>
+              <small>{model?.modeEditable ? text('切换模式会暂存到下次重启。', 'The mode change is staged for the next restart.') : text('此模式由启动参数锁定。', 'The startup configuration locks this mode.')}</small>
             </label>
-            <label>模型名称<input value={name} disabled={!model?.nameEditable || busy} onChange={e => setName(e.target.value)} maxLength={160} />
-              <small>{model?.nameEditable ? '模型名称同样在重启时应用。' : '模型名称由启动参数锁定。'}</small>
+            <label>{text('模型名称', 'Model name')}<input value={name} disabled={!model?.nameEditable || busy} onChange={e => setName(e.target.value)} maxLength={160} />
+              <small>{model?.nameEditable ? text('模型名称同样在重启时应用。', 'The model name also applies after restart.') : text('模型名称由启动参数锁定。', 'The startup configuration locks the model name.')}</small>
             </label>
-            <button className="btn primary" disabled={busy || !model?.editable}>{busy ? '保存中…' : '保存模型设置'}</button>
+            <button className="btn primary" disabled={busy || !model?.editable}>{busy ? text('保存中…', 'Saving…') : text('保存模型设置', 'Save model settings')}</button>
           </form>
         </article>
-        <article className="system-card"><div className="system-card-title"><div><span className="eyebrow">PERMISSION BOUNDARY</span><h2>权限·沙盒·审批</h2></div><span className="state-pill">默认会话策略</span></div><p className="muted">执行权限由服务端检查。界面隐藏或禁用操作不构成安全边界。</p>
+        <article className="system-card"><div className="system-card-title"><div><span className="eyebrow">PERMISSION BOUNDARY</span><h2>{text('权限·沙盒·审批', 'Permissions, sandbox, approvals')}</h2></div><span className="state-pill">{text('默认会话策略', 'Default session policy')}</span></div><p className="muted">{text('执行权限由服务端检查。界面隐藏或禁用操作不构成安全边界。', 'The server enforces execution permissions. Hiding or disabling controls is not a security boundary.')}</p>
           <div className="system-form">
-            <label>作用会话<input value={sessionId} onChange={e => setSessionId(e.target.value)} onBlur={() => void loadSessionPermission(sessionId)} aria-label="作用会话" />
-              <small>修改会话 ID 后离开输入框读取该会话策略。</small>
+            <label>{text('作用会话', 'Session scope')}<input value={sessionId} onChange={e => setSessionId(e.target.value)} onBlur={() => void loadSessionPermission(sessionId)} aria-label={text('作用会话', 'Session scope')} />
+              <small>{text('修改会话 ID 后离开输入框读取该会话策略。', 'Change the session ID and leave the field to load its policy.')}</small>
             </label>
-            <label>文件与命令沙盒<select value={permission?.sandbox ?? permission?.mode ?? ''} disabled={busy || !permission} onChange={e => void savePermissions({ sandbox: e.target.value })}>{!permission && <option value="">读取失败</option>}<option value="read-only">只读</option>
-              <option value="workspace-write">工作区写入</option>
-              <option value="danger-full-access">完整访问（高风险）</option>
+            <label>{text('文件与命令沙盒', 'File and command sandbox')}<select value={permission?.sandbox ?? permission?.mode ?? ''} disabled={busy || !permission} onChange={e => void savePermissions({ sandbox: e.target.value })}>{!permission && <option value="">{text('读取失败', 'Unavailable')}</option>}<option value="read-only">{text('只读', 'Read only')}</option>
+              <option value="workspace-write">{text('工作区写入', 'Workspace write')}</option>
+              <option value="danger-full-access">{text('完整访问（高风险）', 'Full access (high risk)')}</option>
             </select>
             </label>
-            <label>操作审批<select value={permission?.approval ?? permission?.policy ?? ''} disabled={busy || !permission} onChange={e => void savePermissions({ approval: e.target.value })}>{!permission && <option value="">读取失败</option>}<option value="ask">逐次询问</option>
-              <option value="auto">自动批准</option>
-              <option value="never">禁止工具调用</option>
+            <label>{text('操作审批', 'Action approval')}<select value={permission?.approval ?? permission?.policy ?? ''} disabled={busy || !permission} onChange={e => void savePermissions({ approval: e.target.value })}>{!permission && <option value="">{text('读取失败', 'Unavailable')}</option>}<option value="ask">{text('逐次询问', 'Ask every time')}</option>
+              <option value="auto">{text('自动批准', 'Approve automatically')}</option>
+              <option value="never">{text('禁止工具调用', 'Block tool calls')}</option>
             </select>
             </label>
           </div>
@@ -502,7 +503,7 @@ export function SettingsAndSystem(): React.ReactNode {
             <option value="en-US">English</option>
           </select>
           </label>
-          <p className="muted">{english ? 'English is available for navigation and settings. Chat, workbench, schedules, teams, and tool details remain in Simplified Chinese. Theme and language preferences are restored from this browser after restart.' : '界面语言支持简体中文与 English；英文目前覆盖主导航和设置页，聊天、工作台、调度、团队与工具详情仍为简体中文。主题会立即应用，并在此浏览器保存、重启后恢复。'}</p>
+          <p className="muted">{english ? 'English is available for navigation, system settings, schedules, team controls, and tool controls. Chat and workbench content remain in Simplified Chinese; server supplied names, descriptions, and error details keep their original text. Theme and language preferences are restored from this browser after restart.' : '界面语言支持简体中文与 English；英文覆盖主导航、系统设置、调度、团队控制和工具控制。聊天与工作台内容仍为简体中文；服务端提供的名称、描述和错误详情保留原文。主题会立即应用，并在此浏览器保存、重启后恢复。'}</p>
         </article>
         <article className="system-card">
           <span className="eyebrow">KEYBOARD</span>
@@ -532,14 +533,14 @@ export function SettingsAndSystem(): React.ReactNode {
               </dd>
             </div>
           </dl>
-          <p className="muted">快捷键由当前版本提供，无法在本页重映射。</p>
+          <p className="muted">{text('快捷键由当前版本提供，无法在本页重映射。', 'Shortcuts are provided by this version and cannot be remapped here.')}</p>
         </article>
         <article className="system-card">
           <span className="eyebrow">ABOUT</span>
           <h2>{english ? 'About SIMO' : '关于司墨'}</h2>
           <p>{english ? 'Local single-user workbench · version' : '本机单用户智能工作台 · 当前版本'} <strong>{info?.version || '读取中'}</strong>
           </p>
-          <p className="muted">运行时、安装包与数据目录信息见「运维与安装」。</p>
+          <p className="muted">{text('运行时、安装包与数据目录信息见「运维与安装」。', 'Runtime, package, and data location details are in Operations & install.')}</p>
         </article>
       </div>}
       {section === '数据与能力' && <div className="system-grid">
@@ -547,26 +548,26 @@ export function SettingsAndSystem(): React.ReactNode {
           <div className="system-card-title">
             <div>
               <span className="eyebrow">NATIVE BACKUPS</span>
-              <h2>数据目录·备份·恢复</h2>
+              <h2>{text('数据目录·备份·恢复', 'Data, backup, and restore')}</h2>
             </div>
             <div className="button-row">
-              <label className="btn sm">导入备份<input type="file" accept=".zip,application/zip" hidden onChange={e => void uploadBackup(e.target.files?.[0])} disabled={busy} />
+              <label className="btn sm">{text('导入备份', 'Import backup')}<input type="file" accept=".zip,application/zip" hidden onChange={e => void uploadBackup(e.target.files?.[0])} disabled={busy} />
               </label>
-              <button className="btn primary" type="button" disabled={busy} onClick={() => void createBackup()}>立即备份</button>
+              <button className="btn primary" type="button" disabled={busy} onClick={() => void createBackup()}>{text('立即备份', 'Create backup')}</button>
             </div>
           </div>
-          <p className="muted">备份由本机服务创建并校验。恢复会先暂存，需重启应用才生效。</p>{pendingBackup && <div className="pending-restore" role="status">
-            <strong>有一项恢复等待重启</strong>
+          <p className="muted">{text('备份由本机服务创建并校验。恢复会先暂存，需重启应用才生效。', 'Backups are created and verified by the local service. Restore is staged and takes effect after an app restart.')}</p>{pendingBackup && <div className="pending-restore" role="status">
+            <strong>{text('有一项恢复等待重启', 'A restore is waiting for restart')}</strong>
             <span>{pendingBackup.kind} · {pendingBackup.id}</span>
-            <button className="btn sm" type="button" disabled={busy} onClick={() => void cancelRestore()}>取消暂存</button>
-          </div>}{!systemDataKnown ? <p className="system-empty">备份列表读取失败</p> : backups.length === 0 ? <p className="system-empty">暂无已保存备份</p> : <div className="backup-list">{backups.map(b => <article className="backup-row" key={b.id}>
+            <button className="btn sm" type="button" disabled={busy} onClick={() => void cancelRestore()}>{text('取消暂存', 'Cancel staged restore')}</button>
+          </div>}{!systemDataKnown ? <p className="system-empty">{text('备份列表读取失败', 'Could not load backups')}</p> : backups.length === 0 ? <p className="system-empty">{text('暂无已保存备份', 'No saved backups')}</p> : <div className="backup-list">{backups.map(b => <article className="backup-row" key={b.id}>
             <div>
-              <strong>{b.createdAt ? new Date(b.createdAt).toLocaleString() : '备份不可用'}</strong>
+              <strong>{b.createdAt ? new Date(b.createdAt).toLocaleString(english ? 'en-US' : 'zh-CN') : text('备份不可用', 'Backup unavailable')}</strong>
               <span>{b.kind} · {b.size == null ? '—' : humanBytes(b.size)}</span>
               <code>{b.id}</code>{b.reason && <small className="muted">{b.reason}</small>}</div>
             <div className="button-row">
-              <button className="btn sm" type="button" disabled={b.available === false} onClick={() => void downloadBackup(b.id)}>下载</button>
-              <button className="btn sm danger" type="button" disabled={b.available === false} onClick={() => setConfirmRestore(b)}>恢复</button>
+              <button className="btn sm" type="button" disabled={b.available === false} onClick={() => void downloadBackup(b.id)}>{text('下载', 'Download')}</button>
+              <button className="btn sm danger" type="button" disabled={b.available === false} onClick={() => setConfirmRestore(b)}>{text('恢复', 'Restore')}</button>
             </div>
           </article>)}</div>}</article>
         <article className="system-card">
@@ -619,8 +620,8 @@ export function SettingsAndSystem(): React.ReactNode {
           </div>}{nextBefore > 0 && <button className="btn sm" type="button" onClick={() => void moreAudit()}>加载更早记录</button>}</article>
         <article className="system-card">
           <span className="eyebrow">LOCAL SECURITY</span>
-          <h2>本机访问边界</h2>
-          <p>{info ? (info.localOnly ? '仅本机访问' : '访问令牌已配置') : '读取失败'}</p>
+          <h2>{text('本机访问边界', 'Local access boundary')}</h2>
+          <p>{info ? (info.localOnly ? text('仅本机访问', 'Local access only') : text('访问令牌已配置', 'Access token configured')) : text('读取失败', 'Unavailable')}</p>
           <p className="muted">服务监听：{info?.listenAddress || '读取失败'}</p>
           <p className="muted">权限由服务端对每次操作重新校验；审批状态和审计记录可在对应页面追踪。</p>
         </article>
@@ -726,8 +727,10 @@ export function SettingsAndSystem(): React.ReactNode {
 export function ToolsCapabilities(): React.ReactNode {
   const { language } = useAppPreferences();
   const english = language === 'en-US';
+  const text = (zh: string, en: string): string => english ? en : zh;
   const [items, setItems] = useState<Capability[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [approvalsKnown, setApprovalsKnown] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
   const [registryKnown, setRegistryKnown] = useState(false);
   const [mcpKnown, setMcpKnown] = useState(false);
@@ -747,7 +750,7 @@ export function ToolsCapabilities(): React.ReactNode {
   const [runResult, setRunResult] = useState('');
   const [detail, setDetail] = useState<Capability | null>(null);
   const load = useCallback(async () => {
-    setLoading(true); setError(''); try {
+    setLoading(true); setError(''); setApprovalsKnown(false); setApprovals([]); try {
       const query = searchTerm ? `?q=${encodeURIComponent(searchTerm)}` : '';
       const [caps, ap] = await Promise.all([request<{
         capabilities?: Capability[];
@@ -760,10 +763,13 @@ export function ToolsCapabilities(): React.ReactNode {
       setCategories(caps.categories ?? []);
       setNextCursor(caps.nextCursor ?? '');
       setApprovals(ap.approvals ?? []);
+      setApprovalsKnown(true);
       setRegistryKnown(true);
     }
       catch (e) {
         setError(apiMessage(e));
+        setApprovals([]);
+        setApprovalsKnown(false);
         setRegistryKnown(false);
       }
       finally {
@@ -793,7 +799,7 @@ export function ToolsCapabilities(): React.ReactNode {
           setItems(prev => prev.map(c => c.id === item.id ? r.capability! : c));
         else
           await load();
-        setNotice(`${item.name} 已${item.enabled ? '停用' : '启用'}`);
+        setNotice(text(`${item.name} 已${item.enabled ? '停用' : '启用'}`, `${item.name} ${item.enabled ? 'disabled' : 'enabled'}.`));
       }
     catch (e) {
       setError(apiMessage(e));
@@ -813,7 +819,7 @@ export function ToolsCapabilities(): React.ReactNode {
       setCategories(r.categories ?? []);
       setNextCursor(r.nextCursor ?? '');
       setRegistryKnown(true);
-      setNotice('能力清单已从本机服务刷新');
+      setNotice(text('能力清单已从本机服务刷新', 'Capability catalog refreshed from the local service.'));
     }
       catch (e) {
         setError(apiMessage(e));
@@ -865,7 +871,7 @@ export function ToolsCapabilities(): React.ReactNode {
         setMcpServers(prev => prev.map(s => s.id === server.id ? result.server! : s));
       else
         await load();
-      setNotice(action === 'check' ? '连接检查已完成' : `MCP 服务已${server.enabled ? '停用' : '启用'}`);
+      setNotice(action === 'check' ? text('连接检查已完成', 'Connection check completed.') : text(`MCP 服务已${server.enabled ? '停用' : '启用'}`, `MCP server ${server.enabled ? 'disabled' : 'enabled'}.`));
       await load();
     }
       catch (e) {
@@ -882,7 +888,7 @@ export function ToolsCapabilities(): React.ReactNode {
       }>(`/api/approvals/${encodeURIComponent(a.id)}?sessionId=${encodeURIComponent(sessionId)}`, { method: 'POST', body: JSON.stringify({ decision }) });
       if (decision !== 'deny' && result.result)
         setRunResult(result.result);
-      setNotice(decision === 'deny' ? '已拒绝本次操作' : result.result ? '审批通过，操作已完成' : '审批已提交');
+      setNotice(decision === 'deny' ? text('已拒绝本次操作', 'This operation was denied.') : result.result ? text('审批通过，操作已完成', 'Approval granted and operation completed.') : text('审批已提交', 'Approval submitted.'));
       await load();
     }
       catch (e) {
@@ -900,17 +906,17 @@ export function ToolsCapabilities(): React.ReactNode {
           parsed = JSON.parse(args);
         }
         catch {
-          throw new Error('参数必须是合法 JSON 对象');
+          throw new Error(text('参数必须是合法 JSON 对象', 'Arguments must be a valid JSON object.'));
         }
         ;
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-          throw new Error('参数必须是 JSON 对象');
+          throw new Error(text('参数必须是 JSON 对象', 'Arguments must be a JSON object.'));
         const r = await request<{
           result?: unknown;
           approvalId?: string;
         }>(`/api/capabilities/${encodeURIComponent(runTarget.id)}/run`, { method: 'POST', body: JSON.stringify({ sessionId, arguments: parsed }) });
         setRunResult(typeof r.result === 'string' ? r.result : JSON.stringify(r.result ?? { approvalId: r.approvalId ?? '' }, null, 2));
-        setNotice(r.approvalId ? '操作已提交审批' : '能力已执行');
+        setNotice(r.approvalId ? text('操作已提交审批', 'Operation submitted for approval.') : text('能力已执行', 'Capability executed.'));
         setRunTarget(null);
         await load();
       }
@@ -923,7 +929,7 @@ export function ToolsCapabilities(): React.ReactNode {
   }
   const kinds = ['全部', ...Array.from(new Set(items.map(i => i.kind)))];
   const shown = filter === '全部' ? items : items.filter(i => i.kind === filter);
-  return <section className="page-workbench" aria-label="工具与能力"><div className="page"><div className="page-inner system-console">
+  return <section className="page-workbench" aria-label={text('工具与能力', 'Tools & capabilities')}><div className="page"><div className="page-inner system-console">
     <header className="page-head system-head">
       <div>
         <p className="eyebrow">SIMO · CAPABILITY REGISTRY</p>
@@ -935,38 +941,38 @@ export function ToolsCapabilities(): React.ReactNode {
         <button className="btn primary" type="button" onClick={() => void refresh()} disabled={busy === 'refresh'}>{busy === 'refresh' ? (english ? 'Scanning…' : '扫描中…') : (english ? 'Refresh catalog' : '刷新能力目录')}</button>
       </div>
     </header>
-    {error && <div className="system-alert error" role="alert"><span>{error}</span><button className="btn sm" type="button" onClick={() => void load()}>重试</button></div>}{notice && <p className="system-alert success" role="status">{notice}</p>}
-    <div className="capability-toolbar"><label>作用会话<input value={sessionId} onChange={e => setSessionId(e.target.value)} aria-label="作用会话" /></label><label>搜索能力<input value={searchInput} onChange={e => setSearchInput(e.target.value)} onKeyDown={e => {
+    {error && <div className="system-alert error" role="alert"><span>{error}</span><button className="btn sm" type="button" onClick={() => void load()}>{text('重试', 'Retry')}</button></div>}{notice && <p className="system-alert success" role="status">{notice}</p>}
+    <div className="capability-toolbar"><label>{text('作用会话', 'Session scope')}<input value={sessionId} onChange={e => setSessionId(e.target.value)} aria-label={text('作用会话', 'Session scope')} /></label><label>{text('搜索能力', 'Search capabilities')}<input value={searchInput} onChange={e => setSearchInput(e.target.value)} onKeyDown={e => {
       if (e.key === 'Enter') {
         e.preventDefault();
         setSearchTerm(searchInput.trim());
       }
-    }} aria-label="搜索能力" placeholder="名称、ID 或描述" />
+    }} aria-label={text('搜索能力', 'Search capabilities')} placeholder={text('名称、ID 或描述', 'Name, ID, or description')} />
     </label>
       <div className="button-row">
-        <button className="btn sm" type="button" onClick={() => setSearchTerm(searchInput.trim())}>搜索</button>{searchTerm && <button className="btn sm" type="button" onClick={() => { setSearchInput(''); setSearchTerm(''); }}>清除搜索</button>}</div>
-      <div className="capability-filters" role="group" aria-label="能力类型筛选">{kinds.map(k => <button type="button" key={k} className={filter === k ? 'active' : ''} onClick={() => setFilter(k)}>{k === '全部' ? '全部' : k}</button>)}</div>
+        <button className="btn sm" type="button" onClick={() => setSearchTerm(searchInput.trim())}>{text('搜索', 'Search')}</button>{searchTerm && <button className="btn sm" type="button" onClick={() => { setSearchInput(''); setSearchTerm(''); }}>{text('清除搜索', 'Clear search')}</button>}</div>
+      <div className="capability-filters" role="group" aria-label={text('能力类型筛选', 'Filter capability type')}>{kinds.map(k => <button type="button" key={k} className={filter === k ? 'active' : ''} onClick={() => setFilter(k)}>{k === '全部' ? text('全部', 'All') : k}</button>)}</div>
     </div>
     <div className="system-grid capability-grid">
       <article className="system-card system-card-wide">
         <div className="system-card-title">
           <div>
             <span className="eyebrow">REGISTERED CAPABILITIES</span>
-            <h2>能力清单 <small>{registryKnown && items.length ? `${items.length} 项` : ''}</small>
+            <h2>{text('能力清单', 'Capabilities')} <small>{registryKnown && items.length ? text(`${items.length} 项`, `${items.length} items`) : ''}</small>
             </h2>
           </div>
-        </div>{loading ? <p role="status">正在读取本机能力清单…</p> : !registryKnown ? <p className="system-empty">能力目录读取失败；重试以读取服务端状态。</p> : shown.length === 0 ? <p className="system-empty">服务端没有返回此类型的能力。</p> : <div className="capability-list">{shown.map(item => <article className={`capability-row ${!item.available ? 'unavailable' : ''}`} key={item.id}>
+        </div>{loading ? <p role="status">{text('正在读取本机能力清单…', 'Loading the local capability catalog…')}</p> : !registryKnown ? <p className="system-empty">{text('能力目录读取失败；重试以读取服务端状态。', 'Could not load the capability catalog. Retry to read the server state.')}</p> : shown.length === 0 ? <p className="system-empty">{text('服务端没有返回此类型的能力。', 'The server returned no capabilities for this type.')}</p> : <div className="capability-list">{shown.map(item => <article className={`capability-row ${!item.available ? 'unavailable' : ''}`} key={item.id}>
           <div className="capability-main">
             <div className="capability-name">
               <strong>{item.name}</strong>
-              <span className={`state-pill ${item.available ? (item.enabled ? 'good' : 'warn') : ''}`}>{item.available ? (item.enabled ? '已启用' : '已停用') : '不可用'}</span>
+              <span className={`state-pill ${item.available ? (item.enabled ? 'good' : 'warn') : ''}`}>{item.available ? (item.enabled ? text('已启用', 'Enabled') : text('已停用', 'Disabled')) : text('不可用', 'Unavailable')}</span>
               <span className="capability-meta">{item.kind} · {item.level}</span>
             </div>
             <code className="capability-id">{item.id}</code>
             <p>{item.description}</p>{item.reason && <small className="muted">{item.reason}</small>}</div>
           <div className="button-row">
             <button type="button" className="btn sm" disabled={busy === `detail:${item.id}`} onClick={() => void inspect(item)}>
-              详情
+              {text('详情', 'Details')}
             </button>
             {item.available && (
               <button type="button" className="btn sm" disabled={!item.enabled || busy === item.id} onClick={() => {
@@ -974,50 +980,50 @@ export function ToolsCapabilities(): React.ReactNode {
                 setArgs('{}')
                 setRunResult('')
               }}>
-                运行
+                {text('运行', 'Run')}
               </button>
             )}
             <button
               type="button"
               className={`toggle ${item.enabled ? 'on' : ''}`}
-              aria-label={`${item.name}${item.enabled ? '停用' : '启用'}`}
+              aria-label={english ? `${item.name} ${item.enabled ? 'disable' : 'enable'}` : `${item.name}${item.enabled ? '停用' : '启用'}`}
               aria-pressed={item.enabled}
               disabled={!item.available || busy === item.id}
-              title={item.available ? '切换服务端能力状态' : item.reason || '能力不可用'}
+              title={item.available ? text('切换服务端能力状态', 'Toggle server capability state') : item.reason || text('能力不可用', 'Capability unavailable')}
               onClick={() => void toggle(item)}
             >
               <span />
             </button>
           </div>
-        </article>)}</div>}{registryKnown && nextCursor && <button className="btn sm" type="button" disabled={busy === 'more'} onClick={() => void loadMore()}>{busy === 'more' ? '读取中…' : '加载更多能力'}</button>}</article>
+        </article>)}</div>}{registryKnown && nextCursor && <button className="btn sm" type="button" disabled={busy === 'more'} onClick={() => void loadMore()}>{busy === 'more' ? text('读取中…', 'Loading…') : text('加载更多能力', 'Load more capabilities')}</button>}</article>
       <article className="system-card system-card-wide">
         <div className="system-card-title">
           <div>
             <span className="eyebrow">CAPABILITY CATALOG</span>
-            <h2>能力目录 L0–L3</h2>
+            <h2>{text('能力目录 L0–L3', 'Capability catalog L0–L3')}</h2>
           </div>
-        </div>{categories.length === 0 ? <p className="system-empty">服务端没有返回分类节点。</p> : <div className="catalog-categories">{categories.map(category => <div className="catalog-category" key={category.id}>
+        </div>{categories.length === 0 ? <p className="system-empty">{text('服务端没有返回分类节点。', 'The server returned no catalog categories.')}</p> : <div className="catalog-categories">{categories.map(category => <div className="catalog-category" key={category.id}>
           <strong>{category.name}</strong>
-          <span>{category.level} · {category.available === false ? '未接入' : '目录节点'}</span>{category.description && <small>{category.description}</small>}{category.reason && <small>{category.reason}</small>}</div>)}</div>}<p className="muted">L2 能力在上方清单中查看；选择“详情”读取 L3 参数结构或 Skill 内容。</p>
+          <span>{category.level} · {category.available === false ? text('未接入', 'Not connected') : text('目录节点', 'Catalog node')}</span>{category.description && <small>{category.description}</small>}{category.reason && <small>{category.reason}</small>}</div>)}</div>}<p className="muted">{text('L2 能力在上方清单中查看；选择“详情”读取 L3 参数结构或 Skill 内容。', 'View L2 capabilities above. Select Details to read L3 arguments or Skill content.')}</p>
       </article>
       <article className="system-card system-card-wide">
         <div className="system-card-title">
           <div>
             <span className="eyebrow">MCP CONNECTIONS</span>
-            <h2>MCP 接入 <small>{mcpKnown && mcpServers.length ? `${mcpServers.length} 项` : ''}</small>
+            <h2>{text('MCP 接入', 'MCP connections')} <small>{mcpKnown && mcpServers.length ? text(`${mcpServers.length} 项`, `${mcpServers.length} items`) : ''}</small>
             </h2>
           </div>
         </div>
-        <p className="muted">MCP 命令与远程地址从本机信任配置读取。界面只启停和检查已登记服务，不接受任意可执行路径或密钥。</p>{!mcpKnown ? <p className="system-empty">MCP 服务状态读取失败：{mcpError}</p> : mcpServers.length === 0 ? <p className="system-empty">尚无 MCP 服务。请在本机可信配置文件中登记后刷新。</p> : <div className="capability-list">{mcpServers.map(server => <article className="capability-row" key={server.id}>
+        <p className="muted">{text('MCP 命令与远程地址从本机信任配置读取。界面只启停和检查已登记服务，不接受任意可执行路径或密钥。', 'MCP commands and remote URLs come from trusted local configuration. This page can enable, disable, and check registered servers; it cannot accept arbitrary executables or secrets.')}</p>{!mcpKnown ? <p className="system-empty">{text('MCP 服务状态读取失败：', 'Could not read MCP server status: ')}{mcpError}</p> : mcpServers.length === 0 ? <p className="system-empty">{text('尚无 MCP 服务。请在本机可信配置文件中登记后刷新。', 'No MCP servers are registered. Add one to trusted local configuration, then refresh.')}</p> : <div className="capability-list">{mcpServers.map(server => <article className="capability-row" key={server.id}>
           <div className="capability-main">
             <div className="capability-name">
               <strong>{server.name}</strong>
-              <span className={`state-pill ${server.available ? 'good' : 'warn'}`}>{server.available ? '可连接' : '不可用'}</span>
-              <span className="capability-meta">{server.transport} · {server.toolCount} 个工具</span>
+              <span className={`state-pill ${server.available ? 'good' : 'warn'}`}>{server.available ? text('可连接', 'Reachable') : text('不可用', 'Unavailable')}</span>
+              <span className="capability-meta">{server.transport} · {text(`${server.toolCount} 个工具`, `${server.toolCount} tools`)}</span>
             </div>{server.reason && <p>{server.reason}</p>}</div>
           <div className="button-row">
-            <button className="btn sm" type="button" disabled={busy === server.id} onClick={() => void mcpAction(server, 'check')}>检查连接</button>
-            <button type="button" className={`toggle ${server.enabled ? 'on' : ''}`} aria-label={`${server.name}${server.enabled ? '停用' : '启用'}`} aria-pressed={server.enabled} disabled={!server.available || busy === server.id} onClick={() => void mcpAction(server, 'toggle')}>
+            <button className="btn sm" type="button" disabled={busy === server.id} onClick={() => void mcpAction(server, 'check')}>{text('检查连接', 'Check connection')}</button>
+            <button type="button" className={`toggle ${server.enabled ? 'on' : ''}`} aria-label={english ? `${server.name} ${server.enabled ? 'disable' : 'enable'}` : `${server.name}${server.enabled ? '停用' : '启用'}`} aria-pressed={server.enabled} disabled={!server.available || busy === server.id} onClick={() => void mcpAction(server, 'toggle')}>
               <span />
             </button>
           </div>
@@ -1026,23 +1032,23 @@ export function ToolsCapabilities(): React.ReactNode {
         <div className="system-card-title">
           <div>
             <span className="eyebrow">APPROVAL QUEUE</span>
-            <h2>待审批 <small>{approvals.filter(a => a.status === 'pending').length}</small>
+            <h2>{text('待审批', 'Pending approvals')} <small>{approvals.filter(a => a.status === 'pending').length}</small>
             </h2>
           </div>
         </div>
-        <p className="muted">审批由服务端按会话权属校验。拒绝为默认安全选项。</p>{approvals.filter(a => a.status === 'pending').length === 0 ? <p className="system-empty">当前会话没有待处理审批。</p> : <div className="approval-list">{approvals.filter(a => a.status === 'pending').map(a => <article className="approval-card" key={a.id}>
+        <p className="muted">{text('审批由服务端按会话权属校验。拒绝为默认安全选项。', 'The server checks approval ownership by session. Denial is the safe default.')}</p>{!approvalsKnown ? <p className="system-empty" role="status">{loading ? text('正在读取待审批事项…', 'Loading approvals…') : text('审批列表不可用；刷新后重试。', 'Approvals are unavailable. Refresh to retry.')}</p> : approvals.filter(a => a.status === 'pending').length === 0 ? <p className="system-empty">{text('当前会话没有待处理审批。', 'There are no pending approvals for this session.')}</p> : <div className="approval-list">{approvals.filter(a => a.status === 'pending').map(a => <article className="approval-card" key={a.id}>
           <div>
             <strong>{a.tool}</strong>
             <span>{a.risk || '风险等级未提供'} · {a.sandbox || '沙盒未提供'}</span>
             <code>{a.args}</code>
           </div>
           <div className="button-row">
-            <button className="btn sm danger" type="button" disabled={busy === a.id} onClick={() => void decide(a, 'deny')}>拒绝</button>
-            <button className="btn sm primary" type="button" disabled={busy === a.id} onClick={() => void decide(a, 'allow_once')}>仅本次允许</button>
+            <button className="btn sm danger" type="button" disabled={busy === a.id} onClick={() => void decide(a, 'deny')}>{text('拒绝', 'Deny')}</button>
+            <button className="btn sm primary" type="button" disabled={busy === a.id} onClick={() => void decide(a, 'allow_once')}>{text('仅本次允许', 'Allow once')}</button>
           </div>
         </article>)}</div>}</article>
     </div>
-    {runResult && <article className="system-card result-card"><div className="system-card-title"><h2>最近执行结果</h2><button type="button" className="btn sm" onClick={() => setRunResult('')}>关闭</button></div><pre>{runResult}</pre></article>}
+    {runResult && <article className="system-card result-card"><div className="system-card-title"><h2>{text('最近执行结果', 'Latest execution result')}</h2><button type="button" className="btn sm" onClick={() => setRunResult('')}>{text('关闭', 'Close')}</button></div><pre>{runResult}</pre></article>}
     {detail && <div className="system-dialog-backdrop" role="presentation">
       <section className="system-dialog" role="dialog" aria-modal="true" aria-labelledby="detail-title">
         <span className="eyebrow">CAPABILITY DETAIL</span>
@@ -1050,34 +1056,34 @@ export function ToolsCapabilities(): React.ReactNode {
         <p>{detail.description}</p>
         <dl className="info-list">
           <div>
-            <dt>来源与范围</dt>
-            <dd>{detail.source || '来源未提供'} · {detail.scope || '范围未提供'} · {detail.version || '无版本信息'}</dd>
+            <dt>{text('来源与范围', 'Source and scope')}</dt>
+            <dd>{detail.source || text('来源未提供', 'Source unavailable')} · {detail.scope || text('范围未提供', 'Scope unavailable')} · {detail.version || text('无版本信息', 'No version info')}</dd>
           </div>
           <div>
-            <dt>风险等级</dt>
-            <dd>{detail.risk || '未提供'}</dd>
+            <dt>{text('风险等级', 'Risk level')}</dt>
+            <dd>{detail.risk || text('未提供', 'Not provided')}</dd>
           </div>
         </dl>{detail.schema && <>
-          <h3>参数结构</h3>
+          <h3>{text('参数结构', 'Argument schema')}</h3>
           <pre>{JSON.stringify(detail.schema, null, 2)}</pre>
         </>}{detail.content && <>
-          <h3>Skill 内容</h3>
+          <h3>Skill content</h3>
           <pre>{detail.content}</pre>
-        </>}{!detail.schema && !detail.content && <p className="system-empty">服务端没有为此能力提供额外详情。</p>}<div className="button-row">
-          <button className="btn" type="button" onClick={() => setDetail(null)}>关闭</button>
+        </>}{!detail.schema && !detail.content && <p className="system-empty">{text('服务端没有为此能力提供额外详情。', 'The server did not provide additional details for this capability.')}</p>}<div className="button-row">
+          <button className="btn" type="button" onClick={() => setDetail(null)}>{text('关闭', 'Close')}</button>
         </div>
       </section>
     </div>}
     {runTarget && <div className="system-dialog-backdrop" role="presentation">
       <section className="system-dialog" role="dialog" aria-modal="true" aria-labelledby="run-title">
         <span className="eyebrow">CAPABILITY RUN</span>
-        <h2 id="run-title">运行 {runTarget.name}</h2>
+        <h2 id="run-title">{text('运行', 'Run')} {runTarget.name}</h2>
         <p>{runTarget.description}</p>
-        <label>参数（JSON 对象）<textarea rows={6} value={args} onChange={e => setArgs(e.target.value)} spellCheck={false} />
+        <label>{text('参数（JSON 对象）', 'Arguments (JSON object)')}<textarea rows={6} value={args} onChange={e => setArgs(e.target.value)} spellCheck={false} />
         </label>
         <div className="button-row">
-          <button className="btn" type="button" onClick={() => setRunTarget(null)}>取消</button>
-          <button className="btn primary" type="button" disabled={busy === runTarget.id} onClick={() => void run()}>提交执行</button>
+          <button className="btn" type="button" onClick={() => setRunTarget(null)}>{text('取消', 'Cancel')}</button>
+          <button className="btn primary" type="button" disabled={busy === runTarget.id} onClick={() => void run()}>{text('提交执行', 'Run capability')}</button>
         </div>
       </section>
     </div>}

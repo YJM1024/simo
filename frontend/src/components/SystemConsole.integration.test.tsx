@@ -163,6 +163,54 @@ it('searches and pages real capability results, persists a toggle, and validates
   fireEvent.click(screen.getByRole('button',{name:'取消'}))
 })
 
+it('clears stale approvals while refreshing, refuses to show them after a denied read, and recovers by retry', async () => {
+  let failApprovals = false
+  let emptyApprovals = false
+  api.request.mockImplementation(async (path:string) => {
+    if(path==='/api/capabilities')return {capabilities:[],categories:[]}
+    if(path==='/api/approvals?sessionId=main') {
+      if(failApprovals) throw new Error('403 forbidden')
+      return {approvals: emptyApprovals ? [] : [{id:'real-approval',tool:'safe.read',args:'{}',status:'pending',risk:'R1',sandbox:'read-only'}]}
+    }
+    if(path==='/api/capabilities/mcp')return {servers:[]}
+    throw new Error(`unexpected API request ${path}`)
+  })
+  render(<ToolsCapabilities />)
+  expect(await screen.findByText('safe.read')).toBeVisible()
+  failApprovals=true
+  fireEvent.click(screen.getByRole('button',{name:/^刷新$/}))
+  expect(await screen.findByRole('alert')).toHaveTextContent('403 forbidden')
+  expect(await screen.findByText('审批列表不可用；刷新后重试。')).toBeVisible()
+  expect(document.querySelector('.approval-card')).toBeNull()
+  expect(screen.queryByRole('button',{name:'仅本次允许'})).toBeNull()
+  failApprovals=false
+  emptyApprovals=true
+  fireEvent.click(screen.getByRole('button',{name:/^刷新$/}))
+  expect(await screen.findByText('当前会话没有待处理审批。')).toBeVisible()
+})
+
+it('localizes capability controls, approval feedback and retry state while keeping identifiers intact', async () => {
+  localStorage.setItem('simo.preferences', JSON.stringify({theme:'light',language:'en-US'}))
+  api.request.mockImplementation(async (path:string) => {
+    if(path==='/api/capabilities')return {capabilities:[{id:'actions_describe',name:'Describe actions',description:'Inspect registered actions',kind:'native',level:'L2',enabled:true,available:true}],categories:[]}
+    if(path==='/api/approvals?sessionId=main')return {approvals:[]}
+    if(path==='/api/capabilities/mcp')return {servers:[]}
+    if(path==='/api/capabilities/actions_describe')return {capability:{id:'actions_describe',name:'Describe actions',description:'Inspect registered actions',kind:'native',level:'L2',enabled:true,available:true}}
+    if(path==='/api/capabilities/actions_describe/run')return {result:'Registered actions: read and search'}
+    throw new Error(`unexpected API request ${path}`)
+  })
+  render(<ToolsCapabilities />)
+  expect(await screen.findByRole('heading',{name:'Capabilities'})).toBeVisible()
+  expect(screen.getByRole('button',{name:'Refresh catalog'})).toBeVisible()
+  const row=screen.getByText('Describe actions').closest('.capability-row') as HTMLElement
+  fireEvent.click(within(row).getByRole('button',{name:'Run'}))
+  expect(screen.getByLabelText('Arguments (JSON object)')).toBeVisible()
+  fireEvent.change(screen.getByLabelText('Arguments (JSON object)'),{target:{value:'[]'}})
+  fireEvent.click(screen.getByRole('button',{name:'Run capability'}))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Arguments must be a JSON object.')
+  expect(screen.getByRole('button',{name:'Retry'})).toBeVisible()
+})
+
 it('recovers diagnostic logs, reads an older audit page, and downloads the available native package', async () => {
   let logReads=0
   let auditReads=0

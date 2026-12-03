@@ -50,3 +50,15 @@ it('opens the linked durable session notification for a failed schedule', async 
   fireEvent.click(await screen.findByRole('button',{name:'查看执行通知'}))
   expect(openSession).toHaveBeenCalledExactlyOnceWith('session-receipt')
 })
+
+it('localizes schedule actions, empty and retry states while preserving user supplied title and prompt', async () => {
+  window.localStorage.setItem('simo.preferences', JSON.stringify({ theme: 'light', language: 'en-US' }))
+  render(<ScheduleDashboard sessionId="main" />)
+  expect(await screen.findByRole('heading', { name: 'Schedules' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Create scheduled task' })).toBeTruthy()
+  expect(screen.getByLabelText('Name')).toBeTruthy()
+  expect(screen.getByLabelText('Instructions')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Run now' })).toBeTruthy()
+  expect(screen.getByText('晨间回顾')).toBeTruthy()
+  expect(screen.getByText('整理昨天进展')).toBeTruthy()
+})

@@ -1231,6 +1231,7 @@ export function DeliverableItem({ artifact, onOpen, downloadUrl }: { artifact: A
 }
 
 export function ExecutionGroup({ title, tasks, total, defaultCount, tone, emptyTitle, emptyDescription, onTaskClick, onExpandAll, groupError, onRetryGroup, sessionId }: { sessionId?: string; title: string; tasks: ExecutionTask[]; total?: number; defaultCount: number; tone: 'done' | 'running' | 'pending'; emptyTitle: string; emptyDescription: string; onTaskClick?: (task: ExecutionTask) => void; onExpandAll?: () => void; groupError?: string; onRetryGroup?: () => void }): React.ReactNode {
+  const english = useAppPreferences().language === 'en-US'
   const [expanded, setExpanded] = useState(false)
   const [pageIndex, setPageIndex] = useState(0)
   const [extra, setExtra] = useState<{ key: string; pages: ExecutionTask[][] } | null>(null)
@@ -1296,12 +1297,17 @@ export function ExecutionGroup({ title, tasks, total, defaultCount, tone, emptyT
       {error && (
         <div className="exec-group-error" role="alert">
           <span className="exec-group-error-text">{error}</span>
-          {(pageError || onRetryGroup) && <button className="btn sm" type="button" onClick={pageError ? () => setRetry((n) => n + 1) : onRetryGroup}>重试</button>}
+          {(pageError || onRetryGroup) && <button className="btn sm" type="button" onClick={pageError ? () => void loadNextPage() : onRetryGroup}>{english ? 'Retry' : '重试'}</button>}
         </div>
       )}
       {visible.length === 0 ? <EmptyState title={emptyTitle} description={emptyDescription} /> : (
         <List>{visible.map((task) => <TaskItem key={task.id} task={task} tone={tone} onClick={onTaskClick ? () => onTaskClick(task) : undefined} />)}</List>
       )}
+      {expanded && totalCount > 50 && <nav className="exec-pagination" aria-label={english ? `${title} task pagination` : `${title}任务分页`}>
+        <button className="btn sm" type="button" disabled={pageIndex === 0 || pageBusy} onClick={() => { setPageError(''); setPageIndex((index) => Math.max(0, index - 1)) }}>{english ? 'Previous page' : '上一页'}</button>
+        <span aria-live="polite">{english ? `Page ${pageIndex + 1} · ${shown} items · ${totalCount} total` : `第 ${pageIndex + 1} 页 · 本页 ${shown} 项 · 共 ${totalCount} 项`}</span>
+        <button className="btn sm" type="button" disabled={!hasNextPage || pageBusy} onClick={() => void loadNextPage()}>{pageBusy ? (english ? 'Loading…' : '读取中…') : (english ? 'Next page' : '下一页')}</button>
+      </nav>}
     </div>
   )
 }

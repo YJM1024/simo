@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { request } from '../api'
+import { useAppPreferences } from '../preferences'
 
 type Trigger = {
   type: 'once' | 'interval' | 'daily' | 'weekly' | 'cron'
@@ -29,6 +30,8 @@ export function ScheduleDashboard({
   sessionId: string
   onOpenSession?: (sessionId: string) => void
 }): React.ReactNode {
+  const english = useAppPreferences().language === 'en-US'
+  const text = (zh: string, en: string): string => english ? en : zh
   const [items, setItems] = useState<Schedule[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -48,7 +51,7 @@ export function ScheduleDashboard({
       const data = await request<{ schedules?: Schedule[] }>('/api/schedules')
       setItems(data.schedules ?? [])
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '读取调度失败')
+      setError(cause instanceof Error ? cause.message : text('读取调度失败', 'Could not load schedules.'))
     } finally {
       setLoading(false)
     }
@@ -85,10 +88,10 @@ export function ScheduleDashboard({
       })
       setTitle('')
       setPrompt('')
-      setNotice('定时任务已创建')
+      setNotice(text('定时任务已创建', 'Scheduled task created.'))
       await refresh()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '创建失败')
+      setError(cause instanceof Error ? cause.message : text('创建失败', 'Could not create the scheduled task.'))
     } finally {
       setBusy(false)
     }
@@ -101,20 +104,20 @@ export function ScheduleDashboard({
     try {
       if (action === 'run-now') {
         await request(`/api/schedules/${encodeURIComponent(id)}/run-now`, { method: 'POST' })
-        setNotice('已触发运行；执行结果会显示在最近状态中')
+        setNotice(text('已触发运行；执行结果会显示在最近状态中', 'Run started. The result will appear in the latest status.'))
       } else if (action === 'delete') {
         await request(`/api/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' })
-        setNotice('定时任务已删除')
+        setNotice(text('定时任务已删除', 'Scheduled task deleted.'))
       } else {
         await request(`/api/schedules/${encodeURIComponent(id)}`, {
           method: 'PATCH',
           body: JSON.stringify({ enabled: !enabled }),
         })
-        setNotice(enabled ? '已暂停' : '已启用')
+        setNotice(enabled ? text('已暂停', 'Paused.') : text('已启用', 'Enabled.'))
       }
       await refresh()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '操作失败')
+      setError(cause instanceof Error ? cause.message : text('操作失败', 'The operation failed.'))
     } finally {
       setBusy(false)
     }
@@ -135,10 +138,10 @@ export function ScheduleDashboard({
         }),
       })
       setEditing(null)
-      setNotice('定时任务已更新')
+      setNotice(text('定时任务已更新', 'Scheduled task updated.'))
       await refresh()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '更新失败')
+      setError(cause instanceof Error ? cause.message : text('更新失败', 'Could not update the scheduled task.'))
     } finally {
       setBusy(false)
     }
@@ -150,7 +153,7 @@ export function ScheduleDashboard({
     return (
       <form className="schedule-edit" onSubmit={saveEdit}>
         <label>
-          名称
+          {text('名称', 'Name')}
           <input
             value={editing.title}
             onChange={event => setEditing({ ...editing, title: event.target.value })}
@@ -158,7 +161,7 @@ export function ScheduleDashboard({
           />
         </label>
         <label>
-          执行内容
+          {text('执行内容', 'Instructions')}
           <textarea
             value={editing.prompt}
             onChange={event => setEditing({ ...editing, prompt: event.target.value })}
@@ -166,7 +169,7 @@ export function ScheduleDashboard({
           />
         </label>
         <label>
-          时区
+          {text('时区', 'Time zone')}
           <input
             value={editing.trigger.timezone}
             onChange={event =>
@@ -179,7 +182,7 @@ export function ScheduleDashboard({
           />
         </label>
         <label>
-          规则值
+          {text('规则值', 'Rule value')}
           <input
             value={editing.trigger.expr}
             onChange={event =>
@@ -191,9 +194,9 @@ export function ScheduleDashboard({
             required
           />
         </label>
-        <button className="btn sm" disabled={busy}>保存修改</button>
+        <button className="btn sm" disabled={busy}>{text('保存修改', 'Save changes')}</button>
         <button className="btn sm" type="button" onClick={() => setEditing(null)}>
-          取消
+          {text('取消', 'Cancel')}
         </button>
       </form>
     )
@@ -206,22 +209,22 @@ export function ScheduleDashboard({
           <h3>{item.title}</h3>
           <p>{item.trigger.type} · {item.trigger.expr} · {item.trigger.timezone || 'UTC'}</p>
           <p>
-            下次运行：{item.nextRunAt ? new Date(item.nextRunAt).toLocaleString() : '已暂停 / 无下次运行'}
+            {text('下次运行：', 'Next run: ')}{item.nextRunAt ? new Date(item.nextRunAt).toLocaleString(english ? 'en-US' : 'zh-CN') : text('已暂停 / 无下次运行', 'Paused / no upcoming run')}
           </p>
           <p>
-            最近执行：{item.lastRunAt ? new Date(item.lastRunAt).toLocaleString() : '尚未运行'}
-            {' · '}状态：{item.lastStatus || '—'} · 已运行 {item.runCount} 次
+            {text('最近执行：', 'Last run: ')}{item.lastRunAt ? new Date(item.lastRunAt).toLocaleString(english ? 'en-US' : 'zh-CN') : text('尚未运行', 'Never run')}
+            {' · '}{text('状态：', 'Status: ')}{item.lastStatus || '—'} · {text('已运行 ', 'Ran ')}{item.runCount}{text(' 次', ' times')}
           </p>
           {item.lastStatus === 'failed' && (
             <div className="schedule-failure" role="alert">
-              <span>最近一次执行失败，通知已写入关联会话。可重试或查看执行通知。</span>
+              <span>{text('最近一次执行失败，通知已写入关联会话。可重试或查看执行通知。', 'The latest run failed. A notice was added to the linked session. Retry or review the notice.')}</span>
               {onOpenSession && (
                 <button
                   type="button"
                   className="btn sm"
                   onClick={() => onOpenSession(item.sessionId)}
                 >
-                  查看执行通知
+                  {text('查看执行通知', 'View run notice')}
                 </button>
               )}
             </div>
@@ -236,7 +239,7 @@ export function ScheduleDashboard({
             disabled={busy}
             onClick={() => void mutate(item.id, 'run-now')}
           >
-            {item.lastStatus === 'failed' ? '重试' : '立即运行'}
+            {item.lastStatus === 'failed' ? text('重试', 'Retry') : text('立即运行', 'Run now')}
           </button>
           <button
             type="button"
@@ -244,7 +247,7 @@ export function ScheduleDashboard({
             disabled={busy}
             onClick={() => void mutate(item.id, 'toggle', item.enabled)}
           >
-            {item.enabled ? '暂停' : '启用'}
+            {item.enabled ? text('暂停', 'Pause') : text('启用', 'Enable')}
           </button>
           <button
             type="button"
@@ -252,17 +255,17 @@ export function ScheduleDashboard({
             disabled={busy}
             onClick={() => setEditing(item)}
           >
-            编辑
+            {text('编辑', 'Edit')}
           </button>
           <button
             type="button"
             className="btn sm danger"
             disabled={busy}
             onClick={() => {
-              if (window.confirm(`删除“${item.title}”？`)) void mutate(item.id, 'delete')
+              if (window.confirm(text(`删除“${item.title}”？`, `Delete “${item.title}”?`))) void mutate(item.id, 'delete')
             }}
           >
-            删除
+            {text('删除', 'Delete')}
           </button>
         </div>
       </article>
@@ -270,36 +273,36 @@ export function ScheduleDashboard({
   }
 
   return (
-    <section className="schedule-dashboard" aria-label="调度任务">
+    <section className="schedule-dashboard" aria-label={text('调度任务', 'Scheduled tasks')}>
       <header>
         <div>
-          <h1>调度</h1>
-          <p>管理定时任务、下次运行时间与执行状态。时间使用指定的 IANA 时区。</p>
+          <h1>{text('调度', 'Schedules')}</h1>
+          <p>{text('管理定时任务、下次运行时间与执行状态。时间使用指定的 IANA 时区。', 'Manage scheduled tasks, their next run, and execution status. Times use the selected IANA time zone.')}</p>
         </div>
         <button type="button" className="btn sm" onClick={() => void refresh()} disabled={loading}>
-          刷新
+          {text('刷新', 'Refresh')}
         </button>
       </header>
       {notice && <p role="status" className="notice-text">{notice}</p>}
       {error && (
         <p role="alert" className="err-text">
           {error}
-          <button type="button" onClick={() => void refresh()}>重试</button>
+          <button type="button" onClick={() => void refresh()}>{text('重试', 'Retry')}</button>
         </p>
       )}
       <form className="schedule-form" onSubmit={create}>
-        <h2>新建定时任务</h2>
+        <h2>{text('新建定时任务', 'Create scheduled task')}</h2>
         <label>
-          名称
+          {text('名称', 'Name')}
           <input required value={title} onChange={event => setTitle(event.target.value)} maxLength={120} />
         </label>
         <label>
-          执行内容
+          {text('执行内容', 'Instructions')}
           <textarea required value={prompt} onChange={event => setPrompt(event.target.value)} rows={3} />
         </label>
         <div className="schedule-form-row">
           <label>
-            重复规则
+            {text('重复规则', 'Repeat rule')}
             <select
               value={type}
               onChange={event => {
@@ -314,15 +317,15 @@ export function ScheduleDashboard({
                 )
               }}
             >
-              <option value="once">单次</option>
-              <option value="interval">间隔</option>
-              <option value="daily">每天</option>
-              <option value="weekly">每周</option>
+              <option value="once">{text('单次', 'Once')}</option>
+              <option value="interval">{text('间隔', 'Interval')}</option>
+              <option value="daily">{text('每天', 'Daily')}</option>
+              <option value="weekly">{text('每周', 'Weekly')}</option>
               <option value="cron">Cron</option>
             </select>
           </label>
           <label>
-            规则值
+            {text('规则值', 'Rule value')}
             <input
               required
               value={expr}
@@ -331,23 +334,23 @@ export function ScheduleDashboard({
             />
           </label>
           <label>
-            时区
+            {text('时区', 'Time zone')}
             <input required value={timezone} onChange={event => setTimezone(event.target.value)} />
           </label>
         </div>
         <small id="schedule-rule-help">
-          单次：RFC3339；间隔：秒数；每天：HH:MM；每周：星期序号 HH:MM；Cron：分 时 日 月 周。
+          {text('单次：RFC3339；间隔：秒数；每天：HH:MM；每周：星期序号 HH:MM；Cron：分 时 日 月 周。', 'Once: RFC3339; interval: seconds; daily: HH:MM; weekly: weekday number and HH:MM; Cron: minute hour day month weekday.')}
         </small>
         <button className="btn primary" disabled={busy}>
-          {busy ? '处理中…' : '创建任务'}
+          {busy ? text('处理中…', 'Working…') : text('创建任务', 'Create task')}
         </button>
       </form>
       <div className="schedule-list">
-        <h2>任务列表</h2>
+        <h2>{text('任务列表', 'Task list')}</h2>
         {loading ? (
-          <p role="status">正在加载调度…</p>
+          <p role="status">{text('正在加载调度…', 'Loading schedules…')}</p>
         ) : items.length === 0 ? (
-          <p>暂无定时任务</p>
+          <p>{text('暂无定时任务', 'No scheduled tasks yet.')}</p>
         ) : (
           items.map(renderSchedule)
         )}
