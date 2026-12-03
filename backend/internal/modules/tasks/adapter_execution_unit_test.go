@@ -339,6 +339,42 @@ func TestUnitBatchedTaskDispatchLoadFailureDoesNotClaimTask(t *testing.T) {
 	}
 }
 
+func TestUnitBatchedDispatchRunningResumeKeepsExistingAttempt(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded}
+	task := unitTaskRow("resume", coretask.StatusRunning)
+	task.Attempt, task.ReportMessageID, task.StartedAt = 3, "existing-start", 10
+	u.mock.ExpectBegin()
+	u.mock.ExpectExec("INSERT OR IGNORE INTO runtime_checkpoints").
+		WithArgs(sqlmock.AnyArg(), task.ID, task.Attempt, sqlmock.AnyArg(), sqlmock.AnyArg(), "dispatch", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectCommit()
+	u.mock.ExpectQuery("SELECT id, task_id, seq, title, status, summary, fail_reason, started_at, finished_at FROM task_steps").
+		WithArgs(task.ID).WillReturnRows(unitRows("id task seq title status summary reason started finished"))
+	u.mock.ExpectQuery("SELECT step_id, COUNT\\(\\*\\) FROM task_traces").WithArgs(task.ID).
+		WillReturnRows(unitRows("step_id count"))
+
+	step, ready, eventsWritten, err := u.beginTaskDispatch(u.ctx, &task, 5)
+	if err != nil || !ready || eventsWritten || step != nil || task.Status != coretask.StatusRunning ||
+		task.Attempt != 3 || task.ReportMessageID != "existing-start" || task.StartedAt != 10 || len(u.recorded.items) != 0 {
+		t.Fatalf("running resume must retain attempt/receipt and avoid duplicate start events: task=%+v step=%+v ready=%t events=%t err=%v entries=%+v",
+			task, step, ready, eventsWritten, err, u.recorded.items)
+	}
+}
+
+func TestUnitPrepareInitialStepKeepsExistingRunningStep(t *testing.T) {
+	task := unitTaskRow("resume", coretask.StatusRunning)
+	task.Steps = []coretask.Step{{ID: "running", PhaseID: "phase", Status: "running"}}
+	task.Phases = []coretask.Phase{{ID: "phase", Status: "running"}}
+	steps := []ConvStep{{ID: "running", Status: "running", StartedAt: 10}}
+	if got := prepareInitialStep(&task, steps, 20); got != nil {
+		t.Fatalf("existing running step must not emit a duplicate start: %+v", got)
+	}
+	if task.Steps[0].Status != "running" || task.Phases[0].Status != "running" || steps[0].StartedAt != 10 {
+		t.Fatalf("resume changed persisted running step: task=%+v steps=%+v", task, steps)
+	}
+}
+
 func TestUnitBatchedTaskDispatchReceiptAndCheckpointFailuresRollback(t *testing.T) {
 	for _, failurePoint := range []string{"start receipt", "dispatch checkpoint"} {
 		t.Run(failurePoint, func(t *testing.T) {
