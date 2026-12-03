@@ -1,8 +1,12 @@
 package system
 
 import (
+	"archive/zip"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,5 +92,90 @@ func TestUnitSystemBackupRoutesKeepOneLeaseAcrossMaintenanceActions(t *testing.T
 	}
 	if _, err := os.Stat(backupDir(service.cfg)); !os.IsNotExist(err) {
 		t.Fatalf("a competing request touched storage: %v", err)
+	}
+}
+
+func TestUnitP8BackupRoutesSortStableInventoryAndRejectIncompleteImportAndRestage(t *testing.T) {
+	cfg := unitRecoveryConfig(t)
+	db, _ := openUnitSystemDatabase(t, cfg.DBPath)
+	service := New(cfg, db, nil)
+	fixture := systemFixture{cfg: cfg, db: db, service: service, mux: http.NewServeMux()}
+	service.Register(fixture.mux)
+	const route = "/api/system/backups"
+	dir, err := ensureBackupDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{
+		"manual-000000000000000000000001",
+		"manual-000000000000000000000002",
+		"manual-000000000000000000000003",
+	}
+	for index, id := range ids {
+		file, err := os.Create(filepath.Join(dir, id+".zip"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		archive := zip.NewWriter(file)
+		if _, err := archive.Create("simo.db"); err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := archive.Create("manifest.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewEncoder(manifest).Encode(backupManifest{Format: backupFormat,
+			CreatedAt: 100 - int64(index/2), Files: []backupFile{{Path: "simo.db"}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(archive.Close(), file.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending := pendingBackup{ID: ids[0], Kind: "restore", DB: cfg.DBPath, Roots: []string{"private-root"}}
+	if err := writeLocalJSON(filepath.Join(dir, "pending.json"), pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLocalJSON(filepath.Join(dir, "last-result.json"), recoveryResult{
+		ID: ids[2], Kind: "restore", Success: true, Attempt: "private-attempt",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response := fixture.call(t, "GET", route, nil, 200)
+	body := decodeSystem[systemBackupResponse](t, response)
+	if len(body.Backups) != 3 || body.Backups[0].ID != ids[1] || body.Backups[1].ID != ids[0] || body.Backups[2].ID != ids[2] ||
+		body.Pending == nil || body.Pending.ID != ids[0] || body.LastResult == nil || !body.LastResult.Success {
+		t.Fatalf("archive inventory lost a row, stable tie order, or confirmed operation: %+v", body)
+	}
+	if strings.Contains(response.Body.String(), "private-") || strings.Contains(response.Body.String(), "database") {
+		t.Fatalf("inventory exposed private storage paths or operation IDs: %s", response.Body)
+	}
+	const confirm = `{"confirm":true}`
+	fixture.call(t, "POST", route+"/"+ids[1]+"/restore", []byte(confirm), 409)
+	if conflict := fixture.call(t, "POST", route+"/"+ids[0]+"/restore", []byte(confirm), 409); !strings.Contains(conflict.Body.String(), "backup_layout_incompatible") {
+		t.Fatalf("layout change did not block restaging a confirmed file: %s", conflict.Body)
+	}
+	fixture.call(t, "DELETE", route+"/pending", nil, 200)
+	if denied := fixture.call(t, "POST", route+"/"+ids[1]+"/restore", []byte(confirm), 400); !strings.Contains(denied.Body.String(), "备份校验失败") {
+		t.Fatalf("incomplete archive did not fail its full content check before being staged: %s", denied.Body)
+	}
+	cancel, stop := context.WithCancel(t.Context())
+	stop()
+	for _, limit := range []int64{maxBackupBytes + maxManifest + 1, 3} {
+		req := httptest.NewRequestWithContext(cancel, "POST", "http://127.0.0.1:8787"+route+"/import", strings.NewReader("zip"))
+		req.RemoteAddr, req.ContentLength = "127.0.0.1:3100", limit
+		recorded := httptest.NewRecorder()
+		fixture.mux.ServeHTTP(recorded, req)
+		expected := 500
+		if limit > maxBackupBytes {
+			expected = 413
+		}
+		if recorded.Code != expected {
+			t.Fatalf("invalid upload length %d reported status %d: %s", limit, recorded.Code, recorded.Body)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 4 {
+		t.Fatalf("failed operations left a temporary directory or extra completed archive: %v (%v)", entries, err)
 	}
 }

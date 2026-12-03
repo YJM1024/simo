@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -62,7 +63,9 @@ func (p *mcpHTTPClient) request(method string, body io.Reader) (*http.Response, 
 	if err != nil {
 		return nil, errors.New("无法构建 MCP 网络请求")
 	}
-	req.Header = p.headers.Clone()
+	if len(p.headers) != 0 {
+		req.Header = p.headers.Clone()
+	}
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -92,7 +95,7 @@ func (p *mcpHTTPClient) openLegacyStream() error {
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if !mcpEventStream(resp.Header) {
 		_ = resp.Body.Close()
 		return errors.New("MCP SSE 返回了不支持的媒体类型")
 	}
@@ -133,7 +136,7 @@ func (p *mcpHTTPClient) call(method string, input, output any) error {
 	}
 	defer resp.Body.Close()
 	scanner := p.events
-	if scanner == nil && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if scanner == nil && mcpEventStream(resp.Header) {
 		scanner = mcpEventScanner(resp.Body)
 	}
 	var raw []byte
@@ -174,6 +177,11 @@ func mcpEventScanner(body io.Reader) *bufio.Scanner {
 	return scanner
 }
 
+func mcpEventStream(header http.Header) bool {
+	media, _, err := mime.ParseMediaType(header.Get("Content-Type"))
+	return err == nil && media == "text/event-stream"
+}
+
 func readMCPEvent(scanner *bufio.Scanner) (string, string, error) {
 	var kind string
 	var data strings.Builder
@@ -183,6 +191,7 @@ func readMCPEvent(scanner *bufio.Scanner) (string, string, error) {
 			if data.Len() != 0 {
 				return kind, strings.TrimSuffix(data.String(), "\n"), nil
 			}
+			kind = ""
 			continue
 		}
 		field, value, _ := strings.Cut(line, ":")

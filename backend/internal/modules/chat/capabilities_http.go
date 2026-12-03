@@ -520,7 +520,7 @@ func checkCapabilityArgs(node capability, args map[string]any) error {
 		return errors.New("能力参数定义无效")
 	}
 	for _, key := range schema.Required {
-		if value, found := args[key]; !found || value == nil {
+		if _, found := args[key]; !found {
 			return fmt.Errorf("缺少能力参数 %s", key)
 		}
 	}

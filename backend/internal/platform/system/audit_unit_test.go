@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -115,5 +116,61 @@ func TestUnitSystemRecoveryAuditRecordsOneSafeDecisionForEachFinalResult(t *test
 		if err := recovery.Record(t.Context(), events); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestUnitP8RecoveryAuditRetriesAfterStorageFailureWithoutRepeatingAnAttempt(t *testing.T) {
+	cfg := unitRecoveryConfig(t)
+	directory, err := ensureBackupDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "last-result.json")
+	db, mock := openUnitSystemDatabase(t, cfg.DBPath)
+	events := eventlog.New(store.New(db))
+	defer events.Close()
+	record := func() error { return NewRecovery(cfg).Record(t.Context(), events) }
+	if err := record(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("unreadable JSON"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := record(); err == nil {
+		t.Fatal("corrupt local recovery result was reported as audited")
+	}
+	result := recoveryResult{ID: operationID("manual"), Kind: "restore", Error: "confidential local path"}
+	if err := writeLocalJSON(path, result); err != nil {
+		t.Fatal(err)
+	}
+	if err := record(); err != nil {
+		t.Fatalf("legacy result without an attempt was replayed: %v", err)
+	}
+	result.Attempt = operationID("manual")
+	if err := writeLocalJSON(path, result); err != nil {
+		t.Fatal(err)
+	}
+	const query = "SELECT EXISTS"
+	fault := errors.New("temporary audit storage failure")
+	mock.ExpectBegin()
+	mock.ExpectQuery(query).WithArgs(eventlog.TypeBackupApplied, result.Attempt).WillReturnError(fault)
+	mock.ExpectRollback()
+	if err := record(); !errors.Is(err, fault) {
+		t.Fatalf("failed audit operation reported unrelated error: %v", err)
+	}
+	mock.ExpectBegin()
+	mock.ExpectQuery(query).WithArgs(eventlog.TypeBackupApplied, result.Attempt).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	payload := `{"action":"backup.restore","attempt":"` + result.Attempt + `","decision":"failed"}`
+	mock.ExpectExec("INSERT INTO events").WithArgs(sqlmock.AnyArg(), eventlog.TypeBackupApplied, payload).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	mock.ExpectExec(`PRAGMA wal_checkpoint\(PASSIVE\)`).WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := record(); err != nil {
+		t.Fatalf("audit did not recover after a temporary storage failure: %v", err)
+	}
+	mock.ExpectBegin()
+	mock.ExpectQuery(query).WithArgs(eventlog.TypeBackupApplied, result.Attempt).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectRollback()
+	if err := record(); err != nil {
+		t.Fatalf("reopening an audited attempt returned an error: %v", err)
 	}
 }

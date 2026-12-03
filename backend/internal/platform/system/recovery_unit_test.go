@@ -33,6 +33,101 @@ func fixtureBackupArchive(t *testing.T, archive, text string) {
 	}
 }
 
+func TestUnitP8RecoveryKeepsTheOriginalWhenPreparedStateCannotBePublished(t *testing.T) {
+	cfg := unitRecoveryConfig(t)
+	dir, err := ensureBackupDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.DBPath, []byte("original database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pending := pendingBackup{Kind: "restore", ID: operationID("manual"), DB: cfg.DBPath}
+	pendingPath := filepath.Join(dir, "pending.json")
+	if err := writeLocalJSON(pendingPath, pending); err != nil {
+		t.Fatal(err)
+	}
+	journalPath := filepath.Join(dir, "recovery.json")
+	fixtureBackupArchive(t, filepath.Join(dir, pending.ID+".zip"), "archive candidate")
+	r := NewRecovery(cfg)
+	r.verifyArchive = func(_ context.Context, _, extract string) error {
+		return os.WriteFile(filepath.Join(extract, "simo.db"), []byte("archive candidate"), 0o600)
+	}
+	r.verifySchema = func(context.Context, string, string) error { return nil }
+	r.snapshotLocked = func(_ context.Context, _, copy string) error {
+		if err := os.WriteFile(copy, []byte("rollback of original"), 0o600); err != nil {
+			return err
+		}
+		return os.Mkdir(journalPath, 0o700)
+	}
+	if err := r.Prepare(t.Context(), cfg.DBPath); err == nil {
+		t.Fatal("unable to publish the recovery journal but startup still attempted a swap")
+	}
+	if got := string(mustRead(t, cfg.DBPath)); got != "original database" || r.active != nil {
+		t.Fatalf("failed journal publication mutated the original database: %q", got)
+	}
+	if files, err := filepath.Glob(filepath.Join(cfg.Home, ".*.simo-*-new")); err != nil || len(files) != 0 {
+		t.Fatalf("failed publication abandoned private candidate files: %v (%v)", files, err)
+	}
+	staged, err := readLocalJSON[pendingBackup](pendingPath)
+	if err != nil || staged == nil || staged.ID != pending.ID {
+		t.Fatalf("the same confirmed operation could not be retried after repair: %+v (%v)", staged, err)
+	}
+}
+
+func TestUnitP8CommittedSwapSurvivesARecoveryReceiptWriteFailure(t *testing.T) {
+	cfg := unitRecoveryConfig(t)
+	dir, err := ensureBackupDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultPath := filepath.Join(dir, "last-result.json")
+	if err := os.Mkdir(resultPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRecovery(cfg)
+	items := r.restoreItems(cfg.DBPath)
+	journal := &recoveryJournal{
+		Pending: pendingBackup{ID: operationID("manual"), DB: cfg.DBPath, Kind: "restore"},
+		Token:   operationID("manual"), Existing: make([]bool, len(items)),
+	}
+	journal.Existing[0] = true
+	old := items[0].privatePath(journal.Token, "old")
+	if err := os.WriteFile(old, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.DBPath, []byte("verified candidate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.active = &activeRecovery{dir: dir, items: items, journal: journal}
+	if err := r.Commit(); err == nil {
+		t.Fatal("unwritable recovery receipt was reported as finalized")
+	}
+	stored, err := readLocalJSON[recoveryJournal](filepath.Join(dir, "recovery.json"))
+	if err != nil || stored == nil || !stored.Committed || stored.Token != journal.Token || r.active != nil {
+		t.Fatalf("verified candidate was left ambiguous after the receipt failed: %+v (%v)", stored, err)
+	}
+	if err := r.RollbackUncommitted(); err != nil || string(mustRead(t, cfg.DBPath)) != "verified candidate" || string(mustRead(t, old)) != "original" {
+		t.Fatalf("post-commit cleanup tried to roll back a verified candidate: %v", err)
+	}
+	if err := os.Remove(resultPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewRecovery(cfg).Apply(t.Context(), cfg.DBPath); err != nil {
+		t.Fatal(err)
+	}
+	result, err := readLocalJSON[recoveryResult](resultPath)
+	if err != nil || result == nil || !result.Success || result.ID != journal.Pending.ID {
+		t.Fatalf("startup did not finalize the committed candidate after repairing storage: %+v (%v)", result, err)
+	}
+	if got := string(mustRead(t, cfg.DBPath)); got != "verified candidate" {
+		t.Fatalf("startup loaded a different database: %q", got)
+	}
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old private image remained after recording the final outcome: %v", err)
+	}
+}
+
 func TestUnitSystemVerifiedImportStagesOneRestartWithoutLeakingTheDatabasePath(t *testing.T) {
 	cfg := unitRecoveryConfig(t)
 	db, _ := openUnitSystemDatabase(t, cfg.DBPath)

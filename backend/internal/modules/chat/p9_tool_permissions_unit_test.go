@@ -2,6 +2,8 @@ package chat
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +11,90 @@ import (
 	coreaction "simo/internal/core/action"
 	"simo/internal/platform/llm"
 )
+
+func TestUnitP9TypedCapabilityDistinguishesExplicitNullFromAnAbsentParameter(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{
+		"check":{"type":"null"},
+		"count":{"type":"integer"},
+		"fraction":{"type":"number"},
+		"verified":{"type":"boolean"},
+		"section":{"type":"object"},
+		"entries":{"type":"array"}
+	},"required":["check"],"additionalProperties":false}`)
+	node := capability{Kind: "mcp", Schema: schema}
+	args := map[string]any{
+		"check": nil, "count": float64(42), "fraction": 2.5, "verified": true,
+		"section": map[string]any{"name": "fixture section"}, "entries": []any{"entry"},
+	}
+	if err := checkCapabilityArgs(node, args); err != nil {
+		t.Fatalf("declared argument types were rejected: %v", err)
+	}
+	delete(args, "check")
+	if err := checkCapabilityArgs(node, args); err == nil || !strings.Contains(err.Error(), "缺少能力参数 check") {
+		t.Fatalf("missing required argument gave an unrelated outcome: %v", err)
+	}
+	args["check"] = "not null"
+	if err := checkCapabilityArgs(node, args); err == nil || !strings.Contains(err.Error(), "check 类型不符") {
+		t.Fatalf("non-null value passed a null parameter: %v", err)
+	}
+	args["check"] = nil
+	for i := range 64 {
+		args[fmt.Sprintf("extra-%d", i)] = i
+	}
+	if err := checkCapabilityArgs(node, args); err == nil || !strings.Contains(err.Error(), "参数过多") {
+		t.Fatalf("argument count ceiling was ignored: %v", err)
+	}
+}
+
+func TestUnitP9FileToolFailuresPreserveDiskDataAndReadOwnership(t *testing.T) {
+	m := unitToolModule(t)
+	const session = "main"
+	filename := writeToolFixture(t, m.sandbox.Workspace, "drafts/note.txt", "reviewed")
+	folder := filepath.Dir(filename)
+	outside := writeToolFixture(t, m.sandbox.Home, "private/note.txt", "private text")
+	missing := filepath.Join(folder, "not-created.txt")
+	for _, denied := range []string{
+		m.toolWrite(t.Context(), session, map[string]any{"file_path": outside, "content": "unexpected"}, sandboxWorkspaceWrite),
+		m.toolEdit(t.Context(), session, map[string]any{"file_path": outside, "old_string": "private", "new_string": "unexpected"}, sandboxWorkspaceWrite),
+		m.toolGrep(map[string]any{"path": outside, "pattern": "private"}, sandboxWorkspaceWrite),
+	} {
+		if !strings.Contains(denied, "path_denied") || strings.Contains(denied, "private text") {
+			t.Fatalf("a workspace capability failed to enforce its configured root: %q", denied)
+		}
+	}
+	if result := m.toolWrite(t.Context(), session, map[string]any{"file_path": folder, "content": "unexpected"}, sandboxWorkspaceWrite); !strings.Contains(result, "写入失败") || !strings.Contains(result, "write_failed") {
+		t.Fatalf("directory write claimed success or returned an unrelated error: %q", result)
+	}
+	canonicalFolder, err := m.resolveToolPath(folder, sandboxWorkspaceWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.reads.record(session, canonicalFolder)
+	if result := m.toolEdit(t.Context(), session, map[string]any{"file_path": folder, "old_string": "x", "new_string": "y"}, sandboxWorkspaceWrite); !strings.Contains(result, "read_failed") {
+		t.Fatalf("attempt to edit a directory returned an unrelated result: %q", result)
+	}
+	m.reads.record(session, missing)
+	if stale, observed := m.reads.check(session, missing); stale || observed {
+		t.Fatal("a failed read granted permission on a missing file")
+	}
+	if m.toolRead(t.Context(), session, map[string]any{"file_path": filename}, sandboxWorkspaceWrite) != "reviewed" {
+		t.Fatal("ordinary read from the authorised workspace failed")
+	}
+	if stale, observed := m.reads.check("different-session", filename); stale || observed {
+		t.Fatal("the read receipt was shared with a different session")
+	}
+	if result := m.toolGrep(map[string]any{"path": missing, "pattern": "reviewed"}, sandboxWorkspaceWrite); result != "（无匹配）" {
+		t.Fatalf("unavailable folder returned invented search results: %q", result)
+	}
+	var absent *readGuard
+	absent.record(session, filename)
+	if stale, observed := absent.check(session, filename); stale || observed {
+		t.Fatal("unconfigured workspace guard approved a read receipt")
+	}
+	if raw, err := os.ReadFile(outside); err != nil || string(raw) != "private text" {
+		t.Fatalf("refused file operations changed the protected sibling: %q (%v)", raw, err)
+	}
+}
 
 func TestUnitP9ToolCatalogEnforcesActionPermissionsAcrossBothModelEntryPoints(t *testing.T) {
 	m := unitToolModule(t)

@@ -948,6 +948,7 @@ func TestIntegrationP9MCPRejectsInvalidRemoteStreamsBeforeAllowingRegistryUse(t 
 		name, mode, endpoint, media, content, expected string
 	}{
 		{"incorrect media", "sse", "https://mcp.fixture.test/events", "text/html", "not SSE", "不支持的媒体类型"},
+		{"media type with matching prefix", "sse", "https://mcp.fixture.test/events", "text/event-stream-other", "event: endpoint\ndata: /messages\n\n", "不支持的媒体类型"},
 		{"missing endpoint event", "sse", "https://mcp.fixture.test/events", "text/event-stream", "event: message\ndata: {}\n\n", "未提供消息端点"},
 		{"endpoint outside origin", "sse", "https://mcp.fixture.test/events", "text/event-stream", "event: endpoint\ndata: https://foreign.fixture.test/rpc\n\n", "必须与服务同源"},
 		{"unroutable hosts", "http", "https://unroutable.fixture.test/rpc", "", "", "未通过公开地址校验"},
