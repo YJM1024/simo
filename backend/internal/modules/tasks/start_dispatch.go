@@ -15,6 +15,7 @@ var errTaskStartClaimLost = errors.New("task start claim lost")
 var errTaskDispatchStepProjection = errors.New("task step projection unavailable")
 var errTaskDispatchLegacyProjection = errors.New("legacy task step projection unavailable")
 var errTaskDispatchCheckpoint = errors.New("读取任务续跑记录失败")
+var errTaskDispatchStartReceipt = errors.New("task start receipt unavailable")
 
 // beginTaskDispatch commits the running row, start receipt, recovery checkpoint,
 // initial step and replayable start events together when the event logger supports
@@ -133,7 +134,7 @@ func (m *Module) beginQueuedTaskDispatchMode(ctx context.Context, observed *core
 		if originalReceipt == "" {
 			if err := insertTaskNoticeTx(ctx, tx, candidate.ReportMessageID, candidate,
 				"任务开始："+candidate.Title, now); err != nil {
-				return err
+				return errors.Join(errTaskDispatchStartReceipt, err)
 			}
 		}
 		if err := insertTaskCheckpointTx(ctx, tx, candidate, "dispatch", now); err != nil {

@@ -45,6 +45,12 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 	ctx = context.WithValue(ctx, taskExecutorSelectionKey{}, taskExecutorSelection{task.ID, executor, executorErr})
 	stepEvent, dispatchReady, startEventsWritten, dispatchErr := m.beginTaskDispatch(ctx, &task, 5)
 	if dispatchErr != nil {
+		if errors.Is(dispatchErr, errTaskDispatchStartReceipt) {
+			// Keep the original queued attempt recoverable. The transaction rolled
+			// back, so restart can retry the missing receipt before any model call.
+			m.log.Warn("写任务开始消息失败", "err", dispatchErr, "taskId", task.ID)
+			return
+		}
 		m.failTaskStartDispatch(ctx, &task, dispatchErr)
 		return
 	}
