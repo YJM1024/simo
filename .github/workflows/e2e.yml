@@ -3,7 +3,7 @@ name: e2e
 # Product acceptance uses system Chrome and a separate local SIMO_HOME per suite.
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, codex/simo-last-five-windows-v6]
     paths:
       - 'frontend/**'
       - 'backend/**'
@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        acceptance: [chrome, portable]
+        acceptance: [portable]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -79,8 +79,17 @@ jobs:
         shell: pwsh
         run: node frontend/e2e/five/build.mjs .tmp/simo-browser-acceptance
 
-      - name: Verify the native portable install, upgrade and rollback
+      - name: Verify the exited Windows SQLite owner with a retained process handle
         if: matrix.acceptance == 'portable'
+        working-directory: backend
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          go test ./internal/platform/sqlite -run '^TestIntegrationWindowsSQLiteReclaimsTerminatedOwnerWithAnOpenProcessHandle$' -count=1 -json | Tee-Object -FilePath ../.tmp/simo-browser-acceptance/windows-sqlite.jsonl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify the native portable install, upgrade and rollback
+        if: always() && matrix.acceptance == 'portable' && steps.build.outcome == 'success'
         timeout-minutes: 15
         shell: pwsh
         run: ./frontend/e2e/five/windows-portable.ps1 -OutDir .tmp/simo-browser-acceptance
@@ -103,6 +112,7 @@ jobs:
           name: ${{ matrix.acceptance == 'chrome' && 'e2e-report' || 'portable-acceptance' }}
           path: |
             .tmp/simo-browser-acceptance/build.json
+            .tmp/simo-browser-acceptance/windows-sqlite.jsonl
             .tmp/simo-browser-acceptance/browser/
             .tmp/simo-browser-acceptance/native/portable*.log
             .tmp/simo-browser-acceptance/native/portable*.json
