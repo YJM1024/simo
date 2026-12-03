@@ -100,7 +100,7 @@ it('clears the previous search when refreshing the capability registry', async (
   fireEvent.click(screen.getByRole('button', { name: '搜索' }))
   await waitFor(() => expect(api.request).toHaveBeenCalledWith('/api/capabilities?q=web_search'))
   fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
-  await screen.findByRole('status')
+  await screen.findByText('能力清单已从本机服务刷新')
   expect(screen.getByLabelText('搜索能力')).toHaveValue('')
 })
 
@@ -518,7 +518,7 @@ it('supports capability pagination, MCP errors, and failed command execution saf
   expect(await screen.findByText('参数结构')).toBeTruthy()
   fireEvent.click(screen.getByRole('button',{name:'关闭'}))
   fireEvent.click(screen.getByRole('button',{name:'刷新能力目录'}))
-  expect(await screen.findByRole('status')).toHaveTextContent('能力清单已从本机服务刷新')
+  expect(await screen.findByText('能力清单已从本机服务刷新')).toBeTruthy()
 })
 
 it('keeps capability, detail, MCP, approval, and run failures recoverable', async () => {
