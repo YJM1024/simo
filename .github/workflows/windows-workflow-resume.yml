@@ -1,0 +1,75 @@
+name: windows workflow resume and persisted task acceptance
+
+on:
+  push:
+    branches: [codex/simo-last-five-windows-resume]
+
+jobs:
+  timing:
+    runs-on: windows-latest
+    timeout-minutes: 34
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install locked dependencies
+        shell: pwsh
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend/e2e install --frozen-lockfile --ignore-scripts --node-linker=hoisted
+      - name: Freeze the acceptance binary
+        id: build
+        run: node frontend/e2e/five/build.mjs .tmp/workflow-resume/build
+      - name: Verify pre-restart and recovered task states in system Chrome
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $env:CHROME_BIN = $env:SIMO_CHROME
+          $env:SIMO_EXPECT_SCOPED_OWNER = '1'
+          $failed = $false
+          foreach ($iteration in 1) {
+            node frontend/e2e/five/isolated.mjs .tmp/workflow-resume/build/build.json ".tmp/workflow-resume/browser-$iteration" (39551+$iteration) p2-recovery,p2-recovery-restart
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+      - name: Verify native workflow, session recovery, and portable-package receipts
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 23
+        shell: pwsh
+        run: |
+          $out = (Resolve-Path '.tmp/workflow-resume').Path
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          go test -C backend -p=2 -count=3 -timeout=15m -json -covermode=atomic '-coverpkg=./cmd/simo,./internal/...' "-coverprofile=$out/integration.cover" -run '^(TestIntegration(I95ImportedExecutorNameUsesDeploymentDefaultForTheNextTask|OfflineWorkflowRuntimeReportsAndRecoversStallOrBudgetClosure|SessionDraftReconcilesCommittedSQLiteWriteAndDescendants|SessionStartupCleanupToleratesMissingOptionalTables|RequiredDispatchCheckpointFailureIsVisibleAndRetryable|StartReceiptFailureKeepsOriginalAttemptForRestart|UncommittedTaskStartCannotDispatchAndRestartsWithOneNotice|AnyDependencyStartsWithin500msAfterFirstCompletedPrerequisite))$' ./internal/modules/sessions ./internal/modules/tasks ./cmd/simo > "$out/integration.jsonl"
+          $integration = $LASTEXITCODE
+          go test -C backend -count=3 -timeout=4m -json -covermode=atomic '-coverpkg=./cmd/simo,./internal/...' "-coverprofile=$out/unit.cover" -run '^TestUnitSystemPortableDownloadNeverAdvertisesAnIncompleteArchive$' ./internal/platform/system > "$out/unit.jsonl"
+          $unit = $LASTEXITCODE
+          @{unit=$unit;integration=$integration} | ConvertTo-Json | Set-Content "$out/native-exits.json"
+          if ($integration -ne 0 -or $unit -ne 0) { exit 1 }
+      - name: Upload original timing evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-workflow-resume
+          path: |
+            .tmp/workflow-resume/build/build.json
+            .tmp/workflow-resume/browser-*/
+            .tmp/workflow-resume/integration.jsonl
+            .tmp/workflow-resume/integration.cover
+            .tmp/workflow-resume/unit.jsonl
+            .tmp/workflow-resume/unit.cover
+            .tmp/workflow-resume/native-exits.json

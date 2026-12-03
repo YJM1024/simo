@@ -819,6 +819,8 @@ func TestIntegrationI95ImportedExecutorNameUsesDeploymentDefaultForTheNextTask(t
 	if err != nil {
 		t.Fatal(err)
 	}
+	admitted := time.Now()
+	statusEvents := []string{}
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
 waiting:
@@ -832,14 +834,22 @@ waiting:
 				continue
 			}
 			var task struct{ ID, Status, ExecutorAgentID string }
-			if json.Unmarshal(frame.Payload, &task) == nil && task.ID == created.ID && task.Status == "done" {
+			if json.Unmarshal(frame.Payload, &task) == nil && task.ID == created.ID {
+				statusEvents = append(statusEvents, fmt.Sprintf("%d:%s", frame.ID, task.Status))
+				if task.Status != "done" {
+					continue
+				}
+				t.Logf("imported executor event: elapsed=%s events=%v runner=%s", time.Since(admitted), statusEvents, task.ExecutorAgentID)
 				if task.ExecutorAgentID != "agent:simo" {
 					t.Fatalf("legacy executor overrode the configured runner: %+v", task)
 				}
 				break waiting
 			}
 		case <-deadline.C:
-			t.Fatal("the recovered task did not publish completion")
+			current, readErr := a.tasks.Get(t.Context(), created.ID)
+			t.Fatalf("the recovered task did not publish completion: elapsed=%s events=%v status=%s waiting=%s reason=%s runner=%s start_receipt=%s end_receipt=%s readErr=%v",
+				time.Since(admitted), statusEvents, current.Status, current.WaitingReason, current.FailReason,
+				current.ExecutorAgentID, current.ReportMessageID, current.EndMessageID, readErr)
 		}
 	}
 	var persisted struct{ Task coretask.Task }

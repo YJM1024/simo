@@ -206,9 +206,20 @@ func TestIntegrationOfflineWorkflowRuntimeReportsAndRecoversStallOrBudgetClosure
 				if runtime.StallState != "paused" || flow.Tasks[0].Status != coretask.StatusPending {
 					t.Fatalf("stalled workflows should expose their parked tasks: %+v / %+v", runtime, flow)
 				}
+				resumed := time.Now()
 				i95HTTP(t, site, "POST", path+"/resume", nil, 200)
+				latest := flow
+				defer func() {
+					t.Logf("resume observation: response=200 elapsed=%s status=%s reason=%s progress=%d updated_at=%d",
+						time.Since(resumed), latest.Status, latest.StateReason, latest.Progress, latest.UpdatedAt)
+					for _, task := range latest.Tasks {
+						t.Logf("resume task state: id=%s attempt=%d status=%s reason=%s waiting=%s started_at=%d finished_at=%d end_receipt=%s",
+							task.ID, task.Attempt, task.Status, task.FailReason, task.WaitingReason, task.StartedAt, task.FinishedAt, task.EndMessageID)
+					}
+				}()
 				i95AwaitWithin(t, "the exact parked workflow resumes through to completion", 16*time.Second, func() bool {
-					return i95WorkflowHTTP(t, site, flow.ID).Status == "done"
+					latest = i95WorkflowHTTP(t, site, flow.ID)
+					return latest.Status == "done"
 				})
 				for i, done := range i95WorkflowHTTP(t, site, flow.ID).Tasks {
 					if done.ID != flow.Tasks[i].ID || done.Attempt != 1 || done.EndMessageID == "" {
