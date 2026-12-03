@@ -2,6 +2,18 @@ import assert from 'node:assert/strict'
 import {setTimeout as wait} from 'node:timers/promises'
 
 export async function run({page,baseURL,check,snapshot}) {
+  let watchedTask
+  const receivedEvents=[]
+  page.on('websocket',socket=>socket.on('framereceived',({payload})=>{
+    try{
+      const message=JSON.parse(String(payload))
+      const data=message.data??{}
+      if(!watchedTask || (data.id!==watchedTask && data.taskId!==watchedTask) ||
+          !['task.updated','task.step','task.progress'].includes(message.type)) return
+      receivedEvents.push({at:Date.now(),type:message.type,id:message.id??null,status:data.status??null,
+        steps:data.steps?.map(step=>step.status)??null,stepId:data.stepId??null,progress:data.progress??null,attempt:data.attempt??null})
+    }catch{}
+  }))
   const request=(method,url,data)=>page.request.fetch(baseURL+url,{method,...(data?{data}:{})})
   const body=async(method,url,status,data)=>{
     const response=await request(method,url,data)
@@ -81,6 +93,24 @@ export async function run({page,baseURL,check,snapshot}) {
       ]})
       assert.equal(created.length,4)
       const joined=created.at(-1)
+      if(mode==='any'){
+        watchedTask=joined.id
+        await page.evaluate(id=>{
+          const history=[]
+          let previous=''
+          const record=()=>{
+            const card=document.querySelector('button.task-card[data-task-id="'+id+'"]')
+            if(!card) return
+            const value={status:card.getAttribute('data-status'),steps:card.querySelector('.task-card-steps')?.textContent??null,
+              progress:card.querySelector('[data-task-progress]')?.getAttribute('data-task-progress')??null}
+            const current=JSON.stringify(value)
+            if(current!==previous){history.push({at:Date.now(),...value});previous=current}
+          }
+          record()
+          new MutationObserver(record).observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true})
+          globalThis.__simoQACardTimeline=history
+        },joined.id)
+      }
       const loaded=async()=> (await detail(session,joined.id)).task
       await poll(async()=>{
         const response=await fetch(new URL('/acceptance/streams',model),{signal:AbortSignal.timeout(2000)})
@@ -123,7 +153,41 @@ export async function run({page,baseURL,check,snapshot}) {
       await graph.locator('.task-graph-node').filter({hasText:'依赖合并 '+mode}).waitFor()
       await snapshot('三个前置实际结束后的任务依赖图 '+mode)
       await graph.getByRole('button',{name:'关闭任务图'}).click()
-      observations.push({mode,session,joined:joined.id,finished,attempts})
+      let cardProjection, cardTimeline, taskWire
+      if(mode==='any'){
+        const inspector=page.locator('aside.inspector[data-session="'+session+'"]')
+        const tasksTab=inspector.locator('button[data-tab="tasks"]')
+        if(await tasksTab.getAttribute('aria-current')!=='page') await tasksTab.click()
+        const card=inspector.locator('button.task-card[data-task-id="'+joined.id+'"]')
+        await card.waitFor()
+        const sample=async(label)=>{
+          const api=await detail(session,joined.id)
+          return {label,ui:await card.innerText(),progress:await card.locator('[data-task-progress]').getAttribute('data-task-progress'),apiLegacy:api.task.steps.map(step=>step.status),apiNormalized:api.steps?.map(step=>step.status)??null}
+        }
+        cardProjection=[await sample('after terminal check')]
+        await snapshot('独立读取任务终态后的首张任务卡')
+        await page.waitForTimeout(500)
+        cardProjection.push(await sample('after 500ms'))
+        await page.waitForTimeout(1500)
+        cardProjection.push(await sample('after 2000ms'))
+        await snapshot('任务终态两秒后任务卡步骤计数')
+        cardTimeline=await page.evaluate(()=>globalThis.__simoQACardTimeline)
+        taskWire=receivedEvents.slice()
+        watchedTask=undefined
+        const firstTerminalFrame=taskWire.find(event=>event.type==='task.updated'&&event.status==='done')
+        const stableTerminal=cardTimeline.find(value=>value.status==='done')
+        assert(firstTerminalFrame&&stableTerminal,'require a true WebSocket terminal frame and observed terminal DOM')
+        assert.deepEqual(firstTerminalFrame.steps,['done','done','done'])
+        const contradictory=cardTimeline.filter(value=>value.status==='done' && value.steps!=='已完成 3/3 步')
+        assert.deepEqual(contradictory,[],'task-card disagreed with completed steps after production WebSocket event')
+        await page.reload({waitUntil:'domcontentloaded'})
+        await pick(session,true)
+        if(await tasksTab.getAttribute('aria-current')!=='page') await tasksTab.click()
+        await card.waitFor()
+        cardProjection.push(await sample('after original session reload'))
+        await snapshot('原会话重开后的真实任务卡步骤计数')
+      }
+      observations.push({mode,session,joined:joined.id,finished,attempts,cardProjection,cardTimeline,taskWire})
     }
     const any=observations.find(item=>item.mode==='any').attempts[0]
     if(any.delay>500) {
