@@ -3,6 +3,7 @@ package tasks
 import (
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"mime"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	coretask "simo/internal/core/task"
+	"simo/internal/platform/workspace"
 )
 
 func sol95ArtifactContentRow(u *taskUnit, name, kind, scope, rel string) {
@@ -43,6 +45,12 @@ func TestUnitArtifactContentUsesRecordedStorageAndSafeResponseHeaders(t *testing
 			content: "abcdef", wantBody: "cde", wantType: "text/plain; charset=utf-8", disposition: "attachment", status: 206,
 		},
 		{
+			title: "formal report range", name: "正式记录.txt", reference: "main/conversations/owner/tasks/task-a/output/artifact-1",
+			scope: coretask.ArtifactStorageArtifacts, kind: coretask.ArtifactDeliveryKindUser,
+			query: "?download=1", requestRange: "bytes=2-4", wantRange: "bytes 2-4/6",
+			content: "abcdef", wantBody: "cde", wantType: "text/plain; charset=utf-8", disposition: "attachment", status: 206,
+		},
+		{
 			title: "legacy content sniff", name: "report", reference: "kept.bin",
 			scope: coretask.ArtifactStorageLegacy, kind: coretask.ArtifactDeliveryKindUser,
 			content: "%PDF-1.7\n", wantBody: "%PDF-1.7\n", wantType: "application/pdf", disposition: "inline", status: 200,
@@ -58,7 +66,7 @@ func TestUnitArtifactContentUsesRecordedStorageAndSafeResponseHeaders(t *testing
 			p := sol95TaskSandbox(t)
 			u.sandbox = p
 			root := p.Workspace
-			if tc.scope == coretask.ArtifactStorageLegacy {
+			if tc.scope != coretask.ArtifactStorageWorkspace {
 				root = p.Artifacts
 			}
 			sol95PutArtifact(t, filepath.Join(root, filepath.FromSlash(tc.reference)), tc.content)
@@ -84,6 +92,26 @@ func TestUnitArtifactContentUsesRecordedStorageAndSafeResponseHeaders(t *testing
 			}
 			u.quiet(t)
 		})
+	}
+}
+
+func TestUnitP4FormalArtifactRecordRejectsOtherTaskAreasAndSessionOnlyRows(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.sandbox = sol95TaskSandbox(t)
+	for _, row := range []struct {
+		id, relative string
+		user         bool
+		expected     error
+	}{
+		{"session:owner", "main/conversations/owner/output/artifact-1", true, workspace.ErrEscape},
+		{"task-a", "main/conversations/owner/tasks/task-b/output/artifact-1", true, workspace.ErrEscape},
+		{"task-a", "main/conversations/owner/tasks/task-a/data/artifact-1", true, workspace.ErrEscape},
+		{"task-a", "main/conversations/owner/tasks/task-a/output/artifact-1", false, ErrArtifactNotFound},
+	} {
+		record := coretask.Artifact{TaskID: row.id, StorageScope: coretask.ArtifactStorageArtifacts, UserDelivery: row.user}
+		if path, err := u.artifactPath(record, row.relative, true); path != "" || !errors.Is(err, row.expected) {
+			t.Errorf("formal artifact path %q = %q (%v), want %v", row.relative, path, err, row.expected)
+		}
 	}
 }
 

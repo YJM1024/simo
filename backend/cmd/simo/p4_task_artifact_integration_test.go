@@ -85,6 +85,11 @@ func TestIntegrationP4RealTaskPublishesStableArtifactsSeparateFromEditableWorksp
 	seed := p4Site{site.app, t}
 	seed.addArtifact("prior-workspace", "main", "旧工作区.md", "main/output/旧工作区.md", "workspace", "user_delivery", []byte("旧工作区内容"), 1)
 	seed.addArtifact("prior-legacy", "main", "旧交付.md", "旧交付.md", "legacy_artifacts", "user_delivery", []byte("旧归档内容"), 2)
+	backup := i95Decode[struct{ Backup struct{ ID string } }](t,
+		i95HTTP(t, site, "POST", "/api/system/backups", nil, 201)).Backup.ID
+	if backup == "" {
+		t.Fatal("artifact backup returned no id")
+	}
 	editedSource := filepath.Join(site.sandbox.Workspace, filepath.FromSlash(source))
 	if body, err := os.ReadFile(editedSource); err != nil || string(body) != contents {
 		t.Fatalf("ordinary workspace file lost approved contents: %q (%v)", body, err)
@@ -139,6 +144,28 @@ func TestIntegrationP4RealTaskPublishesStableArtifactsSeparateFromEditableWorksp
 	}
 	site = i95OpenSite(t, cfg)
 	verify()
+	if edited, err := os.ReadFile(editedSource); err != nil || string(edited) != "用户已编辑工作区源文件" {
+		t.Fatalf("ordinary source edit did not persist across restart: %q (%v)", edited, err)
+	}
+	i95HTTP(t, site, "POST", "/api/system/backups/"+backup+"/restore", map[string]bool{"confirm": true}, 202)
+	site.Server.Close()
+	if err := site.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	site = i95OpenSite(t, cfg)
+	verify()
+	if original, err := os.ReadFile(editedSource); err != nil || string(original) != contents {
+		t.Fatalf("backup restore did not recover the prior workspace source: %q (%v)", original, err)
+	}
+	recovery := i95Decode[struct {
+		LastResult struct {
+			ID      string
+			Success bool
+		}
+	}](t, i95HTTP(t, site, "GET", "/api/system/backups", nil, 200)).LastResult
+	if recovery.ID != backup || !recovery.Success {
+		t.Fatalf("restore ledger does not match the recovered task artifacts: %+v", recovery)
+	}
 	i95HTTP(t, site, "POST", approve, map[string]string{"decision": "allow_once"}, 409)
 	var currentRows int
 	if err := site.db.QueryRow(t.Context(), "SELECT count(*) FROM task_artifacts WHERE task_id=?", task.ID).Scan(&currentRows); err != nil ||

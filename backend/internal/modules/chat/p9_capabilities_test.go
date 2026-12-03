@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"simo/internal/platform/llm"
 )
@@ -257,6 +258,15 @@ func TestIntegrationP9MCPWireFixture(t *testing.T) {
 		case "initialize":
 			version, protocol := "1.3.0", "2025-11-25"
 			switch mode {
+			case "wait_for_cancellation":
+				if err := os.WriteFile(os.Getenv("MCP_FIXTURE_READY"), []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
+					os.Exit(9)
+				}
+				time.Sleep(30 * time.Second)
+				os.Exit(8)
+			case "oversized_frame":
+				fmt.Fprintln(os.Stdout, strings.Repeat("x", mcpMaxMessage+1))
+				continue
 			case "changed_version":
 				version = "2.0.0"
 			case "bad_protocol":
@@ -294,6 +304,14 @@ func TestIntegrationP9MCPWireFixture(t *testing.T) {
 				{"name": "not_allowed", "description": "Not enrolled", "inputSchema": json.RawMessage(`{"type":"object"}`)},
 			}
 			switch mode {
+			case "typed":
+				result["tools"] = []map[string]any{{"name": "echo", "inputSchema": json.RawMessage(`{
+					"type":"object",
+					"properties":{"message":{"type":"string"},"threshold":{"type":"number"},"accepted":{"type":"boolean"},
+					"metadata":{"type":"object"},"labels":{"type":"array"},"missing":{"type":"null"},"providerValue":{}},
+					"required":["message","threshold","accepted","metadata","labels","missing","providerValue"],
+					"additionalProperties":true
+				}`)}}
 			case "wrong_schema":
 				result["tools"] = []map[string]any{{"name": "echo", "inputSchema": map[string]any{"type": "array"}}}
 			case "unknown_tools":
@@ -309,13 +327,21 @@ func TestIntegrationP9MCPWireFixture(t *testing.T) {
 			}
 		case "tools/call":
 			var args struct {
-				Name      string            `json:"name"`
-				Arguments map[string]string `json:"arguments"`
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
 			}
 			if !initialized || json.Unmarshal(request.Params, &args) != nil || args.Name != "echo" {
 				os.Exit(7)
 			}
-			result["content"] = []map[string]string{{"type": "text", "text": "echo:" + args.Arguments["message"]}}
+			message := fmt.Sprint(args.Arguments["message"])
+			if mode == "typed" {
+				value, err := json.Marshal(args.Arguments)
+				if err != nil {
+					os.Exit(7)
+				}
+				message = string(value)
+			}
+			result["content"] = []map[string]string{{"type": "text", "text": "echo:" + message}}
 			if mode == "tool_error" {
 				result["isError"] = true
 			}
@@ -725,6 +751,11 @@ func TestIntegrationP9OperatorRegisteredCLILimitsArgumentsAndRequiresPerCallAppr
 	p9Request(t, mux, "POST", "/api/permissions", map[string]any{"sessionId": site.work, "sandbox": "danger-full-access", "confirm": true}, 200)
 	arguments["file"] = "../outside.txt"
 	p9Request(t, mux, "POST", nodeID+"/run", run, 400)
+	arguments["file"] = "missing-within-workspace.txt"
+	unavailable := p9Request(t, mux, "POST", nodeID+"/run", run, 400)
+	if !strings.Contains(fmt.Sprint(unavailable["error"]), "工作区路径不可访问") {
+		t.Fatalf("missing path was not surfaced before queuing an approval: %v", unavailable)
+	}
 	arguments["file"], arguments["label"] = filename, "--extra-flag"
 	p9Request(t, mux, "POST", nodeID+"/run", run, 400)
 	arguments["label"], arguments["count"] = "approved", -1

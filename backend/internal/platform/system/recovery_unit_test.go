@@ -143,6 +143,7 @@ func TestUnitSystemVerifiedImportStagesOneRestartWithoutLeakingTheDatabasePath(t
 	fixtureBackupArchive(t, archive, "candidate snapshot")
 	bytesOnDisk := mustRead(t, archive)
 	archivesVerified := 0
+	archiveReplacedDuringVerification := false
 	s.verifyArchive = func(_ context.Context, file, extract string) (string, error) {
 		archivesVerified++
 		if !bytes.Equal(mustRead(t, file), bytesOnDisk) || !filepath.IsAbs(extract) {
@@ -154,6 +155,9 @@ func TestUnitSystemVerifiedImportStagesOneRestartWithoutLeakingTheDatabasePath(t
 		}
 		defer reader.Close()
 		manifest, err := readBackupManifest(reader)
+		if err == nil && archiveReplacedDuringVerification {
+			return "another verified archive", nil
+		}
 		return manifest.identity, err
 	}
 	const route = "/api/system/backups"
@@ -179,6 +183,11 @@ func TestUnitSystemVerifiedImportStagesOneRestartWithoutLeakingTheDatabasePath(t
 		return nil
 	}
 	stage := route + "/" + imported.ID + "/restore"
+	archiveReplacedDuringVerification = true
+	if rejected := fixture.call(t, http.MethodPost, stage, []byte(confirm), http.StatusConflict); !strings.Contains(rejected.Body.String(), "backup_contents_changed") {
+		t.Fatalf("archive changed during verification but could be staged: %s", rejected.Body)
+	}
+	archiveReplacedDuringVerification = false
 	fixture.call(t, http.MethodPost, stage, []byte(confirm), http.StatusConflict)
 	allowSchema = true
 	for range 2 {
@@ -188,7 +197,7 @@ func TestUnitSystemVerifiedImportStagesOneRestartWithoutLeakingTheDatabasePath(t
 		}
 	}
 	stored, err := readLocalJSON[pendingBackup](filepath.Join(backupDir(cfg), "pending.json"))
-	if err != nil || stored == nil || stored.DB != db.Path() || stored.ID != imported.ID || schemaChecks != 2 || archivesVerified != 3 ||
+	if err != nil || stored == nil || stored.DB != db.Path() || stored.ID != imported.ID || stored.ArchiveIdentity == "" || schemaChecks != 2 || archivesVerified != 4 ||
 		len(events) != 2 || events[1] != eventlog.TypeBackupStaged {
 		t.Fatalf("repeated stage replaced the package or duplicated a validation and audit: %+v %v %d %d %v", stored, err, schemaChecks, archivesVerified, events)
 	}

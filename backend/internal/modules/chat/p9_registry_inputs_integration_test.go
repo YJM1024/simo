@@ -54,6 +54,19 @@ func TestIntegrationP9RegistrySurfacesMalformedLocalDocumentsAndUsesOnlyRepaired
 	if !strings.Contains(fmt.Sprint(mcpError["error"]), "白名单的名称无效") {
 		t.Fatalf("invalid MCP tool name was registered silently: %v", mcpError)
 	}
+	write("cli.local.json", strings.Repeat(" ", 64<<10+1))
+	if status := refresh(); !strings.Contains(fmt.Sprint(status["problem"]), "64 KiB") {
+		t.Fatalf("oversized CLI settings were accepted: %v", status)
+	}
+	write("cli.local.json", `{"tools":[],"unrecognized":true}`)
+	if status := refresh(); !strings.Contains(fmt.Sprint(status["problem"]), "CLI 白名单格式无效") {
+		t.Fatalf("invalid CLI settings structure was accepted: %v", status)
+	}
+	write("mcp.local.json", `{"servers":[{"id":"nonexistent","transport":"unsupported","allowTools":["echo"]}]}`)
+	refresh()
+	if rejected := p9Request(t, mux, "GET", base+"/mcp", nil, 409); !strings.Contains(fmt.Sprint(rejected["error"]), "受支持的传输") {
+		t.Fatalf("unknown MCP transport was not surfaced: %v", rejected)
+	}
 	for _, row := range []struct{ id, reason string }{
 		{"skill.unstructured", "缺少 YAML"},
 		{"skill.large", "超过 96 KiB"},
@@ -95,6 +108,14 @@ func TestIntegrationP9RegistrySurfacesMalformedLocalDocumentsAndUsesOnlyRepaired
 	local := []localCLI{
 		{ID: "review", Command: executable, Args: []string{"{label}"}, Parameters: map[string]cliParameter{"label": {Type: "integer", Enum: []string{"3"}}}},
 		{ID: "list", Name: "List saved review metadata", Command: executable},
+		{ID: "not_installed", Command: filepath.Join(home, "missing-executable")},
+		{ID: "new_scope", Command: executable, Scope: "unsupported"},
+		{ID: "many_parameters", Command: executable, Args: make([]string, 33)},
+		{ID: "unsupported_type", Command: executable, Args: []string{"{label}"}, Parameters: map[string]cliParameter{"label": {Type: "array"}}},
+		{ID: "invalid_enum", Command: executable, Args: []string{"{label}"}, Parameters: map[string]cliParameter{"label": {Type: "text", Enum: []string{"-invalid"}}}},
+		{ID: "unknown_placeholder", Command: executable, Args: []string{"{label}"}},
+		{ID: "partial_placeholder", Command: executable, Args: []string{"--label={label}"}, Parameters: map[string]cliParameter{"label": {Type: "text"}}},
+		{ID: "unused_parameter", Command: executable, Parameters: map[string]cliParameter{"label": {Type: "text"}}},
 	}
 	manifest, err := json.Marshal(map[string]any{"tools": local})
 	if err != nil {
@@ -115,8 +136,17 @@ func TestIntegrationP9RegistrySurfacesMalformedLocalDocumentsAndUsesOnlyRepaired
 	}
 	set("mcp/plain", true, 409)
 	set("mcp/secret", true, 409)
-	if node := detail("cli_local_review"); node["available"] != false || !strings.Contains(fmt.Sprint(node["reason"]), "枚举只支持文本") {
-		t.Fatalf("CLI definition with an invalid enumeration was available: %v", node)
+	for _, invalid := range []struct{ id, reason string }{
+		{"review", "枚举只支持文本"}, {"not_installed", "受信路径"}, {"new_scope", "作用域无效"},
+		{"many_parameters", "参数过多"}, {"unsupported_type", "参数定义无效"}, {"invalid_enum", "参数枚举包含非法值"},
+		{"unknown_placeholder", "引用了未知参数"}, {"partial_placeholder", "逐个指定完整参数"}, {"unused_parameter", "未使用全部声明参数"},
+	} {
+		id := "cli_local_" + invalid.id
+		node := detail(id)
+		if node["available"] != false || node["enabled"] != false || !strings.Contains(fmt.Sprint(node["reason"]), invalid.reason) {
+			t.Fatalf("invalid CLI definition could be used: %v", node)
+		}
+		set(id, true, 409)
 	}
 	if node := detail("cli_local_list"); node["available"] != true {
 		t.Fatalf("valid CLI record disappeared with an unrelated error: %v", node)
