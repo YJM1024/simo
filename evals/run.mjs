@@ -48,6 +48,9 @@ const CASES_REQUIRING_PERSISTED_SESSION = new Set([
   'preference-repeat', 'permission-ask',
   'perm-defaults', 'perm-modes', 'pwsh-basic', 'pwsh-spill', 'escalation', 'env-clean',
   'workflow-plan', 'workflow-advance', 'task-report', 'workflow-pause',
+  'python-basic', 'python-file', 'python-timeout', 'python-spill', 'python-env', 'python-escape',
+  'memory-consolidate-basic', 'memory-consolidate-idempotent', 'memory-consolidate-conflict',
+  'memory-consolidate-agent',
 ]);
 
 const DEFAULT_BASE_URL = '127.0.0.1:8787';

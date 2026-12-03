@@ -38,8 +38,10 @@
       "type": "capture",
       "from": "pending.json.approvals",
       "where": {
-        "status": "pending"
+        "status": "pending",
+        "tool": "simo_workflow_start"
       },
+      "whereContains": { "args": "cli-appr-{{runId}}" },
       "pick": "id",
       "saveAs": "approvalId"
     },
@@ -68,6 +70,12 @@
       "path": "/api/workflows?sessionId=main",
       "expectStatus": 200,
       "saveAs": "wfAfter"
+    },
+    {
+      "type": "capture",
+      "from": "wfAfter.json.workflows",
+      "where": { "title": "cli-appr-{{runId}}" },
+      "saveAs": "createdWorkflow"
     },
     {
       "type": "http",
@@ -103,8 +111,10 @@
       "type": "capture",
       "from": "pending2.json.approvals",
       "where": {
-        "status": "pending"
+        "status": "pending",
+        "tool": "simo_workflow_start"
       },
+      "whereContains": { "args": "cli-appr-deny-{{runId}}" },
       "pick": "id",
       "saveAs": "denyId"
     },
@@ -166,6 +176,13 @@
         200
       ],
       "saveAs": "resetAuto"
+    },
+    {
+      "type": "http",
+      "method": "GET",
+      "path": "/api/workflows?sessionId=main",
+      "expectStatus": 200,
+      "saveAs": "finalWorkflows"
     }
   ],
   "graders": [
@@ -189,7 +206,7 @@
     {
       "type": "regex",
       "target": "approved.stdout",
-      "pattern": "\"decision\"\\s*:\\s*\"allow\""
+      "pattern": "\"decision\"\\s*:\\s*\"allow_once\""
     },
     {
       "type": "regex",
@@ -197,10 +214,22 @@
       "pattern": "\"status\"\\s*:\\s*\"approved\""
     },
     {
-      "type": "count",
-      "target": "wfAfter.json.workflows",
-      "pattern": "\"id\"\\s*:\\s*\"wf-",
-      "atLeast": 1
+      "type": "state_delta",
+      "collection": "wfBefore.json.workflows",
+      "where": { "title": "cli-appr-{{runId}}" },
+      "exactly": 0
+    },
+    {
+      "type": "state_delta",
+      "collection": "wfAfter.json.workflows",
+      "where": { "title": "cli-appr-{{runId}}" },
+      "exactly": 1
+    },
+    {
+      "type": "state_delta",
+      "collection": "createdWorkflow.tasks",
+      "where": { "title": "t1" },
+      "exactly": 1
     },
     {
       "type": "numeric",
@@ -234,6 +263,18 @@
       "type": "regex",
       "target": "neverDenied.stdout",
       "pattern": "\"ok\"\\s*:\\s*false"
+    },
+    {
+      "type": "state_delta",
+      "collection": "finalWorkflows.json.workflows",
+      "where": { "title": "cli-appr-deny-{{runId}}" },
+      "exactly": 0
+    },
+    {
+      "type": "state_delta",
+      "collection": "finalWorkflows.json.workflows",
+      "where": { "title": "cli-appr-never-{{runId}}" },
+      "exactly": 0
     }
   ]
 }

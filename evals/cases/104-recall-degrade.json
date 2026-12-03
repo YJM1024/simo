@@ -3,7 +3,7 @@
   "name": "Recall 降级（空命中不编造：ok+空集+no_semantic_path；空 query → 400 invalid_argument）",
   "tier": "critical",
   "vars": {
-    "probe": "evals-recall-degrade-{{runId}}"
+    "probe": "zzzdegradenoentityxkmp1947"
   },
   "steps": [
     {
@@ -12,7 +12,7 @@
       "path": "/api/debug/recall",
       "expectStatus": 200,
       "body": {
-        "query": "zzz-no-such-{{runId}}",
+        "query": "{{probe}}",
         "budget": {
           "maxEntities": 5,
           "perEntityN": 3,
@@ -37,7 +37,7 @@
     {
       "type": "http",
       "method": "GET",
-      "path": "/api/debug/recall?q=zzz-no-such-{{runId}}&trace=summary",
+      "path": "/api/debug/recall?q={{probe}}&trace=summary",
       "expectStatus": 200,
       "saveAs": "getRecall"
     },
@@ -47,7 +47,7 @@
       "path": "/api/debug/recall",
       "expectStatus": 200,
       "body": {
-        "query": "zzz-no-such-{{runId}}",
+        "query": "{{probe}}",
         "includeDisputed": true,
         "budget": {
           "tokenBudget": 64,

@@ -18,8 +18,7 @@
       "until": {
         "type": [
           "reply.done",
-          "message.done",
-          "error"
+          "message.done"
         ],
         "timeoutMs": 45000
       },
@@ -28,14 +27,14 @@
     {
       "type": "http",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "expectStatus": 200,
       "saveAs": "pending"
     },
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "pendingAppr",
       "intervalMs": 200,
       "timeoutMs": 15000,
@@ -60,7 +59,7 @@
     {
       "type": "http",
       "method": "POST",
-      "path": "/api/approvals/{{@approvalId}}",
+      "path": "/api/approvals/{{@approvalId}}?sessionId={{caseSession}}",
       "body": {
         "decision": "allow"
       },
@@ -71,7 +70,7 @@
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "approved",
       "intervalMs": 200,
       "timeoutMs": 30000,
@@ -86,7 +85,7 @@
     {
       "type": "poll",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "saveAs": "approved",
       "intervalMs": 200,
       "timeoutMs": 30000,
@@ -101,7 +100,7 @@
     {
       "type": "http",
       "method": "GET",
-      "path": "/api/approvals",
+      "path": "/api/approvals?sessionId={{caseSession}}",
       "expectStatus": 200,
       "saveAs": "finalBody"
     },
