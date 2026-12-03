@@ -30,10 +30,10 @@ Implements: PRD-CONV-005、PRD-CONV-006
 
 | AC | 证据 | 状态 |
 |---|---|---|
-| `AC-CONV-005-01` | Composer 2/5/6 用例；CDP 02/05；`TestM2MockStreamRecordsUsageAndDecision` | 有证据 |
-| `AC-CONV-005-02` | 停止回调、失败恢复、重复提交防护、WS 去重 | 部分（重连/幂等/真实中断缺失） |
-| `AC-CONV-006-01` | Composer 1/2/3/4/5/10；CDP 03 | 有证据（IME 仅模拟） |
-| `AC-CONV-006-02` | 失败恢复、disabled、streaming、持久化 | 部分（跨标签未测） |
+| `AC-CONV-005-01` | Composer 2/5/6 用例；CDP 02/05；`TestM2MockStreamRecordsUsageAndDecision`；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 有证据 |
+| `AC-CONV-005-02` | 停止回调、失败恢复、重复提交防护、WS 去重；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 部分（重连/幂等/真实中断缺失） |
+| `AC-CONV-006-01` | Composer 1/2/3/4/5/10；CDP 03；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 有证据（IME 仅模拟） |
+| `AC-CONV-006-02` | 失败恢复、disabled、streaming、持久化；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 部分（跨标签未测） |
 
 ## 3. 本次只读核对（2026-11-21）
 

@@ -3,7 +3,7 @@
 状态：**partial**（用例映射已建立；本包未重跑测试，证据引用 2026-11-20 报告）
 Change: CHG-CONV-001
 Implements: PRD-CONV-001、PRD-CONV-002、PRD-CONV-003
-Covers: `AC-CONV-001-01/02`、`AC-CONV-002-01/02`、`AC-CONV-003-01/02`
+Covers: `AC-CONV-001-01`、`AC-CONV-001-02`、`AC-CONV-002-01`、`AC-CONV-002-02`、`AC-CONV-003-01`、`AC-CONV-003-02`
 
 > 域级用例与锚点归并到 [`../../test/P1-CONV/test-plan.md`](../../test/P1-CONV/test-plan.md)：TC-P1-001（CONV-001）、TC-P1-002（CONV-002）、TC-P1-003（CONV-003），本文件只写执行细节。
 

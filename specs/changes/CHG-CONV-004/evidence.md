@@ -31,12 +31,12 @@ Implements: PRD-SYNC-001、PRD-SYNC-002、PRD-SYNC-003
 
 | AC | 证据 | 状态 |
 |---|---|---|
-| `AC-SYNC-001-01` | 后端三个 WS 测试 + 前端 delta 去重 | 部分（无重连） |
-| `AC-SYNC-001-02` | 仅代码（退避/since） | **missing** |
-| `AC-SYNC-002-01` | 仅代码（tabsync + app 三分支） | **missing** |
-| `AC-SYNC-002-02` | 仅代码（tiebreak/回声抑制/chain 去重） | **missing** |
-| `AC-SYNC-003-01` | Composer 持久化用例 | 部分（无跨标签） |
-| `AC-SYNC-003-02` | 仅代码（storage 监听） | **missing** |
+| `AC-SYNC-001-01` | 后端三个 WS 测试 + 前端 delta 去重；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 部分（无重连） |
+| `AC-SYNC-001-02` | 仅代码（退避/since）；缺口及映射记录：`specs/test/P1-CONV/test-plan.md` | **missing** |
+| `AC-SYNC-002-01` | 仅代码（tabsync + app 三分支）；缺口及映射记录：`specs/test/P1-CONV/test-plan.md` | **missing** |
+| `AC-SYNC-002-02` | 仅代码（tiebreak/回声抑制/chain 去重）；缺口及映射记录：`specs/test/P1-CONV/test-plan.md` | **missing** |
+| `AC-SYNC-003-01` | Composer 持久化用例；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 部分（无跨标签） |
+| `AC-SYNC-003-02` | 仅代码（storage 监听）；缺口及映射记录：`specs/test/P1-CONV/test-plan.md` | **missing** |
 
 ## 3. 本次只读核对（2026-11-21）
 

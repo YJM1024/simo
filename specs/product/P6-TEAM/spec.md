@@ -149,5 +149,5 @@
 
 - 依赖：`TEAM` 的能力必须与现有 FE/COMP/契约一致；冲突时以本 spec 的产品行为为准，并开变更包修正。
 - 风险：旧 `docs/tasks/frontend.md` 与后端能力面不一致；本 spec 不把“后端有接口”当“前端可用”。
-- 待确认：未实现项的排期与 owner（PRD-TEAM-004、PRD-TEAM-006）。
+- 待确认：无未实现项；本域六个 PRD 均有已验证入口和 AC 证据。跨平台原件索引由统一验收目录维护。
 - 证据：测试计划 [`../../test/P6-TEAM/test-plan.md`](../../test/P6-TEAM/test-plan.md)；未执行项一律 `missing`。

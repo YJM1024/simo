@@ -9,7 +9,7 @@
 
 把“会话与消息”从零散接口/旧 FE 规格收敛成可验收的产品能力：每条 AC 描述**用户在界面上能观察到的行为**（操作 → 预期可见结果），并与真实测试证据一一对应；未实现的能力标 `unimplemented`，缺证据的写 `missing`，不得写成已完成。
 
-截至 2026-11-28，本域登记 14 个 L3，13 项已验收（`covered`），1 项待实现和验收（`PRD-CONV-011`，`gap`）。
+截至 2026-12-04，本域登记 14 个 L3，13 项已验收（`covered`），`PRD-CONV-011` 已有可运行实现与部分真实验收（`partial`）。v11 双平台矩阵中该项 6 条 AC 有 2 条完整通过、4 条仍有冲突或未闭环；不能据此标记为仅设计，也未达到完整验收。
 改造前覆盖口径（2026-11-21，CHG-CONV-006 前，13 个 PRD 含当时未移除的 SYNC-005）：**0 covered / 12 partial / 1 gap** —— 验收面 12 = `CONV-001..008` + `SYNC-001..004`（新增 CONV-008）；六类产物已补齐（见各 PRD“六类状态”），但每个 PRD 仍至少缺一类可复现 AC 证据，故不升级 covered。本轮由 [CHG-CONV-006](../../changes/CHG-CONV-006/proposal.md) 收口到 12 covered / 0 partial / 0 gap。
 
 ## 2. 非目标与边界
@@ -372,7 +372,7 @@
 <a id="prd-conv-011"></a>
 #### PRD-CONV-011 · 会话负责人根据进展自动创建或复用子会话跟进
 
-实现状态 `unimplemented`，验收覆盖 `gap`。产品和验收条件已登记，执行证据 `missing`。[变更提案](../../changes/CHG-CONV-009/proposal.md) · [变更契约](../../changes/CHG-CONV-009/spec.md) · [域测试计划](../../test/P1-CONV/test-plan.md#followup-conv-011)
+实现状态 `partial`，验收覆盖 `partial`。产品行为已有可运行实现；v11 双平台矩阵中 6 条 AC 有 2 条完整通过，4 条在 Windows 上出现失败或跨平台冲突，不能标为完整验收。[变更提案](../../changes/CHG-CONV-009/proposal.md) · [变更契约](../../changes/CHG-CONV-009/spec.md) · [域测试计划](../../test/P1-CONV/test-plan.md#followup-conv-011)
 
 任意会话的负责人都可以从真实用户消息或后台任务进展中识别独立事项。事项适合单独跟进时，负责人优先复用适当的既有子会话，或在授权范围内创建直接子会话，指定负责人并关联依据。普通补充留在原会话。新事项有自己的进度与结果，原会话继续原工作。
 
@@ -421,10 +421,9 @@
 | `PRD-SYNC-003` | 发送模式/设置跨标签同步 | `implemented`（覆盖 `covered`） | 单标签持久化与跨标签/降级均有测试：`Composer.test.tsx:144/178/198/219`，`test-plan.md:155` 记 pass；真实两标签时序见 §15 M-03 |
 | `PRD-SYNC-004` | 未读与已读游标 | `implemented`（覆盖 `covered`） | 会话级持久化读游标已实现（后端表/接口 + 前端接入）；`AC-SYNC-004-01/02/03` 全 pass。 |
 | `PRD-CONV-009` | 会话内任务与编排 | `implemented`（覆盖 `covered`） | 2026-11-26 交付并签发：26 条 AC 全部 pass、560 条断言，五门禁本包全绿，真机 16/16（验收报告 `docs/testing/ACCEPT-CONV-007-R5-20261126.md`、复盘 `docs/plan/RETRO-CHG-CHG-CONV-007.md`）；形态以原型 `docs/design/task-prototype-v3-20261123.html` 九屏为准；任务执行器与交付物存储分别由 P2-TASK、P4-FILE 承接 |
-| `PRD-CONV-011` | 会话负责人根据进展自动创建或复用子会话跟进 | `unimplemented`（覆盖 `gap`） | 已登记六条 AC，端到端行为待实现与验收 |
+| `PRD-CONV-011` | 会话负责人根据进展自动创建或复用子会话跟进 | `partial`（覆盖 `partial`） | 已有运行实现；v11 双平台矩阵 2/6 AC 完整通过，4 条仍有跨平台失败/冲突，未完成验收 |
 
-**未实现项（unimplemented）**：`PRD-CONV-011` 一项（原 `PRD-SYNC-005` 已移除，编号不复用）。
-**覆盖口径**：**当前状态 13 covered / 0 partial / 1 gap**（14 个 PRD；`specs/test/P1-CONV/test-plan.md`：33 条既有 AC = 33 pass / 0 partial / 0 blocked，`PRD-CONV-009` 26 条 AC = 26 pass / 560 条断言）；删除/子会话移动为**显式非目标**，不计缺口；`implemented` 只表示“可运行实现 + 部分证据”。改造前按移除后的 12 个 PRD 计为 0 covered / 12 partial / 0 gap。
+**部分实现项（partial）**：`PRD-CONV-011`。**覆盖口径**：13 covered / 1 partial / 0 gap（14 个 PRD；`PRD-CONV-011` 的执行状态与逐 AC 结果见 `specs/test/P1-CONV/test-plan.md` §19）；删除/子会话移动为**显式非目标**，不计缺口。改造前按移除后的 12 个 PRD 计为 0 covered / 12 partial / 0 gap。
 
 ## 7. 依赖、风险、待确认与边界清单
 

@@ -150,12 +150,12 @@
 
 ## 4. 未实现与缺口
 
-- **unimplemented**：`PRD-TEAM-004`、`PRD-TEAM-006`。
+- **unimplemented**：无。
 - **用例级证据**：9 个用例 **pass 9 / partial 0 / missing 0**；12 条 AC 真实浏览器 12/12 full。
 - **PRD 覆盖**：**6 covered / 0 partial / 0 gap**。
 - **未覆盖**：无本 spec 所列 AC 缺口；完整性以本页关联报告和所列自动化用例为准。
 - **证据命令/入口**：`cd backend && GOCACHE=/tmp/simo-p6-gocache go test ./internal/modules/chat -run '^(TestIntegrationP6Team|TestUnitP6TeamDispatch|TestIntegrationI95Team|TestIntegrationFixTeamTrigger)' -count=1`；任务服务与批量分派测试见各 PRD 条目。前端 `npm test -- --run src/components/TeamHub.test.tsx src/components/TeamHub.integration.test.tsx`、`npm run typecheck`。独立 Chrome 报告在页首链接。
-- **限制**：真实 Chrome 报告基于 Mac mock 模型验收候选；Windows 独立候选由 QA 汇总，不在本记录中冒充。截图和检查结果均由 Playwright runner 留档。
+- **限制**：Chrome UI 流程使用 mock 模型；团队持久化、成员权限、触发投递和并行任务通过真实后端/SQLite 集成路径验证。Windows 与 Linux 独立运行结果由统一验收记录汇总；本页只列出实际通过的案例，不把单平台输出视为跨平台签收。
 
 ## 5. 执行后的回写
 

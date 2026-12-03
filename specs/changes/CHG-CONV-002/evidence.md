@@ -29,10 +29,10 @@ Implements: PRD-CONV-004、PRD-CONV-007
 
 | AC | 证据 | 状态 |
 |---|---|---|
-| `AC-CONV-004-01` | MessageItem 前 5 组用例；M41 卡片；M11 分页；E2E 01a | 有证据（组件级） |
-| `AC-CONV-004-02` | 失败徽标/流式/只读/卡片重试；空态归 E1 | 部分（域级 E1 仍 partial） |
-| `AC-CONV-007-01` | App.integration 去重合并；M81 两测；E2E 04a–04d | 有证据 |
-| `AC-CONV-007-02` | 413/403/清链（均 mock）；时间轴键盘 | 部分（目标尺寸、真实后端缺失） |
+| `AC-CONV-004-01` | MessageItem 前 5 组用例；M41 卡片；M11 分页；E2E 01a；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 有证据（组件级） |
+| `AC-CONV-004-02` | 失败徽标/流式/只读/卡片重试；空态归 E1；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 部分（域级 E1 仍 partial） |
+| `AC-CONV-007-01` | App.integration 去重合并；M81 两测；E2E 04a–04d；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 有证据 |
+| `AC-CONV-007-02` | 413/403/清链（均 mock）；时间轴键盘；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 部分（目标尺寸、真实后端缺失） |
 
 ## 3. 本次只读核对（2026-11-21）
 

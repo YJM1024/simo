@@ -8,7 +8,7 @@
 
 把“工作台与视图”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
 
-本域覆盖 5 个 L3 功能点：implemented 3、partial 1、unimplemented 1。
+本域覆盖 5 个 L3 功能点：implemented 3、partial 2、unimplemented 0。v11 双平台验收中 `PRD-WORK-005` 主路径完整通过，异常/边界 AC 仅部分通过，故按 `partial` 登记。
 
 ## 2. 非目标
 
@@ -92,11 +92,10 @@
 <a id="prd-work-005"></a>
 
 - 优先级：P1
-- 实现状态：`unimplemented`
+- 实现状态：`partial`
 - 关联：CHANGE —；开发 [M24](../../../docs/m24-view-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：只有视图 Schema/渲染契约，无前端页面、无测试。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前剩余缺口：主路径已由真实浏览器验收；空、加载、失败、权限不足和恢复行为仅部分覆盖，仍需补齐异常边界。
 
 - 目标行为：系统在“工作台与视图 / 自定义视图”中提供“自定义视图 13 类块”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
@@ -125,9 +124,9 @@
 | `PRD-WORK-002` | 用量与统计卡 | `implemented` | 已签；统计口径/空值/错误态未统一为 PRD AC。 |
 | `PRD-WORK-003` | 每日趋势与最近活动 | `implemented` | 已签；趋势口径与时区未写产品级定义。 |
 | `PRD-WORK-004` | 工作台交付物与三态 | `partial` | 部分；空/错误态通过；loading 未捕获，打开/预览未验证；产品 spec 待建。 |
-| `PRD-WORK-005` | 自定义视图 13 类块 | `unimplemented` | 设计；只有视图 Schema/渲染契约，无前端页面、无测试。 |
+| `PRD-WORK-005` | 自定义视图 13 类块 | `partial` | v11 双平台真实浏览器主路径 AC-WORK-005-01 完整通过；AC-WORK-005-02 仍为 partial，不能标为完整实现。 |
 
-**未实现项（unimplemented）**：`PRD-WORK-005` 自定义视图 13 类块。
+**部分实现项（partial）**：`PRD-WORK-005` 自定义视图 13 类块。
 
 > 说明：`implemented` 只表示“有验收/可运行实现”的现状摘要；不等于本 spec 的 AC 已全部重跑。所有执行证据见测试计划的“当前证据”列。
 
