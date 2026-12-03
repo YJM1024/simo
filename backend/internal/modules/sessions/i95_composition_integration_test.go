@@ -815,6 +815,10 @@ func TestIntegrationI95ImportedExecutorNameUsesDeploymentDefaultForTheNextTask(t
 	i95StartModule(t, a.tasks)
 	frames, unsubscribe := a.journal.Subscribe(t.Context())
 	defer unsubscribe()
+	lastEventID, err := a.journal.LatestID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	created, err := a.tasks.Create(t.Context(), coretask.NewTask{Title: "核查旧存档授权", SessionID: session.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -839,7 +843,19 @@ waiting:
 				break waiting
 			}
 		case <-deadline.C:
-			t.Fatal("the recovered task did not publish completion")
+			persisted, getErr := a.tasks.Get(t.Context(), created.ID)
+			durable, replayErr := a.journal.Replay(t.Context(), lastEventID)
+			var taskReceipts []string
+			for _, event := range durable {
+				if event.Type != eventlog.TypeTaskUpdated {
+					continue
+				}
+				var update struct{ ID, Status, ExecutorAgentID string }
+				if json.Unmarshal(event.Payload, &update) == nil && update.ID == created.ID {
+					taskReceipts = append(taskReceipts, update.Status+"/"+update.ExecutorAgentID)
+				}
+			}
+			t.Fatalf("the recovered task did not publish completion before deadline: persisted=%+v getErr=%v durableTaskUpdates=%v replayErr=%v", persisted, getErr, taskReceipts, replayErr)
 		}
 	}
 	var persisted struct{ Task coretask.Task }
