@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, codex/simo-last-five-windows-v11]
   pull_request:
   workflow_dispatch:
 
@@ -117,6 +117,29 @@ jobs:
           $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
           if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required for native Go media tests' }
           powershell -NoProfile -ExecutionPolicy Bypass -File deploy\ci.ps1 -GoPackageJobs 2 -GoTestTimeout 20m
+
+      - name: Diagnose offline worker recovery twice
+        if: always()
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = Join-Path $pwd '.tmp/ci-qa-offline-worker'
+          New-Item -ItemType Directory -Path $log -Force | Out-Null
+          if (-not (Test-Path 'backend/internal/webui/dist/index.html')) {
+            Push-Location frontend
+            try {
+              node build.mjs
+              if ($LASTEXITCODE -ne 0) { throw 'Could not build embedded web assets' }
+            } finally { Pop-Location }
+          }
+          $env:SIMO_QA_OFFLINE_WORKER_TRACE = '1'
+          Push-Location backend
+          try {
+            go test ./cmd/simo -run '^TestIntegrationOfflineWorkerRecoversItsAtomicTaskAndStepWrites$' -count=2 -timeout=4m -json |
+              Tee-Object -Path (Join-Path $log 'windows-worker.jsonl')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
 
       - name: Upload portable package
         if: always()
