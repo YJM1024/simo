@@ -30,7 +30,9 @@ it('integrates settings, preferences, and validated backup recovery with the loc
     if(path==='/api/permissions'&&init?.method==='POST') return {sandbox:'workspace-write',approval:'ask'}
     throw new Error(`unexpected API request ${init?.method??'GET'} ${path}`)
   })
-  vi.stubGlobal('fetch',vi.fn(async()=>new Response(new Blob(['backup']),{status:200})))
+  // Keep the HTTP response mock separate from the jsdom Blob implementation: Node 22's
+  // undici Response expects Blob.stream(), which jsdom's Blob does not implement.
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,status:200,blob:async()=>new Blob(['backup'])})))
   vi.stubGlobal('URL',Object.assign(URL,{createObjectURL:vi.fn(()=> 'blob:backup'),revokeObjectURL:vi.fn()}))
   vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   render(<SettingsAndSystem />)
@@ -277,7 +279,7 @@ it('recovers diagnostic logs, reads an older audit page, and downloads the avail
     if(path==='/api/system/logs?limit=50'){if(++logReads===1)throw new Error('diagnostics temporarily offline');return {entries:[{id:9,at:1800000000000,level:'info',message:'service recovered'}]}}
     throw new Error(`unexpected API request ${init?.method??'GET'} ${path}`)
   })
-  vi.stubGlobal('fetch',vi.fn(async()=>new Response(new Blob(['package']),{status:200})))
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,status:200,blob:async()=>new Blob(['package'])})))
   vi.stubGlobal('URL',Object.assign(URL,{createObjectURL:vi.fn(()=> 'blob:package'),revokeObjectURL:vi.fn()}))
   vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   render(<SettingsAndSystem />)
