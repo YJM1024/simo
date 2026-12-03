@@ -41,7 +41,7 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 		return
 	}
 	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
-	m.emitProgress(ctx, task)
+	m.emitStartProgress(ctx, task)
 	m.insertTaskCheckpoint(task, "dispatch")
 	// 真实执行分支同时维护 task_steps：执行期间有且只有当前步是 running，
 	// 确认后续跑时复用原来的 running 步，不再新建。

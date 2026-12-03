@@ -83,6 +83,10 @@ type Module struct {
 	// progressMu/lastProgress 记录每个任务最近一次发出的进度，用于只在进度变化时补发 task.progress。
 	progressMu   sync.Mutex
 	lastProgress map[string]int
+	// startupQueued marks pre-existing queued attempts dispatched during Start. Their
+	// state transition already has the single task.updated notification; the initial
+	// progress value is not a later progress change and should not be double-published.
+	startupQueued map[string]struct{}
 
 	wfMu sync.Mutex
 	// Keep concurrent creation or repair out of the filesystem rollback after a failed SQL commit.
@@ -97,16 +101,17 @@ func (m *Module) SetExecutor(executor coretask.Executor) { m.executor = executor
 // New 创建 tasks 模块。
 func New(st *store.Store, events *eventlog.Logger, logger *slog.Logger, sandbox *workspace.Policy) *Module {
 	return &Module{
-		store:        st,
-		events:       events,
-		log:          logger,
-		sandbox:      sandbox,
-		StartDelay:   mockExecutorStartDelay,
-		RunDelay:     mockExecutorDelay,
-		MaxSteps:     envBudgetInt("SIMO_TASK_MAX_STEPS", defaultBudgetSteps),
-		MaxTokens:    envBudgetInt("SIMO_TASK_MAX_TOKENS", defaultBudgetTokens),
-		active:       make(map[string]*attemptHandle),
-		lastProgress: make(map[string]int),
+		store:         st,
+		events:        events,
+		log:           logger,
+		sandbox:       sandbox,
+		StartDelay:    mockExecutorStartDelay,
+		RunDelay:      mockExecutorDelay,
+		MaxSteps:      envBudgetInt("SIMO_TASK_MAX_STEPS", defaultBudgetSteps),
+		MaxTokens:     envBudgetInt("SIMO_TASK_MAX_TOKENS", defaultBudgetTokens),
+		active:        make(map[string]*attemptHandle),
+		lastProgress:  make(map[string]int),
+		startupQueued: make(map[string]struct{}),
 	}
 }
 
@@ -178,11 +183,31 @@ func (m *Module) scheduleQueued() {
 		if task.WorkflowID != "" {
 			continue
 		}
+		if task.Status == coretask.StatusQueued {
+			m.progressMu.Lock()
+			m.startupQueued[task.ID] = struct{}{}
+			m.progressMu.Unlock()
+		}
 		m.afterCreate(context.Background(), task)
 	}
 	if len(tasks) > 0 {
 		m.log.Info("已调度遗留 queued 任务", "count", len(tasks))
 	}
+}
+
+// emitStartProgress avoids pairing the first post-restart queued→running update
+// with an unchanged startup progress notification. Subsequent real progress
+// changes continue through emitProgress normally.
+func (m *Module) emitStartProgress(ctx context.Context, task coretask.Task) {
+	m.progressMu.Lock()
+	if _, recovered := m.startupQueued[task.ID]; recovered {
+		delete(m.startupQueued, task.ID)
+		m.lastProgress[task.ID] = task.Progress
+		m.progressMu.Unlock()
+		return
+	}
+	m.progressMu.Unlock()
+	m.emitProgress(ctx, task)
 }
 
 // recoverInterrupted 处理上次进程遗留的 running/queued：不能永久卡 running。
@@ -561,7 +586,7 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 		return
 	}
 	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
-	m.emitProgress(ctx, task)
+	m.emitStartProgress(ctx, task)
 	m.insertTaskCheckpoint(task, "dispatch")
 
 	steps := len(task.Steps)
