@@ -1,0 +1,127 @@
+name: native Windows profiles and Linux quality acceptance
+
+on:
+  push:
+    branches: [codex/simo-last-five-qualification-next]
+
+jobs:
+  native-cases:
+    name: Windows native unit and integration profiles
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install web assets required for instrumented Go
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx Pillow pypdf
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend build
+          New-Item -ItemType Directory -Force backend/internal/webui/dist | Out-Null
+          Copy-Item frontend/dist/* backend/internal/webui/dist/ -Recurse -Force
+      - name: Verify Windows unit and integration cases with separate profiles
+        shell: pwsh
+        timeout-minutes: 47
+        run: |
+          $out = Join-Path $PWD '.tmp/windows-native-coverage'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          git rev-parse HEAD | Set-Content (Join-Path $out 'source-sha.txt')
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required for native media tests' }
+          [ordered]@{
+            sha = (git rev-parse HEAD)
+            os = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
+            architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            go = (go version)
+            python = (python --version)
+            powershell = $env:SIMO_PWSH
+            chrome = (Get-Item $env:SIMO_CHROME).VersionInfo.ProductVersion
+            packageJobs = 2
+          } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'runtime.json')
+          $groups = @(@{Name='unit'; Pattern='^TestUnit'}, @{Name='integration'; Pattern='^TestIntegration'})
+          $status = foreach ($group in $groups) {
+            $log = Join-Path $out ('go-' + $group.Name + '.jsonl')
+            $profile = Join-Path $out ('go-' + $group.Name + '.cover')
+            $savedPreference = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              go test -C backend -count=1 -p=2 -timeout=20m -json -covermode=atomic '-coverpkg=./cmd/simo,./internal/...' "-coverprofile=$profile" -run $group.Pattern ./... > $log
+              $code = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $savedPreference }
+            [PSCustomObject]@{ Layer = $group.Name; Pattern = $group.Pattern; ExitCode = $code }
+          }
+          $status | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'layer-exits.json')
+          if ($status.Where({$_.ExitCode -ne 0}).Count) { exit 1 }
+      - name: Upload original scoped coverage and test events
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-coverage
+          path: .tmp/windows-native-coverage/
+
+  # 结构与单元测试门禁。E2E 不在本 workflow 运行：Playwright/CDP 需要
+  # Windows + 系统 Chrome（或 headless Chrome CDP），Ubuntu 容器无法覆盖；
+  # 未执行的 E2E 不算通过，真实结果见 frontend/e2e/report/。
+  quality:
+    name: linux / frontend + backend quality gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Frontend checks
+        shell: bash
+        run: |
+          cd frontend
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+          pnpm test:coverage
+          pnpm check:sdd
+          pnpm check:trace
+
+      - name: Build web assets for embed
+        shell: bash
+        run: |
+          cd frontend
+          pnpm build
+          mkdir -p ../backend/internal/webui/dist
+          cp -R dist/. ../backend/internal/webui/dist/
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          # backend/go.mod 声明 go 1.27；1.24 无法构建本仓库，按实际版本锁定。
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+
+      - name: Backend tests
+        shell: bash
+        run: |
+          cd backend
+          # Linux runners have no Chrome/PowerShell and lack Office Python
+          # packages; those host capabilities are covered by the Windows job.
+          go test ./... -skip '^(TestM12PDFGenerationApprovalAndPreview|TestM12DocxAndXlsxHelpers|TestM9PwshApprovalAndExitCode|TestM9PwshEnvTimeoutAndSpill)$'
