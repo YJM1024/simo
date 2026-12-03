@@ -128,7 +128,7 @@ export async function run({page,check,snapshot}) {
   }})
   // The additional page endpoint was introduced after the third frozen release.
   if (process.env.SIMO_TEST_GROUP_PAGING !== '1') return
-  await check({id:'AC-CONV-008-05',scope:'partial',title:'51项独立真实任务跨越50项投影上限，追加时保持会话和消息归属',run:async()=>{
+  await check({id:'AC-CONV-008-05',scope:'partial',title:'51项独立真实任务可按页浏览，保持会话和消息归属',run:async()=>{
     assert(session)
     await tabs.locator('button[data-tab="overview"]').click()
     for(let i=12;i<=51;i++) await confirmStockTask(i)
@@ -137,19 +137,22 @@ export async function run({page,check,snapshot}) {
     await inspector.getByRole('button',{name:'按执行状态分组'}).click()
     const group=grouped.locator('.exec-group').filter({has:page.locator('.exec-name',{hasText:'已完成'})})
     await group.locator('.exec-count').filter({hasText:'3/51'}).waitFor()
-    const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/sessions/'+session+'/spec-projection/tasks/done' && r.status()===200)
     await group.locator('.exec-head').click()
-    const wire=await (await response).json()
+    await group.locator('.exec-count').filter({hasText:'50/51'}).waitFor()
+    assert.equal(await group.locator('.task-row').count(),50)
+    const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/sessions/'+session+'/spec-projection/tasks/done' && r.status()===200)
+    const [next]=await Promise.all([response,group.getByRole('button',{name:'下一页',exact:true}).click()])
+    const wire=await next.json()
     assert.equal(wire.items.length,1)
     assert.equal(wire.nextAfter,'')
-    await group.locator('.exec-count').filter({hasText:'51/51'}).waitFor()
-    assert.equal(await group.locator('.task-row').count(),51)
+    await group.locator('.exec-count').getByText('1/51',{exact:true}).waitFor()
+    assert.equal(await group.locator('.task-row').count(),1)
     assert.equal(await group.locator('.exec-title').last().innerText(),wire.items[0].title)
     await group.locator('.task-row').last().click()
     const source=await page.locator('.conversation-scroll [data-timeline-message]:focus').getAttribute('data-timeline-message')
     assert.equal(source,wire.items[0].messageId)
     await snapshot('超过五十项的分组与末项原文')
-    return {session,rows:51,last:wire.items[0].id,message:source}
+    return {session,pages:[50,1],last:wire.items[0].id,message:source}
   }})
 
 }

@@ -98,7 +98,7 @@ for (const [index,suite] of suites.entries()) {
     delete env.SIMO_LLM
     delete env.SIMO_LLM_MODEL
   }
-  if (domain==='p9' && !restart) {
+  if ((domain==='p9' || suite==='p8-entry') && !restart) {
     const fixture=path.join(dir,'mcp-acceptance-fixture.mjs')
     fs.writeFileSync(fixture,`import readline from 'node:readline';\nlet initialized=false;\nconst input=readline.createInterface({input:process.stdin});\ninput.on('line',line=>{let q;try{q=JSON.parse(line)}catch{return}if(q.method==='notifications/initialized'){initialized=true;return}if(!q.id)return;let result={};if(q.method==='initialize'){result={protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'acceptance-echo',version:'1.0.0'}}}else if(q.method==='tools/list'){result={tools:[{name:'echo',description:'Acceptance echo tool',inputSchema:{type:'object',properties:{message:{type:'string'}},required:['message'],additionalProperties:false}}]}}else if(q.method==='tools/call'){if(!initialized||q.params?.name!=='echo')process.exit(7);result={content:[{type:'text',text:'echo:'+String(q.params.arguments?.message||'')}]}}else{process.exit(6)}process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:q.id,result})+'\\n')})\n`,{mode:0o600})
     fs.writeFileSync(path.join(home,'mcp.local.json'),JSON.stringify({servers:[{id:'acceptance-echo',name:'Acceptance echo',transport:'stdio',command:process.execPath,args:[fixture],allowTools:['echo']},{id:'acceptance-unavailable',name:'Unavailable acceptance MCP',transport:'stdio',command:path.join(home,'missing-mcp-executable'),args:[],allowTools:['echo']}]}),{mode:0o600})
@@ -112,7 +112,7 @@ for (const [index,suite] of suites.entries()) {
     if (build[key]) env[key]=build[key]
   }
   if (suite==='p5-ranking') Object.assign(env,{SIMO_RECALL_R2:'0',SIMO_RECALL_VECTOR:'0'})
-  const modelFixture=suite==='p2-recovery-restart'?'p2-recovery':suite
+  const modelFixture=suite==='p2-recovery-restart'?'p2-recovery':suite==='p9-boundaries'?'p9':suite==='p1-overview'?'p1-content':suite==='p8-entry'?'p1-stop':suite
   const productURL='http://'+address
   const provider=['p1-progress','p1-content','p1-stop','p1-wire','p1-queues','p2-file','p2-recovery','p4-more','p8','p9'].includes(modelFixture)
     ?await startFixture(modelFixture,suite==='p1-stop'?productURL:undefined):null

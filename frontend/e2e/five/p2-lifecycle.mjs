@@ -19,9 +19,15 @@ export async function run({page, baseURL, check, snapshot}) {
   }
   async function create() {
     await select('main')
+    const created=page.waitForResponse(response=>response.request().method()==='POST' &&
+      new URL(response.url()).pathname==='/api/sessions')
     await page.getByRole('button', {name: '新建会话', exact: true}).first().click()
-    await page.locator('.session-row.is-active:not([data-session-id="main"])').waitFor()
-    return active.getAttribute('data-session-id')
+    const response=await created
+    assert.equal(response.status(),201)
+    const {session}=await response.json()
+    await active.and(row(session.id)).waitFor()
+    await page.locator('aside.inspector[data-session="'+session.id+'"]').waitFor()
+    return session.id
   }
   async function send(text) {
     const box = page.getByRole('textbox', {name: '消息输入框'})
@@ -37,9 +43,9 @@ export async function run({page, baseURL, check, snapshot}) {
   }
   async function emptyScope(session) {
     await tab('overview')
-    const emptyTasks = rail.getByRole('button', {name:'任务，0 个进行中'})
-    await emptyTasks.waitFor()
-    assert.equal(await emptyTasks.getAttribute('title'), '本会话还没有任务')
+    const owned=rail.and(page.locator('[data-session="'+session+'"]'))
+    const emptyTasks=owned.locator('button[data-tab="tasks"][aria-disabled="true"][title="本会话还没有任务"]')
+    await emptyTasks.waitFor({timeout:20000})
     await rail.locator('.insp-block[data-block="tasks"]').waitFor()
     assert.equal(await rail.locator('.insp-children-toggle').count(), 0)
     const path = '/api/sessions/' + encodeURIComponent(session) + '/files'

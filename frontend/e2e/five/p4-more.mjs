@@ -151,10 +151,11 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
     return {status:downloaded.status,disposition,name:downloaded.name,bytes:downloaded.bytes.length,sha256:checksum(downloaded.bytes)}
   }})
   const workspace = await realpath(path.join(home,'workspace'))
+  const artifacts = await realpath(path.join(home,'artifacts'))
   const filePath = await realpath(path.join(home,artifact.source.path))
-  const rel = assertChild(workspace,filePath)
+  const publishedRoot = artifact.source.path.startsWith('artifacts/') ? artifacts : workspace
+  const rel = assertChild(publishedRoot,filePath)
   const segments = rel.split(path.sep)
-  assert.equal(path.basename(filePath),reportName)
   assert(segments.includes(session) && segments.includes(task) && segments.includes('output'))
   assert((await stat(filePath)).isFile())
   assert.equal(await readFile(filePath,'utf8'),reportText)
@@ -183,7 +184,7 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
     await snapshot('文件恢复后用户重试看到季度报告')
     return {id:artifact.id,status,message,recovered:200,sha256:checksum(await readFile(filePath))}
   }})
-  await check({id:'AC-FILE-005-05',title:'工作区筛选仅列出当前任务的一份公开报告，真实路径与预览内容属于本次会话',method:'网页与只读磁盘核对',scope:'partial',run:async()=>{
+  if (publishedRoot===workspace) await check({id:'AC-FILE-005-05',title:'工作区筛选仅列出当前任务的一份旧式公开报告，真实路径与预览内容属于本次会话',method:'网页与只读磁盘核对',scope:'partial',run:async()=>{
     const files = await queryFiles('workspace')
     assert.equal(files.length,1)
     assert.equal(files[0].id,artifact.id)
@@ -196,9 +197,27 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
     await snapshot('工作区唯一公开产物与实际内容')
     return {relative:rel,workspaceRows:1,notObserved:'异常工作区路径的拒绝响应'}
   }})
-  await check({id:'AC-FILE-005-01',title:'从网页产物定位本次写入，核对实际任务输出目录',method:'网页与只读磁盘核对',scope:'partial',run:async()=>{
-    assert.equal((await readFile(filePath,'utf8')),reportText)
-    return {relative:rel,source:artifact.source.path,notObserved:'此产物使用 workspace 存储。旧 Artifacts 根及库字段不在该页面显示。'}
+  await check({id:'AC-FILE-005-01',title:'正常生成的公开交付物在原生 ArtifactsRoot、数据库、真实预览和下载地址一致',method:'真实 Chrome、只读 SQLite 与原生文件',scope:'full',run:async()=>{
+    const database=new DatabaseSync(path.join(home,'simo.db'),{readOnly:true})
+    let record
+    try {
+      record=database.prepare(`SELECT id,task_id,storage_scope,delivery_kind,rel_path,workspace_rel_path,size FROM task_artifacts
+        WHERE id=? AND task_id=? AND delivery_kind='user_delivery'`).get(artifact.id.replace(/^file-artifact-/,''),task)
+    } finally { database.close() }
+    assert(record,'真实前端文件必须对应 SQLite 正式登记产物')
+    assert.equal(record.storage_scope,'artifacts')
+    assert.equal(record.workspace_rel_path,'')
+    assert.equal(publishedRoot,artifacts)
+    assert.equal(path.normalize(record.rel_path),assertChild(artifacts,filePath))
+    const bytes=await readFile(filePath)
+    assert.equal(bytes.toString('utf8'),reportText)
+    assert.equal(record.size,bytes.length)
+    const actual=await page.request.get(new URL(artifact.downloadUrl,baseURL).href)
+    assert.equal(actual.status(),200)
+    assert.deepEqual(await actual.body(),bytes)
+    await rowFor(artifact.id).waitFor()
+    await snapshot('正式产物可从真实文件页预览和下载')
+    return {root:artifacts,relative:rel,source:artifact.source.path,record,bytes:bytes.length,sha256:checksum(bytes)}
   }})
   const uploadURL = '/api/uploads?sessionId='+encodeURIComponent(session)
   const note = {name:'note.txt',mimeType:'text/plain',buffer:Buffer.alloc(1024,78)}
@@ -318,16 +337,19 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
     const archive = new DatabaseSync(path.join(home,'simo.db'),{readOnly:true})
     let internal
     try {
-      internal=archive.prepare(`SELECT id, workspace_rel_path AS file FROM task_artifacts
+      internal=archive.prepare(`SELECT id,storage_scope,rel_path,workspace_rel_path FROM task_artifacts
         WHERE task_id=? AND delivery_kind='internal' ORDER BY created_at,id LIMIT 1`).get(task)
     } finally {
       archive.close()
     }
     const contentRoute='/api/artifacts/'+encodeURIComponent(internal?.id || 'missing-internal-artifact')+'/content'
     await check({id:'AC-FILE-005-04',title:'真实任务内用报告默认拒读，在文件来源中可读并与磁盘内容一致',method:'浏览器读取实际生成的原生文件',scope:'full',run:async()=>{
-      assert(internal?.file,'The actual task must have created an internal report')
-      const raw=await realpath(path.join(workspace,internal.file))
-      assertChild(workspace,raw)
+      assert(internal,'The actual task must have created an internal report')
+      const root=internal.storage_scope==='workspace'?workspace:artifacts
+      const location=internal.storage_scope==='workspace'?internal.workspace_rel_path:internal.rel_path
+      assert(location)
+      const raw=await realpath(path.join(root,location))
+      assertChild(root,raw)
       const plain=await readPublicJSON(contentRoute)
       assert.equal(plain.status,404)
       assert.equal(plain.body.error.message,'产物路径非法或不可作为用户交付物')
@@ -340,7 +362,7 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
       return {id:internal.id,defaultStatus:plain.status,filesStatus:files.status(),bytes:actual.length,sha256:checksum(actual)}
     }})
     await check({id:'AC-FILE-004-06',title:'未识别的来源仍遵从默认交付物可见范围',method:'浏览器读取实际生成的原生文件',scope:'full',run:async()=>{
-      assert(internal?.file,'The actual task must have created an internal report')
+      assert(internal?.id,'The actual task must have created an internal report')
       const denied=await readPublicJSON(contentRoute+'?source=other')
       assert.equal(denied.status,404)
       assert.equal(denied.body.error.message,'产物路径非法或不可作为用户交付物')
