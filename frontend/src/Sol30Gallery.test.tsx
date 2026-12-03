@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import type { Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -92,4 +92,21 @@ it('画廊切换页面和消息来源，预览遵循悬停延迟、移出宽限�
     mounting.remove()
     location.hash = originalHash
   }
+})
+
+it('renders the standalone gallery states and keeps its example controls interactive', async () => {
+  const { default: ComponentGallery } = await import('./gallery')
+  render(<ComponentGallery />)
+  expect(screen.getByRole('heading', { name: 'React 组件画廊' })).toBeVisible()
+  expect(screen.getByText('加载中…')).toBeVisible()
+  const retry = screen.getAllByRole('button', { name: '重试' })
+  fireEvent.click(retry[0])
+  expect(screen.getByText('加载失败')).toBeVisible()
+  expect(screen.getByText('暂无进行中任务')).toBeVisible()
+  expect(screen.getAllByRole('textbox', { name: '消息输入框' })).toHaveLength(2)
+  const keyboardTick = screen.getByRole('button', { name: '键盘 focus 示例刻度' })
+  act(() => keyboardTick.focus())
+  expect(screen.getByRole('tooltip')).toHaveTextContent('14:20')
+  fireEvent.keyDown(keyboardTick, { key: 'Escape' })
+  expect(screen.queryByRole('tooltip')).toBeNull()
 })

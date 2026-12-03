@@ -343,3 +343,323 @@ it('opens capability management from the data and capabilities settings section'
   fireEvent.click(screen.getByRole('button', { name: '打开工具与能力' }))
   expect(onOpenTools).toHaveBeenCalledOnce()
 })
+
+it('keeps backup and package operations recoverable after real API and download failures', async () => {
+  let createFails = true
+  let downloadFails = true
+  let importFails = true
+  let restoreFails = true
+  let cancelFails = true
+  let packageFails = true
+  let pending = false
+  const calls: string[] = []
+  api.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    calls.push(`${init?.method ?? 'GET'} ${path}`)
+    if (path === '/api/settings/model') return { model }
+    if (path === '/api/permissions?sessionId=main') return { sandbox: 'read-only', approval: 'ask' }
+    if (path === '/api/system/info') return info
+    if (path === '/api/health') return { ready: true }
+    if (path === '/api/runtime/status') return { uptimeMs: 1, activeTasks: 0 }
+    if (path.startsWith('/api/system/audit')) return { events: [], nextBefore: 0 }
+    if (path === '/api/system/backups' && init?.method === 'POST') {
+      if (createFails) throw new Error('backup disk is full')
+      return { backup: { id: 'retry-backup', kind: 'manual' } }
+    }
+    if (path === '/api/system/backups/retry-backup/restore') {
+      if (restoreFails) throw new Error('restore checkpoint is busy')
+      pending = true
+      return { pending: { id: 'retry-backup', kind: 'manual' }, restartRequired: true }
+    }
+    if (path === '/api/system/backups/pending' && init?.method === 'DELETE') {
+      if (cancelFails) throw new Error('recovery journal is busy')
+      pending = false
+      return { ok: true }
+    }
+    if (path === '/api/system/backups') return { backups: [{ id: 'retry-backup', kind: 'manual', createdAt: 1800000000000, size: 512, available: true }], pending: pending ? { id: 'retry-backup', kind: 'manual' } : undefined }
+    if (path === '/api/system/backups/import') return { ok: true }
+    if (path === '/api/system/package') return { package: { version: '5.0.0', os: 'darwin', arch: 'arm64', available: true, filename: 'simo.zip' } }
+    if (path === '/api/system/logs?limit=50') return { entries: [] }
+    throw new Error(`unexpected API request ${init?.method ?? 'GET'} ${path}`)
+  })
+  let downloadCount = 0
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === '/api/system/backups/retry-backup/download') {
+      downloadCount++
+      return downloadFails && downloadCount === 1
+        ? { ok: false, status: 503, blob: async () => new Blob() }
+        : { ok: true, status: 200, blob: async () => new Blob(['backup']) }
+    }
+    if (path === '/api/system/backups/import') {
+      if (importFails) return { ok: false, status: 422, blob: async () => new Blob() }
+      return { ok: true, status: 201, blob: async () => new Blob() }
+    }
+    if (path === '/api/system/package/download') {
+      return packageFails
+        ? { ok: false, status: 503, blob: async () => new Blob() }
+        : { ok: true, status: 200, blob: async () => new Blob(['package']) }
+    }
+    throw new Error(`unexpected download ${path}`)
+  }))
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:retry'), revokeObjectURL: vi.fn() }))
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  render(<SettingsAndSystem />)
+  await screen.findByText('mock / integration-model')
+  fireEvent.click(screen.getByRole('button', { name: '数据与能力' }))
+  fireEvent.click(screen.getByRole('button', { name: '立即备份' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('backup disk is full')
+  createFails = false
+  fireEvent.click(screen.getByRole('button', { name: '立即备份' }))
+  await screen.findByText('备份已创建')
+
+  const download = await screen.findByRole('button', { name: '下载' })
+  fireEvent.click(download)
+  expect(await screen.findByRole('alert')).toHaveTextContent('下载失败（503）')
+  downloadFails = false
+  fireEvent.click(download)
+  await screen.findByText('备份文件已下载')
+
+  const file = new File(['archive'], 'restore.zip', { type: 'application/zip' })
+  const input = screen.getByLabelText('导入备份') as HTMLInputElement
+  fireEvent.change(input, { target: { files: [] } })
+  expect(fetch).not.toHaveBeenCalledWith('/api/system/backups/import', expect.anything())
+  fireEvent.change(input, { target: { files: [file] } })
+  expect(await screen.findByRole('alert')).toHaveTextContent('导入失败（422）')
+  importFails = false
+  fireEvent.change(input, { target: { files: [file] } })
+  await screen.findByText('备份已导入')
+
+  fireEvent.click(await screen.findByRole('button', { name: '恢复' }))
+  fireEvent.click(screen.getByRole('button', { name: '返回' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '恢复' }))
+  fireEvent.click(screen.getByRole('button', { name: '确认暂存恢复' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('restore checkpoint is busy')
+  restoreFails = false
+  fireEvent.click(screen.getByRole('button', { name: '恢复' }))
+  fireEvent.click(screen.getByRole('button', { name: '确认暂存恢复' }))
+  await screen.findByText(/恢复已暂存/)
+
+  fireEvent.click(screen.getByRole('button', { name: '取消暂存' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('recovery journal is busy')
+  cancelFails = false
+  fireEvent.click(screen.getByRole('button', { name: '取消暂存' }))
+  await screen.findByText('已取消暂存恢复')
+
+  fireEvent.click(screen.getByRole('button', { name: '运维与安装' }))
+  fireEvent.click(screen.getByRole('button', { name: '下载校验版便携包' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('安装包下载失败（503）')
+  packageFails = false
+  fireEvent.click(screen.getByRole('button', { name: '下载校验版便携包' }))
+  await screen.findByText(/便携包已下载/)
+  expect(calls).toContain('POST /api/system/backups')
+  expect(calls).toContain('POST /api/system/backups/retry-backup/restore')
+})
+
+it('recovers catalog, MCP, detail, policy, approval and execution failures without stale controls', async () => {
+  let mcpFails = true
+  let refreshFails = true
+  let detailFails = true
+  let toggleFails = true
+  let runFails = true
+  let approvalFails = true
+  let pending = true
+  let enabled = true
+  let pageFails = true
+  let mcpActionFails = true
+  let mcpAvailable = false
+  const calls: string[] = []
+  const cap = { id: 'native.inspect', name: 'Inspect native', description: 'Safe registered action', kind: 'native', level: 'L2', enabled, available: true }
+  api.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    calls.push(`${init?.method ?? 'GET'} ${path}`)
+    if (path === '/api/capabilities?q=Inspect%20native') return { capabilities: [{ ...cap, enabled }], categories: [], nextCursor: 'next' }
+    if (path === '/api/capabilities?cursor=next' || path === '/api/capabilities?cursor=next&q=Inspect%20native') {
+      if (pageFails) throw new Error('catalog page unavailable')
+      return { capabilities: [{ id: 'native.second', name: 'Inspect second', description: 'Second safe action', kind: 'native', level: 'L2', enabled: true, available: true }], categories: [], nextCursor: '' }
+    }
+    if (path === '/api/capabilities' || path === '/api/capabilities/refresh') {
+      if (path.endsWith('/refresh') && refreshFails) throw new Error('catalog scan failed')
+      return { capabilities: [{ ...cap, enabled }], categories: [{ id: 'root', name: 'Local tools', level: 'L0', available: true }], nextCursor: 'next' }
+    }
+    if (path === '/api/approvals?sessionId=main') return { approvals: pending ? [{ id: 'approval-safe', tool: cap.id, args: '{}', status: 'pending', risk: 'R1', sandbox: 'read-only' }] : [] }
+    if (path === '/api/capabilities/mcp') {
+      if (mcpFails) throw new Error('MCP registry temporarily unavailable')
+      return { servers: [{ id: 'probe', name: 'Probe service', transport: 'stdio', enabled: false, available: mcpAvailable, toolCount: mcpAvailable ? 1 : 0 }] }
+    }
+    if (path === '/api/capabilities/mcp/probe/check') {
+      if (mcpActionFails) throw new Error('MCP handshake failed')
+      mcpAvailable = true
+      return {}
+    }
+    if (path === '/api/capabilities/native.inspect' && init?.method === 'PUT') {
+      if (toggleFails) throw new Error('policy store unavailable')
+      enabled = JSON.parse(String(init.body)).enabled
+      return {}
+    }
+    if (path === '/api/capabilities/native.inspect') {
+      if (detailFails) throw new Error('detail service offline')
+      return { capability: { ...cap, enabled, schema: { type: 'object', properties: {} }, source: 'built-in', scope: 'local', version: '1.0.0', risk: 'R1' } }
+    }
+    if (path === '/api/capabilities/native.inspect/run') {
+      if (runFails) throw new Error('execution service unavailable')
+      return { result: 'inspect:done' }
+    }
+    if (path === '/api/approvals/approval-safe?sessionId=main' && init?.method === 'POST') {
+      if (approvalFails) throw new Error('approval service unavailable')
+      pending = false
+      return { status: 'denied' }
+    }
+    throw new Error(`unexpected API request ${init?.method ?? 'GET'} ${path}`)
+  })
+  render(<ToolsCapabilities />)
+  expect(await screen.findByText('Inspect native')).toBeVisible()
+  expect(await screen.findByText(/MCP 服务状态读取失败：MCP registry temporarily unavailable/)).toBeVisible()
+  const search = screen.getByLabelText('搜索能力')
+  fireEvent.change(search, { target: { value: 'Inspect native' } })
+  fireEvent.keyDown(search, { key: 'Enter' })
+  await waitFor(() => expect(calls).toContain('GET /api/capabilities?q=Inspect%20native'))
+  mcpFails = false
+  fireEvent.click(screen.getByRole('button', { name: /^刷新$/ }))
+  await waitFor(() => expect(screen.queryByText(/MCP 服务状态读取失败/)).toBeNull())
+
+  fireEvent.click(screen.getByRole('button', { name: '加载更多能力' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('catalog page unavailable')
+  pageFails = false
+  fireEvent.click(screen.getByRole('button', { name: '加载更多能力' }))
+  await screen.findByText('Inspect second')
+
+  fireEvent.click(screen.getByRole('button', { name: '检查连接' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('MCP handshake failed')
+  mcpActionFails = false
+  fireEvent.click(screen.getByRole('button', { name: '检查连接' }))
+  await screen.findByText('连接检查已完成')
+
+  fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('catalog scan failed')
+  refreshFails = false
+  fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
+  await screen.findByText('能力清单')
+
+  const row = screen.getByText('Inspect native').closest('.capability-row') as HTMLElement
+  fireEvent.click(within(row).getByRole('button', { name: '详情' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('detail service offline')
+  detailFails = false
+  fireEvent.click(within(row).getByRole('button', { name: '详情' }))
+  expect(await screen.findByRole('dialog')).toHaveTextContent('参数结构')
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+
+  fireEvent.click(within(row).getByRole('button', { name: 'Inspect native停用' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('policy store unavailable')
+  toggleFails = false
+  fireEvent.click(within(row).getByRole('button', { name: 'Inspect native停用' }))
+  await screen.findByText('Inspect native 已停用')
+
+  fireEvent.click(screen.getByRole('button', { name: '仅本次允许' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('approval service unavailable')
+  approvalFails = false
+  fireEvent.click(screen.getByRole('button', { name: '拒绝' }))
+  await screen.findByText('已拒绝本次操作')
+
+  const runButton = within(row).getByRole('button', { name: '运行' })
+  // Re-enable via the server before testing an executable action.
+  fireEvent.click(within(row).getByRole('button', { name: 'Inspect native启用' }))
+  await screen.findByText('Inspect native 已启用')
+  fireEvent.click(within(row).getByRole('button', { name: '运行' }))
+  fireEvent.click(screen.getByRole('button', { name: '提交执行' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('execution service unavailable')
+  runFails = false
+  fireEvent.click(screen.getByRole('button', { name: '提交执行' }))
+  await screen.findByText('inspect:done')
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+  expect(screen.queryByText('inspect:done')).toBeNull()
+  expect(calls).toContain('POST /api/capabilities/refresh')
+  expect(calls).toContain('PUT /api/capabilities/native.inspect')
+  expect(calls).toContain('POST /api/capabilities/native.inspect/run')
+  expect(runButton).toBeTruthy()
+})
+
+it('rejects malformed permission writes safely and retries audit and backup reads', async () => {
+  let writeCount = 0
+  let auditPageFails = true
+  let backupReads = 0
+  const calls: string[] = []
+  api.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    calls.push(`${init?.method ?? 'GET'} ${path}`)
+    if (path === '/api/settings/model') return { model }
+    if (path === '/api/permissions?sessionId=main') return { sandbox: 'workspace-write', approval: 'ask' }
+    if (path === '/api/permissions' && init?.method === 'POST') {
+      writeCount++
+      return writeCount === 1 ? { sandbox: 'invalid', approval: 'ask' } : { sandbox: 'danger-full-access', approval: 'ask' }
+    }
+    if (path === '/api/system/info') return info
+    if (path === '/api/health') return { ready: true }
+    if (path === '/api/runtime/status') return { uptimeMs: 1, activeTasks: 0 }
+    if (path === '/api/system/audit?limit=50') return { events: [{ id: 2, type: 'config.saved', at: 1800000000000 }], nextBefore: 2 }
+    if (path === '/api/system/audit?limit=50&before=2') {
+      if (auditPageFails) throw new Error('audit page unavailable')
+      return { events: [{ id: 1, type: 'permission.changed', at: 1799999999000 }], nextBefore: 0 }
+    }
+    if (path === '/api/system/backups' && init?.method === 'POST') return { backup: { id: 'new-checkpoint', kind: 'manual' } }
+    if (path === '/api/system/backups') {
+      backupReads++
+      if (backupReads === 2) throw new Error('backup index unavailable')
+      return { backups: [{ id: 'recovered-index', kind: 'manual', createdAt: 1800000000000, size: 2048, available: true }] }
+    }
+    if (path === '/api/system/logs?limit=50') return { entries: [] }
+    if (path === '/api/system/package') return { package: { version: '5.0.0', os: 'darwin', arch: 'arm64', available: false, reason: 'not configured' } }
+    throw new Error(`unexpected API request ${init?.method ?? 'GET'} ${path}`)
+  })
+  vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+  render(<SettingsAndSystem />)
+  await screen.findByText('mock / integration-model')
+  fireEvent.change(screen.getByLabelText('操作审批'), { target: { value: 'auto' } })
+  expect(await screen.findByRole('alert')).toHaveTextContent('服务未返回有效权限策略；请刷新重试')
+  expect(screen.getByLabelText('操作审批')).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: '重试读取权限' }))
+  await waitFor(() => expect(screen.getByLabelText('操作审批')).toBeEnabled())
+  fireEvent.change(screen.getByLabelText('文件与命令沙盒'), { target: { value: 'danger-full-access' } })
+  await waitFor(() => expect(window.confirm).toHaveBeenCalledTimes(1))
+  expect(writeCount).toBe(1)
+  fireEvent.change(screen.getByLabelText('文件与命令沙盒'), { target: { value: 'danger-full-access' } })
+  await screen.findByText('权限策略已保存')
+  expect(writeCount).toBe(2)
+
+  fireEvent.click(screen.getByRole('button', { name: '数据与能力' }))
+  fireEvent.click(screen.getByRole('button', { name: '立即备份' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('backup index unavailable')
+  fireEvent.click(screen.getByRole('button', { name: '立即备份' }))
+  await screen.findByText('recovered-index')
+  fireEvent.click(screen.getByRole('button', { name: '安全与备份' }))
+  fireEvent.click(screen.getByRole('button', { name: '加载更早记录' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('audit page unavailable')
+  auditPageFails = false
+  fireEvent.click(screen.getByRole('button', { name: '加载更早记录' }))
+  await screen.findByText('permission.changed')
+  expect(calls).toContain('GET /api/system/audit?limit=50&before=2')
+})
+
+it('shows a damaged backup as unavailable and prevents download or restore attempts', async () => {
+  const calls: string[] = []
+  api.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    calls.push(`${init?.method ?? 'GET'} ${path}`)
+    if (path === '/api/settings/model') return { model }
+    if (path === '/api/permissions?sessionId=main') return { sandbox: 'read-only', approval: 'ask' }
+    if (path === '/api/system/info') return info
+    if (path === '/api/health') return { ready: true }
+    if (path === '/api/runtime/status') return { uptimeMs: 0, activeTasks: 0 }
+    if (path.startsWith('/api/system/audit')) return { events: [], nextBefore: 0 }
+    if (path === '/api/system/backups') return { backups: [{ id: 'damaged-zip', kind: 'manual', size: -1, available: false, reason: 'archive checksum does not match' }] }
+    if (path === '/api/system/package') return { package: { version: '5.0.0', os: 'darwin', arch: 'arm64', available: false, filename: 'invalid-package.zip', size: -1 } }
+    if (path === '/api/system/logs?limit=50') return { entries: [] }
+    throw new Error(`unexpected API request ${init?.method ?? 'GET'} ${path}`)
+  })
+  render(<SettingsAndSystem />)
+  await screen.findByText('mock / integration-model')
+  fireEvent.click(screen.getByRole('button', { name: '数据与能力' }))
+  expect(await screen.findByText('archive checksum does not match')).toBeVisible()
+  const row = screen.getByText('damaged-zip').closest('.backup-row') as HTMLElement
+  expect(within(row).getByRole('button', { name: '下载' })).toBeDisabled()
+  expect(within(row).getByRole('button', { name: '恢复' })).toBeDisabled()
+  expect(calls.some(call => call.includes('damaged-zip'))).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: '运维与安装' }))
+  expect(await screen.findByText('invalid-package.zip · 大小未知')).toBeVisible()
+})
