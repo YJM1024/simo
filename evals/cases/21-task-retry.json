@@ -13,6 +13,10 @@
       "sessionId": "{{caseSession}}",
       "collectAfterText": "{{marker}}",
       "chat": { "text": "{{tmsg}}" },
+      "afterChat": [
+        { "type": "http", "method": "POST", "path": "/api/sessions/{{caseSession}}/task-plans", "body": { "requestText": "{{marker}} task retry", "title": "{{marker}} task retry", "steps": ["收集资料", "整理年度回顾", "检查并提交"] }, "expectStatus": 201, "saveAs": "taskPlan" },
+        { "type": "http", "method": "POST", "path": "/api/sessions/{{caseSession}}/task-plans/{{@taskPlan.json.plan.id}}/confirm", "body": {}, "expectStatus": 200, "saveAs": "planConfirmation" }
+      ],
       "saveAs": "stream",
       "until": { "type": "task.created", "timeoutMs": 25000 },
       "drainMs": 500
@@ -30,7 +34,7 @@
     {
       "type": "http",
       "method": "POST",
-      "path": "/api/tasks/{{@taskId}}/cancel",
+      "path": "/api/sessions/{{caseSession}}/tasks/{{@taskId}}/cancel",
       "body": {},
       "expectStatus": [200, 202, 204],
       "saveAs": "cancelResp"
@@ -47,7 +51,7 @@
     {
       "type": "http",
       "method": "POST",
-      "path": "/api/tasks/{{@taskId}}/retry",
+      "path": "/api/sessions/{{caseSession}}/tasks/{{@taskId}}/retry",
       "body": {},
       "expectStatus": [200, 202, 204],
       "saveAs": "retryResp"

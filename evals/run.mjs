@@ -468,7 +468,11 @@ async function cliStep(step, opts) {
 
 async function runStep(step, ctx, opts, bag) {
   // 运行时引用（{{@前序观察}}）必须在**执行前**展开：此时 ctx 已有前序步骤的产出。
-  const s = applyCtxRefs(step, ctx);
+  // A ws step's afterChat actions execute later inside the live socket; leave their
+  // references unresolved until those actions run after the chat has been sent.
+  const s = step.type === 'ws' && Array.isArray(step.afterChat)
+    ? { ...applyCtxRefs({ ...step, afterChat: [] }, ctx), afterChat: step.afterChat }
+    : applyCtxRefs(step, ctx);
   switch (s.type) {
     case 'http': {
       const obs = await httpStep(s, opts);
@@ -855,6 +859,14 @@ async function wsStep(step, ctx, opts, bag) {
   // 4) afterHello 附加帧
   if (!rejectedBeforeChat) {
     for (const extra of step.afterHello || []) conn.send(expandThis(extra));
+  }
+
+  // Some legacy task evals require a user-confirmed product plan as their setup.
+  // Run those real REST actions after the original chat frames are sent, while this
+  // socket remains subscribed, so task.created assertions observe actual events.
+  for (const action of step.afterChat || []) {
+    if (action.type !== 'http') throw new Error('ws.afterChat only supports HTTP product actions');
+    await runStep(action, ctx, opts, bag);
   }
 
   // 5) 等终止帧（只看 scoped：避免被 subscribe 回放的历史帧提前满足）

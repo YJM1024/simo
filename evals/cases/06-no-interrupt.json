@@ -13,6 +13,10 @@
       "sessionId": "{{caseSession}}",
       "collectAfterText": "{{probe}}",
       "chat": { "text": "{{probe}}：帮我把这个月的所有待办整理成一份报告，需要一点时间，慢慢做。" },
+      "afterChat": [
+        { "type": "http", "method": "POST", "path": "/api/sessions/{{caseSession}}/task-plans", "body": { "requestText": "{{probe}} 不打断任务验收", "title": "{{probe}} 不打断任务验收", "steps": ["收集待办", "整理并分类", "校验报告"] }, "expectStatus": 201, "saveAs": "taskPlan" },
+        { "type": "http", "method": "POST", "path": "/api/sessions/{{caseSession}}/task-plans/{{@taskPlan.json.plan.id}}/confirm", "body": {}, "expectStatus": 200, "saveAs": "planConfirmation" }
+      ],
       "saveAs": "taskStream",
       "until": { "type": "task.created", "timeoutMs": 25000 },
       "drainMs": 2500

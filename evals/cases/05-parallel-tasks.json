@@ -17,6 +17,14 @@
         { "type": "chat", "data": { "text": "{{probe}} 任务二：整理上周会议纪要的三个要点。" } },
         { "type": "chat", "data": { "text": "{{probe}} 任务三：列一个本周学习计划。" } }
       ],
+      "afterChat": [
+        { "type": "http", "method": "POST", "path": "/api/sessions/{{caseSession}}/task-plans", "body": { "requestText": "{{probe}} 并行任务验收", "title": "{{probe}} 并行任务验收", "tasks": [
+          { "key": "one", "title": "{{probe}} 并行一", "mode": "plan", "steps": ["收集第一项", "整理第一项"] },
+          { "key": "two", "title": "{{probe}} 并行二", "mode": "plan", "steps": ["收集第二项", "整理第二项"] },
+          { "key": "three", "title": "{{probe}} 并行三", "mode": "plan", "steps": ["收集第三项", "整理第三项"] }
+        ] }, "expectStatus": 201, "saveAs": "taskPlan" },
+        { "type": "http", "method": "POST", "path": "/api/sessions/{{caseSession}}/task-plans/{{@taskPlan.json.plan.id}}/confirm", "body": {}, "expectStatus": 200, "saveAs": "planConfirmation" }
+      ],
       "saveAs": "stream",
       "until": { "type": ["reply.done", "message.done"], "timeoutMs": 25000 },
       "drainMs": 12000
