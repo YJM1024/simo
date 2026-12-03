@@ -230,6 +230,9 @@ func (p *mcpRPC) notify(method string) error {
 }
 
 func (m *Module) connectMCP(ctx context.Context, server mcpServer, use func(mcpClient, string) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if server.Transport != "stdio" {
 		return m.connectMCPRemote(ctx, server, use)
 	}
@@ -281,7 +284,12 @@ func (m *Module) connectMCP(ctx context.Context, server mcpServer, use func(mcpC
 	}()
 	rpc := &mcpRPC{encoder: json.NewEncoder(inWriter), scanner: bufio.NewScanner(outReader)}
 	rpc.scanner.Buffer(make([]byte, 4096), mcpMaxMessage)
-	return initializeMCPClient(rpc, use)
+	return initializeMCPClient(rpc, func(client mcpClient, version string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return use(client, version)
+	})
 }
 
 func initializeMCPClient(rpc mcpClient, use func(mcpClient, string) error) error {
