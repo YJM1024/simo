@@ -3,6 +3,9 @@
 package chat
 
 import (
+	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,5 +52,72 @@ func TestIntegrationP9ReadOnlySearchRebasesOnlyInRootWindowsLinks(t *testing.T) 
 	}
 	if data, err := os.ReadFile(outside); err != nil || string(data) != "CHECK private outside file\n" {
 		t.Fatalf("read-only search changed the outside file: %q (%v)", data, err)
+	}
+}
+
+type windowsGeneratorFixtureProcess struct {
+	command toolCommand
+	sawList *bool
+}
+
+func (p *windowsGeneratorFixtureProcess) Start() error  { return nil }
+func (p *windowsGeneratorFixtureProcess) Wait() error   { return nil }
+func (p *windowsGeneratorFixtureProcess) ExitCode() int { return 0 }
+func (p *windowsGeneratorFixtureProcess) StopTree()     {}
+
+func (p *windowsGeneratorFixtureProcess) Run() error {
+	if p.command.stdin != nil {
+		_, err := io.WriteString(p.command.stdout, "unparseable helper reply")
+		return err
+	}
+	var profile string
+	for _, arg := range p.command.args {
+		if strings.HasPrefix(arg, "--user-data-dir=") {
+			profile = strings.TrimPrefix(arg, "--user-data-dir=")
+		}
+	}
+	if profile == "" {
+		return os.ErrInvalid
+	}
+	html, err := os.ReadFile(filepath.Join(filepath.Dir(profile), "input.html"))
+	if err != nil {
+		return err
+	}
+	*p.sawList = strings.Contains(string(html), "<ul>") && strings.Contains(string(html), "<li>approved item</li>")
+	if !*p.sawList {
+		return os.ErrInvalid
+	}
+	return errors.New("fixture renderer failure")
+}
+
+func TestIntegrationWindowsDocumentToolContainsRendererAndHelperFailures(t *testing.T) {
+	m, mux := generationSite(t)
+	owner := i95ChatSession(t, mux, "main", "Generate a report")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.chromePath = executable
+	m.pythonPath = executable
+	sawList := false
+	m.launchTool = func(_ context.Context, command toolCommand) toolProcess {
+		return &windowsGeneratorFixtureProcess{command: command, sawList: &sawList}
+	}
+	pdf := m.runTool(t.Context(), owner, "make_pdf", map[string]any{
+		"filename": "收入核对.pdf", "markdown": "# Summary\n\n- approved item\n",
+	}, sandboxFullAccess)
+	if !strings.Contains(pdf, "code=pdf_failed") || !strings.Contains(pdf, "fixture renderer failure") || !sawList {
+		t.Fatalf("PDF renderer failure did not preserve the visible list rendering/error path: %q (list=%t)", pdf, sawList)
+	}
+	listed := fiveHTTP(t, mux, "GET", "/api/deliverables", nil, 200)
+	if items, ok := listed["deliverables"].([]any); !ok || len(items) != 0 {
+		t.Fatalf("failed renderer published a phantom delivery: %v", listed["deliverables"])
+	}
+	badReply := m.runTool(t.Context(), owner, "make_docx", map[string]any{"filename": "review.docx"}, sandboxFullAccess)
+	if !strings.Contains(badReply, "Python helper 输出非法") || !strings.Contains(badReply, "code=helper_failed") {
+		t.Fatalf("invalid helper output did not fail safely: %q", badReply)
+	}
+	if remaining, err := os.ReadDir(filepath.Join(m.sandbox.Home, "tmp")); err != nil || len(remaining) != 0 {
+		t.Fatalf("generator left temporary inputs behind after success/error: %v (%v)", remaining, err)
 	}
 }
