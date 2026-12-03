@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 export async function run({ page, context, check, snapshot }) {
   const button = name => page.getByRole('button', { name, exact: true })
-  await check({ id: 'AC-TEAM-001-01', scope: 'partial', title: '从团队入口读取智能体 roster 与模型状态', run: async () => {
+  await check({ id: 'AC-TEAM-001-01', scope: 'full', title: '从团队入口读取智能体 roster 与模型状态', run: async () => {
     await button('团队与智能体').click()
     await page.getByRole('heading', { name: '智能体 roster 与模型' }).waitFor()
     const roster = page.locator('.team-agent-list')
@@ -13,7 +13,7 @@ export async function run({ page, context, check, snapshot }) {
     return { observed }
   } })
 
-  await check({ id: 'AC-TEAM-001-02', scope: 'partial', title: 'roster 加载失败可见并可重试', run: async () => {
+  await check({ id: 'AC-TEAM-001-02', scope: 'full', title: 'roster 加载失败可见并可重试', run: async () => {
     await page.route('**/api/agents', route => route.abort())
     await button('刷新').click()
     await page.getByRole('alert').waitFor()
@@ -25,21 +25,43 @@ export async function run({ page, context, check, snapshot }) {
     await snapshot('智能体 roster 重试恢复')
   } })
 
-  await check({ id: 'AC-TEAM-005-01', scope: 'partial', title: '团队状态明确显示内部消息边界', run: async () => {
-    const section = page.getByRole('region', { name: '成员与隔离' })
-    await section.getByText(/团队会话边界|当前会话还没有团队/).waitFor()
-    await snapshot('团队隔离状态')
+  await check({ id: 'AC-TEAM-003-01', scope: 'full', title: '保存并应用有明确成员智能体的团队角色模板', run: async () => {
+    await button('对话').click()
+    await button('新建会话').first().click()
+    const selected = page.locator('.session-row[aria-current="page"]:not([data-session-id="main"])')
+    await selected.waitFor()
+    const sessionId = await selected.getAttribute('data-session-id')
+    await button('团队与智能体').click()
+    await page.getByLabel('团队名称').fill('P6 Template Application')
+    await page.getByLabel('研究员 使用的智能体').selectOption({ index: 3 })
+    await page.getByLabel('工程师 使用的智能体').selectOption({ index: 2 })
+    await button('保存角色模板').click()
+    await page.getByRole('status').filter({ hasText: '角色模板已保存' }).waitFor()
+    await button('使用已保存模板创建团队').click()
+    const members = page.getByRole('region', { name: '成员与隔离' })
+    await members.getByText('P6 Template Application', { exact: true }).waitFor()
+    await members.getByText('agent:reviewer', { exact: true }).waitFor()
+    await members.getByText('agent:builder', { exact: true }).waitFor()
+    const saved = await page.evaluate(async id => {
+      const response = await fetch('/api/sessions/' + encodeURIComponent(id) + '/team')
+      return { status: response.status, body: await response.json() }
+    }, sessionId)
+    assert.equal(saved.status, 200)
+    assert.deepEqual(saved.body.members.map(member => member.agentId), ['agent:reviewer', 'agent:builder'])
+    await members.scrollIntoViewIfNeeded()
+    await snapshot('角色模板保存并应用到持久化成员')
+    await page.reload()
+    await page.locator('.session-row[data-session-id="' + sessionId + '"]').waitFor()
+    await button('团队与智能体').click()
+    const reloaded = page.getByRole('region', { name: '成员与隔离' })
+    await reloaded.getByText('agent:reviewer', { exact: true }).waitFor()
+    await reloaded.getByText('agent:builder', { exact: true }).waitFor()
+    await reloaded.scrollIntoViewIfNeeded()
+    await snapshot('重新加载后保留模板角色智能体')
+    return { sessionId, agentIds: saved.body.members.map(member => member.agentId) }
   } })
 
-  await check({ id: 'AC-TEAM-003-01', scope: 'partial', title: '模板和触发器相关能力在当前视图中明确呈现', run: async () => {
-    await page.getByRole('heading', { name: '团队只读投影与任务板' }).waitFor()
-    const observed = await page.getByRole('region', { name: '团队只读投影与任务板' }).innerText()
-    assert.match(observed, /只读投影|未创建/)
-    await snapshot('团队模板与投影能力状态')
-    return { observed }
-  } })
-
-  await check({ id: 'AC-TEAM-004-01', scope: 'partial', title: '团队只读投影显示真实已保存状态', run: async () => {
+  await check({ id: 'AC-TEAM-004-01', scope: 'full', title: '从对话创建团队并读取真实只读投影', run: async () => {
     await button('刷新').click()
     await page.getByRole('heading', { name: '团队只读投影与任务板' }).waitFor()
     await snapshot('团队只读投影和任务板状态')
@@ -56,10 +78,18 @@ export async function run({ page, context, check, snapshot }) {
     const projection = page.getByRole('region', { name: '成员与隔离' })
     await projection.getByText('演示团队', { exact: true }).waitFor()
     assert.equal(await projection.locator('.team-member-list li').count(), 2)
+    const persisted = await page.evaluate(async id => {
+      const response = await fetch('/api/sessions/' + encodeURIComponent(id) + '/team')
+      return { status: response.status, body: await response.json() }
+    }, chatSession)
+    assert.equal(persisted.status, 200)
+    assert.equal(persisted.body.team.name, '演示团队')
+    assert.equal(persisted.body.members.length, 2)
+    await projection.scrollIntoViewIfNeeded()
     await snapshot('从对话创建并读取只读团队投影')
   } })
 
-  await check({ id: 'AC-TEAM-003-02', scope: 'partial', title: '角色触发器失败时提示原因并允许恢复', run: async () => {
+  await check({ id: 'AC-TEAM-003-02', scope: 'full', title: '创建角色触发器并验证失败恢复和真实执行', run: async () => {
     const members = page.getByRole('region', { name: '成员与隔离' })
     await members.getByText('演示团队', { exact: true }).waitFor()
     await page.route('**/api/actions/team.trigger.create', route => route.abort())
@@ -73,24 +103,35 @@ export async function run({ page, context, check, snapshot }) {
     await page.route('**/api/actions/team.trigger.fire', route => route.abort())
     await button('启动角色交接').click()
     await page.getByRole('alert').waitFor()
+    await members.scrollIntoViewIfNeeded()
     await snapshot('团队角色触发器投递错误')
     await page.unroute('**/api/actions/team.trigger.fire')
     await button('启动角色交接').click()
     await members.getByText('deliverable_ready · fired').waitFor()
+    await members.scrollIntoViewIfNeeded()
     await snapshot('团队角色触发器真实投递')
   } })
 
-  await check({ id: 'AC-TEAM-006-02', scope: 'partial', title: '未创建团队时任务板不展示虚构团队任务', run: async () => {
+  await check({ id: 'AC-TEAM-006-02', scope: 'partial', title: '空任务板不展示虚构任务且加载错误可恢复', run: async () => {
     await button('对话').click()
     await button('新建会话').first().click()
     await button('团队与智能体').click()
     const empty = page.getByRole('region', { name: '团队只读投影与任务板' })
     await empty.getByText('创建团队后，此处显示已保存的成员投影。未创建时不会显示虚构任务。').waitFor()
     assert.equal(await empty.locator('.team-board-list').count(), 0)
+    await page.route('**/api/team?*', route => route.abort())
+    await button('刷新').click()
+    await page.getByRole('alert').waitFor()
+    await snapshot('团队任务板加载失败提示')
+    await page.unroute('**/api/team?*')
+    await button('重试').click()
+    await page.getByRole('heading', { name: '团队只读投影与任务板' }).waitFor()
+    assert.equal(await empty.locator('.team-board-list').count(), 0)
+    await empty.scrollIntoViewIfNeeded()
     await snapshot('空团队只读任务板')
   } })
 
-  await check({ id: 'AC-TEAM-002-01', scope: 'partial', title: '在独立会话创建职责模板团队并完成内部协作', run: async () => {
+  await check({ id: 'AC-TEAM-002-01', scope: 'full', title: '在独立会话创建团队成员子会话并完成内部协作', run: async () => {
     await button('对话').click()
     await button('新建会话').first().click()
     const selected = page.locator('.session-row[aria-current="page"]:not([data-session-id="main"])')
@@ -107,16 +148,20 @@ export async function run({ page, context, check, snapshot }) {
     const members = page.getByRole('region', { name: '成员与隔离' })
     await members.getByText('P6 Acceptance Team', { exact: true }).waitFor()
     await members.getByText('研究员', { exact: true }).waitFor()
-    await members.getByText('agent:auditor', { exact: true }).waitFor()
-    await members.getByText('agent:engineer', { exact: true }).waitFor()
+    await members.getByText('agent:reviewer', { exact: true }).waitFor()
+    await members.getByText('agent:builder', { exact: true }).waitFor()
     const childSessions = await members.locator('code').allTextContents()
     assert.equal(childSessions.length, 2, 'both roles must have independent persisted child sessions')
     assert.equal(new Set(childSessions).size, 2, 'parallel roles need distinct session identities')
-    await snapshot('保存角色模板并创建团队成员')
+    await members.scrollIntoViewIfNeeded()
+    await snapshot('保存角色模板并创建非主会话团队成员')
     const projection = await page.evaluate(async id => {
       const response = await fetch('/api/sessions/' + encodeURIComponent(id) + '/team')
       return { status: response.status, body: await response.json() }
     }, sessionId)
+    assert.equal(projection.status, 200)
+    assert.equal(projection.body.team.leadSessionId, sessionId)
+    assert.deepEqual(projection.body.members.map(member => member.agentId), ['agent:reviewer', 'agent:builder'])
     const unauthorized = await page.evaluate(async ({ lead, teamId, target }) => {
       const response = await fetch('/api/actions/team.message.send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: lead, teamId, fromSessionId: lead, toSessionId: target, content: 'outsider attempt', idempotencyKey: 'p6-browser-outsider-' + Date.now() }) })
       return { status: response.status, body: await response.json() }
@@ -140,10 +185,34 @@ export async function run({ page, context, check, snapshot }) {
     await page.getByRole('region', { name: '成员与隔离' }).getByText('P6 Acceptance Team', { exact: true }).waitFor()
     await page.getByText('deliverable_ready · active').waitFor()
     await page.getByRole('region', { name: '成员与隔离' }).getByText('研究员', { exact: true }).waitFor()
-    await page.getByRole('region', { name: '成员与隔离' }).getByText('agent:auditor', { exact: true }).waitFor()
-    await page.getByRole('region', { name: '成员与隔离' }).getByText('agent:engineer', { exact: true }).waitFor()
+    await page.getByRole('region', { name: '成员与隔离' }).getByText('agent:reviewer', { exact: true }).waitFor()
+    await page.getByRole('region', { name: '成员与隔离' }).getByText('agent:builder', { exact: true }).waitFor()
     await snapshot('刷新后从持久化团队投影恢复')
     return { sessionId, team: await members.innerText() }
+  } })
+
+  await check({ id: 'AC-TEAM-005-01', scope: 'full', title: '团队成员可读取内部消息，外部会话不可读取', run: async () => {
+    const currentSessionId = await page.locator('.session-row[aria-current="page"]').getAttribute('data-session-id')
+    const projection = await page.evaluate(async id => {
+      const response = await fetch('/api/sessions/' + encodeURIComponent(id) + '/team')
+      return response.json()
+    }, currentSessionId)
+    const memberSessionId = projection.members[0].sessionId
+    const memberRead = await page.evaluate(async ({ teamId, sessionId }) => {
+      const response = await fetch('/api/teams/' + encodeURIComponent(teamId) + '/messages?sessionId=' + encodeURIComponent(sessionId))
+      return { status: response.status, body: await response.json() }
+    }, { teamId: projection.team.id, sessionId: memberSessionId })
+    assert.equal(memberRead.status, 200)
+    assert.ok(memberRead.body.messages.some(message => message.payload?.content === 'P6 browser team message' && message.status === 'delivered'))
+    const outsiderRead = await page.evaluate(async teamId => {
+      const response = await fetch('/api/teams/' + encodeURIComponent(teamId) + '/messages?sessionId=main')
+      return response.status
+    }, projection.team.id)
+    assert.equal(outsiderRead, 403)
+    const section = page.getByRole('region', { name: '成员与隔离' })
+    await section.getByText('P6 browser team message').waitFor()
+    await section.scrollIntoViewIfNeeded()
+    await snapshot('内部消息成员可读及外部拒绝')
   } })
 
   await check({ id: 'AC-TEAM-006-01', scope: 'full', title: '真实分派成员子任务并在任务板核验状态和完成结果', run: async () => {
@@ -170,7 +239,7 @@ export async function run({ page, context, check, snapshot }) {
     return { observed }
   } })
 
-  await check({ id: 'AC-TEAM-005-02', scope: 'partial', title: '内部消息记录在刷新后保持一致且无重复投递', run: async () => {
+  await check({ id: 'AC-TEAM-005-02', scope: 'full', title: '内部消息刷新后持久且拒绝伪造发送和外部读取', run: async () => {
     await button('刷新').click()
     const records = page.locator('.team-message-list li')
     await records.filter({ hasText: 'P6 browser team message' }).waitFor()
@@ -192,10 +261,11 @@ export async function run({ page, context, check, snapshot }) {
     assert.equal(privateThread.status, 403, 'non-members cannot read internal message history')
     await button('刷新').click()
     assert.equal(await records.filter({ hasText: 'must not enter team thread' }).count(), 0)
+    await page.getByRole('region', { name: '成员与隔离' }).scrollIntoViewIfNeeded()
     await snapshot('刷新后的团队内部消息记录')
   } })
 
-  await check({ id: 'AC-TEAM-002-02', scope: 'partial', title: '其他会话不会读取已创建团队的成员或角色', run: async () => {
+  await check({ id: 'AC-TEAM-002-02', scope: 'full', title: '其他会话无法读取团队成员或内部消息', run: async () => {
     const outsider = await page.evaluate(async () => {
       const response = await fetch('/api/sessions/main/team')
       return { status: response.status, body: await response.json() }
@@ -203,11 +273,21 @@ export async function run({ page, context, check, snapshot }) {
     assert.equal(outsider.status, 200)
     assert.equal(outsider.body.team, null)
     assert.deepEqual(outsider.body.members, [])
+    const currentSessionId = await page.locator('.session-row[aria-current="page"]').getAttribute('data-session-id')
+    const projection = await page.evaluate(async id => {
+      const response = await fetch('/api/sessions/' + encodeURIComponent(id) + '/team')
+      return response.json()
+    }, currentSessionId)
+    const messagesStatus = await page.evaluate(async teamId => {
+      const response = await fetch('/api/teams/' + encodeURIComponent(teamId) + '/messages?sessionId=main')
+      return response.status
+    }, projection.team.id)
+    assert.equal(messagesStatus, 403, 'another session cannot read this internal team thread')
     await snapshot('其他会话的空团队隔离投影')
     return outsider.body
   } })
 
-  await check({ id: 'AC-TEAM-004-02', scope: 'partial', title: '投影离线反馈可重试并适配窄屏键盘导航', run: async () => {
+  await check({ id: 'AC-TEAM-004-02', scope: 'full', title: '投影失败可恢复并适配窄屏和键盘导航', run: async () => {
     await context.setOffline(true)
     try {
       await button('刷新').click()
