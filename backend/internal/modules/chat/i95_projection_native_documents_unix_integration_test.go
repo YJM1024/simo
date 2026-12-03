@@ -19,13 +19,21 @@ import (
 )
 
 func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveries(t *testing.T) {
+	const (
+		pdfArgs    = `{"filename":"复核.pdf","markdown":"# Original approved receipt\n\n` + "```" + `text\nTotal 52\n` + "```" + `\n"}`
+		officeArgs = `{"filename":"...","markdown":"# Original approved receipt\n\nTotal 52"}`
+	)
 	for _, test := range []struct {
-		name, tool, args, original, recovered, mime, detail string
+		name, tool, args, original, recovered, mime, fault, detail string
 	}{
-		{"PDF temporary directory", "make_pdf", `{"filename":"复核.pdf","markdown":"# Original approved receipt\n\n` + "```" + `text\nTotal 52\n` + "```" + `\n"}`,
-			"复核.pdf", "复核-2.pdf", "application/pdf", "创建临时目录失败"},
-		{"Office helper response", "make_docx", `{"filename":"...","markdown":"# Original approved receipt\n\nTotal 52"}`,
-			"document.docx", "document-2.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "Python helper 输出非法"},
+		{"PDF temporary directory", "make_pdf", pdfArgs,
+			"复核.pdf", "复核-2.pdf", "application/pdf", "app temp", "创建临时目录失败"},
+		{"PDF browser scratch directory", "make_pdf", pdfArgs,
+			"复核.pdf", "复核-2.pdf", "application/pdf", "browser temp", "创建 Chrome 临时目录失败"},
+		{"Office staging directory", "make_docx", officeArgs,
+			"document.docx", "document-2.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "app temp", "创建临时目录失败"},
+		{"Office helper response", "make_docx", officeArgs,
+			"document.docx", "document-2.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "helper response", "Python helper 输出非法"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			document := llm.MockScript{ToolCalls: []llm.ToolCall{{ID: "approved-document", Type: "function", Function: llm.FunctionCall{
@@ -41,7 +49,7 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 				t.Fatal(err)
 			}
 			var breakGenerator, restoreGenerator func()
-			var chromeTempRoot string
+			var chromeTempRoot, python string
 			if test.tool == "make_pdf" {
 				if site.chat.chromeExecutable() == "" {
 					t.Skip("native PDF recovery requires Chrome")
@@ -54,9 +62,8 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 				}
 				t.Cleanup(func() { _ = os.RemoveAll(chromeTempRoot) })
 				t.Setenv("TMPDIR", chromeTempRoot)
-				breakGenerator, restoreGenerator = i95BreakNativePDFTemp(t, parent)
 			} else {
-				python := site.chat.pythonExecutable()
+				python = site.chat.pythonExecutable()
 				if python == "" {
 					t.Skip("native document recovery requires Python")
 				}
@@ -66,6 +73,24 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 					}
 					t.Skip("native document recovery requires the installed docx adapter")
 				}
+			}
+			switch test.fault {
+			case "app temp":
+				breakGenerator, restoreGenerator = i95BlockNativeDocumentTemp(t, parent)
+			case "browser temp":
+				const note = "existing operator file outside document staging"
+				obstruction := filepath.Join(site.chat.sandbox.Home, "operator-scratch-note")
+				if err := os.WriteFile(obstruction, []byte(note), 0600); err != nil {
+					t.Fatal(err)
+				}
+				breakGenerator = func() { t.Setenv("TMPDIR", obstruction) }
+				restoreGenerator = func() {
+					if saved, err := os.ReadFile(obstruction); err != nil || string(saved) != note {
+						t.Fatalf("failed renderer modified an unrelated file: %q (%v)", saved, err)
+					}
+					t.Setenv("TMPDIR", chromeTempRoot)
+				}
+			case "helper response":
 				breakGenerator, restoreGenerator = i95WrapOfficeHelper(t, site, python)
 			}
 			assertChromeTempClean := func() {
@@ -153,7 +178,7 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 	}
 }
 
-func i95BreakNativePDFTemp(t *testing.T, dir string) (func(), func()) {
+func i95BlockNativeDocumentTemp(t *testing.T, dir string) (func(), func()) {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		breakRoot := func() {
