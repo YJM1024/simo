@@ -123,6 +123,35 @@ func TestUnitP8BackupLayoutHandlesConfiguredRootsExceedingLegacyPathLimits(t *te
 	}
 }
 
+func TestUnitP8BackupLayoutRejectsUnresolvableConfiguredPaths(t *testing.T) {
+	cfg := unitRecoveryConfig(t)
+	broken := filepath.Join(cfg.Home, "impossible\x00path")
+	for _, scenario := range []struct {
+		name   string
+		change func(*config.Config)
+	}{
+		{"database", func(cfg *config.Config) { cfg.DBPath = broken }},
+		{"data directory", func(cfg *config.Config) { cfg.Home = broken }},
+		{"workspace", func(cfg *config.Config) { cfg.WorkspaceDir = broken }},
+		{"artifacts", func(cfg *config.Config) { cfg.ArtifactsDir = broken }},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			invalid := cfg
+			scenario.change(&invalid)
+			roots, err := backupLayout(invalid)
+			if err == nil || roots != nil {
+				t.Fatalf("an unresolvable configured path produced usable maintenance roots: %q (%v)", roots, err)
+			}
+		})
+	}
+	entireHome := cfg
+	entireHome.WorkspaceDir = cfg.Home
+	entireHome.DBPath = filepath.Join(t.TempDir(), "independent.sqlite")
+	if roots, err := backupLayout(entireHome); err == nil || !strings.Contains(err.Error(), "不能包含配置目录") {
+		t.Fatalf("the workspace would archive the entire data and configuration directory: %q (%v)", roots, err)
+	}
+}
+
 func TestUnitP8RecoveryPreservesInterruptedJournalWhenStorageWasReconfigured(t *testing.T) {
 	home := t.TempDir()
 	cfg := config.Config{Home: home, DBPath: filepath.Join(home, "simo.db"),
@@ -160,5 +189,56 @@ func TestUnitP8RecoveryPreservesInterruptedJournalWhenStorageWasReconfigured(t *
 	}
 	if content, err := os.ReadFile(replacement); err != nil || string(content) != "keep" {
 		t.Fatalf("refused recovery modified the new workspace: %q (%v)", content, err)
+	}
+}
+
+func TestUnitP8RecoveryRejectsForeignDatabaseBeforeReadingArchive(t *testing.T) {
+	cfg := unitRecoveryConfig(t)
+	backups, err := ensureBackupDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := filepath.Join(backups, "pending.json")
+	other := filepath.Join(t.TempDir(), "other.sqlite")
+	if err := writeLocalJSON(pending, pendingBackup{ID: operationID("manual"), Kind: "restore", DB: other}); err != nil {
+		t.Fatal(err)
+	}
+	original := string(mustRead(t, pending))
+	if err := NewRecovery(cfg).Prepare(t.Context(), cfg.DBPath); err == nil || !strings.Contains(err.Error(), "待恢复操作属于其他数据库") {
+		t.Fatalf("another database's confirmation was treated as a missing or executable archive: %v", err)
+	}
+	if string(mustRead(t, pending)) != original {
+		t.Fatal("the rejected recovery consumed a different database's confirmation")
+	}
+	if _, err := os.Stat(filepath.Join(backups, "last-result.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the rejected recovery overwrote the operator's actual result state: %v", err)
+	}
+}
+
+func TestUnitP8RecoverySnapshotCopyPreservesExistingDestinationOnFailure(t *testing.T) {
+	directory := t.TempDir()
+	source := filepath.Join(directory, "snapshot.sqlite")
+	existing := filepath.Join(directory, "live.sqlite")
+	if err := os.WriteFile(existing, []byte("original bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := copySnapshot(t.Context(), source, existing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("copy from a missing snapshot returned an unexpected error: %v", err)
+	}
+	if err := os.WriteFile(source, []byte("replacement bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := copySnapshot(t.Context(), source, existing); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("copy did not reject a preexisting restore destination: %v", err)
+	}
+	if contents := string(mustRead(t, existing)); contents != "original bytes" {
+		t.Fatalf("failed copies overwrote existing data: %q", contents)
+	}
+	staging := filepath.Join(directory, "private-stage.sqlite")
+	if err := copySnapshot(t.Context(), source, staging); err != nil {
+		t.Fatal(err)
+	}
+	if contents := string(mustRead(t, staging)); contents != "replacement bytes" {
+		t.Fatalf("retry copied unexpected snapshot data: %q", contents)
 	}
 }

@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"simo/internal/core/eventlog"
 	"simo/internal/platform/config"
@@ -92,6 +94,58 @@ func TestUnitSystemBackupRoutesKeepOneLeaseAcrossMaintenanceActions(t *testing.T
 	}
 	if _, err := os.Stat(backupDir(service.cfg)); !os.IsNotExist(err) {
 		t.Fatalf("a competing request touched storage: %v", err)
+	}
+}
+
+func TestUnitSystemBackupImportRejectsAStreamingBodyLimitWithoutPublishing(t *testing.T) {
+	cfg := unitRecoveryConfig(t)
+	s := New(cfg, nil, nil)
+	fixture := systemFixture{cfg: cfg, service: s, mux: http.NewServeMux()}
+	s.Register(fixture.mux)
+	s.appendEvent = func(context.Context, string, any) (eventlog.Event, error) {
+		t.Error("a failed partial upload was audited as an accepted backup")
+		return eventlog.Event{}, nil
+	}
+	const route = "/api/system/backups"
+	input := io.MultiReader(strings.NewReader("partial zip upload"), iotest.ErrReader(&http.MaxBytesError{Limit: maxBackupBytes + maxManifest}))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8787"+route+"/import", input)
+	req.RemoteAddr = "127.0.0.1:3100"
+	recorder := httptest.NewRecorder()
+	fixture.mux.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(recorder.Body.String(), "备份超过数据容量上限") {
+		t.Fatalf("streaming upload limit was mistaken for an accepted backup or storage failure: %d %s", recorder.Code, recorder.Body)
+	}
+	if files, err := os.ReadDir(backupDir(cfg)); err != nil || len(files) != 0 {
+		t.Fatalf("an oversized streaming upload left an archive or staging data: %v (%v)", files, err)
+	}
+}
+
+func TestUnitSystemBackupMaintainsExistingDataWhenItsConfiguredHomeIsBlocked(t *testing.T) {
+	cfg := unitRecoveryConfig(t)
+	blocked := filepath.Join(cfg.Home, "blocked-storage")
+	if err := os.WriteFile(blocked, []byte("existing operator file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Home = filepath.Join(blocked, "data")
+	service := New(cfg, nil, nil)
+	mux := http.NewServeMux()
+	service.Register(mux)
+	fixture := systemFixture{cfg: cfg, service: service, mux: mux}
+	const backups = "/api/system/backups"
+	for _, request := range []struct {
+		method, path string
+	}{
+		{http.MethodGet, backups},
+		{http.MethodPost, backups},
+		{http.MethodDelete, backups + "/pending"},
+	} {
+		response := fixture.call(t, request.method, request.path, nil, http.StatusInternalServerError)
+		if !strings.Contains(response.Body.String(), "无法访问备份目录") {
+			t.Fatalf("blocked backup directory was reported as the wrong kind of failure: %s", response.Body)
+		}
+	}
+	if contents := string(mustRead(t, blocked)); contents != "existing operator file" {
+		t.Fatalf("a failed directory initialization modified its existing parent file: %q", contents)
 	}
 }
 
