@@ -24,6 +24,8 @@ func TestIntegrationP9InterruptedTLSMCPResultDoesNotRepeatAnApprovedCall(t *test
 	const secret = "fixture-origin-token"
 	t.Setenv("MCP_P9_TLS_KEY", secret)
 	manifest := `{"servers":[{"id":"secure","transport":"http","url":"https://` + host + `/mcp",` +
+		`"allowTools":["echo"],"headerRefs":{"X-API-Key":"MCP_P9_TLS_KEY"}},` +
+		`{"id":"legacy","transport":"sse","url":"https://` + host + `/legacy",` +
 		`"allowTools":["echo"],"headerRefs":{"X-API-Key":"MCP_P9_TLS_KEY"}}]}`
 	if err := os.WriteFile(filepath.Join(site.chat.sandbox.Home, "mcp.local.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
@@ -39,8 +41,16 @@ func TestIntegrationP9InterruptedTLSMCPResultDoesNotRepeatAnApprovedCall(t *test
 		excessiveNotifications
 	)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != host || r.TLS == nil || r.URL.Path != "/mcp" || r.Method != http.MethodPost || r.Header.Get("X-API-Key") != secret {
+		if r.Host != host || r.TLS == nil || r.Header.Get("X-API-Key") != secret {
 			http.Error(w, "incorrect fixture origin", http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path == "/legacy" && r.Method == http.MethodGet {
+			http.Error(w, "the legacy SSE replica is unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path != "/mcp" || r.Method != http.MethodPost {
+			http.Error(w, "incorrect fixture route", http.StatusBadRequest)
 			return
 		}
 		if relocated.Load() {
@@ -198,5 +208,10 @@ func TestIntegrationP9InterruptedTLSMCPResultDoesNotRepeatAnApprovedCall(t *test
 	probeInput.Store(normalProbe)
 	if repaired := check(); repaired["available"] != true || repaired["toolCount"] != float64(1) || calls.Load() != 2 {
 		t.Fatalf("credential and stream repairs did not recover catalog without repeating tools: %+v", repaired)
+	}
+	legacy := p9Request(t, mux, "POST", catalog+"/mcp/legacy/check", nil, 200)["server"].(map[string]any)
+	if legacy["available"] != false || !strings.Contains(fmt.Sprint(legacy["reason"]), "HTTP 503") ||
+		strings.Contains(fmt.Sprint(legacy), secret) || calls.Load() != 2 {
+		t.Fatalf("legacy SSE outage was not isolated from the already confirmed tool: %+v", legacy)
 	}
 }

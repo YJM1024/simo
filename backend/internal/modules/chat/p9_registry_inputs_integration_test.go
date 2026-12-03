@@ -6,11 +6,113 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"simo/internal/platform/llm"
 )
+
+func TestIntegrationP9ExternalCatalogFailsClosedAndRecoversFromLocalConfiguration(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	const base = "/api/capabilities"
+	const server = base + "/mcp/fixture"
+	t.Setenv("MCP_P9_CATALOG_MODE", "echo")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := site.chat.sandbox.Home
+	mcpPath := filepath.Join(home, "mcp.local.json")
+	settingsPath := filepath.Join(home, "capabilities.local.json")
+	configuration := mcpServerConfig{ID: "fixture", Transport: "stdio", Command: executable,
+		Args: []string{"-test.run=^TestIntegrationP9MCPWireFixture$"}, AllowTools: []string{"echo"}}
+	publishMCP := func(config mcpServerConfig) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"servers": []mcpServerConfig{config}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(mcpPath, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh := func() { p9Request(t, mux, "POST", base+"/refresh", nil, 200) }
+	if err := os.Mkdir(mcpPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	if rejected := p9Request(t, mux, "GET", base+"/mcp", nil, 409); !strings.Contains(fmt.Sprint(rejected["error"]), "64 KiB") {
+		t.Fatalf("a directory was treated as live MCP configuration: %v", rejected)
+	}
+	if err := os.Remove(mcpPath); err != nil {
+		t.Fatal(err)
+	}
+	configuration.EnvRefs = map[string]string{"MCP_FIXTURE_MODE": "UNSCOPED_SECRET"}
+	for _, invalid := range []mcpServerConfig{
+		configuration,
+		{ID: "fixture", Transport: "http", URL: "https://mcp.fixture.test", AllowTools: []string{"echo"}, HeaderRefs: map[string]string{
+			"Authorization": "MCP_AUTH", "X-Api-Key": "MCP_KEY", "authorization": "MCP_AUTH", "x-api-key": "MCP_KEY", "x-Api-Key": "MCP_KEY",
+		}},
+	} {
+		publishMCP(invalid)
+		refresh()
+		servers := p9Request(t, mux, "GET", base+"/mcp", nil, 200)["servers"].([]any)
+		if len(servers) != 1 || !strings.Contains(fmt.Sprint(servers[0]), "凭据引用无效") || strings.Contains(fmt.Sprint(servers), "UNSCOPED_SECRET") {
+			t.Fatalf("invalid credential references were accepted or disclosed: %v", servers)
+		}
+		p9Request(t, mux, "PUT", server, map[string]bool{"enabled": true}, 409)
+	}
+	configuration.EnvRefs = map[string]string{"MCP_FIXTURE_MODE": "MCP_P9_CATALOG_MODE"}
+	publishMCP(configuration)
+	if err := os.WriteFile(settingsPath, []byte("unreadable local selections"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	if rejected := p9Request(t, mux, "GET", base+"/mcp", nil, 200)["servers"].([]any); len(rejected) != 1 ||
+		!strings.Contains(fmt.Sprint(rejected[0]), "本地能力设置损坏") || !strings.Contains(fmt.Sprint(rejected[0]), "enabled:false") {
+		t.Fatalf("the MCP registry started while operator selections were unreadable: %v", rejected)
+	}
+	if err := os.WriteFile(settingsPath, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	p9Request(t, mux, "PUT", server, map[string]bool{"enabled": true}, 200)
+	echo := p9Request(t, mux, "GET", base+"/mcp.fixture.echo", nil, 200)["capability"].(map[string]any)
+	if echo["available"] != true || echo["enabled"] != true {
+		t.Fatalf("the trusted local MCP server did not return its real catalog after repair: %v", echo)
+	}
+
+	workspaceBin := filepath.Join(site.chat.sandbox.Workspace, "tools")
+	if err := os.Mkdir(workspaceBin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := "go"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(workspaceBin, name), []byte("workspace document, never a registered executable"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", workspaceBin)
+	refresh()
+	const goTool = base + "/cli_go_version"
+	node := p9Request(t, mux, "GET", goTool, nil, 200)["capability"].(map[string]any)
+	if node["available"] != false || !strings.Contains(fmt.Sprint(node["reason"]), "受信可执行路径") {
+		t.Fatalf("a workspace file was presented as a trusted runtime: %v", node)
+	}
+	p9Request(t, mux, "PUT", goTool, map[string]bool{"enabled": true}, 409)
+	t.Setenv("PATH", filepath.Join(runtime.GOROOT(), "bin"))
+	refresh()
+	p9Request(t, mux, "PUT", goTool, map[string]bool{"enabled": true}, 200)
+	pending := p9Request(t, mux, "POST", goTool+"/run", map[string]string{"sessionId": site.work}, 202)
+	out := p9Request(t, mux, "POST", "/api/approvals/"+pending["approvalId"].(string), map[string]string{"decision": "allow_once"}, 200)
+	if !strings.HasPrefix(fmt.Sprint(out["result"]), "go version ") {
+		t.Fatalf("the repaired trusted runtime did not execute the approved fixed command: %v", out)
+	}
+}
 
 func TestIntegrationP9RegistrySurfacesMalformedLocalDocumentsAndUsesOnlyRepairedConfiguration(t *testing.T) {
 	site := newFollowupSite(t, llm.NewMock())

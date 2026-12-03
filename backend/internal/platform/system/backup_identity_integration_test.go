@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -306,6 +308,112 @@ func TestIntegrationP8RecoveryRechecksTheEntireArchiveAfterConfirmation(t *testi
 			}
 		})
 	}
+}
+
+func TestIntegrationP8RecoveryRequiresTheDatabaseLayoutAndSchemaTheOperatorConfirmed(t *testing.T) {
+	home := t.TempDir()
+	fixture := openSystemFixture(t, home, false)
+	const backups, confirm = "/api/system/backups", `{"confirm":true}`
+	setInstalledSchema := func(f systemFixture, version int) {
+		t.Helper()
+		if err := f.db.Write(t.Context(), func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(t.Context(), "DELETE FROM schema_migrations WHERE module='fixture-review'"); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(t.Context(), "INSERT INTO schema_migrations(module, version) VALUES ('fixture-review', ?)", version)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setInstalledSchema(fixture, 2)
+	writeSystemData(t, fixture, "archived data in the originally approved layout")
+	selected := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, backups, nil, 201)).Backup
+	route := backups + "/" + selected.ID + "/restore"
+	writeSystemData(t, fixture, "active data in the originally approved layout")
+	fixture.call(t, http.MethodPost, route, []byte(confirm), 202)
+	stop := func(db *sqlite.DB) {
+		t.Helper()
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop(fixture.db)
+
+	differentDB := filepath.Join(home, "secondary.sqlite")
+	secondary, err := sqlite.Open(differentDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secondary.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), "CREATE TABLE original_note(value TEXT); INSERT INTO original_note VALUES ('unrelated data')")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stop(secondary)
+	recovery := NewRecovery(fixture.cfg)
+	blocked, err := sqlite.OpenAfterLock(differentDB, func(path string) error { return recovery.Apply(t.Context(), path) })
+	if err == nil || blocked != nil || !strings.Contains(err.Error(), "属于其他数据库") {
+		if blocked != nil {
+			stop(blocked)
+		}
+		t.Fatalf("confirmation followed a different database path: %v", err)
+	}
+	pendingPath := filepath.Join(backupDir(fixture.cfg), "pending.json")
+	if pending, err := readLocalJSON[pendingBackup](pendingPath); err != nil || pending == nil || pending.ID != selected.ID {
+		t.Fatalf("the unrelated database consumed the original confirmation: %+v (%v)", pending, err)
+	}
+	secondary, err = sqlite.Open(differentDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var note string
+	if err := secondary.QueryRow(t.Context(), "SELECT value FROM original_note").Scan(&note); err != nil || note != "unrelated data" {
+		t.Fatalf("misdirected startup touched unrelated database contents: %q (%v)", note, err)
+	}
+	stop(secondary)
+
+	changed := fixture.cfg
+	changed.WorkspaceDir = t.TempDir()
+	movedFile := filepath.Join(changed.WorkspaceDir, "value.txt")
+	if err := os.WriteFile(movedFile, []byte("other configured workspace"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	recovery = NewRecovery(changed)
+	current, err := sqlite.OpenAfterLock(changed.DBPath, func(path string) error { return recovery.Apply(t.Context(), path) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := os.ReadFile(movedFile); err != nil || string(moved) != "other configured workspace" {
+		t.Fatalf("confirmation followed another workspace: %q (%v)", moved, err)
+	}
+	stop(current)
+	assertOutcome := func(f systemFixture, wantData, failure string, backupsCount int) {
+		t.Helper()
+		assertSystemData(t, f, wantData)
+		state := decodeSystem[systemBackupResponse](t, f.call(t, http.MethodGet, backups, nil, 200))
+		if state.LastResult == nil || state.LastResult.ID != selected.ID || state.Pending != nil || len(state.Backups) != backupsCount ||
+			state.LastResult.Success != (failure == "") || !strings.Contains(state.LastResult.Error, failure) {
+			t.Fatalf("maintenance did not publish the corresponding durable outcome: %+v", state)
+		}
+	}
+	fixture = openSystemFixture(t, home, true)
+	assertOutcome(fixture, "active data in the originally approved layout", "目录自确认恢复以来已变化", 1)
+	fixture.call(t, http.MethodPost, route, []byte(confirm), 202)
+	setInstalledSchema(fixture, 1)
+	stop(fixture.db)
+
+	fixture = openSystemFixture(t, home, true)
+	assertOutcome(fixture, "active data in the originally approved layout", "fixture-review", 1)
+	if _, err := os.Stat(pendingPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a rejected schema-dependent restore remained active: %v", err)
+	}
+	fixture.call(t, http.MethodPost, route, []byte(confirm), 409)
+	setInstalledSchema(fixture, 2)
+	fixture.call(t, http.MethodPost, route, []byte(confirm), 202)
+	stop(fixture.db)
+	assertOutcome(openSystemFixture(t, home, true), "archived data in the originally approved layout", "", 2)
 }
 
 func TestIntegrationP8RecoveryRestoresCurrentGenerationAfterARealDirectorySwapFailure(t *testing.T) {

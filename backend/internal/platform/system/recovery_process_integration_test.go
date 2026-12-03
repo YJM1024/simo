@@ -48,6 +48,20 @@ func TestIntegrationSystemRestartsAfterAProcessExitsDuringRecovery(t *testing.T)
 			if err != nil || journal == nil || journal.Pending.ID != created.ID || journal.Committed != (mode == "committed") {
 				t.Fatalf("interrupted child did not leave the requested recovery phase: %+v (%v)", journal, err)
 			}
+			different := fixture.cfg
+			different.ArtifactsDir = t.TempDir()
+			recovery := NewRecovery(different)
+			blocked, err := sqlite.OpenAfterLock(different.DBPath, func(path string) error { return recovery.Apply(t.Context(), path) })
+			if err == nil || blocked != nil || !strings.Contains(err.Error(), "目录自确认恢复以来已变化") {
+				if blocked != nil {
+					_ = blocked.Close()
+				}
+				t.Fatalf("interrupted recovery followed the changed artifact directory: %v", err)
+			}
+			stillPending, err := readLocalJSON[recoveryJournal](filepath.Join(dir, "recovery.json"))
+			if err != nil || stillPending == nil || stillPending.Token != journal.Token || stillPending.Committed != journal.Committed {
+				t.Fatalf("a different deployment consumed the previous recovery journal: %+v (%v)", stillPending, err)
+			}
 			want := "newer data"
 			if mode == "committed" {
 				want = "archive data"

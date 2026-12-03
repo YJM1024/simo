@@ -34,6 +34,7 @@ func TestIntegrationP9ModelCannotBypassCurrentCapabilityAndHumanApprovalRules(t 
 		llm.MockScript{Deltas: []string{"工作区权限已核查。"}},
 		llm.MockScript{ToolCalls: []llm.ToolCall{
 			makeCall("invalid-cli", "capability_invoke", `{"id":"cli_local_review","arguments":{"label":"unknown"}}`),
+			makeCall("invalid-direct-cli-argument", "cli_local_review", `{"label":true}`),
 		}},
 		llm.MockScript{Deltas: []string{"参数约束已核查。"}},
 	)
@@ -88,7 +89,7 @@ func TestIntegrationP9ModelCannotBypassCurrentCapabilityAndHumanApprovalRules(t 
 		t.Fatalf("unexpected model rounds after permission checks: %d", len(requests))
 	}
 	expected := []string{"capability_disabled", "capability_disabled", "human_decision_required", "human_decision_required",
-		"denied", "bad_arguments", "capability_denied", "bad_arguments"}
+		"denied", "bad_arguments", "capability_denied", "bad_arguments", "bad_arguments"}
 	var positions int
 	for _, index := range []int{1, 3, 5} {
 		for _, message := range requests[index].Messages {
