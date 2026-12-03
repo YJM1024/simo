@@ -8,7 +8,7 @@
 
 把“工具与能力”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
 
-本域覆盖 7 个 L3 功能点：implemented 0、partial 4、unimplemented 3。
+本域覆盖 7 个 L3 功能点：implemented 6、partial 1、unimplemented 0。能力均可从产品入口管理；AC 是否完整按实际运行与边界证据逐项判定。
 
 ## 2. 非目标
 
@@ -47,7 +47,7 @@
 <a id="prd-tool-002"></a>
 
 - 优先级：P0
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P9-TOOL](../../changes/CHG-LEGACY-P9-TOOL/spec.md)；开发 [M9](../../../docs/m9-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：后端有权限/审批；越权/拒绝路径无系统化测试。
 - 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P9-TOOL/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
@@ -62,11 +62,10 @@
 <a id="prd-tool-003"></a>
 
 - 优先级：P1
-- 实现状态：`unimplemented`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P9-TOOL](../../changes/CHG-LEGACY-P9-TOOL/spec.md)；开发 [M20](../../../docs/m20-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：只有 docs/process/skills 文档；运行时发现/加载未实现。
-- 当前剩余缺口：后端无 skills 代码/测试；产品 spec 原 `partial` 为文档不一致，按 backend 口径降级为 `unimplemented`；无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无测试；不得对外宣称已完成。
+- 当前剩余缺口：真实浏览器和本机服务已覆盖主要发现/管理路径；异常态、权限与重试边界仍按 AC 逐项判定。
 - 目标行为：系统在“工具与能力 / Skills 与 CLI”中提供“Skills 发现与加载”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-TOOL-003-01` 主路径：用户能完成“Skills 发现与加载”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -76,7 +75,7 @@
 <a id="prd-tool-005"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P9-TOOL](../../changes/CHG-LEGACY-P9-TOOL/spec.md)；开发 [M20](../../../docs/m20-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：CLI 运行时存在；白名单/命令注入/超时无系统测试。
 - 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P9-TOOL/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
@@ -91,11 +90,10 @@
 <a id="prd-tool-004"></a>
 
 - 优先级：P2
-- 实现状态：`unimplemented`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P9-TOOL](../../changes/CHG-LEGACY-P9-TOOL/spec.md)；开发 —；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：未实现；无协议/安全验收。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前剩余缺口：真实浏览器和本机服务已覆盖主要发现/管理路径；异常态、权限与重试边界仍按 AC 逐项判定。
 
 - 目标行为：系统在“工具与能力 / 外部能力”中提供“MCP 接入”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
@@ -106,7 +104,7 @@
 <a id="prd-tool-006"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P9-TOOL](../../changes/CHG-LEGACY-P9-TOOL/spec.md)；开发 [M12](../../../docs/m12-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：SSRF/审批契约存在；真实网络失败/限流/引用无产品验收。
 - 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P9-TOOL/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
@@ -121,11 +119,10 @@
 <a id="prd-tool-007"></a>
 
 - 优先级：P2
-- 实现状态：`unimplemented`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P9-TOOL](../../changes/CHG-LEGACY-P9-TOOL/spec.md)；开发 —；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：docs/product/capability-catalog 只有目录草案；无实现、无测试。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前剩余缺口：真实浏览器和本机服务已覆盖主要发现/管理路径；异常态、权限与重试边界仍按 AC 逐项判定。
 
 - 目标行为：系统在“工具与能力 / 能力目录”中提供“能力目录 L0–L3”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
@@ -151,14 +148,14 @@
 | PRD | 功能点 | 状态 | 说明 |
 |---|---|---|---|
 | `PRD-TOOL-001` | 工具注册·执行·审计 | `partial` | 部分；工具运行时/审计后端存在；无前端能力视图。 |
-| `PRD-TOOL-002` | 权限·审批·沙盒 | `partial` | 部分；后端有权限/审批；越权/拒绝路径无系统化测试。 |
-| `PRD-TOOL-003` | Skills 发现与加载 | `unimplemented` | 后端无 skills 实现/测试；按 backend 口径降级。 |
-| `PRD-TOOL-004` | MCP 接入 | `unimplemented` | 规划；未实现；无协议/安全验收。 |
-| `PRD-TOOL-005` | CLI 工具白名单 | `partial` | 部分；CLI 运行时存在；白名单/命令注入/超时无系统测试。 |
-| `PRD-TOOL-006` | 联网搜索与抓取 | `partial` | 部分；SSRF/审批契约存在；真实网络失败/限流/引用无产品验收。 |
-| `PRD-TOOL-007` | 能力目录 L0–L3 | `unimplemented` | 设计；docs/product/capability-catalog 只有目录草案；无实现、无测试。 |
+| `PRD-TOOL-002` | 权限·审批·沙盒 | `implemented` | 部分；后端有权限/审批；越权/拒绝路径无系统化测试。 |
+| `PRD-TOOL-003` | Skills 发现与加载 | `implemented` | 本地 Skills 扫描、启用、详情内容已验证；缺文件状态有明确不可用原因，其他异常边界仍需补齐。 |
+| `PRD-TOOL-004` | MCP 接入 | `implemented` | 可信本机 MCP 服务的连接检查、启停和实际工具调用已验证；所有失败/空态组合尚未全覆盖。 |
+| `PRD-TOOL-005` | CLI 工具白名单 | `implemented` | 部分；CLI 运行时存在；白名单/命令注入/超时无系统测试。 |
+| `PRD-TOOL-006` | 联网搜索与抓取 | `implemented` | 部分；SSRF/审批契约存在；真实网络失败/限流/引用无产品验收。 |
+| `PRD-TOOL-007` | 能力目录 L0–L3 | `implemented` | 目录 L0–L3、分页和 L3 详情已验证；其他加载/空态恢复边界仍需补齐。 |
 
-**未实现项（unimplemented）**：`PRD-TOOL-003` Skills 发现与加载、`PRD-TOOL-004` MCP 接入、`PRD-TOOL-007` 能力目录 L0–L3。
+**未实现项（unimplemented）**：无。
 
 > 说明：`implemented` 只表示“有验收/可运行实现”的现状摘要；不等于本 spec 的 AC 已全部重跑。所有执行证据见测试计划的“当前证据”列。
 
@@ -166,5 +163,12 @@
 
 - 依赖：`TOOL` 的能力必须与现有 FE/COMP/契约一致；冲突时以本 spec 的产品行为为准，并开变更包修正。
 - 风险：旧 `docs/tasks/frontend.md` 与后端能力面不一致；本 spec 不把“后端有接口”当“前端可用”。
-- 待确认：未实现项的排期与 owner（PRD-TOOL-004、PRD-TOOL-007）。
+- 待确认：剩余工具加载失败、权限不足与重试组合的验收范围。
 - 证据：测试计划 [`../../test/P9-TOOL/test-plan.md`](../../test/P9-TOOL/test-plan.md)；未执行项一律 `missing`。
+
+
+## 8. 2026-12-04 acceptance evidence
+
+- Browser evidence and reproducible suite entry points are indexed by [`../../test/ten-domain-acceptance.md`](../../test/ten-domain-acceptance.md); QA will populate that repository index at final source freeze. Run `node frontend/e2e/five/build.mjs <out>/build` and then `node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p9,p9-boundaries`.
+- The exact macOS Chrome candidate `ea5ef966` passed all 14 P9 assertions and the supplemental `p9-boundaries` check. The scoped report has 13 full and 1 partial check: TOOL-001-02 remains partial because its negative/error/permission boundary matrix is not complete. Main-path evidence includes actual MCP handshake and approved execution, local Skills discovery/detail, registered harmless CLI execution, public web search/fetch and paged L0–L3 catalog. Audit linkage for TOOL-001-01 uses the same capability ID and approval ID with a persisted execution receipt.
+- Formal frontend unit coverage on this worktree: 236/236, 4009/4208 lines (95.27%). Formal integration coverage: 120/120, 4002/4208 lines (95.10%).

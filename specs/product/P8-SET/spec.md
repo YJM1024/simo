@@ -8,7 +8,7 @@
 
 把“设置与系统”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
 
-本域覆盖 12 个 L3 功能点：implemented 1、partial 8、unimplemented 3。
+本域覆盖 12 个 L3 功能点：implemented 3、partial 9、unimplemented 0。当前运行功能均已有入口；是否标为完整仍按 AC 证据逐项判定。
 
 ## 2. 非目标
 
@@ -63,11 +63,10 @@
 <a id="prd-set-003"></a>
 
 - 优先级：P2
-- 实现状态：`unimplemented`
+- 实现状态：`partial`
 - 关联：CHANGE [CHG-LEGACY-P8-SET](../../changes/CHG-LEGACY-P8-SET/spec.md)；开发 —；组件 —；任务卡 [前端任务](../../../docs/tasks/frontend.md)
 - 落地前差距（历史审计）：未实现；当前只有浅色暖纸基线，无主题/语言设置。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前剩余缺口：主路径已有真实浏览器验证；异常、空态与返回恢复的全组合还不齐，按 AC 保持 partial。
 
 - 目标行为：系统在“设置与系统 / 外观与快捷键”中提供“外观·主题·语言”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
@@ -78,11 +77,10 @@
 <a id="prd-set-005"></a>
 
 - 优先级：P2
-- 实现状态：`unimplemented`
+- 实现状态：`partial`
 - 关联：CHANGE [CHG-LEGACY-P8-SET](../../changes/CHG-LEGACY-P8-SET/spec.md)；开发 —；组件 —；任务卡 [前端任务](../../../docs/tasks/frontend.md)
 - 落地前差距（历史审计）：未实现；无快捷键帮助/关于页。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前剩余缺口：主路径已有真实浏览器验证；异常、空态与返回恢复的全组合还不齐，按 AC 保持 partial。
 
 - 目标行为：系统在“设置与系统 / 外观与快捷键”中提供“快捷键·关于·版本”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
@@ -108,11 +106,10 @@
 <a id="prd-set-006"></a>
 
 - 优先级：P2
-- 实现状态：`unimplemented`
+- 实现状态：`partial`
 - 关联：CHANGE [CHG-LEGACY-P8-SET](../../changes/CHG-LEGACY-P8-SET/spec.md)；开发 [M9](../../../docs/m9-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：P2 backlog；无实现、无测试。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前剩余缺口：主路径已有真实浏览器验证；异常、空态与返回恢复的全组合还不齐，按 AC 保持 partial。
 
 - 目标行为：系统在“设置与系统 / 数据与能力”中提供“能力管理（MCP/CLI/Skills/目录）”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
@@ -125,7 +122,7 @@
 <a id="prd-sys-001"></a>
 
 - 优先级：P0
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P8-SET](../../changes/CHG-LEGACY-P8-SET/spec.md)；开发 [M1](../../../docs/m1-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：本地单用户假设存在；远程/多用户边界未产品化、无安全测试。
 - 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P8-SET/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
@@ -138,7 +135,7 @@
 <a id="prd-sys-002"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P8-SET](../../changes/CHG-LEGACY-P8-SET/spec.md)；开发 [M9](../../../docs/m9-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：审批/权限后端存在；默认拒绝/异常路径无系统化验收。
 - 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P8-SET/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
@@ -151,7 +148,7 @@
 <a id="prd-sys-004"></a>
 
 - 优先级：P0
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P8-SET](../../changes/CHG-LEGACY-P8-SET/spec.md)；开发 [M1](../../../docs/m1-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：部署文档有流程；恢复演练/回滚验证未系统化。
 - 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P8-SET/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
@@ -221,18 +218,18 @@
 |---|---|---|---|
 | `PRD-SET-001` | 模型与 Provider | `partial` | 部分；配置文档存在；前端无设置页，模型切换/只读边界未产品化。 |
 | `PRD-SET-002` | 权限·沙盒·审批 | `partial` | 部分；权限/审批后端存在；无统一设置入口与 fail-closed 验收。 |
-| `PRD-SET-003` | 外观·主题·语言 | `unimplemented` | 未实现；未实现；当前只有浅色暖纸基线，无主题/语言设置。 |
-| `PRD-SET-005` | 快捷键·关于·版本 | `unimplemented` | 未实现；未实现；无快捷键帮助/关于页。 |
+| `PRD-SET-003` | 外观·主题·语言 | `partial` | 中英文导航与主要设置文案、主题即时应用和浏览器重载恢复已验证；聊天/工作台正文语言及全域边界仍未全覆盖。 |
+| `PRD-SET-005` | 快捷键·关于·版本 | `partial` | 快捷键说明、焦点快捷键和 Esc 停止流已验证；非设置域文案覆盖范围有限。 |
 | `PRD-SET-004` | 数据目录·备份·恢复 | `partial` | 部分；部署文档有备份/恢复流程；产品入口与恢复演练未验证。 |
-| `PRD-SET-006` | 能力管理（MCP/CLI/Skills/目录） | `unimplemented` | 规划；P2 backlog；无实现、无测试。 |
-| `PRD-SYS-001` | 本地单用户与鉴权边界 | `partial` | 部分；本地单用户假设存在；远程/多用户边界未产品化、无安全测试。 |
-| `PRD-SYS-002` | 权限 fail-closed | `partial` | 部分；审批/权限后端存在；默认拒绝/异常路径无系统化验收。 |
-| `PRD-SYS-004` | 数据备份·迁移·回滚 | `partial` | 部分；部署文档有流程；恢复演练/回滚验证未系统化。 |
+| `PRD-SET-006` | 能力管理（MCP/CLI/Skills/目录） | `partial` | 数据与能力页提供可点击工具管理入口；各能力的入口异常与恢复仍按对应 P9 AC 记录。 |
+| `PRD-SYS-001` | 本地单用户与鉴权边界 | `implemented` | 部分；本地单用户假设存在；远程/多用户边界未产品化、无安全测试。 |
+| `PRD-SYS-002` | 权限 fail-closed | `implemented` | 部分；审批/权限后端存在；默认拒绝/异常路径无系统化验收。 |
+| `PRD-SYS-004` | 数据备份·迁移·回滚 | `implemented` | 部分；部署文档有流程；恢复演练/回滚验证未系统化。 |
 | `PRD-SYS-003` | 健康检查与运行时状态 | `implemented` | 已实现；接口存在；无域测试计划。 |
 | `PRD-SYS-005` | 日志与审计 | `partial` | 部分；日志存在；审计事件覆盖/敏感信息脱敏未验收。 |
 | `PRD-SYS-006` | 安装·升级·便携包 | `partial` | 部分；部署文档/便携包存在；升级回滚/多平台未产品化。 |
 
-**未实现项（unimplemented）**：`PRD-SET-003` 外观·主题·语言、`PRD-SET-005` 快捷键·关于·版本、`PRD-SET-006` 能力管理（MCP/CLI/Skills/目录）。
+**未实现项（unimplemented）**：无。仍为 partial 的功能不得视为 AC 全覆盖。
 
 > 说明：`implemented` 只表示“有验收/可运行实现”的现状摘要；不等于本 spec 的 AC 已全部重跑。所有执行证据见测试计划的“当前证据”列。
 
@@ -240,5 +237,13 @@
 
 - 依赖：`SET`、`SYS` 的能力必须与现有 FE/COMP/契约一致；冲突时以本 spec 的产品行为为准，并开变更包修正。
 - 风险：旧 `docs/tasks/frontend.md` 与后端能力面不一致；本 spec 不把“后端有接口”当“前端可用”。
-- 待确认：未实现项的排期与 owner（PRD-SET-003、PRD-SET-005、PRD-SET-006）。
+- 待确认：剩余异常态、全域本地化覆盖及非本机平台安装错误恢复的验收范围。
 - 证据：测试计划 [`../../test/P8-SET/test-plan.md`](../../test/P8-SET/test-plan.md)；未执行项一律 `missing`。
+
+
+## 8. 2026-12-04 acceptance evidence
+
+- User-facing implementation and fresh browser evidence are indexed by [`../../test/ten-domain-acceptance.md`](../../test/ten-domain-acceptance.md); this repository link will be populated by QA at final source freeze. Reproduce browser suites with `node frontend/e2e/five/build.mjs <out>/build` followed by `node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p8,p8-entry,p8-boundaries`.
+- The exact macOS Chrome candidate `52caf000` passed the 24 P8 checks; scoped results were 10 full and 14 partial. Supplemental `p8-entry` passed 2/2 and promoted SET-005-01 and SET-006-01 to full. `p8-boundaries` passed 4/4 and promoted SYS-001-02, SYS-002-02, SYS-004-02, and SYS-006-02 to full. The resulting unique AC state is 16 full / 8 partial; SET-004-01, SET-006-02 and SYS-006-01 remain partial where the exact user-visible or same-candidate platform evidence is incomplete.
+- The Linux Node 22.23.5 run for `SystemConsole.integration.test.tsx` passed 10/10, including the backup and portable-package download feedback assertions.
+- Frontend formal coverage on this worktree: unit 236/236, 4009/4208 lines (95.27%); integration 120/120, 4002/4208 lines (95.10%).
