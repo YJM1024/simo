@@ -41,10 +41,19 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 				t.Fatal(err)
 			}
 			var breakGenerator, restoreGenerator func()
+			var chromeTempRoot string
 			if test.tool == "make_pdf" {
 				if site.chat.chromeExecutable() == "" {
 					t.Skip("native PDF recovery requires Chrome")
 				}
+				// Keep the real Linux Chrome singleton socket within the Unix path limit.
+				var err error
+				chromeTempRoot, err = os.MkdirTemp("/tmp", "simo-native-chrome-")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.RemoveAll(chromeTempRoot) })
+				t.Setenv("TMPDIR", chromeTempRoot)
 				breakGenerator, restoreGenerator = i95BreakNativePDFTemp(t, parent)
 			} else {
 				python := site.chat.pythonExecutable()
@@ -58,6 +67,14 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 					t.Skip("native document recovery requires the installed docx adapter")
 				}
 				breakGenerator, restoreGenerator = i95WrapOfficeHelper(t, site, python)
+			}
+			assertChromeTempClean := func() {
+				t.Helper()
+				if chromeTempRoot != "" {
+					if entries, err := os.ReadDir(chromeTempRoot); err != nil || len(entries) != 0 {
+						t.Fatalf("native Chrome scratch root was not cleaned: %v (%v)", entries, err)
+					}
+				}
 			}
 			site.tasks.StartDelay = 0
 			site.tasks.SetExecutor(site.chat)
@@ -104,6 +121,7 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 			originalURL := stringArg(original, "downloadUrl")
 			prior := generationHTTP(t, mux, originalURL).Body.Bytes()
 			i95VerifyNativeDocument(t, test.tool, prior)
+			assertChromeTempClean()
 			breakGenerator()
 			failedTask := submit(report + "再次生成")
 			failed := i95WaitNativeDocumentTask(t, site, failedTask, func(task coretask.Task) bool { return task.EndMessageID != "" })
@@ -114,6 +132,7 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 				t.Fatalf("native generator failure replaced original document: %v", still)
 			}
 			assertDeliveryCount(t, site.chat, "SELECT COUNT(*) FROM task_artifacts WHERE task_id=? AND delivery_kind='user_delivery'", 0, failedTask)
+			assertChromeTempClean()
 			restoreGenerator()
 			fiveHTTP(t, mux, "POST", base+"/"+failedTask+"/retry", nil, http.StatusOK)
 			done := i95WaitNativeDocumentTask(t, site, failedTask, func(task coretask.Task) bool { return task.Attempt > failed.Attempt && task.EndMessageID != "" })
@@ -129,6 +148,7 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 			if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
 				t.Fatalf("native document stage was not cleaned: %v (%v)", entries, err)
 			}
+			assertChromeTempClean()
 		})
 	}
 }
