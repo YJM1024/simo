@@ -1,12 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,8 +49,11 @@ func TestIntegrationI95LegacyWorkspaceAmbiguityBlocksStartupUntilTheArchiveIsRec
 		shutdown:            (*http.Server).Shutdown,
 		subscribeInterrupts: func() (<-chan os.Signal, func()) { return nil, func() {} },
 	}
-	if exit := serveWithRuntime(args, slog.New(slog.NewTextHandler(&diagnostic, nil)), runtime); exit != 1 || listened ||
-		!strings.Contains(diagnostic.String(), old.DBPath) || !strings.Contains(diagnostic.String(), target) {
+	exit := serveWithRuntime(args, slog.New(slog.NewJSONHandler(&diagnostic, nil)), runtime)
+	var failure struct{ Err string }
+	logErr := json.NewDecoder(strings.NewReader(diagnostic.String())).Decode(&failure)
+	if exit != 1 || listened || logErr != nil ||
+		!strings.Contains(failure.Err, strconv.Quote(old.DBPath)) || !strings.Contains(failure.Err, strconv.Quote(target)) {
 		t.Fatalf("startup did not identify the conflicting physical archive before listening: exit=%d listened=%v %s",
 			exit, listened, diagnostic.String())
 	}

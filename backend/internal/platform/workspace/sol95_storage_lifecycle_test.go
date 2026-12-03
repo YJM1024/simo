@@ -194,12 +194,6 @@ func TestUnitStorageFileValidatesOpenedIdentityAndClosesRejectedHandles(t *testi
 				}
 				defer opened.Close()
 				want = ErrEscape
-				if tc == "stat error" {
-					if err := opened.Close(); err != nil {
-						t.Fatal(err)
-					}
-					want = fs.ErrClosed
-				}
 			}
 			got, err := openStoredFile(root, entry, func(dir *os.Root, name string) (*os.File, error) {
 				if name != "notes.txt" || dir.Name() != root {
@@ -207,6 +201,17 @@ func TestUnitStorageFileValidatesOpenedIdentityAndClosesRejectedHandles(t *testi
 				}
 				if tc == "open error" {
 					return nil, fault
+				}
+				if tc == "stat error" {
+					if err := opened.Close(); err != nil {
+						t.Fatal(err)
+					}
+					// Windows reports an invalid handle for Stat on a closed file.
+					var statErr *os.PathError
+					if _, err := opened.Stat(); !errors.As(err, &statErr) {
+						t.Fatalf("stat on a closed file = %v", err)
+					}
+					want = statErr.Err
 				}
 				return opened, nil
 			})
@@ -217,7 +222,7 @@ func TestUnitStorageFileValidatesOpenedIdentityAndClosesRejectedHandles(t *testi
 				t.Fatalf("recorded file = %v, %v, want %v", got, err, want)
 			}
 			if opened != nil {
-				if _, err := opened.Stat(); !errors.Is(err, fs.ErrClosed) {
+				if err := opened.Close(); !errors.Is(err, fs.ErrClosed) {
 					t.Fatalf("rejected handle stayed open: %v", err)
 				}
 			}

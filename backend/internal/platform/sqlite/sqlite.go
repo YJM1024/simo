@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -97,6 +98,9 @@ func openLocked(path string, connect func(driver, dsn string) (*sql.DB, error), 
 	lockPath := abs + ".lock"
 	lockFile, err := acquireLockFile(lockPath)
 	if err != nil {
+		if errors.Is(err, syscall.EISDIR) {
+			return nil, fmt.Errorf("%w: %w", ErrLocked, err)
+		}
 		if !errors.Is(err, fs.ErrExist) {
 			return nil, fmt.Errorf("获取数据库锁失败: %w", err)
 		}

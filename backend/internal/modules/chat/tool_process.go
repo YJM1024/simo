@@ -33,6 +33,13 @@ type execToolProcess struct {
 	stopErr  error
 }
 
+func powerShellExecutable() string {
+	if executable, err := exec.LookPath("pwsh"); err == nil {
+		return executable
+	}
+	return "powershell.exe"
+}
+
 func (p *execToolProcess) ExitCode() int {
 	if p.ProcessState == nil {
 		return 0

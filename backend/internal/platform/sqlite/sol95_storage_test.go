@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -229,7 +230,7 @@ func TestUnitDatabaseLegacyLocationOnlyBlocksConfirmedPriorWorkspace(t *testing.
 			switch {
 			case tc.fault && !errors.Is(err, readFault):
 				t.Errorf("legacy probe failure = %v", err)
-			case tc.version > 0 && (err == nil || !strings.Contains(err.Error(), history) || !strings.Contains(err.Error(), wanted)):
+			case tc.version > 0 && (err == nil || !strings.Contains(err.Error(), strconv.Quote(history)) || !strings.Contains(err.Error(), strconv.Quote(wanted))):
 				t.Errorf("legacy workspace warning = %v", err)
 			case tc.version == 0 && !tc.fault && err != nil:
 				t.Errorf("unrelated database prevented open: %v", err)
@@ -454,7 +455,8 @@ func TestUnitDatabaseOpenStopsBeforeMkdirWhenLegacyWorkspaceIsConfirmed(t *testi
 		return raw, nil
 	}
 	db, err := OpenWithConnector(literal, connect)
-	if db != nil || err == nil || !strings.Contains(err.Error(), "检测到旧版") || !strings.Contains(err.Error(), legacy) {
+	if db != nil || err == nil || !strings.Contains(err.Error(), "检测到旧版") ||
+		!strings.Contains(err.Error(), strconv.Quote(legacy)) || !strings.Contains(err.Error(), strconv.Quote(literal)) {
 		t.Fatalf("legacy protection = %v, %v", db, err)
 	}
 	for _, path := range []string{literal, literal + ".lock"} {

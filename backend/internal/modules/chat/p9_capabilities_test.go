@@ -880,3 +880,116 @@ func TestIntegrationP9NetworkQuotaDoesNotTurnApprovedAttemptsIntoFakeSuccess(t *
 		}
 	}
 }
+
+func TestIntegrationP9MCPRejectsInvalidRemoteStreamsBeforeAllowingRegistryUse(t *testing.T) {
+	for _, row := range []struct {
+		name, mode, endpoint, media, content, expected string
+	}{
+		{"incorrect media", "sse", "https://mcp.fixture.test/events", "text/html", "not SSE", "不支持的媒体类型"},
+		{"missing endpoint event", "sse", "https://mcp.fixture.test/events", "text/event-stream", "event: message\ndata: {}\n\n", "未提供消息端点"},
+		{"endpoint outside origin", "sse", "https://mcp.fixture.test/events", "text/event-stream", "event: endpoint\ndata: https://foreign.fixture.test/rpc\n\n", "必须与服务同源"},
+		{"unroutable hosts", "http", "https://unroutable.fixture.test/rpc", "", "", "未通过公开地址校验"},
+		{"empty DNS", "http", "https://empty.fixture.test/rpc", "", "", "未通过公开地址校验"},
+		{"invalid JSON-RPC", "http", "https://mcp.fixture.test/rpc", "application/json", "broken", "不是有效 JSON-RPC"},
+		{"wrong response ID", "http", "https://mcp.fixture.test/rpc", "application/json", `{"jsonrpc":"2.0","id":9999,"result":{}}`, "响应 ID 不匹配"},
+		{"error JSON-RPC", "http", "https://mcp.fixture.test/rpc", "application/json", `{"jsonrpc":"2.0","id":1,"error":{"code":-32601}}`, "拒绝了 initialize"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			site := newFollowupSite(t, llm.NewMock())
+			raw, err := json.Marshal(map[string]any{"servers": []map[string]any{{
+				"id": "remote", "transport": row.mode, "url": row.endpoint, "allowTools": []string{"echo"},
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(site.chat.sandbox.Home, "mcp.local.json"), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			site.chat.webResolver = webResolveFunc(func(_ context.Context, host string) ([]net.IPAddr, error) {
+				switch host {
+				case "unroutable.fixture.test":
+					return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+				case "empty.fixture.test":
+					return nil, nil
+				default:
+					return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+				}
+			})
+			sol30SetToolTransport(t, func(request *http.Request) (*http.Response, error) {
+				if request.URL.Host != "mcp.fixture.test" || row.mode == "sse" && request.Method != "GET" {
+					t.Fatalf("connection reached an unauthorized host or method: %s %s", request.Method, request.URL)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {row.media}},
+					Body: io.NopCloser(strings.NewReader(row.content))}, nil
+			})
+			mux := http.NewServeMux()
+			site.chat.Register(mux)
+			status := p9Request(t, mux, "POST", "/api/capabilities/mcp/remote/check", nil, 200)["server"].(map[string]any)
+			if status["available"] != false || status["enabled"] != false || !strings.Contains(fmt.Sprint(status["reason"]), row.expected) {
+				t.Fatalf("invalid transport received a healthy result: %v", status)
+			}
+			p9Request(t, mux, "PUT", "/api/capabilities/mcp/remote", map[string]any{"enabled": true}, 409)
+		})
+	}
+}
+
+func TestIntegrationP9StreamableHTTPSNegotiatesSessionAcrossActualApprovedToolFlow(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	t.Setenv("MCP_P9_TEST_KEY", "fixture-origin-only")
+	config := `{"servers":[{"id":"stream","transport":"http","url":"https://mcp.fixture.test/rpc","allowTools":["echo"],"headerRefs":{"X-API-Key":"MCP_P9_TEST_KEY"}}]}`
+	if err := os.WriteFile(filepath.Join(site.chat.sandbox.Home, "mcp.local.json"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	site.chat.webResolver = webResolveFunc(func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+	})
+	calls := make([]string, 0, 10)
+	sol30SetToolTransport(t, func(request *http.Request) (*http.Response, error) {
+		var frame struct {
+			ID     int    `json:"id"`
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&frame); err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, frame.Method)
+		if request.URL.Host != "mcp.fixture.test" || request.Header.Get("X-API-Key") != "fixture-origin-only" {
+			t.Fatal("wrong HTTPS MCP origin or missing provisioned secret reference")
+		}
+		if frame.Method != "initialize" && (request.Header.Get("Mcp-Session-Id") != "streamable-fixture-sid" ||
+			request.Header.Get("Mcp-Protocol-Version") != "2025-11-25") {
+			t.Fatal("missing session metadata after initialize")
+		}
+		response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}}
+		id := frame.ID
+		switch frame.Method {
+		case "initialize":
+			response.Header.Set("Mcp-Session-Id", "streamable-fixture-sid")
+			response.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"version":"1.3.0"}}}`, id)))
+		case "notifications/initialized":
+			response.StatusCode, response.Body = http.StatusAccepted, http.NoBody
+		case "tools/list":
+			response.Header.Set("Content-Type", "text/event-stream")
+			packet := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}`, id)
+			response.Body = io.NopCloser(strings.NewReader("event: message\ndata: " + packet + "\n\n"))
+		case "tools/call":
+			response.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"structuredContent":{"verified":"streamable HTTPS"}}}`, id)))
+		default:
+			t.Fatalf("unexpected JSON-RPC method %s", frame.Method)
+		}
+		return response, nil
+	})
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	enabled := p9Request(t, mux, "PUT", "/api/capabilities/mcp/stream", map[string]any{"enabled": true}, 200)["server"].(map[string]any)
+	if enabled["toolCount"] != float64(1) {
+		t.Fatalf("streamable HTTPS discovery failed: %v", enabled)
+	}
+	pending := p9Request(t, mux, "POST", "/api/capabilities/mcp.stream.echo/run", map[string]any{
+		"sessionId": site.work, "arguments": map[string]any{},
+	}, 202)
+	verified := p9Request(t, mux, "POST", "/api/approvals/"+pending["approvalId"].(string), map[string]any{"decision": "allow_once"}, 200)
+	if len(calls) != 6 || calls[5] != "tools/call" || !strings.Contains(fmt.Sprint(verified["result"]), "streamable HTTPS") {
+		t.Fatalf("streamable HTTPS execution failed: %v, calls=%v", verified, calls)
+	}
+}

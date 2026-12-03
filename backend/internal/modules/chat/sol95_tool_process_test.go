@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,18 @@ func TestUnitSol95ToolShellAndPythonPreserveOutputAndExitCode(t *testing.T) {
 			m.pythonPath = exe
 			var stagedScript string
 			var args map[string]any
+			var shell string
 			if tool == "pwsh" {
+				directory := t.TempDir()
+				t.Setenv("PATH", directory)
+				shell = filepath.Join(directory, "pwsh")
+				if runtime.GOOS == "windows" {
+					shell += ".exe"
+					t.Setenv("PATHEXT", ".EXE")
+				}
+				if err := os.WriteFile(shell, nil, 0700); err != nil {
+					t.Fatal(err)
+				}
 				args = map[string]any{"command": "Get-Date"}
 			} else {
 				args = map[string]any{"code": "print('approved test data')", "args": []any{"one", float64(2)}}
@@ -77,7 +89,7 @@ func TestUnitSol95ToolShellAndPythonPreserveOutputAndExitCode(t *testing.T) {
 				}
 				switch tool {
 				case "pwsh":
-					if command.executable != "powershell.exe" ||
+					if !strings.EqualFold(filepath.Clean(command.executable), shell) ||
 						!reflect.DeepEqual(command.args, []string{"-NoProfile", "-NonInteractive", "-Command", "Get-Date"}) {
 						t.Fatalf("shell command options = %+v", command)
 					}

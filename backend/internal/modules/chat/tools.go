@@ -807,7 +807,7 @@ func (m *Module) toolGlob(args map[string]any, sandbox string) string {
 		return fmt.Sprintf("Error: 目录不存在: %s (code=not_found)", base)
 	}
 	matches := make([]string, 0, 16)
-	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+	_ = filepath.WalkDir(root, func(filename string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
@@ -817,12 +817,13 @@ func (m *Module) toolGlob(args map[string]any, sandbox string) string {
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(workspaceRoot, path)
+		rel, err := filepath.Rel(workspaceRoot, filename)
 		if err != nil {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
-		if ok, _ := filepath.Match(pattern, filepath.Base(rel)); ok || globMatch(pattern, rel) {
+		matchedName, _ := path.Match(pattern, path.Base(rel))
+		if matchedName || globMatch(pattern, rel) {
 			matches = append(matches, rel)
 		}
 		if len(matches) >= maxGlobResults {
@@ -1172,18 +1173,17 @@ func globMatch(pattern, rel string) bool {
 			return false
 		}
 		trimmed := strings.TrimPrefix(rel, prefix)
-		if ok, _ := filepath.Match(suffix, trimmed); ok {
+		if ok, _ := path.Match(suffix, trimmed); ok {
 			return true
 		}
-		if ok, _ := filepath.Match(suffix, filepath.Base(trimmed)); ok {
+		if ok, _ := path.Match(suffix, path.Base(trimmed)); ok {
 			return true
 		}
 		return false
 	}
-	if ok, _ := filepath.Match(pattern, rel); ok {
-		return true
-	}
-	return false
+	// Tool paths use slashes after normalization, including on Windows.
+	matched, _ := path.Match(pattern, rel)
+	return matched
 }
 
 func (m *Module) toolPwsh(ctx context.Context, args map[string]any) string {
@@ -1205,7 +1205,7 @@ func (m *Module) toolPwsh(ctx context.Context, args map[string]any) string {
 	defer cancel()
 	var stdout, stderr strings.Builder
 	options := toolCommand{
-		executable: "powershell.exe", args: []string{"-NoProfile", "-NonInteractive", "-Command", command},
+		executable: powerShellExecutable(), args: []string{"-NoProfile", "-NonInteractive", "-Command", command},
 		env: sandboxEnvironment(m.sandboxHome()), stdout: &stdout, stderr: &stderr,
 	}
 	if m.sandbox != nil {

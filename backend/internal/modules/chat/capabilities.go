@@ -451,25 +451,29 @@ func (m *Module) runRegisteredCLI(ctx context.Context, node capability, args map
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	output := &boundedToolBuffer{limit: maxToolOutputBytes}
+	output := &boundedToolBuffer{limit: maxToolOutputBytes - 128}
 	process := m.toolProcess(ctx, toolCommand{executable: path, args: processArgs,
 		dir: m.sandbox.Workspace, env: sandboxEnvironment(m.sandbox.Home), stdout: output, stderr: output})
 	if err := process.Run(); err != nil {
-		return fmt.Sprintf("Error: CLI 运行失败 (code=cli_failed) [exit code: %d]", process.ExitCode())
+		return fmt.Sprintf("Error: CLI 运行失败 (code=cli_failed) [exit code: %d]\n%s", process.ExitCode(), output.String())
 	}
 	return strings.TrimSpace(output.String())
 }
 
 type boundedToolBuffer struct {
-	mu    sync.Mutex
-	data  strings.Builder
-	limit int
+	mu        sync.Mutex
+	data      strings.Builder
+	limit     int
+	truncated bool
 }
 
 func (b *boundedToolBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := min(len(p), b.limit-b.data.Len())
+	if n < len(p) {
+		b.truncated = true
+	}
 	_, _ = b.data.Write(p[:n])
 	return len(p), nil
 }
@@ -477,5 +481,8 @@ func (b *boundedToolBuffer) Write(p []byte) (int, error) {
 func (b *boundedToolBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.truncated {
+		return b.data.String() + "\n[CLI 输出达到大小上限，后续内容已截断]"
+	}
 	return b.data.String()
 }

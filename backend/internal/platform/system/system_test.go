@@ -251,7 +251,7 @@ func TestIntegrationSystemModelAndAuditExposeOnlyOperatorProjection(t *testing.T
 	fixture.service.cfg.ModelModeLocked = false
 	fixture.service.cfg.LLM.APIKey = ""
 	fixture.call(t, "PUT", modelURL, []byte(`{"mode":"real","name":"next-model"}`), 400)
-	_, err := fixture.service.events.Append(t.Context(), eventlog.TypeToolCall, map[string]any{
+	_, err := fixture.service.appendEvent(t.Context(), eventlog.TypeToolCall, map[string]any{
 		"tool": "web_fetch", "sessionId": "user-workspace", "risk": "R2", "decision": "deny",
 		"args": "credential-not-for-audit", "result": "unsafe input", "url": "https://example.test/?token=do-not-export",
 	})
@@ -708,4 +708,216 @@ func TestIntegrationSystemCannotScheduleTwoDifferentRecoveryRequests(t *testing.
 	}
 	f.call(t, "DELETE", "/api/system/backups/pending", nil, 200)
 	f.call(t, "POST", "/api/system/backups/"+second.ID+"/restore", confirm, 202)
+}
+
+type failedImportReader struct{}
+
+func (failedImportReader) Read([]byte) (int, error) {
+	return 0, io.ErrUnexpectedEOF
+}
+
+func TestIntegrationSystemAbortedImportAndUnsafeDatabaseLayoutLeaveCurrentData(t *testing.T) {
+	fixture := openSystemFixture(t, t.TempDir(), false)
+	writeSystemData(t, fixture, "protected current")
+	base := "/api/system/backups"
+	request := httptest.NewRequest("POST", "http://127.0.0.1:8787"+base+"/import", failedImportReader{})
+	request.RemoteAddr = "127.0.0.1:3100"
+	response := httptest.NewRecorder()
+	fixture.mux.ServeHTTP(response, request)
+	if response.Code != 500 {
+		t.Fatalf("aborted import was reported as available: %d %s", response.Code, response.Body)
+	}
+	created := decodeSystem[systemBackupResponse](t, fixture.call(t, "POST", base, nil, 201)).Backup
+	fixture.service.cfg.DBPath = filepath.Join(fixture.cfg.WorkspaceDir, "nested.db")
+	fixture.call(t, "POST", base, nil, 500)
+	fixture.call(t, "POST", base+"/"+created.ID+"/restore", []byte(`{"confirm":true}`), 409)
+	set := decodeSystem[systemBackupResponse](t, fixture.call(t, "GET", base, nil, 200))
+	if len(set.Backups) != 1 || set.Pending != nil {
+		t.Fatalf("failed maintenance mutated shared settings: %+v", set)
+	}
+	assertSystemData(t, fixture, "protected current")
+}
+
+func TestIntegrationSystemLeasedRecoveryRejectsForeignAndInvalidJournalState(t *testing.T) {
+	for _, row := range []struct {
+		label string
+		issue string
+		write func(string, config.Config) error
+	}{
+		{"malformed pending state", "invalid character", func(dir string, _ config.Config) error {
+			return os.WriteFile(filepath.Join(dir, "pending.json"), []byte("broken"), 0o600)
+		}},
+		{"different database", "属于其他数据库", func(dir string, cfg config.Config) error {
+			return writeLocalJSON(filepath.Join(dir, "pending.json"), pendingBackup{ID: operationID("manual"), Kind: "restore", DB: cfg.DBPath + ".other"})
+		}},
+		{"invalid intent", "类型无效", func(dir string, cfg config.Config) error {
+			return writeLocalJSON(filepath.Join(dir, "pending.json"), pendingBackup{ID: operationID("manual"), Kind: "unknown", DB: cfg.DBPath})
+		}},
+		{"malformed journal", "invalid character", func(dir string, _ config.Config) error {
+			return os.WriteFile(filepath.Join(dir, "recovery.json"), []byte("broken"), 0o600)
+		}},
+		{"unknown transaction", "恢复日志与当前数据目录不匹配", func(dir string, cfg config.Config) error {
+			return writeLocalJSON(filepath.Join(dir, "recovery.json"), recoveryJournal{
+				Pending: pendingBackup{ID: operationID("manual"), Kind: "restore", DB: cfg.DBPath}, Token: "invalid",
+			})
+		}},
+	} {
+		t.Run(row.label, func(t *testing.T) {
+			f := openSystemFixture(t, t.TempDir(), false)
+			writeSystemData(t, f, "do not overwrite")
+			dir, err := ensureBackupDir(f.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := row.write(dir, f.cfg); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			_, err = sqlite.OpenAfterLock(f.cfg.DBPath, func(path string) error {
+				return NewRecovery(f.cfg).Apply(t.Context(), path)
+			})
+			if err == nil || !strings.Contains(err.Error(), row.issue) {
+				t.Fatalf("invalid state was silently accepted: %v", err)
+			}
+			// An operator can inspect the original data after clearing invalid state.
+			original := openSystemFixture(t, f.cfg.Home, false)
+			assertSystemData(t, original, "do not overwrite")
+		})
+	}
+}
+
+func TestIntegrationSystemOperatorAuthenticationWorksThroughRealHTTP(t *testing.T) {
+	fixture := openSystemFixture(t, t.TempDir(), false)
+	server := httptest.NewServer(httpserver.ProtectOperator(fixture.mux, "integration-operator-key"))
+	defer server.Close()
+	client := server.Client()
+	send := func(host, origin, user, password, bearer, fetchSite string, code int) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+"/api/system/info", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Host = host
+		request.Header.Set("Origin", origin)
+		request.Header.Set("Sec-Fetch-Site", fetchSite)
+		if user != "" {
+			request.SetBasicAuth(user, password)
+		}
+		if bearer != "" {
+			request.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		result, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer result.Body.Close()
+		data, err := io.ReadAll(result.Body)
+		if err != nil || result.StatusCode != code || bytes.Contains(data, []byte("integration-operator-key")) {
+			t.Fatalf("operator boundary: status=%d, response=%s, err=%v", result.StatusCode, data, err)
+		}
+		if code == 401 && !strings.Contains(result.Header.Get("WWW-Authenticate"), "Basic realm") {
+			t.Fatal("server did not emit the native operator authentication prompt")
+		}
+	}
+	send("remote.fixture.test", "", "", "", "", "", 401)
+	send("remote.fixture.test", "", "simo", "wrong", "", "", 401)
+	send("remote.fixture.test", "", "simo", "integration-operator-key", "", "", 200)
+	send("remote.fixture.test", "", "", "", "integration-operator-key", "", 200)
+	send("remote.fixture.test", "https://untrusted.fixture.test", "simo", "integration-operator-key", "", "", 403)
+	send("localhost", "", "", "", "", "cross-site", 403)
+	send("localhost", "http://localhost", "", "", "", "same-origin", 200)
+}
+
+func TestIntegrationSystemImportRejectsMalformedArchiveWithoutPublishingFiles(t *testing.T) {
+	f := openSystemFixture(t, t.TempDir(), false)
+	writeSystemData(t, f, "safe local")
+	database := filepath.Join(t.TempDir(), "safe-image.db")
+	if err := f.db.Snapshot(t.Context(), database, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	image, err := os.ReadFile(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(image)
+	hash := hex.EncodeToString(digest[:])
+	valid := backupFile{Path: "simo.db", Size: int64(len(image)), SHA256: hash}
+	for _, item := range []struct {
+		name           string
+		presentFile    string
+		fileMode       os.FileMode
+		manifest       []backupFile
+		writeManifest  bool
+		manifestFormat int
+		content        []byte
+	}{
+		{"missing manifest", "simo.db", 0o600, nil, false, backupFormat, image},
+		{"incompatible manifest", "simo.db", 0o600, []backupFile{valid}, true, 100, image},
+		{"checksum mismatch", "simo.db", 0o600, []backupFile{{Path: "simo.db", Size: int64(len(image)), SHA256: strings.Repeat("a", 64)}}, true, backupFormat, image},
+		{"unlisted file", "workspace/document.txt", 0o600, []backupFile{valid}, true, backupFormat, image},
+		{"link masquerading as database", "simo.db", os.ModeSymlink | 0o777, []backupFile{valid}, true, backupFormat, image},
+		{"parent traversal", "workspace/../outside", 0o600, []backupFile{{Path: "workspace/../outside", Size: int64(len(image)), SHA256: hash}}, true, backupFormat, image},
+		{"reserved Windows name", "workspace/CON.txt", 0o600, []backupFile{{Path: "workspace/CON.txt", Size: int64(len(image)), SHA256: hash}}, true, backupFormat, image},
+		{"archive file length differs", "simo.db", 0o600, []backupFile{valid}, true, backupFormat, image[:64]},
+		{"archive has no database", "workspace/some.txt", 0o600, []backupFile{{Path: "workspace/some.txt", Size: int64(len(image)), SHA256: hash}}, true, backupFormat, image},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			var zipBytes bytes.Buffer
+			writer := zip.NewWriter(&zipBytes)
+			header := &zip.FileHeader{Name: item.presentFile}
+			header.SetMode(item.fileMode)
+			file, err := writer.CreateHeader(header)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := file.Write(item.content); err != nil {
+				t.Fatal(err)
+			}
+			if item.writeManifest {
+				entry, err := writer.Create("manifest.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				value := backupManifest{Format: item.manifestFormat, CreatedAt: 1, Version: "fixture", Files: item.manifest}
+				if err := json.NewEncoder(entry).Encode(value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			f.call(t, "POST", "/api/system/backups/import", zipBytes.Bytes(), 400)
+			state := decodeSystem[systemBackupResponse](t, f.call(t, "GET", "/api/system/backups", nil, 200))
+			if len(state.Backups) != 0 || state.Pending != nil {
+				t.Fatalf("invalid archive altered recovery state: %+v", state)
+			}
+			assertSystemData(t, f, "safe local")
+		})
+	}
+}
+
+func TestIntegrationSystemBackupRetainsOnlyCompleteOutputsAcrossWorkspaceReadFailures(t *testing.T) {
+	f := openSystemFixture(t, t.TempDir(), false)
+	writeSystemData(t, f, "current")
+	base := "/api/system/backups"
+	b := decodeSystem[systemBackupResponse](t, f.call(t, "POST", base, nil, 201)).Backup
+	broken := filepath.Join(f.cfg.Home, "non-directory")
+	if err := os.WriteFile(broken, []byte("unreadable storage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.service.cfg.WorkspaceDir = broken
+	f.call(t, "POST", base, nil, 500)
+	list := decodeSystem[systemBackupResponse](t, f.call(t, "GET", base, nil, 200))
+	if len(list.Backups) != 1 || list.Backups[0].ID != b.ID {
+		t.Fatalf("failed backup left a new archive: %+v", list)
+	}
+	f.service.cfg.WorkspaceDir = f.cfg.WorkspaceDir
+	f.call(t, "GET", base+"/"+b.ID+"/download", nil, 200)
+	visited, err := os.ReadDir(backupDir(f.cfg))
+	if err != nil || len(visited) != 1 {
+		t.Fatalf("failed backup left intermediate files: %+v %v", visited, err)
+	}
+	assertSystemData(t, f, "current")
 }
