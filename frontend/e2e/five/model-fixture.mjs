@@ -1,18 +1,25 @@
 // Local scripted replies for the executable's normal model transport. No external model or credentials.
 import http from 'node:http'
+import {watchBrowserStops} from './stop-clock.mjs'
 
-export async function startFixture(scenario) {
+export async function startFixture(scenario,browserTarget) {
   const summary='已核对三个输入项目，结论已存入公开台账。'
   const call=(id,name,args)=>({tool_calls:[{index:0,id,type:'function',function:{name,arguments:JSON.stringify(args)}}]})
   const file=scenario==='p4-more'?'季度报告.md':'验收台账.md'
   const grant='我授权你在子会话独立跟进此预算差额。'
   const streams=new Map()
+  const clock=()=>performance.timeOrigin+performance.now()
+  const stops=[]
   let observedFollowup
   const frame=(payload,finish=null)=>'data: '+JSON.stringify({id:'local-fixture',object:'chat.completion.chunk',
     model:'local-fixture',choices:[{index:0,delta:payload,finish_reason:finish}]})+'\n\n'
   const server=http.createServer(async(req,res)=>{
     if(scenario==='p1-progress' && req.method==='GET' && req.url==='/acceptance/followup-context') {
       res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(observedFollowup??null))
+      return
+    }
+    if(scenario==='p1-stop' && req.method==='GET' && req.url==='/acceptance/stops') {
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(stops))
       return
     }
     if(scenario==='p1-stop' && req.method==='GET' && req.url==='/acceptance/streams') {
@@ -51,10 +58,9 @@ export async function startFixture(scenario) {
         const id=held?.[1] || 'RECOVERY-TASK-'+streams.size
         if(streams.has(id)) throw new Error('Duplicate held stream '+id)
         res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'})
-        const now=()=>performance.timeOrigin+performance.now()
-        const stream={response:res,openedAt:now(),disconnectedAt:null,released:false}
+        const stream={response:res,openedAt:clock(),disconnectedAt:null,released:false}
         streams.set(id,stream)
-        res.on('close',()=>{ if(!stream.released) stream.disconnectedAt=now() })
+        res.on('close',()=>{ if(!stream.released) stream.disconnectedAt=clock() })
         res.write(frame({role:'assistant'})+frame({content:'@@CATEGORY: consultation\n已开始本次流式查看。'}))
         return
       }
@@ -92,11 +98,13 @@ export async function startFixture(scenario) {
     }
   })
   await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+  const browser=browserTarget?await watchBrowserStops(browserTarget,clock,entry=>stops.push(entry)):null
   return {url:'http://127.0.0.1:'+server.address().port+'/v1',
-    close:()=>new Promise(resolve=>{
+    browserURL:browser?.url,
+    close:()=>Promise.all([browser?.close(),new Promise(resolve=>{
       server.close(resolve)
       server.closeAllConnections()
-    })}
+    })])}
 }
 
 export async function propose(page,request) {

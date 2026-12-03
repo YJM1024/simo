@@ -38,19 +38,6 @@ export async function run({page,context,baseURL,check,snapshot}) {
     return result.json()
   }
   const rootWire=watchSocket(page)
-  const network=await context.newCDPSession(page)
-  let chromeWallOffset, nativeStop
-  network.on('Network.requestWillBeSent',event=>{
-    if (new URL(event.request.url).origin===baseURL) chromeWallOffset=event.wallTime-event.timestamp
-  })
-  network.on('Network.webSocketFrameSent',event=>{
-    if(!chromeWallOffset) return
-    try {
-      const frame=JSON.parse(event.response.payloadData)
-      if(frame.type==='correct') nativeStop={messageId:frame.data.messageId,at:(event.timestamp+chromeWallOffset)*1000}
-    } catch { /* Transport control frames are not JSON. */ }
-  })
-  await network.send('Network.enable')
   await page.reload()
   await page.locator('aside.inspector[data-session="main"]').waitFor()
   const separate=await context.browser().newContext({locale:'zh-CN',viewport:{width:1600,height:1000}})
@@ -147,10 +134,14 @@ export async function run({page,context,baseURL,check,snapshot}) {
       await box(page).fill('停止后继续输入')
       assert(await page.getByRole('button',{name:'发送',exact:true}).isEnabled())
       await snapshot('撤回后的原会话已空闲且可输入')
-      assert.equal(nativeStop?.messageId,target.replyId,'Chrome DevTools did not record the target stop frame')
+      const raw=await fetch(new URL('/acceptance/stops',fixture),{signal:AbortSignal.timeout(2000)})
+      assert.equal(raw.status,200)
+      const nativeStops=(await raw.json()).filter(item=>item.sessionId==='main' && item.messageId===target.replyId)
+      assert.equal(nativeStops.length,1,'The loopback proxy must observe exactly one actual browser stop frame')
+      const [nativeStop]=nativeStops
       const upstreamCloseMs=target.upstreamClosedAt-nativeStop.at
       const observed={stopFrame,nativeStop,ended,idle,lateDeltas:late.length,persisted,observationMs:Date.now()-stopFrame.at,
-        upstreamCloseMs,clock:'Chrome DevTools WebSocket 发送时间与本机 SSE 连接关闭时间使用统一墙钟'}
+        upstreamCloseMs,clock:'原始 Chrome 停止帧转发前与实际 SSE 连接关闭时由同一个进程的单调时钟采样'}
       if(upstreamCloseMs<0 || upstreamCloseMs>10) {
         const error=new Error('实际停止帧到上游连接关闭未落在 0–10ms：'+upstreamCloseMs.toFixed(3)+'ms')
         error.observed=observed
@@ -159,7 +150,6 @@ export async function run({page,context,baseURL,check,snapshot}) {
       return observed
     }})
   } finally {
-    await network.detach()
     await separate.close()
   }
 }
