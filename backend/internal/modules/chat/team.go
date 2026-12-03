@@ -112,6 +112,16 @@ func (m *Module) handleTeamMembers(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleTeamMessages(w http.ResponseWriter, r *http.Request) {
 	teamID := strings.TrimSpace(r.PathValue("id"))
+	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionId"))
+	if err := m.requireTeamReader(r.Context(), teamID, sessionID); err != nil {
+		var actionErr *actionError
+		if errors.As(err, &actionErr) {
+			httpserver.WriteErrorCode(w, actionErr.Status, actionErr.Code, actionErr.Message)
+		} else {
+			httpserver.WriteError(w, http.StatusInternalServerError, "读取团队消息权限失败")
+		}
+		return
+	}
 	rows, err := m.store.Query(r.Context(), `SELECT id,team_id,from_session_id,to_session_id,kind,
 		payload_json,status,correlation_id,created_at,delivered_at FROM team_messages
 		WHERE team_id=? ORDER BY created_at ASC LIMIT 200`, teamID)
@@ -134,6 +144,23 @@ func (m *Module) handleTeamMessages(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": out, "total": len(out)})
 }
 
+func (m *Module) requireTeamReader(ctx context.Context, teamID, sessionID string) error {
+	teamID, sessionID = strings.TrimSpace(teamID), strings.TrimSpace(sessionID)
+	if teamID == "" || sessionID == "" {
+		return &actionError{Code: "TEAM_ACCESS_DENIED", Message: "当前会话无权读取此团队消息", Status: http.StatusForbidden}
+	}
+	var allowed int
+	if err := m.store.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM teams t JOIN sessions caller ON caller.id=? WHERE t.id=? AND
+		(t.lead_session_id=caller.id OR EXISTS(SELECT 1 FROM team_members m WHERE m.team_id=t.id AND m.session_id=caller.id AND m.status='active')))`,
+		sessionID, teamID).Scan(&allowed); err != nil {
+		return err
+	}
+	if allowed == 0 {
+		return &actionError{Code: "TEAM_ACCESS_DENIED", Message: "当前会话无权读取此团队消息", Status: http.StatusForbidden}
+	}
+	return nil
+}
+
 func (m *Module) createTeam(ctx context.Context, leadSessionID, name string, members []map[string]any) (map[string]any, []map[string]any, error) {
 	leadSessionID = strings.TrimSpace(leadSessionID)
 	if leadSessionID == "" {
@@ -141,6 +168,20 @@ func (m *Module) createTeam(ctx context.Context, leadSessionID, name string, mem
 	}
 	if strings.TrimSpace(name) == "" {
 		name = "团队"
+	}
+	// A freshly created UI conversation can still be a lazy session draft.
+	// Materialize it before creating the team so child sessions have a real
+	// persisted parent instead of silently failing and leaving an empty team.
+	if drafts, ok := m.sessions.(coresession.DraftService); ok {
+		if drafts.IsDraft(ctx, leadSessionID) {
+			if _, found, err := drafts.MaterializeDraft(ctx, leadSessionID); err != nil {
+				return nil, nil, fmt.Errorf("物化团队负责人会话失败: %w", err)
+			} else if !found {
+				return nil, nil, fmt.Errorf("团队负责人会话不存在")
+			}
+		} else if _, err := m.sessions.Get(ctx, leadSessionID); err != nil {
+			return nil, nil, fmt.Errorf("团队负责人会话不存在: %w", err)
+		}
 	}
 	now := time.Now().UnixMilli()
 	teamID := newID("team")
@@ -185,9 +226,9 @@ func (m *Module) sendTeamMessage(ctx context.Context, teamID, fromSessionID, toS
 	}
 	var memberCount int
 	_ = m.store.QueryRow(ctx, `SELECT COUNT(DISTINCT session_id) FROM team_members
-		WHERE team_id=? AND session_id IN (?,?)`, teamID, fromSessionID, toSessionID).Scan(&memberCount)
+		WHERE team_id=? AND status='active' AND session_id IN (?,?)`, teamID, fromSessionID, toSessionID).Scan(&memberCount)
 	if memberCount < 2 {
-		return nil, fmt.Errorf("内部消息仅允许团队成员之间发送")
+		return nil, &actionError{Code: "TEAM_ACCESS_DENIED", Message: "内部消息仅允许有效团队成员之间发送", Status: http.StatusForbidden}
 	}
 	if idempotencyKey == "" {
 		idempotencyKey = "teammsg:" + teamID + ":" + fromSessionID + ":" + toSessionID + ":" + contentHashString(content)

@@ -86,6 +86,9 @@ func TestUnitSol95ActionTeamReadsPreserveMembershipContentAndTemplateRevision(t 
 	}
 
 	const messageQuery = "FROM team_messages WHERE team_id="
+	readerQuery := "SELECT EXISTS"
+	f.sql.ExpectQuery(readerQuery).WithArgs("main", teamID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 	f.sql.ExpectQuery(messageQuery).WithArgs(teamID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "from_session_id", "to_session_id", "kind", "payload_json", "status", "created_at"}).
 			AddRow("msg-1", "lead", "child", "direct", `{"content":"approval ready"}`, "delivered", 9)).
@@ -116,6 +119,8 @@ func TestUnitSol95ActionTeamReadsPreserveMembershipContentAndTemplateRevision(t 
 
 	f.sql.ExpectQuery(teamQuery).WithArgs("child", "child").WillReturnError(errors.New("teams offline"))
 	sol30ErrorCode(t, sol30Request(t, f.m, "POST", prefix+"get", `{"sessionId":"child"}`, "", 500), "ACTION_INTERNAL")
+	f.sql.ExpectQuery(readerQuery).WithArgs("main", teamID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 	f.sql.ExpectQuery(messageQuery).WithArgs(teamID).WillReturnError(errors.New("internal messages offline"))
 	sol30ErrorCode(t, sol30Request(t, f.m, "POST", prefix+"messages", idArg, "", 500), "ACTION_INTERNAL")
 	if len(f.events.entries) != 5 {

@@ -347,11 +347,13 @@ func TestUnitSol95TeamMessageChecksMembershipAndBroadcastsOnlyOnce(t *testing.T)
 
 func TestUnitSol95TeamMessageListKeepsInternalPayloadInTeamProjection(t *testing.T) {
 	f := unitLoop(t)
+	f.sql.ExpectQuery("SELECT EXISTS\\(SELECT 1 FROM teams").WithArgs("lead", "team-1").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 	f.sql.ExpectQuery("FROM team_messages WHERE team_id").WithArgs("team-1").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "from", "to", "kind", "payload", "status", "correlation_id", "created_at", "delivered_at"}).
 			AddRow("msg-1", "team-1", "session-1", "session-2", "direct",
 				`{"content":"summary ready"}`, "delivered", "corr", 11, 12)).RowsWillBeClosed()
-	result := sol30Request(t, f.m, "GET", "/api/teams/team-1/messages", "", "", 200)
+	result := sol30Request(t, f.m, "GET", "/api/teams/team-1/messages?sessionId=lead", "", "", 200)
 	messages := result["messages"].([]any)
 	msg := sol30Object(t, messages[0])
 	if result["total"] != float64(1) || msg["fromSessionId"] != "session-1" ||
@@ -359,8 +361,10 @@ func TestUnitSol95TeamMessageListKeepsInternalPayloadInTeamProjection(t *testing
 		sol30Object(t, msg["payload"])["content"] != "summary ready" {
 		t.Fatalf("internal route did not project message metadata: %v", messages)
 	}
+	f.sql.ExpectQuery("SELECT EXISTS\\(SELECT 1 FROM teams").WithArgs("lead", "team-1").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 	f.sql.ExpectQuery("FROM team_messages WHERE team_id").WithArgs("team-1").WillReturnError(errors.New("internal messages unavailable"))
-	if error := sol30Request(t, f.m, "GET", "/api/teams/team-1/messages", "", "", 500); error["messages"] != nil {
+	if error := sol30Request(t, f.m, "GET", "/api/teams/team-1/messages?sessionId=lead", "", "", 500); error["messages"] != nil {
 		t.Fatalf("failed message listing leaked data: %v", error)
 	}
 }

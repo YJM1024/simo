@@ -185,7 +185,7 @@ func TestIntegrationFix2ConcurrentTeamMessageReplaysStoredDelivery(t *testing.T)
 		stringArg(first.receipt, "id") == "" || first.receipt["createdAt"].(int64) == 0 {
 		t.Fatalf("receipts differ: first=%+v retry=%+v", first, again)
 	}
-	list := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages", nil, 200)
+	list := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId=main", nil, 200)
 	items := list["messages"].([]any)
 	if len(items) != 1 {
 		t.Fatalf("durable messages = %v", items)

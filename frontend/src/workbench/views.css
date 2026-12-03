@@ -80,3 +80,24 @@
     grid-column: 1;
   }
 }
+.team-section { margin: 20px 0; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.team-section h2 { margin: 0 0 12px; font-size: 17px; }
+.team-section p { color: var(--muted); }
+.team-agent-list, .team-member-list { list-style: none; padding: 0; margin: 0; }
+.team-agent-list li, .team-member-list li { display: grid; grid-template-columns: minmax(100px,1fr) minmax(120px,1fr) minmax(120px,2fr); gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.team-agent-list li small { grid-column: 1 / -1; color: var(--muted); }
+.team-member-list li { grid-template-columns: repeat(4,minmax(70px,1fr)); align-items: center; }
+.team-member-list code { grid-column: 1 / -1; color: var(--muted); overflow-wrap: anywhere; }
+.team-board-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.team-board-list li { display: grid; grid-template-columns: minmax(130px,2fr) repeat(3,minmax(80px,1fr)) minmax(90px,1fr); gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.team-board-list progress { width: 100%; }
+.team-message-list { list-style: none; margin: 12px 0; padding: 0; }
+.team-message-list li { display: grid; gap: 4px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.team-message-list small { color: var(--muted); overflow-wrap: anywhere; }
+.team-create-form, .team-inline-form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.team-create-form label, .team-inline-form label { display: grid; gap: 6px; min-width: min(240px,100%); flex: 1; }
+.team-create-form input, .team-inline-form input { min-height: 38px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); }
+.notice { padding: 10px 12px; border-radius: 8px; }
+.notice.error { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.notice.success { color: var(--ink); background: color-mix(in srgb, var(--success) 12%, transparent); }
+@media (max-width: 600px) { .team-section { padding: 12px; } .team-agent-list li, .team-member-list li { grid-template-columns: 1fr 1fr; gap: 7px; } .team-board-list li { grid-template-columns: 1fr 1fr; gap: 7px; } }

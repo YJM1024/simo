@@ -105,7 +105,7 @@ func TestIntegrationI95ProjectionOfflineTeamCreationReportsStorageFailureAndReco
 	if teamID == "" || team["leadSessionId"] != site.work || members["researcher"]["name"] != "研究员" || members["builder"]["name"] != "工程师" {
 		t.Fatalf("recovery advertised team members without their actual stored identities: %v", ready)
 	}
-	thread := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages", nil, http.StatusOK)
+	thread := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId="+site.work, nil, http.StatusOK)
 	receipt := sol30Object(t, i95ChatItems(t, thread["messages"], 1)[0])
 	if receipt["status"] != "delivered" || sol30Object(t, receipt["payload"])["content"] != "请确认交付物标准。" {
 		t.Fatalf("the repaired team did not deliver its official member message: %v", receipt)

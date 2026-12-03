@@ -395,12 +395,12 @@ func TestIntegrationI95TeamReadAndCreationFailuresPreserveTeamAndMessageState(t 
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM events WHERE type=?", 0, eventlog.TypeTeamMessageDelivered)
 	i95ChatExec(t, m, "DROP TRIGGER fixture_refuses_team_delivery")
 	sent := i95ChatObjectAction(t, mux, "team.message.send", args)
-	list := "/api/teams/" + id + "/messages"
+	list := "/api/teams/" + id + "/messages?sessionId=" + lead
 	i95ChatExec(t, m, "ALTER TABLE team_messages RENAME TO temporarily_unavailable_team_messages")
 	if response := fiveHTTP(t, mux, "GET", list, nil, 500); response["messages"] != nil {
 		t.Fatal(response)
 	}
-	sol30ErrorCode(t, fiveHTTP(t, mux, "POST", "/api/actions/team.messages", map[string]any{"id": id}, 500), "ACTION_INTERNAL")
+	sol30ErrorCode(t, fiveHTTP(t, mux, "POST", "/api/actions/team.messages", map[string]any{"id": id, "sessionId": lead}, 500), "ACTION_INTERNAL")
 	i95ChatExec(t, m, "ALTER TABLE temporarily_unavailable_team_messages RENAME TO team_messages")
 	items := i95ChatItems(t, fiveHTTP(t, mux, "GET", list, nil, 200)["messages"], 1)
 	if msg := sol30Object(t, items[0]); msg["id"] != sent["id"] || msg["toSessionId"] != target || sol30Object(t, msg["payload"])["content"] != args["content"] {
@@ -531,7 +531,7 @@ func TestIntegrationI95TeamDeliveryArchiveRefusalRecoveryAndPublicReadbacks(t *t
 	if retry := i95ChatObjectAction(t, mux, "team.message.send", msgArgs); retry["id"] != msg["id"] || retry["createdAt"] != msg["createdAt"] {
 		t.Fatal(msg, retry)
 	}
-	view := i95ChatItems(t, i95ChatAction(t, mux, "team.messages", map[string]any{"id": teamID}), 1)
+	view := i95ChatItems(t, i95ChatAction(t, mux, "team.messages", map[string]any{"id": teamID, "sessionId": lead}), 1)
 	row := sol30Object(t, view[0])
 	if row["id"] != msg["id"] || sol30Object(t, row["payload"])["content"] != "Complete" || row["toSessionId"] != target {
 		t.Fatal(row)

@@ -560,11 +560,22 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 	case "team.triggers":
 		return m.teamTriggers(ctx, stringArg(args, "id")), nil
 	case "team.message.send":
+		fromSessionID := stringArg(args, "fromSessionId")
+		// MCP/session tools execute with a server-established session context.
+		// Only the authenticated single operator may orchestrate messages on
+		// behalf of another team member from the UI/API.
+		if ctx.Value(localDecisionKey{}) != true && fromSessionID != sessionID {
+			return nil, &actionError{Code: "TEAM_ACCESS_DENIED", Message: "会话工具只能以当前会话身份发送团队消息", Status: http.StatusForbidden}
+		}
 		return m.sendTeamMessage(ctx, stringArg(args, "teamId"), stringArg(args, "fromSessionId"),
 			stringArg(args, "toSessionId"), stringArg(args, "content"), stringArg(args, "idempotencyKey"))
 	case "team.messages":
+		teamID := stringArg(args, "id")
+		if err := m.requireTeamReader(ctx, teamID, sessionID); err != nil {
+			return nil, err
+		}
 		rows, err := m.store.Query(ctx, `SELECT id,from_session_id,to_session_id,kind,payload_json,status,created_at
-			FROM team_messages WHERE team_id=? ORDER BY created_at ASC LIMIT 200`, stringArg(args, "id"))
+			FROM team_messages WHERE team_id=? ORDER BY created_at ASC LIMIT 200`, teamID)
 		if err != nil {
 			return nil, err
 		}
