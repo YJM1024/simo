@@ -100,6 +100,64 @@ func TestIntegrationP8RecoveryKeepsCurrentDataWhenTheConfirmedArchiveDisappears(
 	}
 }
 
+func TestIntegrationP8RestorationDoesNotSwapDataUntilThePreparedJournalCanBePublished(t *testing.T) {
+	home := t.TempDir()
+	fixture := openSystemFixture(t, home, false)
+	const route, confirm = "/api/system/backups", `{"confirm":true}`
+	writeSystemData(t, fixture, "备份文件与数据库内容")
+	backup := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route, nil, 201)).Backup
+	writeSystemData(t, fixture, "等待正式提交的当前数据")
+	fixture.call(t, http.MethodPost, route+"/"+backup.ID+"/restore", []byte(confirm), 202)
+	if err := fixture.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(backupDir(fixture.cfg), "recovery.json")
+	protected := filepath.Join(journal, "owner-note.txt")
+	recovery := NewRecovery(fixture.cfg)
+	recovery.snapshotLocked = func(ctx context.Context, source, target string) error {
+		if err := sqlite.SnapshotLocked(ctx, source, target); err != nil {
+			return err
+		}
+		// Delay the real filesystem failure until after the original generation
+		// has a complete durable rollback image.
+		if err := os.Mkdir(journal, 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(protected, []byte("preserve existing owner data"), 0o600)
+	}
+	db, err := sqlite.OpenWithMaintenance(fixture.cfg.DBPath, func(path string) error {
+		return recovery.Prepare(t.Context(), path)
+	}, recovery.RollbackUncommitted)
+	if err == nil || db != nil {
+		t.Fatalf("startup accepted an unwritable recovery journal: db=%v error=%v", db, err)
+	}
+	if entries, err := filepath.Glob(filepath.Join(home, ".*.simo-*-new")); err != nil || len(entries) != 0 {
+		t.Fatalf("an unpublished candidate left prepared files: %v (%v)", entries, err)
+	}
+	if bytes, err := os.ReadFile(protected); err != nil || string(bytes) != "preserve existing owner data" {
+		t.Fatalf("failed journal write touched existing files: %q (%v)", bytes, err)
+	}
+	unchanged := openSystemFixture(t, home, false)
+	assertSystemData(t, unchanged, "等待正式提交的当前数据")
+	state := decodeSystem[systemBackupResponse](t, unchanged.call(t, http.MethodGet, route, nil, 200))
+	if state.Pending == nil || state.Pending.ID != backup.ID || state.LastResult != nil || len(state.Backups) != 2 ||
+		!state.Backups[0].Available || !state.Backups[1].Available {
+		t.Fatalf("failed staged write did not preserve the confirmation and complete archives: %+v", state)
+	}
+	if err := unchanged.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(journal, journal+".preserved"); err != nil {
+		t.Fatal(err)
+	}
+	success := openSystemFixture(t, home, true)
+	assertSystemData(t, success, "备份文件与数据库内容")
+	state = decodeSystem[systemBackupResponse](t, success.call(t, http.MethodGet, route, nil, 200))
+	if state.Pending != nil || state.LastResult == nil || !state.LastResult.Success || state.LastResult.ID != backup.ID {
+		t.Fatalf("repair did not retry and commit the originally confirmed restore: %+v", state)
+	}
+}
+
 func TestIntegrationP8RecoveryRestoresCurrentGenerationAfterARealDirectorySwapFailure(t *testing.T) {
 	home := t.TempDir()
 	fixture := openSystemFixture(t, home, false)
