@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,9 +26,10 @@ import (
 var backupID = regexp.MustCompile(`^(manual|rollback|import)-[0-9a-f]{24}$`)
 
 type pendingBackup struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
-	DB   string `json:"database,omitempty"`
+	ID    string   `json:"id"`
+	Kind  string   `json:"kind"`
+	DB    string   `json:"database,omitempty"`
+	Roots []string `json:"roots,omitempty"`
 }
 
 type recoveryResult struct {
@@ -35,6 +37,7 @@ type recoveryResult struct {
 	Kind    string `json:"kind"`
 	Success bool   `json:"success"`
 	Error   string `json:"error,omitempty"`
+	Attempt string `json:"attempt,omitempty"`
 }
 
 func (s *Service) registerBackups(mux *http.ServeMux) {
@@ -68,45 +71,96 @@ func backupRoots(cfg config.Config) []archiveRoot {
 }
 
 func checkBackupLayout(cfg config.Config) error {
-	database, err := filepath.Abs(cfg.DBPath)
+	_, err := backupLayout(cfg)
+	return err
+}
+
+func backupLayout(cfg config.Config) ([]string, error) {
+	database, err := resolvedBackupPath(cfg.DBPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// The lease lives beside the configured database path. Resolve the parent so
-	// a directory alias cannot place that lease inside a tree we will replace.
-	physicalParent, err := filepath.EvalSymlinks(filepath.Dir(database))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	databaseDir, err := resolvedBackupPath(filepath.Dir(cfg.DBPath))
+	if err != nil {
+		return nil, err
 	}
-	physical := database
-	if err == nil {
-		physical = filepath.Join(physicalParent, filepath.Base(database))
+	lease := filepath.Join(databaseDir, filepath.Base(cfg.DBPath)+".lock")
+	home, err := resolvedBackupPath(cfg.Home)
+	if err != nil {
+		return nil, err
 	}
+	storage, err := resolvedBackupPath(backupDir(cfg))
+	if err != nil {
+		return nil, err
+	}
+	roots := make([]string, 0, len(backupRoots(cfg)))
 	for _, root := range backupRoots(cfg) {
-		dir, err := filepath.Abs(root.path)
+		dir, err := resolvedBackupPath(root.path)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if backupContainsPath(dir, database) {
-			return errors.New("数据库必须位于工作区、产物和技能目录之外，才能安全备份与恢复")
+		if backupContainsPath(dir, database) || backupContainsPath(dir, lease) {
+			return nil, errors.New("数据库必须位于工作区、产物和技能目录之外，才能安全备份与恢复")
 		}
-		physicalRoot, err := filepath.EvalSymlinks(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
+		if backupContainsPath(dir, home) || backupPathsOverlap(dir, storage) {
+			return nil, errors.New("工作区、产物和技能目录不能包含配置目录或与备份目录重叠")
 		}
-		if err != nil {
-			return err
+		for _, previous := range roots {
+			if backupPathsOverlap(dir, previous) {
+				return nil, errors.New("工作区、产物和技能目录必须彼此独立")
+			}
 		}
-		if backupContainsPath(physicalRoot, physical) {
-			return errors.New("数据库必须位于工作区、产物和技能目录之外，才能安全备份与恢复")
-		}
+		roots = append(roots, dir)
 	}
-	return nil
+	return roots, nil
+}
+
+// Resolve the parent so the database lease and each recovery target are bound
+// to the same physical directory, even before a target has been created.
+func resolvedBackupPath(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if !errors.Is(err, os.ErrNotExist) {
+		return resolved, err
+	}
+	parent := filepath.Dir(absolute)
+	if parent == absolute {
+		return "", err
+	}
+	resolved, err = resolvedBackupPath(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, filepath.Base(absolute)), nil
 }
 
 func backupContainsPath(root, target string) bool {
 	relative, err := filepath.Rel(root, target)
-	return err == nil && filepath.IsLocal(relative)
+	if err == nil && filepath.IsLocal(relative) {
+		return true
+	}
+	// On a case-insensitive volume, different names can identify the same
+	// directory even when filepath.Rel treats them as unrelated.
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+	for parent := target; ; parent = filepath.Dir(parent) {
+		info, err := os.Stat(parent)
+		if err == nil && os.SameFile(rootInfo, info) {
+			return true
+		}
+		if filepath.Dir(parent) == parent {
+			return false
+		}
+	}
+}
+
+func backupPathsOverlap(first, second string) bool {
+	return backupContainsPath(first, second) || backupContainsPath(second, first)
 }
 
 func operationID(kind string) string {
@@ -225,7 +279,10 @@ func (s *Service) listBackups(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	if pending != nil {
-		pending.DB = ""
+		pending.DB, pending.Roots = "", nil
+	}
+	if last != nil {
+		last.Attempt = ""
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "backups": backups, "pending": pending, "lastResult": last})
 }
@@ -387,11 +444,16 @@ func (s *Service) stageBackup(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteErrorCode(w, http.StatusConflict, "recovery_pending", "已有待执行的恢复操作")
 		return
 	}
+	roots, err := backupLayout(s.cfg)
+	if err != nil {
+		httpserver.WriteErrorCode(w, http.StatusConflict, "backup_layout_incompatible", err.Error())
+		return
+	}
+	if current != nil && len(current.Roots) != 0 && !slices.Equal(current.Roots, roots) {
+		httpserver.WriteErrorCode(w, http.StatusConflict, "backup_layout_incompatible", "工作区、产物或技能目录已变化，请取消后重新确认恢复")
+		return
+	}
 	if current == nil {
-		if err := checkBackupLayout(s.cfg); err != nil {
-			httpserver.WriteErrorCode(w, http.StatusConflict, "backup_layout_incompatible", err.Error())
-			return
-		}
 		temp, err := os.MkdirTemp(dir, ".verify-")
 		if err != nil {
 			httpserver.WriteError(w, http.StatusInternalServerError, "无法准备校验目录")
@@ -406,14 +468,14 @@ func (s *Service) stageBackup(w http.ResponseWriter, r *http.Request) {
 			httpserver.WriteErrorCode(w, http.StatusConflict, "backup_schema_incompatible", err.Error())
 			return
 		}
-		current = &pendingBackup{ID: id, Kind: operation, DB: s.db.Path()}
+		current = &pendingBackup{ID: id, Kind: operation, DB: s.db.Path(), Roots: roots}
 		if err := writeLocalJSON(file, current); err != nil {
 			httpserver.WriteError(w, http.StatusInternalServerError, "登记恢复操作失败")
 			return
 		}
 		s.record(r.Context(), eventlog.TypeBackupStaged, map[string]any{"decision": "staged", "action": "backup." + operation})
 	}
-	current.DB = ""
+	current.DB, current.Roots = "", nil
 	httpserver.WriteJSON(w, http.StatusAccepted, map[string]any{"ok": true, "pending": current, "restartRequired": true})
 }
 

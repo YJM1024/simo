@@ -2,11 +2,13 @@ package system
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"simo/internal/core/eventlog"
 	"simo/internal/platform/config"
@@ -75,6 +77,9 @@ func (r *Recovery) Prepare(ctx context.Context, dbPath string) error {
 	if journal != nil {
 		if !backupID.MatchString(journal.Token) || len(journal.Existing) != len(items) || journal.Pending.DB != dbPath {
 			return errors.New("恢复日志与当前数据目录不匹配")
+		}
+		if err := r.matchLayout(journal.Pending.Roots); err != nil {
+			return err
 		}
 		if !journal.Committed {
 			if err := rollbackSwaps(items, journal); err != nil {
@@ -150,7 +155,7 @@ func (r *Recovery) restoreItems(dbPath string) []restoreItem {
 }
 
 func (r *Recovery) prepare(ctx context.Context, dir, dbPath string, items []restoreItem, journal *recoveryJournal) error {
-	if err := checkBackupLayout(r.cfg); err != nil {
+	if err := r.matchLayout(journal.Pending.Roots); err != nil {
 		return err
 	}
 	id := journal.Pending.ID
@@ -207,6 +212,17 @@ func (r *Recovery) prepare(ctx context.Context, dir, dbPath string, items []rest
 			return consume()
 		})
 		return err
+	}
+	return nil
+}
+
+func (r *Recovery) matchLayout(expected []string) error {
+	current, err := backupLayout(r.cfg)
+	if err != nil {
+		return err
+	}
+	if len(expected) != 0 && !slices.Equal(expected, current) {
+		return errors.New("工作区、产物或技能目录自确认恢复以来已变化")
 	}
 	return nil
 }
@@ -291,7 +307,7 @@ func cleanupSwaps(items []restoreItem, journal *recoveryJournal) error {
 }
 
 func (r *Recovery) finish(dir string, journal *recoveryJournal, items []restoreItem, applyErr error) error {
-	result := recoveryResult{ID: journal.Pending.ID, Kind: journal.Pending.Kind, Success: applyErr == nil}
+	result := recoveryResult{ID: journal.Pending.ID, Kind: journal.Pending.Kind, Success: applyErr == nil, Attempt: journal.Token}
 	if applyErr != nil {
 		result.Error = applyErr.Error()
 	}
@@ -311,13 +327,42 @@ func (r *Recovery) finish(dir string, journal *recoveryJournal, items []restoreI
 }
 
 func (r *Recovery) Record(ctx context.Context, events *eventlog.Logger) error {
-	if r.result == nil {
+	result := r.result
+	if result == nil && r.cfg.Home != "" {
+		var err error
+		result, err = readLocalJSON[recoveryResult](filepath.Join(backupDir(r.cfg), "last-result.json"))
+		if err != nil {
+			return err
+		}
+		if result != nil && !backupID.MatchString(result.Attempt) {
+			return nil
+		}
+	}
+	if result == nil {
 		return nil
 	}
 	decision := "applied"
-	if !r.result.Success {
+	if !result.Success {
 		decision = "failed"
 	}
-	_, err := events.Append(ctx, eventlog.TypeBackupApplied, map[string]any{"decision": decision, "action": "backup." + r.result.Kind})
+	payload := map[string]any{"decision": decision, "action": "backup." + result.Kind}
+	if result.Attempt == "" {
+		_, err := events.Append(ctx, eventlog.TypeBackupApplied, payload)
+		return err
+	}
+	payload["attempt"] = result.Attempt
+	alreadyRecorded := errors.New("恢复审计已存在")
+	_, err := events.AppendWith(ctx, []eventlog.Entry{{Type: eventlog.TypeBackupApplied, Payload: payload}}, func(tx *sql.Tx) error {
+		var exists bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM events WHERE type=? AND json_valid(payload)
+			AND json_extract(payload,'$.attempt')=?)`, eventlog.TypeBackupApplied, result.Attempt).Scan(&exists)
+		if err == nil && exists {
+			return alreadyRecorded
+		}
+		return err
+	})
+	if errors.Is(err, alreadyRecorded) {
+		return nil
+	}
 	return err
 }

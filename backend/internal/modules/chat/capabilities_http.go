@@ -334,6 +334,9 @@ func (m *Module) checkMCPServer(ctx context.Context, server mcpServer) mcpServer
 		server.Available, server.Reason = false, "MCP 配置已变化"
 		return server
 	}
+	if ctx.Err() != nil {
+		return current
+	}
 	return catalog.updateMCPLocked(current, nodes, err)
 }
 
@@ -344,6 +347,10 @@ func (m *Module) handleMCPCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	server = m.checkMCPServer(r.Context(), server)
+	if r.Context().Err() != nil {
+		httpserver.WriteErrorCode(w, http.StatusRequestTimeout, "mcp_check_canceled", "MCP 检查已取消")
+		return
+	}
 	m.auditEvent(r.Context(), eventlog.TypeCapabilityRefresh, map[string]any{"action": "mcp.check." + server.ID, "decision": "refreshed"})
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "server": server})
 }
@@ -361,32 +368,34 @@ func (m *Module) handleMCPServerToggle(w http.ResponseWriter, r *http.Request) {
 	}
 	catalog := m.capabilities
 	var nodes []capability
+	var probeErr error
 	if *input.Enabled {
-		probed, err := m.probeMCP(r.Context(), server)
-		if err != nil {
-			if !errors.Is(err, errMCPProbeBusy) {
-				catalog.mu.Lock()
-				if active := catalog.servers[server.ID]; active.version == server.version {
-					catalog.updateMCPLocked(active, nil, err)
-				}
-				catalog.mu.Unlock()
-			}
-			httpserver.WriteErrorCode(w, http.StatusConflict, "mcp_unavailable", err.Error())
-			return
-		}
-		nodes = probed
+		nodes, probeErr = m.probeMCP(r.Context(), server)
 	}
 	catalog.mu.Lock()
+	if r.Context().Err() != nil {
+		catalog.mu.Unlock()
+		httpserver.WriteErrorCode(w, http.StatusRequestTimeout, "mcp_toggle_canceled", "MCP 设置操作已取消")
+		return
+	}
 	current := catalog.servers[server.ID]
 	if current.version != server.version {
 		catalog.mu.Unlock()
 		httpserver.WriteErrorCode(w, http.StatusConflict, "CATALOG_REVISION_CONFLICT", "MCP 配置已更新")
 		return
 	}
+	if probeErr != nil {
+		if !errors.Is(probeErr, errMCPProbeBusy) {
+			catalog.updateMCPLocked(current, nil, probeErr)
+		}
+		catalog.mu.Unlock()
+		httpserver.WriteErrorCode(w, http.StatusConflict, "mcp_unavailable", probeErr.Error())
+		return
+	}
 	err := catalog.saveEnabledLocked("mcp-server."+server.ID, *input.Enabled)
 	if err == nil {
-		server.Enabled = *input.Enabled
-		server = catalog.updateMCPLocked(server, nodes, nil)
+		current.Enabled = *input.Enabled
+		server = catalog.updateMCPLocked(current, nodes, nil)
 	}
 	catalog.mu.Unlock()
 	if err != nil {

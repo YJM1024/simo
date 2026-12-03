@@ -1,0 +1,103 @@
+package system
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"simo/internal/platform/config"
+)
+
+func TestUnitP8BackupLayoutResolvesMissingTargetsUnderExistingWorkspaceAlias(t *testing.T) {
+	home := t.TempDir()
+	workspace := filepath.Join(home, "workspace")
+	if err := os.Mkdir(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Home: home, DBPath: filepath.Join(home, "simo.db"), WorkspaceDir: workspace, ArtifactsDir: filepath.Join(home, "pending", "reports")}
+	resolved, err := backupLayout(cfg)
+	if err != nil || len(resolved) != 3 || filepath.Base(resolved[1]) != "reports" {
+		t.Fatalf("independent missing roots were unusable: %v (%v)", resolved, err)
+	}
+	link := filepath.Join(home, "alias")
+	if runtime.GOOS == "windows" {
+		if output, err := exec.Command("cmd", "/c", "mklink", "/J", link, workspace).CombinedOutput(); err != nil {
+			t.Fatalf("fixture junction: %v: %s", err, output)
+		}
+	} else if err := os.Symlink(workspace, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ArtifactsDir = filepath.Join(link, "later", "reports")
+	if roots, err := backupLayout(cfg); err == nil || !strings.Contains(err.Error(), "彼此独立") {
+		t.Fatalf("a missing root bypassed overlap checks through an alias: %v (%v)", roots, err)
+	}
+	cfg.ArtifactsDir = filepath.Join(home, "pending", "reports")
+	cfg.DBPath = filepath.Join(link, "new-parent", "simo.db")
+	if _, err := backupLayout(cfg); err == nil || !strings.Contains(err.Error(), "数据库必须位于") {
+		t.Fatalf("a future database lease inside an alias was accepted: %v", err)
+	}
+}
+
+func TestUnitP8BackupLayoutHonorsTheFilesystemIdentityOfCaseVariants(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "Group")
+	alias := filepath.Join(home, "group")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, aliasErr := os.Stat(alias)
+	contains := backupContainsPath(root, filepath.Join(alias, "new", "item.txt"))
+	switch {
+	case aliasErr == nil && !contains:
+		t.Fatal("a case-insensitive volume let another spelling bypass containment")
+	case errors.Is(aliasErr, os.ErrNotExist) && contains:
+		t.Fatal("disjoint directories on a case-sensitive volume were treated as aliases")
+	case aliasErr != nil && !errors.Is(aliasErr, os.ErrNotExist):
+		t.Fatal(aliasErr)
+	}
+}
+
+func TestUnitP8RecoveryPreservesInterruptedJournalWhenStorageWasReconfigured(t *testing.T) {
+	home := t.TempDir()
+	cfg := config.Config{Home: home, DBPath: filepath.Join(home, "simo.db"),
+		WorkspaceDir: filepath.Join(home, "workspace"), ArtifactsDir: filepath.Join(home, "artifacts")}
+	backup, err := ensureBackupDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, err := backupLayout(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := NewRecovery(cfg)
+	pending := pendingBackup{DB: cfg.DBPath, Roots: roots, Kind: "restore", ID: operationID("manual")}
+	journal := recoveryJournal{Pending: pending, Token: operationID("manual"), Existing: make([]bool, len(before.restoreItems(cfg.DBPath)))}
+	path := filepath.Join(backup, "recovery.json")
+	if err := writeLocalJSON(path, journal); err != nil {
+		t.Fatal(err)
+	}
+	cfg.WorkspaceDir = filepath.Join(home, "reconfigured")
+	if err := os.MkdirAll(cfg.WorkspaceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(cfg.WorkspaceDir, "independent.txt")
+	if err := os.WriteFile(replacement, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed := NewRecovery(cfg)
+	if err := changed.Prepare(t.Context(), cfg.DBPath); err == nil || !strings.Contains(err.Error(), "自确认恢复以来已变化") {
+		t.Fatalf("an interrupted journal was applied to the wrong workspace: %v", err)
+	}
+	retained, err := readLocalJSON[recoveryJournal](path)
+	if err != nil || retained == nil || retained.Token != journal.Token || !slices.Equal(retained.Pending.Roots, roots) {
+		t.Fatalf("refused recovery mutated its journal: %+v (%v)", retained, err)
+	}
+	if content, err := os.ReadFile(replacement); err != nil || string(content) != "keep" {
+		t.Fatalf("refused recovery modified the new workspace: %q (%v)", content, err)
+	}
+}
