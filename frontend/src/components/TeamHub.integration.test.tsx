@@ -101,6 +101,8 @@ it('persists a role template and team through HTTP, reloads member messages, and
   fireEvent.change(screen.getByLabelText('团队名称'), { target: { value: '研究评审组' } })
   fireEvent.change(screen.getByLabelText('成员名称（逗号分隔）'), { target: { value: '研究员, 工程师' } })
   fireEvent.change(screen.getByLabelText('研究员 使用的智能体'), { target: { value: 'auditor' } })
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+  await waitFor(() => expect(screen.getByLabelText('研究员 使用的智能体')).toHaveValue('auditor'))
   fireEvent.click(screen.getByRole('button', { name: '保存角色模板' }))
   expect(await screen.findByText(/角色模板已保存/)).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: '使用已保存模板创建团队' }))

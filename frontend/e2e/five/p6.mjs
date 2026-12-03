@@ -2,6 +2,28 @@ import assert from 'node:assert/strict'
 
 export async function run({ page, context, check, snapshot }) {
   const button = name => page.getByRole('button', { name, exact: true })
+  const createIndependentSession = async () => {
+    const previousId = await page.locator('.session-row[aria-current="page"]').getAttribute('data-session-id')
+    const createdResponse = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/sessions' && response.request().method() === 'POST' && response.status() === 201
+    })
+    await button('新建会话').first().click()
+    const response = await createdResponse
+    const created = await response.json()
+    const id = created.session?.id
+    assert.ok(typeof id === 'string' && id && id !== 'main', 'session creation must return its new session ID')
+    assert.notEqual(id, previousId, 'new session ID must differ from previously selected session')
+    const row = page.locator(`.session-row[data-session-id="${id}"]`)
+    await row.waitFor()
+    await page.waitForFunction(expected => {
+      const active = document.querySelector('.session-row[aria-current="page"]')
+      return active instanceof HTMLElement && active.dataset.sessionId === expected
+    }, id)
+    const inspector = page.locator(`aside.inspector[data-session="${id}"]`)
+    await inspector.waitFor({ state: 'visible' })
+    return { id, inspector }
+  }
   await check({ id: 'AC-TEAM-001-01', scope: 'full', title: '从团队入口读取智能体 roster 与模型状态', run: async () => {
     await button('团队与智能体').click()
     await page.getByRole('heading', { name: '智能体 roster 与模型' }).waitFor()
@@ -27,10 +49,7 @@ export async function run({ page, context, check, snapshot }) {
 
   await check({ id: 'AC-TEAM-003-01', scope: 'full', title: '保存并应用有明确成员智能体的团队角色模板', run: async () => {
     await button('对话').click()
-    await button('新建会话').first().click()
-    const selected = page.locator('.session-row[aria-current="page"]:not([data-session-id="main"])')
-    await selected.waitFor()
-    const sessionId = await selected.getAttribute('data-session-id')
+    const { id: sessionId } = await createIndependentSession()
     await button('团队与智能体').click()
     await page.getByLabel('团队名称').fill('P6 Template Application')
     const researcherAgent = page.getByLabel('研究员 使用的智能体')
@@ -70,12 +89,8 @@ export async function run({ page, context, check, snapshot }) {
     await page.getByRole('heading', { name: '团队只读投影与任务板' }).waitFor()
     await snapshot('团队只读投影和任务板状态')
     await button('对话').click()
-    await button('新建会话').first().click()
-    const selected = page.locator('.session-row[aria-current="page"]:not([data-session-id="main"])')
-    await selected.waitFor()
-    const chatSession = await selected.getAttribute('data-session-id')
+    const { id: chatSession } = await createIndependentSession()
     const inspector = page.locator('aside.inspector[data-session="' + chatSession + '"]')
-    await inspector.waitFor({ state: 'visible' })
     const composer = page.getByRole('textbox', { name: '消息输入框' })
     await composer.waitFor({ state: 'visible' })
     await page.waitForFunction(() => {
@@ -88,9 +103,15 @@ export async function run({ page, context, check, snapshot }) {
       const send = [...document.querySelectorAll('button.send')].find(button => button.textContent?.trim() === '发送')
       return input instanceof HTMLTextAreaElement && input.value === 'mock:team' && send instanceof HTMLButtonElement && !send.disabled
     })
+    const chatResponse = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/chat' && response.request().method() === 'POST' && response.status() === 202
+    })
     await composer.press('Enter')
-    await page.getByText('mock:team', { exact: true }).waitFor()
-    await page.getByText(/已创建演示团队并路由内部消息/).waitFor()
+    const accepted = await chatResponse
+    const chatBody = accepted.request().postDataJSON()
+    assert.equal(chatBody.sessionId, chatSession, 'chat request must target the exact newly created session')
+    await page.locator(`[data-timeline-message][data-session-id="${chatSession}"]`).filter({ hasText: '已创建演示团队并路由内部消息' }).waitFor()
     await button('团队与智能体').click()
     const projection = page.getByRole('region', { name: '成员与隔离' })
     await projection.getByText('演示团队', { exact: true }).waitFor()
@@ -193,10 +214,7 @@ export async function run({ page, context, check, snapshot }) {
 
   await check({ id: 'AC-TEAM-002-01', scope: 'full', title: '在独立会话创建团队成员子会话并完成内部协作', run: async () => {
     await button('对话').click()
-    await button('新建会话').first().click()
-    const selected = page.locator('.session-row[aria-current="page"]:not([data-session-id="main"])')
-    await selected.waitFor()
-    const sessionId = await selected.getAttribute('data-session-id')
+    const { id: sessionId } = await createIndependentSession()
     assert.ok(sessionId && sessionId !== 'main', 'create the team under an independent non-main session')
     await button('团队与智能体').click()
     await page.getByLabel('团队名称').fill('P6 Acceptance Team')
