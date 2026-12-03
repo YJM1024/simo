@@ -111,7 +111,7 @@ export async function run({ page, context, check, snapshot }) {
     const accepted = await chatResponse
     const chatBody = accepted.request().postDataJSON()
     assert.equal(chatBody.sessionId, chatSession, 'chat request must target the exact newly created session')
-    await page.locator(`[data-timeline-message][data-session-id="${chatSession}"]`).filter({ hasText: '已创建演示团队并路由内部消息' }).waitFor()
+    await page.locator(`.conversation-scroll article.msg.from-agent[data-session-id="${chatSession}"]`).filter({ hasText: '已创建演示团队并路由内部消息' }).waitFor()
     await button('团队与智能体').click()
     const projection = page.getByRole('region', { name: '成员与隔离' })
     await projection.getByText('演示团队', { exact: true }).waitFor()
