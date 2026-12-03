@@ -3,6 +3,8 @@
 package config
 
 import (
+	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -131,19 +133,48 @@ func TestIntegrationWindowsHomeMigrationPublishesACompleteSnapshotAndRetainsLega
 	base := t.TempDir()
 	legacy := filepath.Join(base, legacyHomeDirName)
 	database := filepath.Join(legacy, legacyDBName)
-	sol95File(t, database, "legacy database image")
-	sol95File(t, database+"-wal", "committed WAL")
+	if err := os.MkdirAll(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldDB, err := sql.Open("sqlite", database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldDB.Close()
+	if _, err := oldDB.ExecContext(t.Context(), `PRAGMA journal_mode=WAL`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldDB.ExecContext(t.Context(), `PRAGMA wal_autocheckpoint=0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldDB.ExecContext(t.Context(), `CREATE TABLE receipts(value TEXT); INSERT INTO receipts VALUES ('legacy database image')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(database + "-wal"); err != nil {
+		t.Fatalf("fixture did not retain committed WAL data: %v", err)
+	}
 	sol95File(t, filepath.Join(legacy, "preferences.json"), "legacy preferences")
 	home, err := homeDir(sol95UserHome(base))
 	wantHome := filepath.Join(base, ".simo")
 	if err != nil || home != wantHome {
 		t.Fatalf("migrated home = %q (%v), want %q", home, err, wantHome)
 	}
-	assertWindowsFileBytes(t, filepath.Join(home, legacyDBName), "legacy database image")
+	assertSQLiteReceipt := func(path string) {
+		t.Helper()
+		migratedDB, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer migratedDB.Close()
+		var receipt string
+		if err := migratedDB.QueryRowContext(context.Background(), `SELECT value FROM receipts`).Scan(&receipt); err != nil || receipt != "legacy database image" {
+			t.Fatalf("SQLite receipt at %s = %q (%v)", path, receipt, err)
+		}
+	}
+	assertSQLiteReceipt(filepath.Join(home, legacyDBName))
 	assertWindowsFileBytes(t, filepath.Join(home, "preferences.json"), "legacy preferences")
 	if _, err := os.Lstat(filepath.Join(home, legacyDBName+"-wal")); !os.IsNotExist(err) {
 		t.Fatalf("transient WAL file was copied separately: %v", err)
 	}
-	assertWindowsFileBytes(t, database, "legacy database image")
-	assertWindowsFileBytes(t, database+"-wal", "committed WAL")
+	assertSQLiteReceipt(database)
 }

@@ -21,8 +21,13 @@ func TestUnitWindowsBackupPathResolvesExistingHandleAndReportsMissingPath(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.EqualFold(filepath.Clean(got), filepath.Clean(file)) {
-		t.Fatalf("resolved file path = %q, want %q", got, file)
+	resolvedInfo, resolvedErr := os.Stat(got)
+	wantInfo, wantErr := os.Stat(file)
+	if resolvedErr != nil || wantErr != nil || !os.SameFile(resolvedInfo, wantInfo) {
+		t.Fatalf("resolved file path %q does not identify %q: %v / %v", got, file, resolvedErr, wantErr)
+	}
+	if !filepath.IsAbs(got) || strings.HasPrefix(got, `\\?\`) {
+		t.Fatalf("resolved file path is not a normalized absolute path: %q", got)
 	}
 	missing := filepath.Join(filepath.Dir(file), "missing.db")
 	if _, err := resolveExistingBackupPath(missing); !os.IsNotExist(err) {
@@ -47,8 +52,13 @@ func TestUnitWindowsBackupPathGrowsBufferForLongResolvedPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve long path: %v", err)
 	}
-	if !strings.EqualFold(filepath.Clean(got), filepath.Clean(file)) {
-		t.Fatalf("resolved long path = %q, want %q", got, file)
+	resolvedInfo, resolvedErr := os.Stat(got)
+	wantInfo, wantErr := os.Stat(file)
+	if resolvedErr != nil || wantErr != nil || !os.SameFile(resolvedInfo, wantInfo) {
+		t.Fatalf("resolved long path %q does not identify %q: %v / %v", got, file, resolvedErr, wantErr)
+	}
+	if !filepath.IsAbs(got) || strings.HasPrefix(got, `\\?\`) || len(got) < 260 {
+		t.Fatalf("long path did not exercise a normalized path beyond MAX_PATH: %d %q", len(got), got)
 	}
 }
 
