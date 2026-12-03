@@ -405,6 +405,35 @@ func TestUnitP8PortableHandlerUsesInjectedSourceWriterAndClock(t *testing.T) {
 	if failed.Code != http.StatusInternalServerError {
 		t.Fatalf("writer failure status=%d body=%s", failed.Code, failed.Body.String())
 	}
+	const target = "http://127.0.0.1/api/system/package/download"
+	s.writePortable = func(_ context.Context, output io.Writer, _ packageInfo, _ string) error {
+		return output.(*os.File).Close()
+	}
+	closed := httptest.NewRecorder()
+	s.downloadPortable(closed, httptest.NewRequest(http.MethodGet, target, nil))
+	if closed.Code != http.StatusInternalServerError || closed.Header().Get("Content-Disposition") != "" ||
+		!strings.Contains(closed.Body.String(), "无法读取便携包") {
+		t.Fatalf("unreadable package responded as a download: %d %+v %s", closed.Code, closed.Header(), closed.Body)
+	}
+	s.portableSource, s.writePortable = nil, nil
+	s.mu.Lock()
+	busy := httptest.NewRecorder()
+	s.downloadPortable(busy, httptest.NewRequest(http.MethodGet, target, nil))
+	s.mu.Unlock()
+	if busy.Code != http.StatusConflict || !strings.Contains(busy.Body.String(), "package_busy") || busy.Header().Get("Content-Disposition") != "" {
+		t.Fatalf("maintenance conflict exposed its temporary archive: %d %+v %s", busy.Code, busy.Header(), busy.Body)
+	}
+	metadata := httptest.NewRecorder()
+	s.packageInfo(metadata, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/system/package", nil))
+	if metadata.Code != http.StatusOK || !strings.Contains(metadata.Body.String(), `"available":true`) {
+		t.Fatalf("default source did not report the installed binary: %d %s", metadata.Code, metadata.Body)
+	}
+	s.portableSource = func() (packageInfo, string) { return info, binary }
+	retry := httptest.NewRecorder()
+	s.downloadPortable(retry, httptest.NewRequest(http.MethodGet, target, nil))
+	if retry.Code != http.StatusOK || retry.Header().Get("Content-Type") != "application/zip" || !bytes.Equal(download.Body.Bytes(), retry.Body.Bytes()) {
+		t.Fatalf("available download did not recover via the production writer: %d %+v", retry.Code, retry.Header())
+	}
 }
 
 func TestUnitP8BackupCancelUsesInjectedTimeAndLeavesRecoveryArtifactsAlone(t *testing.T) {

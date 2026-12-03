@@ -1488,6 +1488,45 @@ func TestUnitP9MCPRemoteHTTPSHandshakeUsesValidatedPublicHost(t *testing.T) {
 	}
 }
 
+func TestUnitP9PublicWebTransportDisablesInheritedProxyAndTLSBypass(t *testing.T) {
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	proxy := func(*http.Request) (*url.URL, error) { return url.Parse("http://proxy.fixture.test:8080") }
+	customTLS := func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("inherited TLS dialer must not run")
+	}
+	base := &http.Transport{Proxy: proxy, DialTLSContext: customTLS}
+	http.DefaultTransport = base
+	var requested []string
+	m := &Module{
+		webResolver: unitP9Resolver{ips: []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}},
+		webDial: func(_ context.Context, network, address string) (net.Conn, error) {
+			requested = append(requested, network+" "+address)
+			return nil, errors.New("local fixture rejects the pinned connection")
+		},
+	}
+	client := m.publicWebClient()
+	t.Cleanup(client.CloseIdleConnections)
+	actual := client.Transport.(*http.Transport)
+	if actual == base || actual.Proxy != nil || actual.DialTLSContext != nil ||
+		actual.MaxResponseHeaderBytes != 64<<10 || !actual.DisableKeepAlives || client.Timeout != webTimeout {
+		t.Fatal("tool transport reused a bypassing client or omitted HTTP resource bounds")
+	}
+	if base.Proxy == nil || base.DialTLSContext == nil {
+		t.Fatal("building the restricted client changed the process default transport")
+	}
+	probe, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://report.fixture.test/public", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response, err := client.Do(probe); err == nil || response != nil || !strings.Contains(err.Error(), "连接公开网页失败") {
+		t.Fatalf("TLS did not use safe dial for a public target: %v (%v)", response, err)
+	}
+	if len(requested) != 1 || requested[0] != "tcp 93.184.216.34:443" {
+		t.Fatalf("unrelated proxy, DNS or TLS dial was used: %v", requested)
+	}
+}
+
 func TestUnitP9CapabilityCatalogHTTPValidationPagingAndSchemas(t *testing.T) {
 	site := newFollowupSite(t, llm.NewMock())
 	mux := http.NewServeMux()

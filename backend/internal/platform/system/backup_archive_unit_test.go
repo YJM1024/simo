@@ -3,6 +3,7 @@ package system
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -128,6 +129,97 @@ func TestUnitP8ArchiveWriterRejectsConflictingDirectorySpellings(t *testing.T) {
 	roots[1].name = "artifacts"
 	if _, err := writeBackup(t.Context(), filepath.Join(dir, "good.zip"), image, roots); err != nil {
 		t.Fatalf("archive writer rejected valid names in separate roots: %v", err)
+	}
+}
+
+func TestUnitP8IncompleteBackupNeverPublishesAnArchive(t *testing.T) {
+	cfg := unitRecoveryConfig(t)
+	dir, err := ensureBackupDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name     string
+		snapshot func(string, func() error) error
+	}{
+		{"snapshot no longer exists", func(_ string, consume func() error) error {
+			return consume()
+		}},
+		{"completed ZIP disappears before publication", func(image string, consume func() error) error {
+			if err := os.WriteFile(image, []byte("fixture image"), 0o600); err != nil {
+				return err
+			}
+			if err := consume(); err != nil {
+				return err
+			}
+			return os.Remove(filepath.Join(filepath.Dir(image), "backup.zip"))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out, err := makeBackup(t.Context(), cfg, dir, "manual", test.snapshot)
+			if !errors.Is(err, os.ErrNotExist) || out.ID != "" || out.Available {
+				t.Fatalf("incomplete archive looked published: %+v (%v)", out, err)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("failed attempt left private staging files: %v (%v)", entries, err)
+			}
+		})
+	}
+	cancelled, stop := context.WithCancel(t.Context())
+	stop()
+	if out, err := makeBackup(cancelled, cfg, dir, "manual", func(image string, consume func() error) error {
+		if err := os.WriteFile(image, []byte("fixture image"), 0o600); err != nil {
+			return err
+		}
+		return consume()
+	}); !errors.Is(err, context.Canceled) || out.Available {
+		t.Fatalf("cancelled staging published an incomplete file: %+v (%v)", out, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("cancelled attempt left private staging files: %v (%v)", entries, err)
+	}
+}
+
+func TestUnitP8ArchiveManifestStorageErrorsKeepItsAvailabilityFalse(t *testing.T) {
+	const manifest = `{"format":1,"createdAt":1,"files":[]}`
+	for _, test := range []struct {
+		name, entry, body  string
+		method             uint16
+		uncompressedLength uint64
+		cause              string
+	}{
+		{"no entries", "", "", zip.Store, 0, "无效的备份文件数量"},
+		{"manifest missing", "readme.txt", "", zip.Store, 0, "备份缺少清单"},
+		{"manifest too large", "manifest.json", "", zip.Store, maxManifest + 1, "无效的备份清单"},
+		{"unsupported manifest compression", "manifest.json", manifest, 99, uint64(len(manifest)), "unsupported compression"},
+		{"manifest checksum mismatch", "manifest.json", manifest, zip.Store, uint64(len(manifest)), "checksum error"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			const id = "manual-0123456789abcdef01234567"
+			file, err := os.Create(filepath.Join(dir, id+".zip"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			archive := zip.NewWriter(file)
+			if test.entry != "" {
+				entry, err := archive.CreateRaw(&zip.FileHeader{Name: test.entry, Method: test.method, CRC32: 1,
+					UncompressedSize64: test.uncompressedLength, CompressedSize64: uint64(len(test.body))})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.WriteString(entry, test.body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := errors.Join(archive.Close(), file.Close()); err != nil {
+				t.Fatal(err)
+			}
+			out, err := archiveMetadata(dir, id)
+			if err == nil || !strings.Contains(err.Error(), test.cause) || out.Available || out.ID != "" {
+				t.Fatalf("invalid manifest looked available: %+v (%v)", out, err)
+			}
+		})
 	}
 }
 
