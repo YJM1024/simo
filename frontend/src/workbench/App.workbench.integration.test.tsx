@@ -51,10 +51,13 @@ afterAll(() => {
   vi.unstubAllGlobals()
 })
 const nav = () => within(screen.getByRole('navigation', { name: '页面' }))
-it('导航仅有对话/工作台两个入口，统计与URL窗口一致，点击最近活动打开对应会话', async () => {
+it('主导航提供当前域入口，统计与窗口一致，点击最近活动打开对应会话', async () => {
   render(<App />)
   await screen.findByText('主会话消息')
-  expect(nav().getAllByRole('button')).toHaveLength(2)
+  expect(nav().getAllByRole('button')).toHaveLength(6)
+  for (const label of ['对话', '工作台', '调度', '团队与智能体', '工具与能力', '设置与系统']) {
+    expect(nav().getByRole('button', { name: label })).toBeVisible()
+  }
   fireEvent.click(nav().getByRole('button', { name: '工作台' }))
   const wb = within(await screen.findByRole('region', { name: '工作台' }))
   await wb.findByText('消息 2 条 · 任务 0 个')

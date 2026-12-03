@@ -451,7 +451,9 @@ a { color: inherit; text-decoration: none; }
   .conversation-panel .msg { margin-bottom: 8px; }
   .topbar { gap: var(--space-6); padding: 0 var(--sp-8); }
   .crumb { max-width: var(--size-86); font-size: var(--font-10); }
-  .nav button { height: var(--size-26); min-width: var(--size-48); padding: 0 var(--space-6); font-size: var(--font-12); }
+  .topbar .nav { flex: 1 1 0; min-width: 0; overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap; scrollbar-width: none; }
+  .topbar .nav::-webkit-scrollbar { display: none; }
+  .topbar .nav button { height: var(--size-26); min-width: var(--size-48); padding: 0 var(--space-6); font-size: var(--font-12); flex: 0 0 auto; white-space: nowrap; }
   .top-right { gap: var(--sp-4); }
   .status { display: none; }
   .icon-btn { width: var(--size-24); height: var(--size-24); }
@@ -1080,6 +1082,13 @@ body { overflow: hidden; }
 .metrics-dashboard { display: flex; flex-direction: column; gap: var(--sp-12); }
 .metrics-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-12); }
 .metrics-head p { margin: var(--space-2) 0 0; }
+.metrics-head-actions { display: flex; align-items: center; gap: var(--sp-8); flex-wrap: wrap; }
+.metrics-compare { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-8); padding: var(--sp-8); border: 1px solid var(--line); border-radius: var(--r-8); color: var(--muted); font-size: var(--font-11); }
+.metrics-compare b { color: var(--ink); }
+.metrics-compare label { display: inline-flex; align-items: center; gap: var(--space-4); }
+.metrics-compare input { width: var(--size-56); border: 1px solid var(--line); border-radius: var(--r-4); padding: var(--space-2) var(--space-4); }
+.metrics-compare select { max-width: var(--size-160); border: 1px solid var(--line); border-radius: var(--r-4); padding: var(--space-2) var(--space-4); }
+.metrics-alert { padding: var(--sp-8); border: 1px solid var(--warn); border-radius: var(--r-8); color: var(--warn-ink); background: var(--warn-soft); }
 .metrics-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-8); }
 .metric-card { border: 1px solid var(--line); border-radius: var(--r-10); background: var(--surface); padding: var(--sp-12); display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
 .metric-card span { color: var(--muted); font-size: var(--font-10); }
@@ -1108,6 +1117,27 @@ body { overflow: hidden; }
 .metrics-table-details summary { cursor: pointer; font-size: var(--font-11); color: var(--ink); }
 .metrics-table-details summary span { color: var(--faint); margin-left: var(--space-4); }
 .metrics-table-details .metrics-table-wrap { margin-top: var(--sp-8); border: 0; }
+.schedule-dashboard { display: flex; flex-direction: column; gap: var(--sp-12); }
+.schedule-dashboard > header { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-12); }
+.schedule-dashboard h1, .schedule-dashboard h2, .schedule-dashboard h3 { margin: 0; }
+.schedule-dashboard header p { color: var(--muted); }
+.schedule-form, .schedule-card { border: 1px solid var(--line); border-radius: var(--r-10); background: var(--surface); padding: var(--sp-12); }
+.schedule-form { display: flex; flex-direction: column; gap: var(--sp-8); }
+.schedule-form label { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; font-size: var(--font-11); color: var(--muted); }
+.schedule-form input, .schedule-form textarea, .schedule-form select { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-6); padding: var(--sp-8); color: var(--ink); background: var(--surface); font: inherit; }
+.schedule-form-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-8); }
+.schedule-form small { color: var(--faint); }
+.schedule-list { display: flex; flex-direction: column; gap: var(--sp-8); }
+.schedule-card { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-12); }
+.schedule-card p { margin: var(--space-4) 0; color: var(--muted); font-size: var(--font-11); }
+.schedule-card .schedule-prompt { color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.schedule-card .schedule-failure { color: var(--danger, #a83232); font-weight: 600; }
+.schedule-edit { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); margin-top: var(--sp-8); }
+.schedule-edit label { display: flex; flex-direction: column; gap: var(--space-4); color: var(--muted); font-size: var(--font-10); }
+.schedule-edit input, .schedule-edit textarea { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-6); padding: var(--sp-8); font: inherit; color: var(--ink); background: var(--surface); }
+.schedule-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-4); }
+.schedule-actions .danger { color: var(--danger, #a83232); }
+@media (max-width: 40em) { .schedule-form-row, .schedule-edit { grid-template-columns: 1fr; } .schedule-card { flex-direction: column; } .schedule-actions { justify-content: flex-start; } }
 
 .metrics-badge { font-style: normal; margin-left: var(--space-4); padding: 0 var(--space-4); border-radius: var(--r-4); background: var(--warn-soft); color: var(--warn-ink); font-size: var(--font-9); }
 

@@ -245,7 +245,9 @@ func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	from := today.AddDate(0, 0, -(days - 1))
 	fromMS := from.UnixMilli()
 	toMS := now.UnixMilli()
-	input, err := m.readWorkbenchMetrics(r, fromMS, toMS-1)
+	// The reporting window is closed at now; usage rows written in this same
+	// millisecond must be included in the cards and detail tables.
+	input, err := m.readWorkbenchMetrics(r, fromMS, toMS)
 	if err != nil {
 		httpserver.WriteError(w, http.StatusInternalServerError, "读取工作台指标失败")
 		return

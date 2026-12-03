@@ -1,4 +1,4 @@
-import { request } from '../api'
+import { getMetrics, request } from '../api'
 import { MobileFiles, SessionFiles, UploadButton } from './SessionFiles'
 import type { UploadedAttachment } from '../fileApi'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -43,11 +43,15 @@ export function Icon({ name, size = 16 }: { name: string; size?: number }): Reac
   return <svg viewBox="0 0 16 16" width={size} height={size} aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">{paths[name] ?? paths.more}</svg>
 }
 
-export function Segmented({ value, onChange }: { value: 'chat' | 'workbench'; onChange: (value: 'chat' | 'workbench') => void }): React.ReactNode {
+export function Segmented({ value, onChange }: { value: 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools'; onChange: (value: 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools') => void }): React.ReactNode {
   return (
     <nav className="nav" aria-label="页面">
       <button type="button" className={`nav-chip ${value === 'chat' ? 'is-active' : ''}`} onClick={() => onChange('chat')}>对话</button>
       <button type="button" className={`nav-chip ${value === 'workbench' ? 'is-active' : ''}`} onClick={() => onChange('workbench')}>工作台</button>
+      <button type="button" className={`nav-chip ${value === 'schedules' ? 'is-active' : ''}`} onClick={() => onChange('schedules')}>调度</button>
+      <button type="button" className={`nav-chip ${value === 'team' ? 'is-active' : ''}`} onClick={() => onChange('team')}>团队与智能体</button>
+      <button type="button" className={`nav-chip ${value === 'tools' ? 'is-active' : ''}`} onClick={() => onChange('tools')}>工具与能力</button>
+      <button type="button" className={`nav-chip ${value === 'settings' ? 'is-active' : ''}`} onClick={() => onChange('settings')}>设置与系统</button>
     </nav>
   )
 }
@@ -1868,9 +1872,34 @@ export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, onW
   const reply = latency('replySpeed', 'reply')
   const ttft = latency('ttft', 'ttft')
   const fresh = data?.series ?? []
+  const [compare, setCompare] = useState<MetricsDashboardData | null>(null)
+  const [compareEnabled, setCompareEnabled] = useState(false)
+  const [alertMetric, setAlertMetric] = useState<'failures' | 'replyP90' | 'ttftP90'>(() => {
+    const stored = localStorage.getItem('simo.metrics.alertMetric')
+    return stored === 'replyP90' || stored === 'ttftP90' ? stored : 'failures'
+  })
+  const [alertLimit, setAlertLimit] = useState(() => Number(localStorage.getItem('simo.metrics.failureAlert') ?? 0))
+  useEffect(() => {
+    if (!compareEnabled) return
+    let cancelled = false
+    void getMetrics(windowKind === '7d' ? '30d' : '7d').then((value) => { if (!cancelled) setCompare(value as MetricsDashboardData) }).catch(() => { if (!cancelled) setCompare(null) })
+    return () => { cancelled = true }
+  }, [windowKind, compareEnabled])
+  const exportRows = (): void => {
+    if (!data) return
+    const fields = ['date','messages','turns','tasks','failures','totalTokens']
+    const csv = [fields.join(','), ...fresh.map(day => fields.map(field => JSON.stringify((day as unknown as Record<string, unknown>)[field] ?? '')).join(','))].join('\r\n')
+    const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }))
+    const link = document.createElement('a'); link.href = url; link.download = `simo-metrics-${data.range}-${data.timezone.replaceAll('/', '-')}.csv`; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  const setFailureAlert = (value: number): void => { setAlertLimit(value); localStorage.setItem('simo.metrics.failureAlert', String(value)) }
+  const setAlertTarget = (value: 'failures' | 'replyP90' | 'ttftP90'): void => { setAlertMetric(value); localStorage.setItem('simo.metrics.alertMetric', value) }
+  const alertValue = alertMetric === 'failures' ? data?.totals.failures : alertMetric === 'replyP90' ? data?.totals.durationP90Ms : data?.totals.ttftP90Ms
+  const alertLabel = alertMetric === 'failures' ? '失败数' : alertMetric === 'replyP90' ? '回复耗时 p90' : 'TTFT p90'
   return (
     <section className="metrics-dashboard" aria-label="指标仪表盘">
-      <div className="metrics-head"><div><h3 className="insp-label">指标仪表盘</h3><p className="insp-text">{data ? `${data.range} · ${data.timezone} · ${new Date(data.from).toLocaleDateString('zh-CN')} → ${new Date(data.to).toLocaleString('zh-CN')}${data.partialToday ? ' · 今日未完整' : ''}` : '7/30 天窗口 · 只读聚合'}</p></div><div className="metrics-window" role="group" aria-label="指标窗口"><button type="button" className={windowKind === '7d' ? 'active' : ''} onClick={() => onWindowChange?.('7d')}>7天</button><button type="button" className={windowKind === '30d' ? 'active' : ''} onClick={() => onWindowChange?.('30d')}>30天</button></div></div>
+      <div className="metrics-head"><div><h3 className="insp-label">指标仪表盘</h3><p className="insp-text">{data ? `${data.range} · ${data.timezone} · ${new Date(data.from).toLocaleDateString('zh-CN')} → ${new Date(data.to).toLocaleString('zh-CN')}${data.partialToday ? ' · 今日未完整' : ''}` : '7/30 天窗口 · 只读聚合'}</p></div><div className="metrics-head-actions"><div className="metrics-window" role="group" aria-label="指标窗口"><button type="button" className={windowKind === '7d' ? 'active' : ''} onClick={() => onWindowChange?.('7d')}>7天</button><button type="button" className={windowKind === '30d' ? 'active' : ''} onClick={() => onWindowChange?.('30d')}>30天</button></div><button type="button" className="btn sm" onClick={() => setCompareEnabled(value => !value)} aria-pressed={compareEnabled}>{compareEnabled ? '关闭对比' : '对比周期'}</button><button type="button" className="btn sm" onClick={exportRows} disabled={!data}>导出 CSV</button><button type="button" className="btn sm" onClick={onRetry} disabled={!onRetry}>刷新指标</button></div></div>
+      {alertLimit > 0 && alertValue != null && alertValue >= alertLimit && <p className="metrics-alert" role="alert">{alertLabel}达到告警阈值：{alertValue} / {alertLimit}</p>}
       {state === 'loading' && <LoadingState label="指标加载中…" />}
       {state === 'error' && <ErrorState title="指标加载失败" onRetry={onRetry} />}
       {state === 'empty' && <EmptyState title="窗口内暂无指标" description="有 turn/消息/任务后这里会显示聚合数据。" />}
@@ -1887,6 +1916,7 @@ export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, onW
             <div className="metric-card"><span>TTFT p50 / p90</span><b>{ttft.value}</b><small>{ttft.note}</small></div>
           </div>
           <div className="section-title"><h2>每日趋势</h2><span>{fresh.length} 天</span></div>
+          <div className="metrics-compare" aria-label="窗口对比"><b>指标告警</b><label>监测项<select aria-label="告警指标" value={alertMetric} onChange={e=>setAlertTarget(e.target.value as 'failures'|'replyP90'|'ttftP90')}><option value="failures">失败数</option><option value="replyP90">回复耗时 p90</option><option value="ttftP90">TTFT p90</option></select></label><label>阈值<input aria-label="告警阈值" type="number" min="0" value={alertLimit} onChange={e => setFailureAlert(Math.max(0, Number(e.target.value)))} /><small>0 表示关闭</small></label>{compareEnabled && <div className="metrics-compare-table"><b>窗口对比</b>{!compare ? <span role="status">正在读取对比周期…</span> : <table aria-label="指标窗口对比"><thead><tr><th>指标</th><th>{data?.range ?? windowKind}</th><th>{compare.range}</th></tr></thead><tbody>{([['消息', data?.totals.messages, compare.totals.messages], ['任务', data?.totals.tasks, compare.totals.tasks], ['失败', data?.totals.failures, compare.totals.failures], ['Token', data?.totals.totalTokens, compare.totals.totalTokens], ['回复 p50 (ms)', data?.totals.durationP50Ms, compare.totals.durationP50Ms], ['TTFT p50 (ms)', data?.totals.ttftP50Ms, compare.totals.ttftP50Ms]] as Array<[string, number | null | undefined, number | null | undefined]>).map(([label,current,previous])=><tr key={label}><th>{label}</th><td>{current ?? '无样本'}</td><td>{previous ?? '无样本'}</td></tr>)}</tbody></table>}</div>}</div>
           {fresh.length === 0 ? <EmptyState title="暂无趋势数据" /> : <div className="metrics-bars">{fresh.map((day) => { const max = Math.max(1, ...fresh.map((item) => item.messages)); return <div className="metrics-bar" key={day.date}><i style={{ height: `${Math.max(day.messages === 0 ? 1 : 4, Math.round(day.messages / max * 80))}px` }} /><span>{day.date.slice(5)}</span></div> })}</div>}
           <div className="section-title"><h2>任务质量</h2><span>分母为 0 不计算</span></div>
           <div className="metrics-rates">
