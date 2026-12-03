@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +25,11 @@ func p9Request(t *testing.T, mux http.Handler, method, route string, body any, w
 	if err != nil {
 		t.Fatal(err)
 	}
+	return p9RawRequest(t, mux, method, route, raw, want)
+}
+
+func p9RawRequest(t *testing.T, mux http.Handler, method, route string, raw []byte, want int) map[string]any {
+	t.Helper()
 	request := httptest.NewRequest(method, "http://127.0.0.1:8787"+route, bytes.NewReader(raw))
 	request.RemoteAddr = "127.0.0.1:3100"
 	output := httptest.NewRecorder()
@@ -36,6 +42,62 @@ func p9Request(t *testing.T, mux http.Handler, method, route string, body any, w
 		t.Fatal(err)
 	}
 	return result
+}
+
+func TestIntegrationP9CatalogRejectsIndeterminateRequestsAndScopesModelDocumentationToTheOwningAgent(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	const base = "/api/capabilities"
+	const id = "skill.handoff-review"
+	for _, tc := range []struct {
+		method, route, raw, problem string
+		status                      int
+	}{
+		{"GET", "?limit=101", "", "页大小或预算", 400},
+		{"GET", "?q=" + strings.Repeat("x", 201), "", "搜索条件过长", 400},
+		{"PUT", "/" + id, `{"enabled":true} {}`, "必须是布尔值", 400},
+		{"PUT", "/" + id, `{"enabled":true,"unexpected":0}`, "必须是布尔值", 400},
+		{"PUT", "/does-not-exist", `{"enabled":true}`, "能力不存在", 404},
+		{"PUT", "/mcp/does-not-exist", `{"enabled":true}`, "MCP 服务不存在", 404},
+		{"PUT", "/mcp/does-not-exist", `{}`, "必须是布尔值", 400},
+		{"POST", "/mcp/does-not-exist/check", "", "MCP 服务不存在", 404},
+		{"POST", "/read/run", `{"sessionId":"missing-session","arguments":{}}`, "会话不存在", 404},
+		{"POST", "/read/run", `{"arguments":[],"sessionId":"main"}`, "请求体必须是能力参数", 400},
+		{"POST", "/actions_describe/run", `{}`, "不提供直接执行入口", 403},
+	} {
+		response := p9RawRequest(t, mux, tc.method, base+tc.route, []byte(tc.raw), tc.status)
+		if !strings.Contains(fmt.Sprint(response["error"]), tc.problem) {
+			t.Fatalf("%s %s returned an unrelated error: %v", tc.method, tc.route, response)
+		}
+	}
+
+	if err := site.db.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE sessions SET owner_agent_id=? WHERE id=?`, "agent:ledger", site.work)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const contents = "核对签收单后记录批准人。"
+	p9InstallSkill(t, site.chat.sandbox.Home, "handoff-review", "---\nname: Handoff review\ndescription: Confirm handoff\nscope: agent\nscopeId: agent:ledger\npermissions: [workspace-read]\n---\n"+contents)
+	p9Request(t, mux, "POST", base+"/refresh", nil, 200)
+	p9Request(t, mux, "PUT", base+"/"+id, map[string]any{"enabled": true}, 200)
+	run := func(session, tool, payload string) string {
+		return site.chat.executeTool(t.Context(), session, llm.ToolCall{Function: llm.FunctionCall{Name: tool, Arguments: payload}})
+	}
+	if result := run("main", "catalog_load", `{"id":"`+id+`"}`); !strings.Contains(result, "catalog_not_found") || strings.Contains(result, contents) {
+		t.Fatalf("another agent could load the private Skill: %q", result)
+	}
+	result := run(site.work, "catalog_load", `{"id":"`+id+`","include":["permissions"]}`)
+	if strings.Contains(result, contents) || !strings.Contains(result, "workspace-read") || !strings.Contains(result, id) {
+		t.Fatalf("owner could not request only the metadata it needed: %q", result)
+	}
+	if result := run(site.work, "catalog_search", `{"query":"x"}`); !strings.Contains(result, "bad_arguments") {
+		t.Fatalf("invalid model vocabulary appeared to return an empty search: %q", result)
+	}
+	if result := run(site.work, "catalog_load", `{"id":"`+id+`","offset":-1}`); !strings.Contains(result, "bad_arguments") {
+		t.Fatalf("invalid cursor appeared to select a valid chunk: %q", result)
+	}
 }
 
 func p9InstallSkill(t *testing.T, home, id, body string) {

@@ -73,17 +73,38 @@ func checkBackupLayout(cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	// The lease lives beside the configured database path. Resolve the parent so
+	// a directory alias cannot place that lease inside a tree we will replace.
+	physicalParent, err := filepath.EvalSymlinks(filepath.Dir(database))
+	if err != nil {
+		return err
+	}
+	physical := filepath.Join(physicalParent, filepath.Base(database))
 	for _, root := range backupRoots(cfg) {
 		dir, err := filepath.Abs(root.path)
 		if err != nil {
 			return err
 		}
-		relative, err := filepath.Rel(dir, database)
-		if err == nil && filepath.IsLocal(relative) {
+		if backupContainsPath(dir, database) {
+			return errors.New("数据库必须位于工作区、产物和技能目录之外，才能安全备份与恢复")
+		}
+		physicalRoot, err := filepath.EvalSymlinks(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if backupContainsPath(physicalRoot, physical) {
 			return errors.New("数据库必须位于工作区、产物和技能目录之外，才能安全备份与恢复")
 		}
 	}
 	return nil
+}
+
+func backupContainsPath(root, target string) bool {
+	relative, err := filepath.Rel(root, target)
+	return err == nil && filepath.IsLocal(relative)
 }
 
 func operationID(kind string) string {
