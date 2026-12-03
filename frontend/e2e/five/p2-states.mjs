@@ -111,17 +111,15 @@ export async function run({page,baseURL,check,snapshot}) {
       assert.equal(createdTasks.length,1)
       const id=createdTasks[0].id
       const target='/api/tasks/'+id+'?sessionId='+session
-      const sampleInterface=(async()=>{
-        const deadline=Date.now()+14000
-        while(Date.now()<deadline){
-          const {task}=await read(target)
-          if(task.status==='running' && task.progress===40) return Date.now()
-          await wait(30)
-        }
-        return null
-      })()
-      await inspector.locator('button[data-tab="tasks"]:not([aria-disabled="true"])').click()
       const card=inspector.locator('button.task-card[data-task-id="'+id+'"]')
+      const overviewCard=inspector.locator('button.exec-row[data-task-id="'+id+'"]')
+      // The first accepted write and the user's fresh projection are distinct. In that interval
+      // the tasks button can still show the preceding empty view.
+      await card.or(overviewCard).waitFor()
+      if(await inspector.getAttribute('data-tab')!=='tasks') {
+        await inspector.locator('button[data-tab="tasks"]:not([aria-disabled="true"])').click()
+      }
+      await inspector.and(page.locator('[data-tab="tasks"]')).waitFor()
       await card.waitFor()
       await inspector.evaluate((element,id)=>{
         const times={}
@@ -133,7 +131,13 @@ export async function run({page,baseURL,check,snapshot}) {
         new MutationObserver(sample).observe(element,{childList:true,attributes:true,subtree:true})
         window.qaTaskProgressSamples=times
       },id)
-      const api40At=await sampleInterface
+      let api40At
+      const deadline=Date.now()+14000
+      while(!api40At && Date.now()<deadline){
+        const {task}=await read(target)
+        if(task.status==='running' && task.progress===40) api40At=Date.now()
+        else await wait(100)
+      }
       assert(api40At,'没有从正式任务接口读到正在运行的 40%')
       const progressEvents=archive.prepare(`SELECT id,at,json_extract(payload,'$.progress') AS progress FROM events
         WHERE type='task.progress' AND json_extract(payload,'$.taskId')=? ORDER BY id`).all(id)
