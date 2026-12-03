@@ -104,6 +104,33 @@ func TestUnitP8ArchiveExtractionLeavesExistingEntriesAndReportsUnknownCompressio
 	}
 }
 
+func TestUnitP8ArchiveWriterRejectsConflictingDirectorySpellings(t *testing.T) {
+	dir := t.TempDir()
+	image := filepath.Join(dir, "image.db")
+	if err := os.WriteFile(image, []byte("database snapshot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Independent roots exercise archive naming on case-insensitive hosts.
+	var roots []archiveRoot
+	for _, name := range []struct{ directory, file string }{{"Reports", "budget.csv"}, {"reports", "spend.csv"}} {
+		source := t.TempDir()
+		if err := os.Mkdir(filepath.Join(source, name.directory), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(source, name.directory, name.file), []byte("portable content"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, archiveRoot{"workspace", source})
+	}
+	if _, err := writeBackup(t.Context(), filepath.Join(dir, "bad.zip"), image, roots); !errors.Is(err, errArchivePathConflict) {
+		t.Fatalf("archive writer accepted conflicting directory spellings: %v", err)
+	}
+	roots[1].name = "artifacts"
+	if _, err := writeBackup(t.Context(), filepath.Join(dir, "good.zip"), image, roots); err != nil {
+		t.Fatalf("archive writer rejected valid names in separate roots: %v", err)
+	}
+}
+
 type unitZipNoCompress struct{ io.Writer }
 
 func (*unitZipNoCompress) Close() error { return nil }

@@ -28,6 +28,8 @@ const (
 	maxManifest    = 16 << 20
 )
 
+var errArchivePathConflict = errors.New("备份中的路径在其他操作系统上会合并或冲突")
+
 type backupSummary struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
@@ -95,6 +97,9 @@ func (a *archiveWriter) addSources(ctx context.Context, dbImage string, roots []
 		if err := a.addTree(ctx, root); err != nil {
 			return err
 		}
+	}
+	if err := checkArchivePaths(a.manifest.Files); err != nil {
+		return err
 	}
 	sort.Slice(a.manifest.Files, func(i, j int) bool { return a.manifest.Files[i].Path < a.manifest.Files[j].Path })
 	raw, err := json.Marshal(a.manifest)
@@ -244,6 +249,38 @@ func validArchiveName(name string) bool {
 	return true
 }
 
+func checkArchivePaths(files []backupFile) error {
+	type archivePath struct{ original, key string }
+	paths := make([]archivePath, 0, len(files))
+	for _, file := range files {
+		// Sort a directory and its descendants together. A slash normally sorts
+		// after some valid filename characters, such as the dash in "team-old".
+		key := strings.ReplaceAll(strings.ToLower(file.Path), "/", "\x00")
+		paths = append(paths, archivePath{file.Path, key})
+	}
+	sort.Slice(paths, func(i, j int) bool { return paths[i].key < paths[j].key })
+	for i := 1; i < len(paths); i++ {
+		if archivePathsConflict(paths[i-1].original, paths[i].original) {
+			return errArchivePathConflict
+		}
+	}
+	return nil
+}
+
+func archivePathsConflict(first, second string) bool {
+	for {
+		left, leftRest, leftDir := strings.Cut(first, "/")
+		right, rightRest, rightDir := strings.Cut(second, "/")
+		if strings.ToLower(left) != strings.ToLower(right) {
+			return false
+		}
+		if left != right || !leftDir || !rightDir {
+			return true
+		}
+		first, second = leftRest, rightRest
+	}
+}
+
 func readBackupManifest(arch *zip.ReadCloser) (backupManifest, error) {
 	var manifest backupManifest
 	if len(arch.File) == 0 || len(arch.File) > maxBackupFiles+1 {
@@ -300,6 +337,9 @@ func verifyBackup(ctx context.Context, archive, into string) (string, error) {
 	}
 	if expected["simo.db"].Path != "simo.db" {
 		return "", errors.New("备份缺少 SQLite 快照")
+	}
+	if err := checkArchivePaths(manifest.Files); err != nil {
+		return "", err
 	}
 	skippedManifest := false
 	for _, file := range arch.File {
