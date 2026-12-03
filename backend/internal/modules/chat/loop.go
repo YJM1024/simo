@@ -632,7 +632,7 @@ func (m *Module) streamModel(ctx context.Context, active *activeTurn, userText s
 		req := llm.ChatRequest{
 			Model:           m.provider.ModelName(),
 			Messages:        messages,
-			Tools:           m.tools,
+			Tools:           m.toolsForSession(ctx, active.SessionID),
 			ReasoningEffort: m.effortForRole("secretary"),
 			MaxTokens:       m.maxOutputTokens,
 		}

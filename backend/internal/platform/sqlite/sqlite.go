@@ -43,8 +43,9 @@ type DB struct {
 	db      *sql.DB
 	writeMu sync.Mutex
 
-	lockPath string
-	lockFile *os.File
+	lockPath     string
+	lockFile     *os.File
+	beforeUnlock func() error
 
 	closeOnce sync.Once
 	closeErr  error
@@ -65,7 +66,23 @@ func OpenWithConnector(path string, connect func(driver, dsn string) (*sql.DB, e
 	return openWithConnector(path, connect, processAlive)
 }
 
+// OpenAfterLock runs maintenance with exclusive ownership of the database path
+// before SQLite opens the replacement database or its sidecars.
+func OpenAfterLock(path string, initialize func(string) error) (*DB, error) {
+	return OpenWithMaintenance(path, initialize, nil)
+}
+
+// OpenWithMaintenance keeps the lease through shutdown recovery. The callback
+// runs after the SQL connection closes, while the original file lock is held.
+func OpenWithMaintenance(path string, initialize func(string) error, beforeUnlock func() error) (*DB, error) {
+	return openLocked(path, sql.Open, processAlive, initialize, beforeUnlock)
+}
+
 func openWithConnector(path string, connect func(driver, dsn string) (*sql.DB, error), isProcessAlive func(int) bool) (*DB, error) {
+	return openLocked(path, connect, isProcessAlive, nil, nil)
+}
+
+func openLocked(path string, connect func(driver, dsn string) (*sql.DB, error), isProcessAlive func(int) bool, initialize func(string) error, beforeUnlock func() error) (*DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("解析数据库路径失败: %w", err)
@@ -97,6 +114,14 @@ func openWithConnector(path string, connect func(driver, dsn string) (*sql.DB, e
 		}
 	}
 
+	if initialize != nil {
+		if err := initialize(abs); err != nil {
+			_ = lockFile.Close()
+			_ = os.Remove(lockPath)
+			return nil, err
+		}
+	}
+
 	// modernc.org/sqlite 的 DSN；WAL 让读写不互相阻塞，单写者仍由 Write() 保证。
 	dsn := databaseURI(abs) +
 		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
@@ -105,6 +130,9 @@ func openWithConnector(path string, connect func(driver, dsn string) (*sql.DB, e
 		err = errors.New("连接器未返回数据库")
 	}
 	if err != nil {
+		if beforeUnlock != nil {
+			err = errors.Join(err, beforeUnlock())
+		}
 		_ = lockFile.Close()
 		_ = os.Remove(lockPath)
 		return nil, fmt.Errorf("打开 SQLite 失败: %w", err)
@@ -116,15 +144,17 @@ func openWithConnector(path string, connect func(driver, dsn string) (*sql.DB, e
 	defer cancel()
 	if err := sqlDB.PingContext(ctx); err != nil {
 		_ = sqlDB.Close()
+		if beforeUnlock != nil {
+			err = errors.Join(err, beforeUnlock())
+		}
 		_ = lockFile.Close()
 		_ = os.Remove(lockPath)
 		return nil, fmt.Errorf("连接 SQLite 失败: %w", err)
 	}
 
-	d := &DB{path: abs, db: sqlDB, lockPath: lockPath, lockFile: lockFile}
+	d := &DB{path: abs, db: sqlDB, lockPath: lockPath, lockFile: lockFile, beforeUnlock: beforeUnlock}
 	if err := d.ensureMeta(ctx); err != nil {
-		_ = d.Close()
-		return nil, err
+		return nil, errors.Join(err, d.Close())
 	}
 	return d, nil
 }
@@ -361,6 +391,9 @@ func (d *DB) Close() error {
 			if err := d.db.Close(); err != nil {
 				errs = append(errs, err)
 			}
+		}
+		if d.beforeUnlock != nil {
+			errs = append(errs, d.beforeUnlock())
 		}
 		if d.lockFile != nil {
 			if err := d.lockFile.Close(); err != nil {

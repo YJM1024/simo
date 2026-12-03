@@ -53,9 +53,10 @@ Expand-Archive -Path $Package -DestinationPath $stage -Force
 $manifestPath = Join-Path $stage 'manifest.json'
 if (-not (Test-Path $manifestPath)) { Fail "manifest.json missing in package" }
 $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+if ([string]$manifest.version -notmatch '^[A-Za-z0-9][0-9A-Za-z._-]{0,63}$') { Fail "package has an invalid version identifier" }
 $exeStage = Join-Path $stage 'simo.exe'
 if (-not (Test-Path $exeStage)) { Fail "simo.exe missing in package" }
-if ($manifest.exeSha256 -and ((Get-FileHash -Path $exeStage -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$manifest.exeSha256).ToLowerInvariant())) {
+if (-not $manifest.exeSha256 -or ((Get-FileHash -Path $exeStage -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$manifest.exeSha256).ToLowerInvariant())) {
   Fail "simo.exe sha256 mismatch against manifest"
 }
 if (-not (Test-Path (Join-Path $stage 'start.ps1'))) { Fail "start.ps1 missing in package" }
@@ -106,10 +107,6 @@ Info "data:      $DataDir"
 if ($Start) {
   Info "starting in background ..."
   $startArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $appDir 'start.ps1'),'-DataDir',$DataDir,'-Listen',("127.0.0.1:" + $Port),'-Background')
-  # first run without an apiKey must fall back to mock, otherwise start fails with "real mode needs API key"
-  $hasKey = $false
-  try { $cfgObj = Get-Content $cfg -Raw | ConvertFrom-Json; $hasKey = [bool]$cfgObj.apiKey } catch { $hasKey = $false }
-  if (-not $hasKey) { $startArgs += @('-Model','mock'); Info "no apiKey found; starting in mock mode" }
   & powershell @startArgs
   if ($LASTEXITCODE -ne 0) { Fail "start.ps1 failed (exit $LASTEXITCODE)" }
 }

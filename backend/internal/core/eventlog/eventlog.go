@@ -57,10 +57,17 @@ const (
 	TypeUsageRecorded  = "usage.recorded"
 
 	// M9 审计（log-only；不广播到 WS）。
-	TypeToolCall          = "tool.call"
-	TypeActionExecuted    = "action.executed"
-	TypeViewBindingDenied = "view.binding.denied"
-	TypePermissionChange  = "permission.changed"
+	TypeToolCall              = "tool.call"
+	TypeActionExecuted        = "action.executed"
+	TypeViewBindingDenied     = "view.binding.denied"
+	TypePermissionChange      = "permission.changed"
+	TypeApprovalResolved      = "approval.resolved"
+	TypeModelSelectionChanged = "system.model.changed"
+	TypeBackupCreated         = "system.backup.created"
+	TypeBackupStaged          = "system.backup.staged"
+	TypeBackupApplied         = "system.backup.applied"
+	TypeCapabilityChanged     = "capability.changed"
+	TypeCapabilityRefresh     = "capability.refresh"
 
 	// M26 视图（广播到 WS）。
 	TypeViewUpdated       = "view.updated"
@@ -135,10 +142,17 @@ var persistedTypes = map[string]struct{}{
 	TypeDecisionRecord: {},
 	TypeUsageRecorded:  {},
 
-	TypeToolCall:          {},
-	TypeActionExecuted:    {},
-	TypeViewBindingDenied: {},
-	TypePermissionChange:  {},
+	TypeToolCall:              {},
+	TypeActionExecuted:        {},
+	TypeViewBindingDenied:     {},
+	TypePermissionChange:      {},
+	TypeApprovalResolved:      {},
+	TypeModelSelectionChanged: {},
+	TypeBackupCreated:         {},
+	TypeBackupStaged:          {},
+	TypeBackupApplied:         {},
+	TypeCapabilityChanged:     {},
+	TypeCapabilityRefresh:     {},
 
 	TypeViewUpdated:        {},
 	TypeViewRender:         {},

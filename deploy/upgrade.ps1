@@ -76,9 +76,12 @@ $manifestPath = Join-Path $stage 'manifest.json'
 if (-not (Test-Path $manifestPath)) { Fail "manifest.json missing in package" }
 $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
 $newVersion = [string]$manifest.version
+if ($newVersion -notmatch '^[A-Za-z0-9][0-9A-Za-z._-]{0,63}$') { Fail "package has an invalid version identifier" }
+if ($newVersion -eq [string]$cur.version) { Fail "package version already installed: $newVersion" }
+if (-not (Test-Path (Join-Path $stage 'start.ps1'))) { Fail "start.ps1 missing in package" }
 $exeStage = Join-Path $stage 'simo.exe'
 if (-not (Test-Path $exeStage)) { Fail "simo.exe missing in package" }
-if ($manifest.exeSha256 -and ((Get-FileHash -Path $exeStage -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$manifest.exeSha256).ToLowerInvariant())) {
+if (-not $manifest.exeSha256 -or ((Get-FileHash -Path $exeStage -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$manifest.exeSha256).ToLowerInvariant())) {
   Fail "simo.exe sha256 mismatch against manifest"
 }
 Info "target version: $newVersion (current: $($cur.version))"
@@ -101,7 +104,7 @@ if (-not $SkipBackup -and (Test-Path $backupPs1)) {
   }
   Info ("backup: " + $backupZip)
 } elseif (-not $SkipBackup) {
-  Info "backup.ps1 not found; continuing WITHOUT a data backup"
+  Fail "backup.ps1 missing; the data snapshot is required before an upgrade"
 }
 
 # ---------------------------------------------------------------- install new version
@@ -114,13 +117,11 @@ $prevRecord = [ordered]@{
   version = [string]$cur.version; appDir = [string]$cur.appDir; dataDir = $DataDir; port = $Port
   backup = $backupZip; savedAt = (Get-Date).ToString('o')
 }
-$prevRecord | ConvertTo-Json -Depth 4 | Set-Content -Path $previousPath -Encoding UTF8
 
 $record = [ordered]@{
   version = $newVersion; appDir = $newApp; dataDir = $DataDir; port = $Port
   installedAt = (Get-Date).ToString('o'); package = $Package; previousVersion = [string]$cur.version
 }
-$record | ConvertTo-Json -Depth 4 | Set-Content -Path $currentPath -Encoding UTF8
 $logLine = (Get-Date).ToString('o') + " upgrade " + $cur.version + " -> " + $newVersion + " package=" + $Package + " backup=" + $backupZip
 Add-Content -Path (Join-Path $InstallDir 'upgrades.log') -Value $logLine -Encoding UTF8
 
@@ -130,33 +131,32 @@ $smokeOk = $false
 if (Test-Path $newStart) {
   Info "smoke: starting $newVersion in background on 127.0.0.1:$Port ..."
   $startArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$newStart,'-DataDir',$DataDir,'-Listen',("127.0.0.1:" + $Port),'-Background')
-  # no apiKey => start smoke in mock mode (same fallback as install.ps1)
-  $hasKey = $false
-  $cfgFile = Join-Path $DataDir 'config.local.json'
-  try { $cfgObj = Get-Content $cfgFile -Raw | ConvertFrom-Json; $hasKey = [bool]$cfgObj.apiKey } catch { $hasKey = $false }
-  if (-not $hasKey) { $startArgs += @('-Model','mock'); Info "no apiKey found; smoke in mock mode" }
   & powershell @startArgs
   $smokeOk = ($LASTEXITCODE -eq 0)
   & powershell -NoProfile -ExecutionPolicy Bypass -File $newStart -Stop -DataDir $DataDir
 } else {
-  Info "warning: start.ps1 missing in new version; skipping smoke test"
-  $smokeOk = $true
+  Info "start.ps1 missing after install; smoke test failed"
 }
 
 if (-not $smokeOk) {
   Write-Host "[upgrade] smoke test FAILED for $newVersion"
   if (-not $NoAutoRollback) {
     Info "automatic rollback ..."
-    $prevRecord | ConvertTo-Json -Depth 4 | Set-Content -Path $currentPath -Encoding UTF8
-    if ($backupZip -and (Test-Path $restorePs1)) {
-      & powershell -NoProfile -ExecutionPolicy Bypass -File $restorePs1 -Backup $backupZip -DataDir $DataDir -Force
+    if (-not $backupZip -or -not (Test-Path $restorePs1)) {
+      Fail "smoke test failed; current version is unchanged, but automatic data recovery requires a backup"
     }
-    Info "rolled back to $($cur.version); data restored from backup (if any)"
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $restorePs1 -Backup $backupZip -DataDir $DataDir -Force
+    if ($LASTEXITCODE -ne 0) { Fail "smoke failed and data recovery failed; restore $backupZip before restarting" }
+    Info "smoke failed; data restored from backup and current version remains $($cur.version)"
     exit 1
   }
   Fail "smoke test failed; previous current.json kept in $previousPath (data backup: $backupZip)"
 }
 
+$prevRecord | ConvertTo-Json -Depth 4 | Set-Content -Path $previousPath -Encoding UTF8
+$currentCandidate = $currentPath + '.candidate'
+$record | ConvertTo-Json -Depth 4 | Set-Content -Path $currentCandidate -Encoding UTF8
+[System.IO.File]::Replace($currentCandidate, $currentPath, $null)
 Info ("upgraded " + $cur.version + " -> " + $newVersion)
 if ($backupZip) { Info ("data backup: " + $backupZip + "  (rollback: deploy\upgrade.ps1 -Rollback -InstallDir `"" + $InstallDir + "`")") }
 Info ("start: " + (Join-Path $InstallDir 'start.cmd'))

@@ -21,8 +21,8 @@
 
 param(
   [string]$Listen = '127.0.0.1:8787',
-  [ValidateSet('real', 'mock')]
-  [string]$Model = 'real',
+  [ValidateSet('auto', 'real', 'mock')]
+  [string]$Model = 'auto',
   [string]$DataDir = '',
   [string]$Exe = '',
   [switch]$Background,
@@ -172,7 +172,29 @@ $outLog = Join-Path $LogDir ("simo-" + $stamp + ".out.log")
 $errLog = Join-Path $LogDir ("simo-" + $stamp + ".err.log")
 
 $env:SIMO_HOME = $DataDir
-if ($Model -eq 'mock') { $env:SIMO_MODEL = 'mock'; $env:SIMO_LLM = 'mock' } else { $env:SIMO_MODEL = 'real' }
+$argList = @('serve', '-addr', $Listen)
+if ($Model -ne 'auto') {
+  $argList += @('-model', $Model)
+} elseif (-not $env:SIMO_MODEL -and -not $env:SIMO_LLM -and -not $env:SIMO_API_KEY -and
+          -not $env:DEEPSEEK_API_KEY -and -not $env:SIMO_CONFIG -and
+          -not (Test-Path -LiteralPath (Join-Path $DataDir 'model.local.json'))) {
+  $configPath = Join-Path $DataDir 'config.local.json'
+  if (-not (Test-Path -LiteralPath $configPath)) {
+    # A first launch records mock mode as a preference, so Settings can change it.
+    [System.IO.File]::WriteAllText($configPath, '{"modelMode":"mock"}', (New-Object System.Text.UTF8Encoding($false)))
+  } else {
+    try {
+      $configured = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+      if (-not $configured.apiKey -and -not $configured.modelMode -and -not $configured.llm -and
+          $configured.model -notin @('mock', 'real')) {
+        # Keep legacy, unstamped portable installations usable without a key.
+        $argList += @('-model', 'mock')
+      }
+    } catch {
+      # The service reports invalid configuration through its startup log.
+    }
+  }
+}
 
 Write-Host "[start] Simo"
 Write-Host "        exe:   $exePath"
@@ -181,7 +203,6 @@ Write-Host "        model: $Model"
 Write-Host "        url:   http://${listenHost}:$port"
 Write-Host "        logs:  $LogDir"
 
-$argList = @('serve', '-addr', $Listen, '-model', $Model)
 $proc = Start-Process -FilePath $exePath -ArgumentList $argList -WorkingDirectory $DataDir `
   -RedirectStandardOutput $outLog -RedirectStandardError $errLog -WindowStyle Hidden -PassThru
 

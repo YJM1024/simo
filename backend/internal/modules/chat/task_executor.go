@@ -60,7 +60,7 @@ func (m *Module) executeTask(ctx context.Context, request coretask.ExecutionRequ
 	messages = append(messages, llm.Message{Role: "system", Content: m.taskExecutionContext(ctx, request)})
 	messages = append(messages, llm.Message{Role: "user", Content: taskExecutionPrompt(request)})
 
-	tools := m.tools
+	tools := m.toolsForSession(ctx, request.Task.SessionID)
 	if !taskNeedsTools(request) {
 		tools = nil
 	}

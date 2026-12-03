@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"simo/internal/core/eventlog"
 	"simo/internal/platform/clock"
 	"simo/internal/platform/httpserver"
 )
@@ -45,7 +46,7 @@ func (e *approvalWriteError) Error() string { return e.cause.Error() }
 func (e *approvalWriteError) Unwrap() error { return e.cause }
 
 func (m *Module) createApproval(ctx context.Context, sessionID, tool string, args map[string]any, risk, sandbox string) (Approval, error) {
-	raw, err := json.Marshal(args)
+	raw, err := m.encodeApprovalArguments(canonicalToolName(tool), args)
 	if err != nil {
 		return Approval{}, err
 	}
@@ -151,7 +152,7 @@ func (m *Module) getApproval(ctx context.Context, id string) (Approval, error) {
 }
 
 func (m *Module) handleApprovals(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !isLoopbackRequest(r) && !httpserver.IsOperator(r) {
 		httpserver.WriteError(w, http.StatusForbidden, "审批接口仅允许本机访问")
 		return
 	}
@@ -167,7 +168,7 @@ func (m *Module) handleApprovals(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleApprovalGet(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !isLoopbackRequest(r) && !httpserver.IsOperator(r) {
 		httpserver.WriteError(w, http.StatusForbidden, "审批接口仅允许本机访问")
 		return
 	}
@@ -181,7 +182,7 @@ func (m *Module) handleApprovalGet(w http.ResponseWriter, r *http.Request) {
 
 // handleApprovalDecision 是唯一能放行 ask 工具的地方；仅 loopback。
 func (m *Module) handleApprovalDecision(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !isLoopbackRequest(r) && !httpserver.IsOperator(r) {
 		httpserver.WriteError(w, http.StatusForbidden, "审批接口仅允许本机访问")
 		return
 	}
@@ -233,6 +234,9 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 	}
 	if err != nil {
 		return Approval{}, err
+	}
+	if decision == "allow_session" && isExternalMCP(canonicalToolName(approval.Tool)) {
+		return Approval{}, &actionError{Code: "APPROVAL_ONCE_REQUIRED", Status: http.StatusBadRequest, Message: "MCP 工具必须逐次批准"}
 	}
 	status, state, result := "approved", "executing", ""
 	if decision == "deny" {
@@ -286,7 +290,7 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 		}
 	}
 	approval.Status, approval.Decision, approval.Result, approval.DecidedAt, approval.DecidedBy = status, decision, result, now, actor
-	m.auditEvent(ctx, "approval.resolved", map[string]any{"id": approval.ID, "tool": approval.Tool, "decision": decision, "status": status, "effectiveSandbox": approval.Sandbox, "approvedSandbox": approval.Sandbox, "requestedSandbox": stringArg(args, "sandbox_permissions")})
+	m.auditEvent(ctx, eventlog.TypeApprovalResolved, map[string]any{"id": approval.ID, "sessionId": approval.SessionID, "tool": approval.Tool, "decision": decision, "status": status, "effectiveSandbox": approval.Sandbox, "approvedSandbox": approval.Sandbox, "requestedSandbox": stringArg(args, "sandbox_permissions")})
 	m.appendApprovalReport(ctx, approval, status, result)
 	return approval, nil
 }

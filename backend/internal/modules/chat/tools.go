@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -266,6 +267,13 @@ type toolAuthorization struct {
 func (m *Module) authorizeTool(sessionID, tool string, args map[string]any) toolAuthorization {
 	settings := m.currentPermissions(sessionID)
 	auth := toolAuthorization{allowed: true, sandbox: settings.Sandbox, risk: "R0"}
+	if resolved, handled := m.authorizeRegisteredCapability(sessionID, tool, args, auth); handled {
+		return resolved
+	}
+	if tool == "catalog_list" || tool == "catalog_search" || tool == "catalog_load" {
+		return auth
+	}
+
 	if tool == "actions_describe" {
 		return toolAuthorization{allowed: true, sandbox: settings.Sandbox, risk: "R0"}
 	}
@@ -280,8 +288,17 @@ func (m *Module) authorizeTool(sessionID, tool string, args map[string]any) tool
 			return toolAuthorization{allowed: false, sandbox: settings.Sandbox, risk: "R0",
 				reason: "消息编辑/修改已禁用", code: "edit_disabled"}
 		}
+		if !m.capabilityActionEnabled(definition.Name) {
+			return toolAuthorization{sandbox: settings.Sandbox, risk: definition.Risk, reason: "动作能力已禁用", code: "capability_disabled"}
+		}
+		if isPermissionMutation(definition.Name) {
+			return toolAuthorization{sandbox: settings.Sandbox, risk: definition.Risk, reason: "权限变更需要用户操作", code: "human_decision_required"}
+		}
 		switch definition.Risk {
 		case "R3":
+			if settings.Approval == approvalNever {
+				return toolAuthorization{sandbox: settings.Sandbox, risk: "R3", reason: "never 策略拒绝动作", code: "denied"}
+			}
 			return toolAuthorization{allowed: true, sandbox: settings.Sandbox, risk: "R3", needsApproval: true}
 		case "R4", "R5":
 			return toolAuthorization{allowed: false, sandbox: settings.Sandbox, risk: definition.Risk,
@@ -291,6 +308,12 @@ func (m *Module) authorizeTool(sessionID, tool string, args map[string]any) tool
 	}
 	if definition, ok := coreaction.FindByTool(tool); ok {
 		auth.risk = definition.Risk
+		if !m.capabilityActionEnabled(definition.Name) {
+			return toolAuthorization{sandbox: settings.Sandbox, risk: definition.Risk, reason: "动作能力已禁用", code: "capability_disabled"}
+		}
+		if isPermissionMutation(definition.Name) {
+			return toolAuthorization{sandbox: settings.Sandbox, risk: definition.Risk, reason: "权限变更需要用户操作", code: "human_decision_required"}
+		}
 		switch definition.Risk {
 		case "R3":
 			auth.needsApproval = true
@@ -398,6 +421,10 @@ func isOneStepWider(current, requested string) bool {
 	return okCur && okReq && req == cur+1
 }
 
+func isPermissionMutation(action string) bool {
+	return action == "permission.set" || action == "permission.approve" || action == "permission.deny"
+}
+
 func dangerousCommand(command string) bool {
 	lower := strings.ToLower(command)
 	patterns := []string{
@@ -423,6 +450,15 @@ func (m *Module) executeTool(ctx context.Context, sessionID string, call llm.Too
 			return "Error: 参数不是合法 JSON (code=bad_arguments)：请检查 JSON 后重试"
 		}
 	}
+	if name == "capability_invoke" {
+		id := stringArg(args, "id")
+		parameters, ok := args["arguments"].(map[string]any)
+		if !ok || !isExternalMCP(id) && !strings.HasPrefix(id, "cli_") {
+			return "Error: 只能调用目录内的 CLI 或 MCP 能力 (code=bad_arguments)"
+		}
+		name, args = id, parameters
+		call.Function.Name = id
+	}
 	normalizeToolArgs(name, args)
 	auth := m.authorizeTool(sessionID, name, args)
 	if !auth.allowed {
@@ -430,7 +466,7 @@ func (m *Module) executeTool(ctx context.Context, sessionID string, call llm.Too
 		m.auditToolCall(ctx, sessionID, name, args, auth, result, started)
 		return neutralize.Text(result)
 	}
-	if auth.needsApproval && !auth.escalated && m.currentPermissions(sessionID).Approval != approvalNever &&
+	if auth.needsApproval && !auth.escalated && !isExternalMCP(name) && m.currentPermissions(sessionID).Approval != approvalNever &&
 		m.hasSessionGrant(ctx, sessionID, name, args) {
 		auth.needsApproval = false
 		ctx = withUserDelivery(ctx)
@@ -460,17 +496,17 @@ func (m *Module) auditToolCall(ctx context.Context, sessionID, tool string, args
 	payload := map[string]any{
 		"tool": tool, "sessionId": sessionID, "risk": auth.risk, "sandbox": auth.sandbox,
 		"escalated": auth.escalated, "decision": toolDecision(auth), "durationMs": time.Since(started).Milliseconds(),
-		"args": summarizeArgs(args), "result": truncateRunes(result, 500),
+		"args": summarizeArgs(args), "result": auditToolResult(result),
 	}
 	switch tool {
 	case "web_fetch":
-		payload["url"] = stringArg(args, "url")
+		payload["url"] = auditWebURL(stringArg(args, "url"))
 		payload["domain"] = urlHostKey(stringArg(args, "url"))
 	case "web_search":
-		payload["query"] = stringArg(args, "query")
+		payload["query"] = truncateRunes(redactAuditText(stringArg(args, "query")), 120)
 	}
 	if isFileGenerator(tool) {
-		payload["filename"] = stringArg(args, "filename")
+		payload["filename"] = truncateRunes(redactAuditText(stringArg(args, "filename")), 100)
 	}
 	m.auditEvent(ctx, eventlog.TypeToolCall, payload)
 }
@@ -490,21 +526,81 @@ func summarizeArgs(args map[string]any) string {
 	for key, value := range args {
 		switch key {
 		case "content", "new_string", "old_string":
-			redacted[key] = truncateRunes(fmt.Sprint(value), 200)
+			redacted[key] = truncateRunes(redactAuditText(fmt.Sprint(value)), 200)
 		case "command":
-			redacted[key] = truncateRunes(fmt.Sprint(value), 500)
+			redacted[key] = truncateRunes(redactAuditText(fmt.Sprint(value)), 500)
 		case "code":
-			redacted[key] = truncateRunes(fmt.Sprint(value), 500)
+			redacted[key] = truncateRunes(redactAuditText(fmt.Sprint(value)), 500)
 		default:
-			redacted[key] = value
+			redacted[key] = redactAuditValue(key, value)
 		}
 	}
 	raw, _ := json.Marshal(redacted)
 	return string(raw)
 }
 
+func auditWebURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return ""
+	}
+	parsed.User, parsed.RawQuery, parsed.Fragment, parsed.ForceQuery = nil, "", "", false
+	lowerPath := strings.ToLower(parsed.Path)
+	if len(parsed.Path) > 100 || strings.Contains(lowerPath, "token") || strings.Contains(lowerPath, "secret") ||
+		strings.Contains(lowerPath, "api_key") || strings.Contains(lowerPath, "apikey") {
+		parsed.Path, parsed.RawPath = "", ""
+	}
+	return parsed.String()
+}
+
+var auditSecrets = regexp.MustCompile(`(?i)((?:api[-_ ]?key|access[-_ ]?token|token|secret|password|authorization)["']?\s*[=:]\s*)(?:bearer\s+)?[^&\s,;"']+|\bsk-(?:proj-)?[a-z0-9_-]{12,}`)
+
+func redactAuditText(text string) string {
+	return auditSecrets.ReplaceAllString(text, "${1}[redacted]")
+}
+
+func redactAuditValue(key string, value any) any {
+	lower := strings.ToLower(key)
+	for _, sensitive := range []string{"secret", "password", "token", "apikey", "api_key", "authorization", "credential"} {
+		if strings.Contains(lower, sensitive) {
+			return "[redacted]"
+		}
+	}
+	switch value := value.(type) {
+	case string:
+		if lower == "url" {
+			return auditWebURL(value)
+		}
+		return redactAuditText(value)
+	case map[string]any:
+		out := make(map[string]any, len(value))
+		for name, field := range value {
+			out[name] = redactAuditValue(name, field)
+		}
+		return out
+	case []any:
+		out := make([]any, len(value))
+		for i, field := range value {
+			out[i] = redactAuditValue("", field)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+func auditToolResult(result string) string {
+	return truncateRunes(redactAuditText(result), 500)
+}
+
 // runTool 是已授权/已审批后的实际执行入口。
 func (m *Module) runTool(ctx context.Context, sessionID, tool string, args map[string]any, sandbox string) string {
+	if result, handled := m.runRegisteredCapability(ctx, tool, args); handled {
+		return result
+	}
+	if tool == "catalog_list" || tool == "catalog_search" || tool == "catalog_load" {
+		return m.modelCatalog(ctx, sessionID, tool, args)
+	}
 	if tool == "actions_describe" {
 		name := stringArg(args, "name")
 		if name != "" {
@@ -580,10 +676,8 @@ func (m *Module) runTool(ctx context.Context, sessionID, tool string, args map[s
 		return m.toolMakePDF(ctx, sessionID, args)
 	case "make_docx", "make_xlsx", "make_pptx", "make_image":
 		return m.toolMakeOffice(ctx, sessionID, tool, args)
-	case "web_search":
-		return m.toolWebSearch(ctx, args)
-	case "web_fetch":
-		return m.toolWebFetch(ctx, args)
+	case "web_search", "web_fetch":
+		return m.runPublicWebTool(ctx, sessionID, tool, args)
 	default:
 		return fmt.Sprintf("Error: 未知工具 %s (code=unknown_tool)", tool)
 	}
@@ -591,8 +685,12 @@ func (m *Module) runTool(ctx context.Context, sessionID, tool string, args map[s
 
 func (m *Module) checkApprovalPolicy(sessionID, tool string, args map[string]any, sandbox string) error {
 	name := canonicalToolName(tool)
-	normalizeToolArgs(name, args)
-	auth := m.authorizeTool(sessionID, name, args)
+	_, clean, err := m.approvedMCPArguments(context.Background(), name, args)
+	if err != nil {
+		return err
+	}
+	normalizeToolArgs(name, clean)
+	auth := m.authorizeTool(sessionID, name, clean)
 	if !auth.allowed || m.currentPermissions(sessionID).Approval == approvalNever || (sandbox != "" && auth.sandbox != sandbox) {
 		return errors.New("当前权限已变更，请重新申请")
 	}
@@ -608,6 +706,10 @@ func (m *Module) runApprovedTool(ctx context.Context, tool string, args map[stri
 		return "Error: " + err.Error() + " (code=denied)"
 	}
 	name := canonicalToolName(tool)
+	ctx, args, err := m.approvedMCPArguments(ctx, name, args)
+	if err != nil {
+		return "Error: " + err.Error() + " (code=denied)"
+	}
 	normalizeToolArgs(name, args)
 	if sandbox == "" {
 		sandbox = m.currentPermissions(sessionID).Sandbox

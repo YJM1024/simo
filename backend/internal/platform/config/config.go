@@ -76,6 +76,10 @@ type Config struct {
 	Debug bool
 	// AccessLog 默认开启；每个 HTTP 请求输出一条 info 级访问日志（不记正文与敏感头）。
 	AccessLog bool
+	// AccessToken grants a single operator access when the peer is outside loopback.
+	AccessToken     string
+	ModelModeLocked bool
+	ModelNameLocked bool
 }
 
 // HomeDir 返回 SIMO_HOME（环境变量优先，默认 %USERPROFILE%\.simo）。
@@ -192,8 +196,14 @@ func Parse(args []string) (Config, error) {
 		applyFileConfig(&cfg, fc)
 	}
 
-	// 2) 环境变量覆盖
+	// 2) 用户保存的模型设置，随后由环境变量覆盖。
+	if err := loadModelSelection(&cfg); err != nil {
+		return Config{}, err
+	}
 	applyEnv(&cfg)
+	cfg.ModelModeLocked = modelModeEnvLocked()
+	cfg.ModelNameLocked = strings.TrimSpace(os.Getenv("SIMO_LLM_MODEL")) != ""
+	cfg.AccessToken = strings.TrimSpace(os.Getenv("SIMO_ACCESS_TOKEN"))
 
 	// 3) 命令行 flag（最高优先级）
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
@@ -213,6 +223,14 @@ func Parse(args []string) (Config, error) {
 		return Config{}, fmt.Errorf("参数错误: %w", err)
 	}
 	cfg.LLM.Model = strings.TrimSpace(llmModelFlag)
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "model":
+			cfg.ModelModeLocked = true
+		case "llm-model":
+			cfg.ModelNameLocked = true
+		}
+	})
 
 	if strings.TrimSpace(cfg.Addr) == "" {
 		return Config{}, errors.New("addr 不能为空（示例 127.0.0.1:8787）")
@@ -250,6 +268,9 @@ func Parse(args []string) (Config, error) {
 	}
 
 	// 4) 目录在启动前就绪，并做可写 preflight（SIMO_HOME 只读时清晰失败）。
+	if err := os.MkdirAll(cfg.Home, 0o700); err != nil {
+		return Config{}, fmt.Errorf("创建数据目录失败: %w", err)
+	}
 	for _, dir := range []string{cfg.Home, cfg.ArtifactsDir, cfg.WorkspaceDir, cfg.LogsDir, filepath.Join(cfg.Home, "tmp"), filepath.Dir(cfg.DBPath)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return Config{}, fmt.Errorf("创建目录 %s 失败: %w", dir, err)

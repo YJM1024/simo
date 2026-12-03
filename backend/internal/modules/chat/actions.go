@@ -167,6 +167,10 @@ func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
 			"error": map[string]any{"code": "edit_disabled", "message": "消息编辑/修改已禁用"}})
 		return
 	}
+	if !m.capabilityActionEnabled(def.Name) {
+		httpserver.WriteErrorCode(w, http.StatusForbidden, "capability_disabled", "动作能力已禁用")
+		return
+	}
 	args := map[string]any{}
 	if r.Body != nil {
 		raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -295,7 +299,7 @@ func (m *Module) writeActionError(w http.ResponseWriter, err error) {
 type localDecisionKey struct{}
 
 func localDecisionContext(r *http.Request) context.Context {
-	return context.WithValue(r.Context(), localDecisionKey{}, httpserver.IsLoopbackRequest(r))
+	return context.WithValue(r.Context(), localDecisionKey{}, (httpserver.IsLoopbackRequest(r) || httpserver.IsOperator(r)))
 }
 
 func (m *Module) executeAction(ctx context.Context, sessionID, name string, args map[string]any) (any, error) {
@@ -578,7 +582,9 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 	case "permission.get":
 		return m.permissionPayload(sessionID), nil
 	case "permission.set":
-		m.permissionSet(sessionID, args)
+		if err := m.permissionSet(sessionID, args); err != nil {
+			return nil, err
+		}
 		return m.permissionPayload(sessionID), nil
 	case "permission.approve", "permission.deny":
 		decision := "allow_once"
@@ -716,15 +722,25 @@ func (m *Module) permissionPayload(sessionID string) map[string]any {
 	return map[string]any{"sessionId": sessionID, "sandbox": settings.Sandbox, "approval": settings.Approval}
 }
 
-func (m *Module) permissionSet(sessionID string, args map[string]any) {
+func (m *Module) permissionSet(sessionID string, args map[string]any) error {
 	settings := m.currentPermissions(sessionID)
 	if value := stringArg(args, "sandbox"); value != "" {
+		if !validSandboxMode(value) {
+			return &actionError{Code: "invalid_sandbox", Status: http.StatusBadRequest, Message: "沙盒模式无效"}
+		}
+		if value == sandboxFullAccess && settings.Sandbox != value && !boolArg(args, "confirm") && !boolArg(args, "ack") {
+			return &actionError{Code: "confirmation_required", Status: http.StatusBadRequest, Message: "完整访问需要用户确认"}
+		}
 		settings.Sandbox = value
 	}
 	if value := stringArg(args, "approval"); value != "" {
+		if !validApprovalMode(value) {
+			return &actionError{Code: "invalid_approval", Status: http.StatusBadRequest, Message: "审批策略无效"}
+		}
 		settings.Approval = value
 	}
 	m.perms.set(sessionID, settings)
+	return nil
 }
 
 func (m *Module) statsAction(ctx context.Context, sessionID string, args map[string]any) (any, error) {

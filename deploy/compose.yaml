@@ -36,6 +36,8 @@ services:
       SIMO_HOME: /data
       # 关键：默认 127.0.0.1 只在容器内回环，端口映射会不通
       SIMO_ADDR: 0.0.0.0:8787
+      # Docker bridge connections require an operator credential.
+      SIMO_ACCESS_TOKEN: ${SIMO_ACCESS_TOKEN:-}
       # M1 只有 mock；M2 接真实模型时再改为 real（密钥走 env/挂载，见 README）
       SIMO_MODEL: mock
       TZ: ${TZ:-Asia/Shanghai}
