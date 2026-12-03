@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, codex/simo-last-five]
   pull_request:
   workflow_dispatch:
 
@@ -116,7 +116,7 @@ jobs:
           $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
           $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
           if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required for native Go media tests' }
-          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\ci.ps1 -GoPackageJobs 2 -GoTestTimeout 20m
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\ci.ps1 -GoPackageJobs 2 -GoTestTimeout 20m -GoLayerCoverage
 
       - name: Upload portable package
         if: always()
