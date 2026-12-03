@@ -70,6 +70,14 @@ export async function run({ page, context, check, snapshot }) {
     await button('创建角色触发器').click()
     await members.getByText('deliverable_ready · active').waitFor()
     await snapshot('团队角色触发器恢复')
+    await page.route('**/api/actions/team.trigger.fire', route => route.abort())
+    await button('启动角色交接').click()
+    await page.getByRole('alert').waitFor()
+    await snapshot('团队角色触发器投递错误')
+    await page.unroute('**/api/actions/team.trigger.fire')
+    await button('启动角色交接').click()
+    await members.getByText('deliverable_ready · fired').waitFor()
+    await snapshot('团队角色触发器真实投递')
   } })
 
   await check({ id: 'AC-TEAM-006-02', scope: 'partial', title: '未创建团队时任务板不展示虚构团队任务', run: async () => {

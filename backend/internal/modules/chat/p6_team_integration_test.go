@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -169,6 +170,12 @@ func (g *p6TeamExecutionGate) ExecuteTask(ctx context.Context, request coretask.
 	}
 }
 
+type p6TeamExecutionFailure struct{}
+
+func (p6TeamExecutionFailure) ExecuteTask(context.Context, coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
+	return coretask.ExecutionResult{}, errors.New("fixture executor unavailable")
+}
+
 func (g *p6TeamExecutionGate) unblock() { g.once.Do(func() { close(g.release) }) }
 
 func TestIntegrationP6TeamTasksExecuteInParallelPersistProgressAndCancelByMemberScope(t *testing.T) {
@@ -186,6 +193,28 @@ func TestIntegrationP6TeamTasksExecuteInParallelPersistProgressAndCancelByMember
 	team := sol30Object(t, teamPayload["team"])
 	teamID := stringArg(team, "id")
 	members := i95ChatTeamMembersByRole(t, teamPayload["members"], 2)
+	validAssignments := []any{
+		map[string]any{"memberId": members["researcher"]["id"], "title": "Researcher: verify source evidence"},
+		map[string]any{"memberId": members["builder"]["id"], "title": "Builder: check calculations"},
+	}
+	expectDispatchStatus := func(sessionID, targetTeam string, assignments []any, want int) {
+		t.Helper()
+		_, err := m.executeAction(t.Context(), sessionID, "team.tasks.dispatch", map[string]any{
+			"teamId": targetTeam, "clientMutationId": "p6-invalid",
+			"goal": "invalid request", "assignments": assignments,
+		})
+		var actionErr *actionError
+		if !errors.As(err, &actionErr) || actionErr.Status != want {
+			t.Fatalf("dispatch refusal status=%v, want %d (err=%v)", actionErr, want, err)
+		}
+	}
+	expectDispatchStatus(lead, "missing-team", validAssignments, http.StatusNotFound)
+	expectDispatchStatus("main", teamID, validAssignments, http.StatusForbidden)
+	expectDispatchStatus(lead, teamID, []any{validAssignments[0]}, http.StatusBadRequest)
+	expectDispatchStatus(lead, teamID, []any{validAssignments[0], validAssignments[0]}, http.StatusBadRequest)
+	expectDispatchStatus(lead, teamID, []any{
+		map[string]any{"memberId": "outsider-member", "title": "Outsider"}, validAssignments[1],
+	}, http.StatusForbidden)
 	assignments := []any{
 		map[string]any{"memberId": members["researcher"]["id"], "title": "Researcher: verify source evidence"},
 		map[string]any{"memberId": members["builder"]["id"], "title": "Builder: check calculations"},
@@ -204,6 +233,16 @@ func TestIntegrationP6TeamTasksExecuteInParallelPersistProgressAndCancelByMember
 	replay := dispatch("p6-parallel-main")
 	if replay["batchId"] != first["batchId"] || replay["idempotent"] != true || len(i95ChatItems(t, replay["tasks"], 2)) != 2 {
 		t.Fatalf("same team dispatch did not return the durable idempotent batch: %v", replay)
+	}
+	_, conflictErr := m.executeAction(t.Context(), lead, "team.tasks.dispatch", map[string]any{
+		"teamId": teamID, "clientMutationId": "p6-parallel-main", "goal": "different request body", "assignments": assignments,
+	})
+	var conflictAction *actionError
+	var conflictConv *tasksModule.ConvError
+	if conflictErr == nil || (!errors.As(conflictErr, &conflictAction) && !errors.As(conflictErr, &conflictConv)) ||
+		(conflictAction != nil && conflictAction.Status != http.StatusConflict) ||
+		(conflictConv != nil && conflictConv.Status != http.StatusConflict) {
+		t.Fatalf("idempotency key reused for a different dispatch was not rejected: %v", conflictErr)
 	}
 	idsBySession := make(map[string]string, 2)
 	for _, value := range i95ChatItems(t, first["tasks"], 2) {
@@ -259,6 +298,7 @@ func TestIntegrationP6TeamTasksExecuteInParallelPersistProgressAndCancelByMember
 		awaitChatTest(t, secondGate.entered, "both retryable member tasks enter before cancellation")
 	}
 	for sessionID, taskID := range newIDs {
+		fiveHTTP(t, mux, http.MethodPost, "/api/tasks/"+taskID+"/cancel?sessionId="+url.QueryEscape(lead), nil, http.StatusNotFound)
 		response := fiveHTTP(t, mux, http.MethodPost, "/api/tasks/"+taskID+"/cancel?sessionId="+url.QueryEscape(sessionID), nil, http.StatusOK)
 		cancelled := sol30Object(t, response["task"])
 		if stringArg(cancelled, "status") != coretask.StatusCancelled {
@@ -273,6 +313,46 @@ func TestIntegrationP6TeamTasksExecuteInParallelPersistProgressAndCancelByMember
 		got, err := taskService.Get(t.Context(), taskID)
 		if err != nil || got.SessionID != sessionID || got.Status != coretask.StatusCancelled {
 			t.Fatalf("cancelled member task state = %+v, err=%v", got, err)
+		}
+	}
+
+	failureEvents, unsubscribeFailure := m.events.Subscribe(t.Context())
+	defer unsubscribeFailure()
+	taskService.SetExecutor(p6TeamExecutionFailure{})
+	failed := dispatch("p6-parallel-failure")
+	failedIDs := make(map[string]string, 2)
+	for _, value := range i95ChatItems(t, failed["tasks"], 2) {
+		item := sol30Object(t, value)
+		failedIDs[stringArg(item, "sessionId")] = stringArg(item, "id")
+	}
+	failedReports := make(map[string]bool, 2)
+	for len(failedReports) < 2 {
+		event := awaitChatTest(t, failureEvents, "both member task failures to appear in the durable board")
+		if event.Type != eventlog.TypeTaskUpdated {
+			continue
+		}
+		var payload map[string]any
+		if json.Unmarshal(event.Payload, &payload) == nil && payload["status"] == coretask.StatusFailed {
+			if want := failedIDs[stringArg(payload, "sessionId")]; want != "" && want == stringArg(payload, "id") {
+				failedReports[want] = true
+			}
+		}
+	}
+	for memberSession, taskID := range failedIDs {
+		board := fiveHTTP(t, mux, "GET", "/api/team?sessionId="+url.QueryEscape(memberSession), nil, http.StatusOK)
+		found := false
+		entries, ok := board["members"].([]any)
+		if !ok {
+			t.Fatalf("team board members have unexpected shape: %v", board["members"])
+		}
+		for _, value := range entries {
+			row := sol30Object(t, value)
+			if stringArg(row, "taskId") == taskID {
+				found = stringArg(row, "status") == coretask.StatusFailed && strings.Contains(stringArg(row, "stateReason"), "执行失败")
+			}
+		}
+		if !found {
+			t.Fatalf("team board did not expose a safe failed state for %s: %v", taskID, board)
 		}
 	}
 }

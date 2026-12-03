@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TeamHub } from './TeamHub'
 
 const api = vi.hoisted(() => ({ request: vi.fn() }))
@@ -15,6 +15,8 @@ beforeEach(() => {
     throw new Error(`unexpected ${path}`)
   })
 })
+
+afterEach(() => vi.restoreAllMocks())
 
 it('loads the real roster and labels the empty team state without inventing members', async () => {
   render(<TeamHub sessionId="main" />)
@@ -150,4 +152,70 @@ it('keeps failures visible for team creation, template save, message delivery, a
   expect(await screen.findByRole('alert')).toHaveTextContent('成员消息暂不可用')
   fireEvent.click(screen.getByRole('button', { name: '创建角色触发器' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('触发器存储暂不可用')
+})
+
+it('surfaces dispatch storage and API failures without creating a false success', async () => {
+  const team = { id: 'team-1', name: '评审组', leadSessionId: 'main', status: 'active' }
+  const members = [
+    { id: 'm1', sessionId: 'child-1', roleKey: 'research', agentId: 'research', name: '研究员', status: 'active' },
+    { id: 'm2', sessionId: 'child-2', roleKey: 'builder', agentId: 'builder', name: '工程师', status: 'active' },
+  ]
+  api.request.mockImplementation(async (path: string) => {
+    if (path === '/api/agents') return { agents: [] }
+    if (path === '/api/sessions/main/team') return { team, members }
+    if (path.startsWith('/api/team?sessionId=')) return { members: [] }
+    if (path === '/api/teams/team-1/triggers') return { triggers: [] }
+    if (path === '/api/teams/team-1/messages?sessionId=main') return { messages: [] }
+    if (path === '/api/actions/team.tasks.dispatch') throw new Error('成员调度服务不可用')
+    throw new Error(`unexpected ${path}`)
+  })
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('storage unavailable') })
+  render(<TeamHub sessionId="main" />)
+  fireEvent.click(await screen.findByRole('button', { name: '并行分派给团队成员' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('成员调度服务不可用')
+  expect(screen.queryByRole('status')).toBeNull()
+})
+
+it('shows task progress read errors and allows cancellation retry in the member scope', async () => {
+  const team = { id: 'team-1', name: '评审组', leadSessionId: 'main', status: 'active' }
+  const members = [
+    { id: 'm1', sessionId: 'child-1', roleKey: 'research', agentId: 'research', name: '研究员', status: 'active' },
+    { id: 'm2', sessionId: 'child-2', roleKey: 'builder', agentId: 'builder', name: '工程师', status: 'active' },
+  ]
+  let failProgress = true
+  let failCancel = true
+  let cancelled = false
+  let childReads = 0
+  api.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/api/agents') return { agents: [] }
+    if (path === '/api/sessions/main/team') return { team, members }
+    if (path === '/api/team?sessionId=main') return { members: [] }
+    if (path === '/api/team?sessionId=child-1') {
+      childReads += 1
+      if (failProgress && childReads > 1) { failProgress = false; throw new Error('成员进度读取失败') }
+      return { members: [{ taskId: 'task-1', sessionId: 'child-1', agentId: 'research', name: '研究员核对', role: 'task', status: cancelled ? 'cancelled' : 'running', progress: cancelled ? 0 : 35 }] }
+    }
+    if (path === '/api/team?sessionId=child-2') return { members: [] }
+    if (path === '/api/teams/team-1/triggers') return { triggers: [] }
+    if (path === '/api/teams/team-1/messages?sessionId=main') return { messages: [] }
+    if (path === '/api/tasks/task-1/cancel?sessionId=child-1') {
+      expect(init?.method).toBe('POST')
+      if (failCancel) throw new Error('暂时无法取消')
+      cancelled = true
+      return { task: { id: 'task-1', status: 'cancelled' } }
+    }
+    throw new Error(`unexpected ${path}`)
+  })
+  render(<TeamHub sessionId="main" />)
+  expect(await screen.findByText('研究员核对')).toBeTruthy()
+  expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('成员进度读取失败')
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  fireEvent.click(screen.getByRole('button', { name: '取消任务' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法取消')
+  failCancel = false
+  fireEvent.click(screen.getByRole('button', { name: '取消任务' }))
+  expect(await screen.findByText('已取消任务：研究员核对')).toBeTruthy()
+  expect(await screen.findByText(/cancelled · 0%/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '取消任务' })).toBeNull()
 })

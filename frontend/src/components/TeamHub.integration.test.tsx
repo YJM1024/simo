@@ -5,12 +5,15 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
 import { TeamHub } from './TeamHub'
 
 const server = setupServer()
-const roster = { agents: [{ id: 'research', name: '研究助手', model: 'model-research' }, { id: 'review', name: '评审助手', model: 'model-review' }] }
+const roster = { agents: [{ id: 'research', name: '研究助手', model: 'model-research' }, { id: 'engineer', name: '工程师', model: 'model-engineer' }, { id: 'auditor', name: '审校助手', model: 'model-auditor' }] }
 let team: { id: string; name: string; leadSessionId: string; status: string } | null
 let members: Array<{ id: string; sessionId: string; roleKey: string; agentId: string; name: string; status: string }>
 let messages: Array<{ id: string; fromSessionId: string; toSessionId: string; payload: { content: string }; status: string; createdAt: number }>
 let tasks: Array<{ id: string; sessionId: string; taskId: string; agentId: string; name: string; role: string; status: string; progress: number }>
 let triggerCount: number
+let triggerStatus: string
+let failTriggerFire: boolean
+let templateRoles: Array<{ roleKey: string; title: string; agentId: string }>
 let actionBodies: Array<{ path: string; body: Record<string, unknown> }>
 let boardReads: number
 
@@ -23,6 +26,9 @@ beforeEach(() => {
   messages = []
   tasks = []
   triggerCount = 0
+  triggerStatus = ''
+  failTriggerFire = false
+  templateRoles = []
   boardReads = 0
   actionBodies = []
   server.use(
@@ -37,7 +43,7 @@ beforeEach(() => {
         ...tasks.filter(task => task.sessionId === sessionId),
       ] : [] })
     }),
-    http.get('/api/teams/:teamId/triggers', () => HttpResponse.json({ triggers: triggerCount ? [{ id: 'trigger-1', onEvent: 'deliverable_ready', status: 'active', fromMemberId: members[0]?.id, toMemberId: members[1]?.id, retryCount: 0, maxRetries: 2 }] : [] })),
+    http.get('/api/teams/:teamId/triggers', () => HttpResponse.json({ triggers: triggerCount ? [{ id: 'trigger-1', onEvent: 'deliverable_ready', status: triggerStatus || 'active', fromMemberId: members[0]?.id, toMemberId: members[1]?.id, retryCount: triggerStatus === 'fired' ? 1 : 0, maxRetries: 2 }] : [] })),
     http.get('/api/teams/:teamId/messages', ({ request }) => {
       const caller = new URL(request.url).searchParams.get('sessionId')
       if (!team || (caller !== team.leadSessionId && !members.some(member => member.sessionId === caller && member.status === 'active'))) return HttpResponse.json({ code: 'TEAM_ACCESS_DENIED' }, { status: 403 })
@@ -46,16 +52,15 @@ beforeEach(() => {
     http.post('/api/actions/team.template.upsert', async ({ request }) => {
       const body = await request.json() as Record<string, unknown>
       actionBodies.push({ path: '/api/actions/team.template.upsert', body })
+      templateRoles = body.roles as typeof templateRoles
       return HttpResponse.json({ data: { id: 'template-1', version: 1 } })
     }),
     http.post('/api/actions/team.create', async ({ request }) => {
       const body = await request.json() as Record<string, unknown>
       actionBodies.push({ path: '/api/actions/team.create', body })
       team = { id: 'team-1', name: '研究评审组', leadSessionId: 'main', status: 'active' }
-      members = [
-        { id: 'm1', sessionId: 'child-research', roleKey: 'member-1', agentId: 'research', name: '研究员', status: 'active' },
-        { id: 'm2', sessionId: 'child-review', roleKey: 'member-2', agentId: 'review', name: '评审员', status: 'active' },
-      ]
+      const appliedRoles = body.templateId ? templateRoles : body.members as Array<{ roleKey: string; agentId: string; name: string }>
+      members = appliedRoles.map((role, index) => ({ id: `m${index + 1}`, sessionId: index === 0 ? 'child-research' : 'child-review', roleKey: role.roleKey, agentId: role.agentId, name: 'title' in role ? role.title : role.name, status: 'active' }))
       return HttpResponse.json({ data: { team, members } })
     }),
     http.post('/api/actions/team.message.send', async ({ request }) => {
@@ -77,7 +82,14 @@ beforeEach(() => {
     http.post('/api/actions/team.trigger.create', async ({ request }) => {
       actionBodies.push({ path: '/api/actions/team.trigger.create', body: await request.json() as Record<string, unknown> })
       triggerCount += 1
+      triggerStatus = 'active'
       return HttpResponse.json({ data: { id: 'trigger-1' } })
+    }),
+    http.post('/api/actions/team.trigger.fire', async ({ request }) => {
+      actionBodies.push({ path: '/api/actions/team.trigger.fire', body: await request.json() as Record<string, unknown> })
+      if (failTriggerFire) return HttpResponse.json({ error: 'handoff unavailable' }, { status: 503 })
+      triggerStatus = 'fired'
+      return HttpResponse.json({ data: { id: 'trigger-1', status: 'fired', deliverableId: 'deliverable-1' } })
     }),
   )
 })
@@ -87,18 +99,30 @@ it('persists a role template and team through HTTP, reloads member messages, and
   const view = render(<TeamHub sessionId="main" />)
   expect(await screen.findByText('研究助手')).toBeVisible()
   fireEvent.change(screen.getByLabelText('团队名称'), { target: { value: '研究评审组' } })
+  fireEvent.change(screen.getByLabelText('成员名称（逗号分隔）'), { target: { value: '研究员, 工程师' } })
+  fireEvent.change(screen.getByLabelText('研究员 使用的智能体'), { target: { value: 'auditor' } })
   fireEvent.click(screen.getByRole('button', { name: '保存角色模板' }))
   expect(await screen.findByText(/角色模板已保存/)).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: '使用已保存模板创建团队' }))
   expect((await screen.findAllByText('研究员')).length).toBeGreaterThan(0)
   expect(screen.getByText('child-research')).toBeVisible()
   expect(actionBodies.find(item => item.path.endsWith('team.create'))?.body).toMatchObject({ sessionId: 'main', templateId: 'template-1' })
+  expect(actionBodies.find(item => item.path.endsWith('team.template.upsert'))?.body.roles).toMatchObject([
+    { title: '研究员', agentId: 'auditor' }, { title: '工程师', agentId: 'engineer' },
+  ])
+  expect(members.map(member => member.agentId)).toEqual(['auditor', 'engineer'])
 
   fireEvent.change(screen.getByLabelText('发送团队内部消息'), { target: { value: '请开始评审' } })
   fireEvent.click(screen.getByRole('button', { name: '发送' }))
   expect(await screen.findByText('请开始评审')).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: '创建角色触发器' }))
   expect(await screen.findByText('deliverable_ready · active')).toBeVisible()
+  failTriggerFire = true
+  fireEvent.click(screen.getByRole('button', { name: '启动角色交接' }))
+  expect(await screen.findByRole('alert')).toBeVisible()
+  failTriggerFire = false
+  fireEvent.click(screen.getByRole('button', { name: '启动角色交接' }))
+  expect(await screen.findByText('deliverable_ready · fired')).toBeVisible()
 
   const outsider = await fetch('/api/teams/team-1/messages?sessionId=outsider')
   expect(outsider.status).toBe(403)
@@ -111,6 +135,9 @@ it('persists a role template and team through HTTP, reloads member messages, and
   render(<TeamHub sessionId="main" />)
   expect(await screen.findByText('请开始评审')).toBeVisible()
   await waitFor(() => expect(screen.getByText('child-research')).toBeVisible())
+  messages = [{ id: 'msg-empty', fromSessionId: 'child-research', toSessionId: 'child-review', payload: { content: '' }, status: 'delivered', createdAt: 2 }]
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+  expect(await screen.findByText('团队内部消息')).toBeVisible()
 })
 
 it('dispatches separate member tasks over HTTP and refreshes their live task-board state', async () => {
