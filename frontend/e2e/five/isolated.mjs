@@ -5,6 +5,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { createRequire } from 'node:module'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -92,18 +93,29 @@ for (const [index,suite] of suites.entries()) {
   if (upgrade && !restart) installHistoricalFixture(home)
   if (!restart) restartHomes.set(suite,home)
   const env={...process.env,...build.env,SIMO_HOME:home,SIMO_MODEL:'mock',SIMO_LLM:'mock',SIMO_TEST_MODEL:'mock'}
+  if(suite==='p8'&&!restart){
+    delete env.SIMO_MODEL
+    delete env.SIMO_LLM
+    delete env.SIMO_LLM_MODEL
+  }
   if (domain==='p9' && !restart) {
     const fixture=path.join(dir,'mcp-acceptance-fixture.mjs')
     fs.writeFileSync(fixture,`import readline from 'node:readline';\nlet initialized=false;\nconst input=readline.createInterface({input:process.stdin});\ninput.on('line',line=>{let q;try{q=JSON.parse(line)}catch{return}if(q.method==='notifications/initialized'){initialized=true;return}if(!q.id)return;let result={};if(q.method==='initialize'){result={protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'acceptance-echo',version:'1.0.0'}}}else if(q.method==='tools/list'){result={tools:[{name:'echo',description:'Acceptance echo tool',inputSchema:{type:'object',properties:{message:{type:'string'}},required:['message'],additionalProperties:false}}]}}else if(q.method==='tools/call'){if(!initialized||q.params?.name!=='echo')process.exit(7);result={content:[{type:'text',text:'echo:'+String(q.params.arguments?.message||'')}]}}else{process.exit(6)}process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:q.id,result})+'\\n')})\n`,{mode:0o600})
-    fs.writeFileSync(path.join(home,'mcp.local.json'),JSON.stringify({servers:[{id:'acceptance-echo',name:'Acceptance echo',transport:'stdio',command:process.execPath,args:[fixture],allowTools:['echo']}]}),{mode:0o600})
+    fs.writeFileSync(path.join(home,'mcp.local.json'),JSON.stringify({servers:[{id:'acceptance-echo',name:'Acceptance echo',transport:'stdio',command:process.execPath,args:[fixture],allowTools:['echo']},{id:'acceptance-unavailable',name:'Unavailable acceptance MCP',transport:'stdio',command:path.join(home,'missing-mcp-executable'),args:[],allowTools:['echo']}]}),{mode:0o600})
+    fs.writeFileSync(path.join(home,'cli.local.json'),JSON.stringify({tools:[{id:'version_probe',name:'SIMO version probe',description:'Runs only the registered SIMO version command for local acceptance.',command:path.resolve(binary),args:['version'],parameters:{},scope:'global'}]}),{mode:0o600})
+    const skillDir=path.join(home,'skills','acceptance-note')
+    fs.mkdirSync(skillDir,{recursive:true,mode:0o700})
+    fs.writeFileSync(path.join(skillDir,'SKILL.md'),'---\nname: Acceptance note\ndescription: Safe local acceptance documentation fixture\nversion: 1.0.0\n---\nThis installed skill is a harmless local documentation sample.\n',{mode:0o600})
+    fs.mkdirSync(path.join(home,'skills','unavailable-note'),{recursive:true,mode:0o700})
   }
   for (const key of ['SIMO_MEMORY_CONSOLIDATE','SIMO_CHROME','SIMO_PYTHON']) {
     if (build[key]) env[key]=build[key]
   }
   if (suite==='p5-ranking') Object.assign(env,{SIMO_RECALL_R2:'0',SIMO_RECALL_VECTOR:'0'})
-  const provider=['p1-progress','p1-content','p1-stop','p1-wire','p2-file','p4-more'].includes(suite)?await startFixture(suite):null
-  if (provider) Object.assign(env,{SIMO_BASE_URL:provider.url,SIMO_API_KEY:'fixture-only',SIMO_MODEL:'real',SIMO_LLM:'real',SIMO_LLM_MODEL:'local-fixture',
+  const provider=['p1-progress','p1-content','p1-stop','p1-wire','p2-file','p4-more','p8','p9'].includes(suite)?await startFixture(suite):null
+  if (provider && suite!=='p8') Object.assign(env,{SIMO_BASE_URL:provider.url,SIMO_API_KEY:'fixture-only',SIMO_MODEL:'real',SIMO_LLM:'real',SIMO_LLM_MODEL:'local-fixture',
     SIMO_TEST_MODEL:'scripted-loopback',SIMO_PROVIDER:'deepseek',DEEPSEEK_BASE_URL:provider.url,DEEPSEEK_API_KEY:'fixture-only'})
+  if (suite==='p8') fs.writeFileSync(path.join(home,'config.local.json'),JSON.stringify({llm:'real',provider:'deepseek',baseURL:provider.url,apiKey:'fixture-only',model:'local-fixture'}),{mode:0o600})
   if (suite==='p2-budget') env.SIMO_TASK_MAX_STEPS='1'
   if (suite==='p5-r1' || suite==='p5-r2') {
     const enabled=suite==='p5-r2'?'1':'0'
@@ -111,9 +123,12 @@ for (const [index,suite] of suites.entries()) {
       SIMO_EXPECT_RECALL_MODE:enabled==='1'?'R2':'R1',SIMO_EXPECT_VECTOR:enabled})
   }
   const log=fs.openSync(path.join(dir,'server.log'),'wx')
-  const server=spawn(binary,['serve','-addr',address,'-model',provider?'real':'mock'],{env,stdio:['ignore',log,log]})
+  const serveArgs=['serve','-addr',address]
+  if(provider&&suite!=='p8')serveArgs.push('-model','real')
+  else if(suite!=='p8')serveArgs.push('-model','mock')
+  let server=spawn(binary,serveArgs,{env,stdio:['ignore',log,log]})
   fs.closeSync(log)
-  const exited=once(server,'exit')
+  let exited=once(server,'exit')
   env.SIMO_TEST_SERVER_PID=String(server.pid)
   env.SIMO_TEST_RESTART=restart?'1':'0'
   let comparison,comparisonExit
@@ -148,6 +163,60 @@ for (const [index,suite] of suites.entries()) {
     summary.checks=report.checks.length
     summary.failed=report.checks.filter(item=>item.result==='failed').length
     summary.issues=report.issues.length
+      if(suite==='p8'&&!restart){
+        const scenario=report.checks.find(item=>item.id==='AC-SYS-004-01'&&item.result==='passed')
+        assert(scenario?.observed?.stagedForRestart,'P8 browser flow did not stage a real restore for restart')
+        const observed=scenario.observed
+        const pendingPath=path.join(home,'backups','pending.json')
+        assert(fs.existsSync(pendingPath),'P8 browser did not leave the restore journal for startup recovery')
+        const pending=JSON.parse(fs.readFileSync(pendingPath,'utf8'))
+        assert.equal(pending.id,observed.backupId)
+        summary.recovery={pendingId:pending.id,beforeMarker:observed.beforeMarker,afterMarker:observed.afterMarker}
+        await stop(server,exited)
+        const restartLog=fs.openSync(path.join(dir,'server-restart.log'),'wx')
+        const restartEnv={...env,SIMO_TEST_RESTART:'1'}
+        server=spawn(binary,serveArgs,{env:restartEnv,stdio:['ignore',restartLog,restartLog]})
+        fs.closeSync(restartLog)
+        exited=once(server,'exit')
+        summary.recovery.restartPid=server.pid
+        summary.recovery.assets=await verifyService(server,address)
+        const historyResponse=await fetch('http://'+address+'/api/sessions/main/messages/all')
+        assert.equal(historyResponse.status,200,'restored chat history endpoint must be available')
+        const history=await historyResponse.json()
+        const texts=(history.messages??[]).map(message=>message.text)
+        assert(texts.some(text=>text.includes(observed.beforeMarker)),'restored backup must contain pre-backup user data')
+        assert(!texts.some(text=>text.includes(observed.afterMarker)),'restore must remove post-backup mutation')
+        const result=JSON.parse(fs.readFileSync(path.join(home,'backups','last-result.json'),'utf8'))
+        assert.equal(result.id,observed.backupId)
+        assert.equal(result.kind,'restore')
+        assert.equal(result.success,true)
+        const auditResponse=await fetch('http://'+address+'/api/system/audit?limit=50')
+        assert.equal(auditResponse.status,200)
+        const audit=await auditResponse.json()
+        assert((audit.events??[]).some(event=>event.type==='system.backup.applied'&&event.action==='backup.restore'&&event.result==='applied'),
+          'startup recovery must be recorded in the persisted audit log')
+        const modelResponse=await fetch('http://'+address+'/api/settings/model')
+        assert.equal(modelResponse.status,200,'model settings endpoint must be available after restart')
+        const modelState=await modelResponse.json()
+        const expectedModel=report.checks.find(item=>item.id==='AC-SET-001-01')?.observed?.savedModel
+        if(expectedModel){assert.equal(modelState.model.name,expectedModel,'saved model selection must be active after restart');summary.recovery.appliedModel=expectedModel}
+        summary.recovery={...summary.recovery,result,restoredBeforeMarker:true,removedAfterMarker:true,auditApplied:true,historyMessages:texts.length}
+
+        const require=createRequire(import.meta.url)
+        const playwright=require(process.env.PLAYWRIGHT_MODULE||'@playwright/test')
+        const browser=await playwright.chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{channel:'chrome'})})
+        try{
+          const page=await browser.newPage({viewport:{width:1600,height:1000},locale:'zh-CN'})
+          await page.goto('http://'+address,{waitUntil:'domcontentloaded'})
+          const main=page.locator('.session-row[data-session-id="main"]')
+          await main.waitFor()
+          await main.click()
+          await page.getByText(observed.beforeMarker,{exact:true}).waitFor()
+          const image=await page.screenshot({path:path.join(dir,'p8-post-restart-restored.png'),animations:'disabled'})
+          summary.recovery.screenshot={file:'p8-post-restart-restored.png',sha256:createHash('sha256').update(image).digest('hex'),browserVersion:browser.version()}
+          await page.close()
+        }finally{await browser.close()}
+      }
   } catch(err) {
     summary.error=String(err?.message || err)
     summary.exit=1

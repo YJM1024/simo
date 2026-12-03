@@ -52,6 +52,18 @@ it('loads and changes the main session sandbox policy through the server API', a
   await waitFor(()=>expect(api.request).toHaveBeenCalledWith('/api/permissions',expect.objectContaining({method:'POST',body:JSON.stringify({sessionId:'main',sandbox:'workspace-write'})})))
 })
 
+it('requires explicit confirmation before saving full-access permissions', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  render(<SettingsAndSystem />)
+  await screen.findByText('mock / simo-test')
+  fireEvent.change(screen.getByLabelText('文件与命令沙盒'),{target:{value:'danger-full-access'}})
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('完整访问'))
+  expect(api.request).not.toHaveBeenCalledWith('/api/permissions',expect.objectContaining({method:'POST'}))
+  confirm.mockReturnValue(true)
+  fireEvent.change(screen.getByLabelText('文件与命令沙盒'),{target:{value:'danger-full-access'}})
+  await waitFor(()=>expect(api.request).toHaveBeenCalledWith('/api/permissions',expect.objectContaining({method:'POST',body:JSON.stringify({sessionId:'main',sandbox:'danger-full-access',confirm:true})})))
+})
+
 it('persists and applies theme preference immediately', async () => {
   render(<SettingsAndSystem />)
   await screen.findByText('mock / simo-test')

@@ -605,7 +605,8 @@ it('工作台指标独立重试并忽略旧时间窗响应，从自定义视图�
   const view = within(screen.getByRole('region', { name: '指标仪表盘' }))
   expect(view.getByText('指标加载中…')).toBeVisible()
   await act(async () => { fireEvent.click(view.getByRole('button', { name: '30天' })) })
-  expect(view.getByText('指标加载失败')).toBeVisible()
+  expect(view.getByText('指标暂不可用')).toBeVisible()
+  expect(view.getByText('指标服务暂不可用，请稍后重试。')).toBeVisible()
   const statsReads = vi.mocked(api.getStats).mock.calls.length
   await act(async () => { fireEvent.click(view.getByRole('button', { name: '重试' })) })
   const daily = within(view.getByRole('table'))

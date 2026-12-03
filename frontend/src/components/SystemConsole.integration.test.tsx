@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { SettingsAndSystem, ToolsCapabilities } from './SystemConsole'
 
 const api = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock('../api', () => ({ request: api.request }))
-afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 const model = {mode:'mock',provider:'mock',name:'integration-model',maxOutputTokens:2048,credentialConfigured:false,editable:true,modeEditable:true,nameEditable:true,restartRequired:false}
 const info = {version:'5.0.0',os:'darwin',arch:'arm64',listenAddress:'127.0.0.1:8787',localOnly:true,dataDirectory:'/tmp/simo',databasePath:'/tmp/simo/simo.db',backupDirectory:'/tmp/simo/backups'}
@@ -12,14 +12,15 @@ const info = {version:'5.0.0',os:'darwin',arch:'arm64',listenAddress:'127.0.0.1:
 it('integrates settings, preferences, and validated backup recovery with the local API', async () => {
   const calls:string[]=[]
   let pendingRestore=false
+  let auditReads=0
   api.request.mockImplementation(async(path:string,init?:RequestInit)=>{
     calls.push(`${init?.method??'GET'} ${path}`)
     if(path==='/api/settings/model') return {model}
-    if(path==='/api/permissions?sessionId=main') return {sandbox:'read-only',approval:'ask'}
+    if(path.startsWith('/api/permissions?sessionId=')) return {sandbox:'read-only',approval:'ask'}
     if(path==='/api/system/info') return info
     if(path==='/api/health') return {ready:true}
     if(path==='/api/runtime/status') return {uptimeMs:1000,activeTasks:1,recovering:false}
-    if(path.startsWith('/api/system/audit')) return {events:[{id:2,type:'settings.read',at:1800000000000,action:'model'}],nextBefore:0}
+    if(path.startsWith('/api/system/audit')){if(path.includes('before='))return {events:[{id:1,type:'tool.call',at:1800000000000,tool:'web_fetch',result:'allow_once'}],nextBefore:0};if(++auditReads===2)throw new Error('audit temporarily unavailable');return {events:[{id:2,type:'settings.read',at:1800000000000,action:'model'}],nextBefore:2}}
     if(path==='/api/system/logs?limit=50') return {entries:[{id:1,at:1800000000000,level:'info',message:'ready'}],nextBefore:0}
     if(path==='/api/system/package') return {package:{version:'5.0.0',os:'darwin',arch:'arm64',available:false,reason:'operator package unavailable'}}
     if(path==='/api/system/backups'&&init?.method==='POST') return {backup:{id:'manual-a',kind:'manual',available:true}}
@@ -29,8 +30,14 @@ it('integrates settings, preferences, and validated backup recovery with the loc
     if(path==='/api/permissions'&&init?.method==='POST') return {sandbox:'workspace-write',approval:'ask'}
     throw new Error(`unexpected API request ${init?.method??'GET'} ${path}`)
   })
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response(new Blob(['backup']),{status:200})))
+  vi.stubGlobal('URL',Object.assign(URL,{createObjectURL:vi.fn(()=> 'blob:backup'),revokeObjectURL:vi.fn()}))
+  vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   render(<SettingsAndSystem />)
   expect(await screen.findByText('mock / integration-model')).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('作用会话'),{target:{value:'review'}})
+  fireEvent.blur(screen.getByLabelText('作用会话'))
+  await waitFor(()=>expect(calls).toContain('GET /api/permissions?sessionId=review'))
   fireEvent.change(screen.getByLabelText('文件与命令沙盒'),{target:{value:'workspace-write'}})
   await waitFor(()=>expect(calls).toContain('POST /api/permissions'))
   fireEvent.click(screen.getByRole('button',{name:'外观与快捷键'}))
@@ -39,6 +46,10 @@ it('integrates settings, preferences, and validated backup recovery with the loc
   fireEvent.click(screen.getByRole('button',{name:'数据与能力'}))
   fireEvent.click(screen.getByRole('button',{name:'立即备份'}))
   await screen.findByText('备份已创建')
+  fireEvent.click(await screen.findByRole('button',{name:'下载'}))
+  await screen.findByText('备份文件已下载')
+  fireEvent.change(screen.getByLabelText('导入备份'),{target:{files:[new File(['backup'],'manual.zip',{type:'application/zip'})]}})
+  await screen.findByText('备份已导入')
   fireEvent.click(await screen.findByRole('button',{name:'恢复'}))
   fireEvent.click(screen.getByRole('button',{name:'确认暂存恢复'}))
   await screen.findByText(/恢复已暂存/)
@@ -46,6 +57,37 @@ it('integrates settings, preferences, and validated backup recovery with the loc
   fireEvent.click(screen.getByRole('button',{name:'取消暂存'}))
   await screen.findByText('已取消暂存恢复')
   expect(calls).toContain('DELETE /api/system/backups/pending')
+})
+
+it('confirms a dangerous permission transition and reads the persisted full-access policy back', async () => {
+  let sandbox='workspace-write'
+  const calls:string[]=[]
+  api.request.mockImplementation(async(path:string,init?:RequestInit)=>{
+    calls.push(`${init?.method??'GET'} ${path}`)
+    if(path==='/api/settings/model')return {model}
+    if(path==='/api/permissions?sessionId=main')return {sandbox,approval:'ask'}
+    if(path==='/api/system/info')return info
+    if(path==='/api/health')return {ready:true}
+    if(path==='/api/runtime/status')return {uptimeMs:1,activeTasks:0}
+    if(path.startsWith('/api/system/audit'))return {events:[],nextBefore:0}
+    if(path==='/api/system/backups')return {backups:[]}
+    if(path==='/api/permissions'&&init?.method==='POST'){
+      const body=JSON.parse(String(init.body))
+      expect(body.confirm).toBe(true)
+      sandbox=body.sandbox
+      return {sandbox,approval:'ask'}
+    }
+    throw new Error(`unexpected API request ${init?.method??'GET'} ${path}`)
+  })
+  vi.spyOn(window,'confirm').mockReturnValue(true)
+  render(<SettingsAndSystem />)
+  await screen.findByText('mock / integration-model')
+  fireEvent.change(screen.getByLabelText('文件与命令沙盒'),{target:{value:'danger-full-access'}})
+  await screen.findByText('权限策略已保存')
+  expect(window.confirm).toHaveBeenCalled()
+  expect(calls).toContain('POST /api/permissions')
+  expect(sandbox).toBe('danger-full-access')
+  expect(screen.getByLabelText('文件与命令沙盒')).toHaveValue('danger-full-access')
 })
 
 it('integrates MCP checks, capability detail, one-time approval, execution result, and audit readback', async () => {
@@ -80,4 +122,116 @@ it('integrates MCP checks, capability detail, one-time approval, execution resul
   fireEvent.click(await screen.findByRole('button',{name:'仅本次允许'}))
   expect(await screen.findByText('echo:integration-pass')).toBeTruthy()
   expect(calls).toContain('POST /api/approvals/approval-i?sessionId=main')
+})
+
+it('searches and pages real capability results, persists a toggle, and validates operator run arguments', async () => {
+  const calls:string[]=[]
+  let enabled=false
+  const first={id:'actions_describe',name:'Describe actions',description:'Inspect registered actions',kind:'native',level:'L2',enabled,available:true}
+  const second={id:'web_search',name:'Public search',description:'Search public pages',kind:'web',level:'L2',enabled:true,available:true}
+  api.request.mockImplementation(async(path:string,init?:RequestInit)=>{
+    calls.push(`${init?.method??'GET'} ${path}`)
+    if(path==='/api/capabilities'||path==='/api/capabilities?q=actions_describe')return {capabilities:[first],categories:[{id:'root',name:'能力根目录',level:'L0',available:true}],nextCursor:'cursor-actions'}
+    if(path==='/api/capabilities?cursor=cursor-actions&q=actions_describe')return {capabilities:[second],categories:[{id:'web',name:'网络',level:'L1',available:true}],nextCursor:''}
+    if(path==='/api/approvals?sessionId=main')return {approvals:[]}
+    if(path==='/api/capabilities/mcp')return {servers:[]}
+    if(path==='/api/capabilities/actions_describe'&&init?.method==='PUT'){enabled=JSON.parse(String(init.body)).enabled;return {capability:{...first,enabled}}}
+    if(path==='/api/capabilities/actions_describe')return {capability:{...first,enabled}}
+    throw new Error(`unexpected API request ${init?.method??'GET'} ${path}`)
+  })
+  render(<ToolsCapabilities />)
+  await screen.findByText('Describe actions')
+  fireEvent.change(screen.getByLabelText('搜索能力'),{target:{value:'actions_describe'}})
+  fireEvent.click(screen.getByRole('button',{name:'搜索'}))
+  await waitFor(()=>expect(calls).toContain('GET /api/capabilities?q=actions_describe'))
+  fireEvent.click(await screen.findByRole('button',{name:'加载更多能力'}))
+  await screen.findByText('Public search')
+  expect(calls).toContain('GET /api/capabilities?cursor=cursor-actions&q=actions_describe')
+  fireEvent.click(screen.getByRole('button',{name:'native'}))
+  const capability=screen.getByText('Describe actions').closest('.capability-row') as HTMLElement
+  fireEvent.click(within(capability).getByRole('button',{name:'Describe actions启用'}))
+  await screen.findByText('Describe actions 已启用')
+  expect(enabled).toBe(true)
+  expect(screen.getByRole('button',{name:'Describe actions停用'})).toHaveAttribute('aria-pressed','true')
+  fireEvent.click(within(capability).getByRole('button',{name:'详情'}))
+  expect(await screen.findByText('服务端没有为此能力提供额外详情。')).toBeVisible()
+  fireEvent.click(screen.getByRole('button',{name:'关闭'}))
+  fireEvent.click(within(capability).getByRole('button',{name:'运行'}))
+  fireEvent.change(screen.getByLabelText('参数（JSON 对象）'),{target:{value:'not-json'}})
+  fireEvent.click(screen.getByRole('button',{name:'提交执行'}))
+  expect(await screen.findByRole('alert')).toHaveTextContent('参数必须是合法 JSON 对象')
+  fireEvent.click(screen.getByRole('button',{name:'取消'}))
+})
+
+it('recovers diagnostic logs, reads an older audit page, and downloads the available native package', async () => {
+  let logReads=0
+  let auditReads=0
+  const calls:string[]=[]
+  api.request.mockImplementation(async(path:string,init?:RequestInit)=>{
+    calls.push(`${init?.method??'GET'} ${path}`)
+    if(path==='/api/settings/model')return {model}
+    if(path==='/api/permissions?sessionId=main')return {sandbox:'read-only',approval:'ask'}
+    if(path==='/api/system/info')return info
+    if(path==='/api/health')return {ready:true}
+    if(path==='/api/runtime/status')return {uptimeMs:2000,activeTasks:0}
+    if(path.startsWith('/api/system/audit')){if(path.includes('before='))return {events:[{id:1,type:'tool.call',at:1800000000000,tool:'web_fetch',result:'allow_once'}],nextBefore:0};if(++auditReads===2)throw new Error('audit temporarily unavailable');return {events:[{id:2,type:'system.model.changed',at:1800000000000,action:'model',result:'saved'}],nextBefore:2}}
+    if(path==='/api/system/backups')return {backups:[]}
+    if(path==='/api/system/package')return {package:{version:'5.0.0',os:'darwin',arch:'arm64',available:true,filename:'simo-portable.zip',size:512}}
+    if(path==='/api/system/logs?limit=50'){if(++logReads===1)throw new Error('diagnostics temporarily offline');return {entries:[{id:9,at:1800000000000,level:'info',message:'service recovered'}]}}
+    throw new Error(`unexpected API request ${init?.method??'GET'} ${path}`)
+  })
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response(new Blob(['package']),{status:200})))
+  vi.stubGlobal('URL',Object.assign(URL,{createObjectURL:vi.fn(()=> 'blob:package'),revokeObjectURL:vi.fn()}))
+  vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  render(<SettingsAndSystem />)
+  await screen.findByText('mock / integration-model')
+  fireEvent.click(screen.getByRole('button',{name:'运维与安装'}))
+  expect(await screen.findByText(/运行日志读取失败：diagnostics temporarily offline/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button',{name:'刷新日志'}))
+  expect(await screen.findByText('service recovered')).toBeVisible()
+  fireEvent.click(screen.getByRole('button',{name:'安全与备份'}))
+  fireEvent.click(screen.getByRole('button',{name:'刷新'}))
+  expect(await screen.findByRole('alert')).toHaveTextContent('audit temporarily unavailable')
+  fireEvent.click(screen.getByRole('button',{name:'刷新'}))
+  expect(await screen.findByText('system.model.changed')).toBeVisible()
+  fireEvent.click(await screen.findByRole('button',{name:'加载更早记录'}))
+  expect(await screen.findByText('tool.call')).toBeVisible()
+  expect(calls).toContain('GET /api/system/audit?limit=50&before=2')
+  fireEvent.click(screen.getByRole('button',{name:'运维与安装'}))
+  fireEvent.click(screen.getByRole('button',{name:'下载校验版便携包'}))
+  expect(await screen.findByText(/便携包已下载/)).toBeVisible()
+  expect(fetch).toHaveBeenCalledWith('/api/system/package/download')
+})
+
+it('keeps the active model visible after a failed save, then stages the accepted model for restart', async () => {
+  let saves=0
+  const calls:string[]=[]
+  api.request.mockImplementation(async(path:string,init?:RequestInit)=>{
+    calls.push(`${init?.method??'GET'} ${path}`)
+    if(path==='/api/settings/model'&&init?.method==='PUT'){
+      if(++saves===1)throw new Error('model selection service unavailable')
+      const selected=JSON.parse(String(init.body)).name
+      return {model:{...model,pending:{mode:'mock',name:selected},restartRequired:true}}
+    }
+    if(path==='/api/settings/model')return {model}
+    if(path==='/api/permissions?sessionId=main')return {sandbox:'read-only',approval:'ask'}
+    if(path==='/api/system/info')return info
+    if(path==='/api/health')return {ready:true}
+    if(path==='/api/runtime/status')return {uptimeMs:1,activeTasks:0}
+    if(path.startsWith('/api/system/audit'))return {events:[],nextBefore:0}
+    if(path==='/api/system/backups')return {backups:[]}
+    throw new Error(`unexpected API request ${init?.method??'GET'} ${path}`)
+  })
+  render(<SettingsAndSystem />)
+  expect(await screen.findByText('mock / integration-model')).toBeVisible()
+  const input=screen.getByDisplayValue('integration-model')
+  fireEvent.change(input,{target:{value:'integration-model-next'}})
+  fireEvent.click(screen.getByRole('button',{name:'保存模型设置'}))
+  expect(await screen.findByRole('alert')).toHaveTextContent('model selection service unavailable')
+  expect(screen.getByText('mock / integration-model')).toBeVisible()
+  fireEvent.click(screen.getByRole('button',{name:'保存模型设置'}))
+  expect(await screen.findByText(/配置已暂存/)).toBeVisible()
+  expect(screen.getByText(/待应用：mock \/ integration-model-next/)).toBeVisible()
+  expect(input).toHaveValue('integration-model-next')
+  expect(calls.filter(call=>call==='PUT /api/settings/model')).toHaveLength(2)
 })
