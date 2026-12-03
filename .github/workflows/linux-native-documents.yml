@@ -1,0 +1,58 @@
+name: linux native document acceptance
+
+on:
+  push:
+    branches: [codex/simo-last-five-linux-documents]
+
+jobs:
+  native-documents:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Build the web assets required by the server tests
+        shell: bash
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend build
+          mkdir -p backend/internal/webui/dist
+          cp -R frontend/dist/. backend/internal/webui/dist/
+      - name: Verify the real renderer and Python adapters
+        shell: bash
+        run: |
+          set -o pipefail
+          out="$PWD/.tmp/linux-native-documents"
+          mkdir -p "$out"
+          git rev-parse HEAD > "$out/source-sha.txt"
+          export SIMO_CHROME="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
+          test -x "$SIMO_CHROME"
+          if [ -z "$(fc-list :lang=zh)" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y fonts-noto-cjk
+          fi
+          python3 -m venv "$out/venv"
+          export SIMO_PYTHON="$out/venv/bin/python3"
+          "$SIMO_PYTHON" -m pip install --disable-pip-version-check python-docx openpyxl python-pptx Pillow pypdf
+          "$SIMO_CHROME" --version > "$out/tool-versions.log"
+          "$SIMO_PYTHON" --version >> "$out/tool-versions.log"
+          go test -C backend -count=2 -timeout=5m -json -run '^(TestUnitSol95(PDFGeneratorUsesIsolatedInputAndPublishesOutput|SVGOfficeGeneratorPreservesCanvasAndProvenance|GeneratorsFailBeforePublishingAndCleanupStaging)|TestIntegration(I95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveries|GenerateAndReadPublishedFormats|GenerateStructuredDocumentAndImages|GenerationSVGTemplateDimensions|InvalidOfficeTemplatePreservesEarlierDelivery))$' ./internal/modules/chat | tee "$out/documents.jsonl"
+          if grep -E '"Action":"skip".*"Test"' "$out/documents.jsonl"; then exit 1; fi
+      - name: Upload original native checks
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-native-documents
+          path: |
+            .tmp/linux-native-documents/source-sha.txt
+            .tmp/linux-native-documents/tool-versions.log
+            .tmp/linux-native-documents/documents.jsonl
