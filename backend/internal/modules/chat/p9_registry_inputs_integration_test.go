@@ -105,6 +105,13 @@ func TestIntegrationP9RegistrySurfacesMalformedLocalDocumentsAndUsesOnlyRepaired
 	if err != nil {
 		t.Fatal(err)
 	}
+	operatorTools := t.TempDir()
+	script, interpreter := filepath.Join(operatorTools, "hook.cmd"), filepath.Join(operatorTools, "cmd.exe")
+	for _, fixture := range []string{script, interpreter} {
+		if err := os.WriteFile(fixture, []byte("local registration fixture only"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	local := []localCLI{
 		{ID: "review", Command: executable, Args: []string{"{label}"}, Parameters: map[string]cliParameter{"label": {Type: "integer", Enum: []string{"3"}}}},
 		{ID: "list", Name: "List saved review metadata", Command: executable},
@@ -116,6 +123,8 @@ func TestIntegrationP9RegistrySurfacesMalformedLocalDocumentsAndUsesOnlyRepaired
 		{ID: "unknown_placeholder", Command: executable, Args: []string{"{label}"}},
 		{ID: "partial_placeholder", Command: executable, Args: []string{"--label={label}"}, Parameters: map[string]cliParameter{"label": {Type: "text"}}},
 		{ID: "unused_parameter", Command: executable, Parameters: map[string]cliParameter{"label": {Type: "text"}}},
+		{ID: "script", Command: script},
+		{ID: "interpreter", Command: interpreter},
 	}
 	manifest, err := json.Marshal(map[string]any{"tools": local})
 	if err != nil {
@@ -136,10 +145,23 @@ func TestIntegrationP9RegistrySurfacesMalformedLocalDocumentsAndUsesOnlyRepaired
 	}
 	set("mcp/plain", true, 409)
 	set("mcp/secret", true, 409)
+	mcpOperators, err := json.Marshal(map[string]any{"servers": []map[string]any{
+		{"id": "interpreter", "transport": "stdio", "command": interpreter, "allowTools": []string{"echo"}},
+		{"id": "confused", "transport": "stdio", "url": "https://public.fixture.test/mcp", "command": executable, "allowTools": []string{"echo"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("mcp.local.json", string(mcpOperators))
+	refresh()
+	for _, id := range []string{"interpreter", "confused"} {
+		set("mcp/"+id, true, 409)
+	}
 	for _, invalid := range []struct{ id, reason string }{
 		{"review", "枚举只支持文本"}, {"not_installed", "受信路径"}, {"new_scope", "作用域无效"},
 		{"many_parameters", "参数过多"}, {"unsupported_type", "参数定义无效"}, {"invalid_enum", "参数枚举包含非法值"},
 		{"unknown_placeholder", "引用了未知参数"}, {"partial_placeholder", "逐个指定完整参数"}, {"unused_parameter", "未使用全部声明参数"},
+		{"script", "非解释器可执行程序"}, {"interpreter", "非解释器可执行程序"},
 	} {
 		id := "cli_local_" + invalid.id
 		node := detail(id)
@@ -239,5 +261,19 @@ func TestIntegrationP9SkillReloadNeverServesMissingOrChangedAuthorizedInstructio
 	node = req("GET", dependent, 200)["capability"].(map[string]any)
 	if node["available"] != true || node["enabled"] != true || node["content"] != "最后检查回执。" {
 		t.Fatalf("dependency repair lost the prior local selection: %v", node)
+	}
+	scopedHeader := strings.Replace(header, "\nversion: 1.0.0\n",
+		"\nversion: 1.0.0\nscope: session\nscopeId: "+site.work+"\n", 1)
+	p9InstallSkill(t, home, "checklist", scopedHeader+revised)
+	req("GET", checklist, 409)
+	if exposed := site.chat.modelCatalog(t.Context(), "main", "catalog_load", map[string]any{"id": checklist}); strings.Contains(exposed, revised) {
+		t.Fatalf("unchanged skill body was served with the stale wider scope: %s", exposed)
+	}
+	req("POST", "refresh", 200)
+	if result := site.chat.modelCatalog(t.Context(), "main", "catalog_load", map[string]any{"id": checklist}); !strings.Contains(result, "catalog_not_found") {
+		t.Fatalf("a foreign session retained the former global authorization: %s", result)
+	}
+	if result := site.chat.modelCatalog(t.Context(), site.work, "catalog_load", map[string]any{"id": checklist}); !strings.Contains(result, revised) {
+		t.Fatalf("owner could not load the explicitly refreshed scope: %s", result)
 	}
 }

@@ -72,6 +72,16 @@ func TestIntegrationP8ModelSettingsApplyTheSavedProviderOnRestart(t *testing.T) 
 	if initial.Mode != "mock" || initial.Name != "mock-provider" || initial.Pending != nil || !initial.ModeEditable || !initial.NameEditable {
 		t.Fatalf("startup did not present the editable provider: %+v", initial)
 	}
+	if err := os.WriteFile(filepath.Join(home, config.ModelSelectionFile), []byte(`{"mode":"real",`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Parse([]string{"-addr", "127.0.0.1:0", "-access-log=false"}); err == nil {
+		t.Fatal("startup silently replaced malformed saved model settings")
+	}
+	failed := i95HTTP(t, site, "GET", route, nil, 500)
+	if !strings.Contains(string(failed), "读取模型设置失败") || strings.Contains(string(failed), credential) {
+		t.Fatalf("running settings did not report the malformed file privately: %s", failed)
+	}
 	modelBody := i95HTTP(t, site, "PUT", route, map[string]string{"mode": "real", "name": selected}, 200)
 	staged := i95Decode[settings](t, modelBody).Model
 	if staged.Mode != "mock" || staged.Pending == nil || *staged.Pending != (config.ModelSelection{Mode: "real", Name: selected}) ||

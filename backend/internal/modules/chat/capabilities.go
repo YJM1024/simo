@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -424,7 +425,12 @@ func (c *capabilityStore) skillContent(node capability) (string, error) {
 	if meta.Version == "" {
 		meta.Version = "local-" + hex.EncodeToString(hash[:6])
 	}
-	if meta.Version != node.Version || node.fingerprint != hex.EncodeToString(hash[:]) {
+	if meta.Scope == "" {
+		meta.Scope = "global"
+	}
+	if meta.Version != node.Version || node.fingerprint != hex.EncodeToString(hash[:]) ||
+		meta.Scope != node.Scope || meta.ScopeID != node.scopeID ||
+		!slices.Equal(meta.Dependencies, node.Dependencies) || !slices.Equal(meta.Permissions, node.Permissions) {
 		return "", errors.New("技能版本已变化，请刷新能力目录")
 	}
 	return body, nil
