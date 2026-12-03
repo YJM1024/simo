@@ -50,6 +50,94 @@ func (e *unitTaskEvents) Append(_ context.Context, kind string, payload any) (ev
 	return eventlog.Event{}, nil
 }
 
+type unitBatchTaskEvents struct {
+	db       *sql.DB
+	recorded *unitTaskEvents
+	failure  error
+}
+
+func (e *unitBatchTaskEvents) Append(ctx context.Context, kind string, payload any) (eventlog.Event, error) {
+	return e.recorded.Append(ctx, kind, payload)
+}
+
+func (e *unitBatchTaskEvents) AppendWith(ctx context.Context, entries []eventlog.Entry, change func(*sql.Tx) error) ([]eventlog.Event, error) {
+	if e.failure != nil {
+		return nil, e.failure
+	}
+	tx, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	if change != nil {
+		if err := change(tx); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		data, _ := entry.Payload.(map[string]any)
+		e.recorded.items = append(e.recorded.items, unitTaskEvent{entry.Type, data})
+	}
+	return make([]eventlog.Event, len(entries)), nil
+}
+
+func TestUnitBatchedTaskStartEventsKeepDurableOrderAndRecoveryProgress(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded}
+	task := unitTaskRow("startup", coretask.StatusRunning)
+	task.Progress, task.UpdatedAt = 5, 21
+	step := &ConvStep{ID: "first", Seq: 1, Title: "执行", Status: "running", StartedAt: 20}
+	u.mock.ExpectBegin()
+	u.mock.ExpectCommit()
+	if !u.emitTaskStartEvents(u.ctx, task, step) {
+		t.Fatal("durable start event batch failed")
+	}
+	want := []string{eventlog.TypeTaskUpdated, eventlog.TypeTaskProgress, eventlog.TypeTaskStep}
+	if len(u.recorded.items) != len(want) {
+		t.Fatalf("start event batch = %+v", u.recorded.items)
+	}
+	for i, kind := range want {
+		if u.recorded.items[i].kind != kind {
+			t.Fatalf("start event order = %+v", u.recorded.items)
+		}
+	}
+	if u.recorded.items[2].payload["stepId"] != step.ID || u.recorded.items[2].payload["status"] != "running" {
+		t.Fatalf("running step event missing from batch: %+v", u.recorded.items[2])
+	}
+	if progress := u.startProgressEntry(task); progress != nil {
+		t.Fatalf("unchanged progress should not be emitted again: %+v", progress)
+	}
+
+	u.startupQueued[task.ID] = struct{}{}
+	task.Progress++
+	u.mock.ExpectBegin()
+	u.mock.ExpectCommit()
+	if !u.emitTaskStartEvents(u.ctx, task, nil) {
+		t.Fatal("recovered start event batch failed")
+	}
+	if got := u.recorded.items[len(u.recorded.items)-1].kind; got != eventlog.TypeTaskUpdated {
+		t.Fatalf("recovered queue emitted stale initial progress: %+v", u.recorded.items)
+	}
+}
+
+func TestUnitBatchedCompletionReceiptPrecedesTaskUpdate(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded}
+	u.mock.ExpectBegin()
+	u.mock.ExpectCommit()
+	u.mock.ExpectQuery("SELECT id FROM workflows").WithArgs("").WillReturnRows(unitRows("id"))
+	task := unitTaskRow("completed", coretask.StatusDone)
+	task.EndMessageID, task.UpdatedAt = "end-message", 23
+	u.publishTaskCompletion(u.ctx, task, "任务已完成")
+	if len(u.recorded.items) != 2 || u.recorded.items[0].kind != eventlog.TypeMessageCreated ||
+		u.recorded.items[1].kind != eventlog.TypeTaskUpdated || u.recorded.items[0].payload["id"] != task.EndMessageID {
+		t.Fatalf("completion batch lost receipt-before-state order: %+v", u.recorded.items)
+	}
+}
+
 type taskUnit struct {
 	*Module
 	mock     sqlmock.Sqlmock

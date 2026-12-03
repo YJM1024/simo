@@ -43,14 +43,16 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 	}
 	executor, executorErr := m.resolveTaskExecutor(ctx, task)
 	ctx = context.WithValue(ctx, taskExecutorSelectionKey{}, taskExecutorSelection{task.ID, executor, executorErr})
-	if !m.beginTaskNotice(ctx, &task, 5) {
+	stepEvent, dispatchReady, startEventsWritten, dispatchErr := m.beginTaskDispatch(ctx, &task, 5)
+	if dispatchErr != nil {
+		if task.Status == coretask.StatusRunning {
+			m.failTaskStartDispatch(ctx, &task)
+		}
 		return
 	}
-	// Persist crash recovery state and the initial running step before dispatch.
-	// Start events are emitted together after request preparation, so their
-	// durable log flushes do not serialize several times on the hot path.
-	m.insertTaskCheckpoint(task, "dispatch")
-	stepEvent := m.prepareRunningStep(ctx, &task)
+	if !dispatchReady {
+		return
+	}
 
 	budget := m.budgetFor(task)
 	request := coretask.ExecutionRequest{
@@ -76,24 +78,8 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 	if artifacts, err := m.ListArtifacts(ctx, task.ID); err == nil {
 		request.Artifacts = artifacts
 	}
-	if !m.emitTaskStartEvents(ctx, task, stepEvent) {
-		if ctx.Err() != nil {
-			return
-		}
-		task.Status, task.Outcome = coretask.StatusFailed, "failed"
-		task.FailReason = "任务启动状态未能持久化，执行未开始"
-		task.Summary = task.FailReason
-		task.FinishedAt = clock.NowUnixMilli()
-		task.UpdatedAt = task.FinishedAt
-		if !m.saveExecution(ctx, &task, 0, nil, true) {
-			return
-		}
-		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
-		m.emitProgress(ctx, task)
-		if task.WorkflowID != "" {
-			m.publishWorkflowTaskReport(ctx, task, coretask.StatusFailed, task.Summary, "")
-			m.onWorkflowTaskFinished(task)
-		}
+	if !startEventsWritten && !m.emitTaskStartEvents(ctx, task, stepEvent) {
+		m.failTaskStartDispatch(ctx, &task)
 		return
 	}
 
@@ -225,6 +211,26 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 	if task.WorkflowID != "" {
 		m.publishWorkflowTaskReport(ctx, task, coretask.StatusDone, task.Summary, result.Report)
 		m.onWorkflowTaskFinished(task)
+	}
+}
+
+func (m *Module) failTaskStartDispatch(ctx context.Context, task *coretask.Task) {
+	if ctx.Err() != nil {
+		return
+	}
+	task.Status, task.Outcome = coretask.StatusFailed, "failed"
+	task.FailReason = "任务启动状态未能持久化，执行未开始"
+	task.Summary = task.FailReason
+	task.FinishedAt = clock.NowUnixMilli()
+	task.UpdatedAt = task.FinishedAt
+	if !m.saveExecution(ctx, task, 0, nil, true) {
+		return
+	}
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, *task, "", ""))
+	m.emitProgress(ctx, *task)
+	if task.WorkflowID != "" {
+		m.publishWorkflowTaskReport(ctx, *task, coretask.StatusFailed, task.Summary, "")
+		m.onWorkflowTaskFinished(*task)
 	}
 }
 

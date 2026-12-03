@@ -10,18 +10,22 @@ import (
 )
 
 func (m *Module) insertTaskCheckpoint(task coretask.Task, reason string) {
+	now := time.Now().UnixMilli()
+	_ = m.store.Write(context.Background(), func(tx *sql.Tx) error {
+		return insertTaskCheckpointTx(context.Background(), tx, task, reason, now)
+	})
+}
+
+func insertTaskCheckpointTx(ctx context.Context, tx *sql.Tx, task coretask.Task, reason string, now int64) error {
 	state, _ := json.Marshal(map[string]any{
 		"taskId": task.ID, "status": task.Status, "attempt": task.Attempt,
 		"resumePoint": "next_step", "progress": task.Progress,
 	})
-	now := time.Now().UnixMilli()
-	_ = m.store.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(context.Background(), `INSERT OR IGNORE INTO runtime_checkpoints(
-			id, scope, ref_id, attempt, at, event_seq, state_json, reason, created_at)
-			VALUES (?, 'task', ?, ?, ?, 0, ?, ?, ?)`,
-			"ckpt-"+task.ID+"-"+time.Now().Format("150405.000000000"), task.ID, task.Attempt, now, string(state), reason, now)
-		return err
-	})
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO runtime_checkpoints(
+		id, scope, ref_id, attempt, at, event_seq, state_json, reason, created_at)
+		VALUES (?, 'task', ?, ?, ?, 0, ?, ?, ?)`,
+		"ckpt-"+task.ID+"-"+time.Now().Format("150405.000000000"), task.ID, task.Attempt, now, string(state), reason, now)
+	return err
 }
 
 func (m *Module) hasTaskCheckpoint(task coretask.Task) bool {

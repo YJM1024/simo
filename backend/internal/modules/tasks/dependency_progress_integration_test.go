@@ -2,8 +2,10 @@ package tasks_test
 
 import (
 	"context"
+	"database/sql"
 	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -20,6 +22,7 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	}
 	rootStarted := make(chan startedTask, len(gates))
 	joinedStarted := make(chan time.Time, 2)
+	joinedRelease := make(chan struct{})
 	s := newTaskSite(t, executionFunc(func(ctx context.Context, req coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
 		if gate, ok := gates[req.Task.Title]; ok {
 			rootStarted <- startedTask{title: req.Task.Title, at: time.Now()}
@@ -30,6 +33,11 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 			}
 		} else {
 			joinedStarted <- time.Now()
+			select {
+			case <-joinedRelease:
+			case <-ctx.Done():
+				return coretask.ExecutionResult{}, ctx.Err()
+			}
 		}
 		return coretask.ExecutionResult{Report: "完成", Steps: 1}, nil
 	}))
@@ -107,7 +115,23 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 			joined, completed, delay, callbackAt.Format(time.RFC3339Nano), callbackDelay,
 			gateReleasedAt.Format(time.RFC3339Nano), completedObservedAt.Format(time.RFC3339Nano))
 	}
-	var prerequisiteDoneEvent, dependentReleaseEvent, dependentRunningEvent int64
+	var checkpointCount, startMessageCount, runningSteps int
+	if err := s.db.QueryRow(s.ctx, `SELECT COUNT(*) FROM runtime_checkpoints WHERE scope='task' AND ref_id=? AND attempt=? AND reason='dispatch'`,
+		joined.ID, joined.Attempt).Scan(&checkpointCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(s.ctx, `SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress' AND text LIKE '任务开始：%'`,
+		joined.ID).Scan(&startMessageCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(s.ctx, `SELECT COUNT(*) FROM task_steps WHERE task_id=? AND status='running'`, joined.ID).Scan(&runningSteps); err != nil {
+		t.Fatal(err)
+	}
+	if checkpointCount != 1 || startMessageCount != 1 || runningSteps != 1 {
+		t.Fatalf("dispatch transaction did not persist one start receipt/checkpoint/running step before execution: task=%+v checkpoint=%d message=%d runningSteps=%d",
+			joined, checkpointCount, startMessageCount, runningSteps)
+	}
+	var prerequisiteDoneEvent, dependentReleaseEvent, dependentStartMessageEvent, dependentRunningEvent int64
 	if err := s.db.QueryRow(s.ctx, `SELECT MIN(id) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.status')='done'`,
 		eventlog.TypeTaskUpdated, batch.Tasks[0].ID).Scan(&prerequisiteDoneEvent); err != nil {
 		t.Fatal(err)
@@ -116,15 +140,21 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 		eventlog.TypeTaskUpdated, batch.Tasks[3].ID).Scan(&dependentReleaseEvent); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.db.QueryRow(s.ctx, `SELECT MIN(id) FROM events WHERE type=? AND json_extract(payload,'$.taskId')=? AND json_extract(payload,'$.text') LIKE '任务开始：%'`,
+		eventlog.TypeMessageCreated, batch.Tasks[3].ID).Scan(&dependentStartMessageEvent); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.db.QueryRow(s.ctx, `SELECT MIN(id) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.status')='running'`,
 		eventlog.TypeTaskUpdated, batch.Tasks[3].ID).Scan(&dependentRunningEvent); err != nil {
 		t.Fatal(err)
 	}
-	if prerequisiteDoneEvent == 0 || dependentReleaseEvent == 0 || dependentRunningEvent == 0 ||
-		prerequisiteDoneEvent >= dependentReleaseEvent || dependentReleaseEvent >= dependentRunningEvent {
-		t.Fatalf("event replay ordering lost prerequisite completion before dependent release/start: done=%d release=%d running=%d",
-			prerequisiteDoneEvent, dependentReleaseEvent, dependentRunningEvent)
+	if prerequisiteDoneEvent == 0 || dependentReleaseEvent == 0 || dependentStartMessageEvent == 0 || dependentRunningEvent == 0 ||
+		prerequisiteDoneEvent >= dependentReleaseEvent || dependentReleaseEvent >= dependentStartMessageEvent ||
+		dependentStartMessageEvent >= dependentRunningEvent {
+		t.Fatalf("event replay ordering lost prerequisite completion before dependent release/start: done=%d release=%d startMessage=%d running=%d",
+			prerequisiteDoneEvent, dependentReleaseEvent, dependentStartMessageEvent, dependentRunningEvent)
 	}
+	close(joinedRelease)
 	for _, key := range []string{"前置乙", "前置丙"} {
 		close(gates[key])
 	}
@@ -141,6 +171,103 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	case <-joinedStarted:
 		t.Fatal("any downstream executed more than once")
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestIntegrationDependencyDispatchWriteFailureRollsBackAndRestartsOnce(t *testing.T) {
+	parentGate := make(chan struct{})
+	parentStarted := make(chan struct{}, 1)
+	childStarted := make(chan time.Time, 2)
+	var childCalls atomic.Int32
+	s := newTaskSite(t, executionFunc(func(ctx context.Context, req coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
+		switch req.Task.Title {
+		case "前置任务":
+			parentStarted <- struct{}{}
+			select {
+			case <-parentGate:
+			case <-ctx.Done():
+				return coretask.ExecutionResult{}, ctx.Err()
+			}
+		case "依赖任务":
+			childCalls.Add(1)
+			childStarted <- time.Now()
+		}
+		return coretask.ExecutionResult{Report: "完成", Steps: 1}, nil
+	}))
+	s.tasks.StartDelay = 0
+	owner := s.child("dependency dispatch rollback")
+	batch, err := s.tasks.CreateBatch(s.ctx, owner, coretask.BatchCreateInput{Tasks: []coretask.BatchTaskInput{
+		{Key: "parent", Title: "前置任务"},
+		{Key: "child", Title: "依赖任务", DependsOn: []string{"parent"}, JoinMode: "all"},
+	}})
+	if err != nil || len(batch.Tasks) != 2 {
+		t.Fatal(batch, err)
+	}
+	select {
+	case <-parentStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("prerequisite did not enter its executor")
+	}
+	childID := batch.Tasks[1].ID
+	if err := s.db.Write(s.ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(s.ctx, `CREATE TRIGGER refuse_dependency_step_start
+			BEFORE UPDATE OF status ON task_steps WHEN OLD.task_id='`+childID+`' AND NEW.status='running'
+			BEGIN SELECT RAISE(FAIL, 'fixture rejects dependent step'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(parentGate)
+	completed := s.awaitTask(batch.Tasks[0].ID, func(task coretask.Task) bool {
+		return task.Status == coretask.StatusDone && task.EndMessageID != ""
+	})
+	child := s.awaitTask(childID, func(task coretask.Task) bool {
+		return task.Status == coretask.StatusQueued && task.WaitingReason == "" && task.TriggerCount == 1
+	})
+	time.Sleep(150 * time.Millisecond)
+	child, err = s.tasks.Get(s.ctx, childID)
+	if err != nil || child.Status != coretask.StatusQueued || child.WaitingReason != "" ||
+		child.Attempt != 1 || child.TriggerCount != 1 || child.StartedAt != 0 || child.ReportMessageID != "" || childCalls.Load() != 0 {
+		t.Fatalf("failed atomic step write changed the ready child or invoked its executor: child=%+v calls=%d err=%v",
+			child, childCalls.Load(), err)
+	}
+	if checkpoints := s.number(`SELECT COUNT(*) FROM runtime_checkpoints WHERE scope='task' AND ref_id=? AND attempt=1`, childID); checkpoints != 0 {
+		t.Fatalf("rolled back start left checkpoint count=%d", checkpoints)
+	}
+	if messages := s.number(`SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress' AND text LIKE '任务开始：%'`, childID); messages != 0 {
+		t.Fatalf("rolled back start left a start receipt count=%d", messages)
+	}
+	if running := s.number(`SELECT COUNT(*) FROM task_steps WHERE task_id=? AND status='running'`, childID); running != 0 {
+		t.Fatalf("rolled back start left %d running steps", running)
+	}
+	if err := s.db.Write(s.ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(s.ctx, "DROP TRIGGER refuse_dependency_step_start")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.tasks.Stop(s.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.tasks.Start(s.ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-childStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("queued dependency was not recovered after restart; parent=%+v child=%+v", completed, child)
+	}
+	finished := s.awaitTask(childID, func(task coretask.Task) bool {
+		return task.Status == coretask.StatusDone && task.EndMessageID != ""
+	})
+	if childCalls.Load() != 1 || finished.Attempt != 1 || finished.TriggerCount != 1 || finished.ReportMessageID == "" {
+		t.Fatalf("restart replay duplicated or lost dependency execution: task=%+v calls=%d", finished, childCalls.Load())
+	}
+	if checkpoints := s.number(`SELECT COUNT(*) FROM runtime_checkpoints WHERE scope='task' AND ref_id=? AND attempt=1 AND reason='dispatch'`, childID); checkpoints != 1 {
+		t.Fatalf("restart should create exactly one durable dispatch checkpoint, got %d", checkpoints)
+	}
+	if messages := s.number(`SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress' AND text LIKE '任务开始：%'`, childID); messages != 1 {
+		t.Fatalf("restart should create exactly one start receipt, got %d", messages)
 	}
 }
 

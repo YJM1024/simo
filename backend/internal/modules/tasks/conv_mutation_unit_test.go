@@ -39,6 +39,64 @@ func TestUnitDependencyWakeDoesNotDispatchWhenAtomicEventWriteFails(t *testing.T
 	}
 }
 
+func TestUnitBatchedDependencyWakePersistsQueuedReleaseAndRejectsDuplicate(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded}
+	u.cancel()
+	observed := unitTaskRow("dependent", "pending")
+	observed.Attempt, observed.WaitingReason = 2, WaitingDependency
+	u.mock.ExpectBegin()
+	u.readTask(observed)
+	u.expectTaskSave(map[string]driver.Value{
+		"id": observed.ID, "attempt": observed.Attempt, "status": "queued",
+		"trigger_count": observed.TriggerCount + 1, "waiting_reason": "", "waiting_since": int64(0),
+	}).WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectCommit()
+	queued := observed
+	queued.Status, queued.WaitingReason = "queued", ""
+	queued.TriggerCount++
+	queued.UpdatedAt++
+	u.mock.ExpectBegin()
+	u.readTask(queued)
+	u.mock.ExpectRollback()
+
+	changed := []string{"status", "waitingReason", "triggerCount"}
+	u.triggerConvAttempt(u.ctx, observed, false, 1, changed)
+	u.triggerConvAttempt(u.ctx, observed, false, 1, changed)
+	u.wg.Wait()
+	if len(u.recorded.items) != 1 || u.recorded.items[0].kind != eventlog.TypeTaskUpdated ||
+		u.recorded.items[0].payload["status"] != "queued" || u.recorded.items[0].payload["triggerCount"] != 1 {
+		t.Fatalf("atomic dependency release did not persist one queued transition: %+v", u.recorded.items)
+	}
+}
+
+func TestUnitBatchedEachWakeResetsOnlyTheNextAttempt(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded}
+	u.cancel()
+	observed := unitTaskRow("each", "done")
+	observed.Attempt, observed.TriggerCount, observed.EndMessageID = 2, 1, "receipt"
+	observed.Progress = 100
+	u.mock.ExpectBegin()
+	u.readTask(observed)
+	u.mock.ExpectExec("UPDATE task_steps SET status='pending'").WithArgs(observed.ID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.expectTaskSave(map[string]driver.Value{
+		"id": observed.ID, "attempt": observed.Attempt + 1, "status": "queued",
+		"trigger_count": observed.TriggerCount + 1, "waiting_reason": "", "progress": 0,
+		"report_message_id": "", "end_message_id": "", "started_at": int64(0), "finished_at": int64(0),
+	}).WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectCommit()
+
+	u.triggerConvAttempt(u.ctx, observed, true, 1, []string{"status", "attempt", "triggerCount"})
+	u.wg.Wait()
+	if len(u.recorded.items) != 1 || u.recorded.items[0].kind != eventlog.TypeTaskUpdated ||
+		u.recorded.items[0].payload["status"] != "queued" || u.recorded.items[0].payload["attempt"] != 3 ||
+		u.recorded.items[0].payload["triggerCount"] != 2 {
+		t.Fatalf("each wake did not reset exactly one queued attempt: %+v", u.recorded.items)
+	}
+}
+
 func TestUnitTaskRetryOwnershipAndRollback(t *testing.T) {
 	for _, scenario := range []string{"failed", "cancelled", "interrupted", "running", "done", "older attempt", "step reset fails", "write fails"} {
 		t.Run(scenario, func(t *testing.T) {
