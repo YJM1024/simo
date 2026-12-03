@@ -15,7 +15,7 @@ export async function run({page,baseURL,check,snapshot}) {
   const source='网页与本次隔离实例的只读数据库'
   let task,session,firstDB,lastDB,begin,end,firstView,lastView
   try {
-    await check({id:'AC-TASK-006-01',scope:'partial',title:'经网页确认并取消同一运行任务，结束通知和任务卡均显示已取消',run:async()=>{
+    await check({id:'AC-TASK-006-01',scope:'full',title:'取消运行任务后在五秒内核对页面、实际响应和数据库步骤',run:async()=>{
       const created=await propose(page,'请按三步处理取消窗口验收：1. 整理下周排期 2. 比较登记项目 3. 汇总本轮结果。')
       session=created.id
       await created.plan.getByRole('button',{name:'确认执行'}).click()
@@ -28,14 +28,25 @@ export async function run({page,baseURL,check,snapshot}) {
       const card=pane.locator('button.task-card[data-task-id="'+task+'"]')
       await card.locator('.task-status[data-status="running"]').waitFor({timeout:3000})
       const cancel=pane.locator('#task-list').getByRole('button',{name:/取消任务/})
+      const observed=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname.endsWith('/tasks/'+task+'/cancel'))
       await cancel.click()
+      const cancelResponse=await observed
+      assert.equal(cancelResponse.status(),200)
+      assert.equal((await cancelResponse.json()).task.status,'cancelled')
+      const finished=await page.request.get(baseURL+'/api/tasks/'+task+'?sessionId='+session)
+      assert.equal(finished.status(),200)
+      assert.equal((await finished.json()).task.status,'cancelled')
+      const elapsedMs=Date.now()-cancelResponse.request().timing().startTime
+      assert(elapsedMs>=0&&elapsedMs<=5000)
+      const steps=dbSteps.all(task)
+      assert(!steps.some(step=>step.status==='running'))
       await card.locator('.task-status[data-status="cancelled"]').waitFor({timeout:5000})
       const endMsg=page.locator('.conversation-scroll .msg[data-task-id="'+task+'"]').filter({hasText:'任务结束'})
       await endMsg.waitFor()
       assert.match(await endMsg.innerText(),/取消/)
       assert.equal(await cancel.count(),0)
       await snapshot('取消后同一任务与结束消息')
-      return {session,task,ended:await endMsg.innerText()}
+      return {session,task,elapsedMs,steps:steps.map(step=>step.status),ended:await endMsg.innerText()}
     }})
     await check({id:'AC-TASK-006-03',scope:'partial',title:'真实等候30秒，重载前后同一取消任务的消息、结束回执和公开交付物无增量',run:async()=>{
       assert(task)
@@ -76,6 +87,7 @@ export async function run({page,baseURL,check,snapshot}) {
       assert(firstDB.messages>0)
       assert.deepEqual(lastDB,firstDB)
       assert(end-begin>=30000)
+      await snapshot('取消任务再次读回且持久化计数稳定')
       return {task,begin,end,windowMs:end-begin,before:firstDB,after:lastDB,tables:['messages','task_artifacts']}
     }})
     await check({id:'AC-TASK-006-02',scope:'full',method:'页面与同实例正式接口及只读数据库',
@@ -97,6 +109,7 @@ export async function run({page,baseURL,check,snapshot}) {
       assert.equal(after.updatedAt,before.updatedAt)
       assert.equal(row.get(task).updated_at,beforeRow.updated_at)
       assert(!dbSteps.all(task).some(s=>s.status==='running'))
+      await snapshot('再次取消同一任务保持已取消')
       return {session,task,before:{status:before.status,updatedAt:before.updatedAt},after:{status:after.status,updatedAt:after.updatedAt},code:response.status()}
     }})
   } finally {database.close()}

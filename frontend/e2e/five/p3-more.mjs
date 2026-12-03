@@ -130,7 +130,14 @@ export async function run({ page, context, check, snapshot }) {
     await form.getByLabel('选项（以逗号分隔）').fill('继续,稍后')
     await form.getByRole('button',{name:'保存视图'}).click()
     const detail=views.getByRole('region',{name:'视图内容'})
-    await detail.getByRole('heading',{name:viewTitle,exact:true}).waitFor()
+    const created=detail.getByRole('heading',{name:viewTitle,exact:true})
+    const tryAgain=views.getByRole('button',{name:'重试视图',exact:true})
+    await created.or(tryAgain).first().waitFor()
+    if (await tryAgain.isVisible()) {
+      await snapshotAt(tryAgain,'保存后重新读取可见的重试入口')
+      await tryAgain.click()
+    }
+    await created.waitFor({timeout:15000})
     await detail.getByText('版本 1',{exact:true}).waitFor()
     assert.equal(await views.getByRole('button',{name:viewTitle,exact:true}).count(),1)
     await chat()

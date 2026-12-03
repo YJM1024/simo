@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
-export async function run({ page, check, snapshot }) {
+export async function run({ page, baseURL, check, snapshot }) {
   const stamp = Date.now().toString(36)
   const title = '采购核查-' + stamp
   const branch = '海棠差旅凭证-' + stamp
@@ -16,6 +18,10 @@ export async function run({ page, check, snapshot }) {
   const test = (id, name, scope, action) => check({ id: 'AC-CONV-' + id, title: name, scope, run: action })
   const selected = () => page.locator('.session-row.is-active')
   const menu = id => lookup(id).getByRole('button', { name: '会话操作' }).click()
+  function persisted(callback) {
+    const archive=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+    try { return callback(archive) } finally { archive.close() }
+  }
   async function pick(id) {
     await row(id).click()
     await page.locator('.session-row.is-active[data-session-id="' + id + '"]').waitFor()
@@ -325,7 +331,7 @@ export async function run({ page, check, snapshot }) {
     await parentAndStatus(subject)
     const countBefore=await page.locator('.session-row[data-depth="2"]').count()
     const marker='MX-'+stamp
-    await send('新凭证 '+marker+' 已到，请交给“'+branch+'”子会话继续核查同一差额。我授权复用已有分支。')
+    await send(branch+' 收到新凭证 '+marker+'。请复用已有子会话跟进。')
     const continued=tasksBlock.locator('[data-followup-id]').filter({hasText:marker}).first()
     await continued.waitFor({timeout:30000})
     await continued.getByRole('button',{name:'跟进任务'}).click()
@@ -346,7 +352,7 @@ export async function run({ page, check, snapshot }) {
     return {followTarget,continuedTask,marker,inTaskInputs}
   })
 
-  await test('011-04','超出已有授权时在实际发起会话确认，拒绝和要求留在本会话都不新建分支','partial',async () => {
+  await test('011-04','超出授权时由发起会话请求确认，等待、拒绝和留在本会话均没有任务或副作用','full',async () => {
     const local=await createChild()
     const unapproved='新增独立事项：合同签章核验。请先确认再创建子会话。'
     await send(unapproved)
@@ -354,26 +360,59 @@ export async function run({ page, check, snapshot }) {
     await plan.waitFor({timeout:20000})
     assert.equal(await selected().getAttribute('data-session-id'),local)
     const before=await page.locator('.session-row').count()
+    const nativeState=()=>persisted(db=>({
+      children:db.prepare('SELECT count(*) AS n FROM sessions WHERE parent_id=?').get(local).n,
+      tasks:db.prepare('SELECT count(*) AS n FROM tasks WHERE session_id=?').get(local).n,
+      effects:db.prepare('SELECT count(*) AS n FROM tool_effects WHERE session_id=?').get(local).n,
+    }))
+    const empty={children:0,tasks:0,effects:0}
+    assert.deepEqual(nativeState(),empty)
     await snapshot('发起会话等待审批')
     await plan.getByRole('button',{name:'拒绝',exact:true}).click()
     await page.locator('.msg-plan-card[data-status="rejected"]').last().waitFor()
     const relation=tasksBlock.locator('[data-followup-id]').filter({hasText:'合同签章核验'}).first()
     await relation.getByText(/已拒绝/).waitFor()
-    await sendAndWaitForReply('发现独立事项：签章补件。请留在本会话处理。')
+    assert.deepEqual(nativeState(),empty)
+    await sendAndWaitForReply('发现独立事项：合同签章核验。请留在本会话处理。')
+    await page.getByRole('button',{name:'停止',exact:true}).waitFor({state:'hidden',timeout:30000})
     await page.getByRole('button',{name:'刷新会话'}).click()
     assert.equal(await page.locator('.session-row').count(),before)
     assert.equal(await tasksBlock.locator('[data-followup-id]').count(),1)
     assert.equal(await tasksBlock.getByRole('button',{name:'跟进任务'}).count(),0)
+    assert.deepEqual(nativeState(),empty)
     await snapshot('已拒绝且留在当前会话')
-    return {local, sessionCount:before}
+    return {local,sessionCount:before,verified:empty}
   })
 
-  await test('011-06','返回主会话，核对本地历史和任务仍为空','partial',async () => {
+  await test('011-06','从下级首条消息到末级交付，根保持零记录，主动进入根时仍可对话','full',async () => {
     assert.ok(followTask && followTarget,'需要先观察到下级实际任务')
+    await parentAndStatus(followTarget)
+    const final=messages.and(page.locator('[data-task-id="'+followTask+'"]')).filter({hasText:'任务结束'})
+    await final.waitFor({timeout:30000})
+    await snapshot('末级实际工作结果')
+    const evidence=persisted(db=>({
+      root:Object.fromEntries(['messages','tasks','turns'].map(table=>[table,db.prepare('SELECT count(*) AS n FROM '+table+' WHERE session_id=?').get('main').n])),
+      childTask:db.prepare('SELECT session_id AS owner,status FROM tasks WHERE id=?').get(followTask),
+      first:db.prepare('SELECT id FROM messages WHERE session_id=? AND role=? ORDER BY at,id LIMIT 1').get(subject,'user')?.id,
+    }))
+    assert.deepEqual(evidence.root,{messages:0,tasks:0,turns:0})
+    assert.equal(evidence.childTask.owner,followTarget)
+    assert.equal(evidence.childTask.status,'done')
+    assert.equal(evidence.first,firstUser)
+    const details=await page.request.get(baseURL+'/api/tasks/'+followTask+'?sessionId='+followTarget)
+    assert.equal(details.status(),200)
+    assert.equal((await details.json()).task.endMessageId,await final.getAttribute('data-message-id'))
     await parentAndStatus('main')
     await page.getByText('开始和司墨对话',{exact:true}).waitFor()
     assert.equal(await messages.count(),0)
-    assert.equal((await tasksBlock.locator('.insp-block-head span').innerText()).trim(),'0')
-    await snapshot('根保持零消息零任务')
+    await tasksBlock.locator('.insp-block-head span').getByText('0',{exact:true}).or(tasksBlock.locator('.insp-block-head span').filter({hasText:/^0$/})).first().waitFor()
+    await snapshot('根保持零消息零任务零运行')
+    const local='主动在主会话问候 '+stamp
+    await sendAndWaitForReply(local)
+    assert.equal(await selected().getAttribute('data-session-id'),'main')
+    const own=page.locator('.conversation-scroll .from-user[data-session-id="main"]').filter({hasText:local})
+    assert.equal(await own.count(),1)
+    await snapshot('主动使用主会话后收到本地回复')
+    return {followTask,followTarget,evidence,rootConversationWorks:true}
   })
 }

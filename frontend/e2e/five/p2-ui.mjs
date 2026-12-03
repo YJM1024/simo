@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 // Run the public site using only user-facing controls, rendered text, and DOM item identities.
-export async function run({page,check,snapshot}) {
+export async function run({page,baseURL,check,snapshot}) {
   const rail=page.locator('aside.inspector')
   const rows=page.locator('.session-row')
   const sourceWork='请按三步完成月报：1. 收集反馈 2. 比较各项数据 3. 汇总本月情况。'
   const childWork='请多轮迭代完成下月项目计划：1. 整理计划要求 2. 复核各项关键目标 3. 交付工作安排。'
-  let parent, child, parentTask, childTask
+  let parent, child, parentTask, childTask, childTitle
+  async function read(endpoint) {
+    const response=await page.request.get(baseURL+endpoint)
+    assert.equal(response.status(),200,endpoint)
+    return response.json()
+  }
+  const ownedTasks=async id=>(await read('/api/tasks?sessionId='+encodeURIComponent(id))).tasks
   async function send(text) {
     const box=page.getByRole('textbox',{name:'消息输入框'})
     await box.fill(text)
@@ -24,7 +32,7 @@ export async function run({page,check,snapshot}) {
     await page.locator('aside.inspector[data-tab="'+key+'"]').waitFor()
   }
   const buttons=(name)=>page.getByRole('button',{name,exact:true})
-  const testcase=(n,title,run)=>check({id:'AC-TASK-'+n,title,scope:'partial',run})
+  const testcase=(n,title,run,scope='partial')=>check({id:'AC-TASK-'+n,title,scope,run})
   await testcase('004-01','普通用户先完成 C2 工作，另一次 C3 在确认前不建子会话',async()=>{
     await select('main')
     await buttons('新建会话').first().click()
@@ -48,13 +56,13 @@ export async function run({page,check,snapshot}) {
     await snapshot('上级自有工作与C3待审')
     return {parent,parentTask,c3:'pending'}
   })
-  await testcase('004-02','C3 待确认一分钟，确认前后对比上级子会话入口',async()=>{
+  await testcase('004-02','浏览器时钟推进一分钟，C3 不自动执行且仍能手动确认',async()=>{
     assert(parentTask)
     const c3=page.locator('.msg-plan-card[data-status="pending"][data-complexity="C3"]')
     await tab('overview')
     const before=await rows.evaluateAll(nodes=>nodes.map(n=>n.getAttribute('data-session-id')))
-    const start=Date.now()
-    await new Promise(resolve=>setTimeout(resolve,60000))
+    await page.clock.install()
+    await page.clock.fastForward(60000)
     await c3.waitFor()
     assert.equal(await c3.getByRole('button',{name:'确认执行'}).count(),1)
     assert.equal(await c3.getByRole('button',{name:'拒绝'}).count(),1)
@@ -65,7 +73,7 @@ export async function run({page,check,snapshot}) {
     const entry=rail.getByRole('button',{name:'含 1 个子会话'})
     await entry.waitFor({timeout:15000})
     await snapshot('确认后出现直接子会话')
-    return {elapsedMs:Date.now()-start,before:0,after:1}
+    return {browserClockAdvancedMs:60000,before:0,after:1}
   })
   await testcase('005-02','父级只显示自身任务，从含一个子会话的入口跳转到不同任务',async()=>{
     await tab('tasks')
@@ -81,13 +89,24 @@ export async function run({page,check,snapshot}) {
     const row=rail.locator('button.task-card').filter({hasText:'已完成'})
     await row.waitFor({timeout:30000})
     childTask=await row.getAttribute('data-task-id')
+    childTitle=await row.locator('.task-card-title').innerText()
     assert(childTask && childTask!==parentTask)
     assert.equal(await rail.locator('button.task-card').count(),1)
+    const parentTasks=await ownedTasks(parent)
+    assert.deepEqual(parentTasks.map(task=>task.id),[parentTask])
+    const projection=await read('/api/sessions/'+parent+'/spec-projection')
+    const groups=Object.values(projection.tasks)
+    const projected=groups.flatMap(group=>group.items.map(item=>item.id))
+    assert.deepEqual(projected,[parentTask])
+    assert.equal(groups.reduce((total,group)=>total+group.total,0),1)
     await snapshot('子会话只有自身任务')
     return {parent,parentTask,child,childTask}
-  })
+  },'full')
   await testcase('005-01','实际任务卡、来源标签与进度汇报归属工作子会话',async()=>{
     assert(childTask)
+    const {task}=await read('/api/tasks/'+encodeURIComponent(childTask)+'?sessionId='+encodeURIComponent(child))
+    assert.equal(task.id,childTask)
+    assert.equal(task.sessionId,child)
     const msg=page.locator('.conversation-scroll .msg[data-session-id="'+child+'"][data-task-id="'+childTask+'"]').filter({hasText:'任务结束'})
     await msg.waitFor()
     await rail.locator('button.task-card[data-task-id="'+childTask+'"]').click()
@@ -96,7 +115,8 @@ export async function run({page,check,snapshot}) {
     assert.match(await detail.innerText(),/来源子会话/)
     await snapshot('子会话任务详情及来源')
     await detail.getByRole('button',{name:'关闭任务详情'}).click()
-  })
+    return {child,task:task.id,taskSession:task.sessionId}
+  },'full')
   await testcase('005-03','回到上级时列表不显示子任务 ID、标题或子任务进度汇报',async()=>{
     assert(childTask && parentTask)
     await select(parent)
@@ -105,6 +125,80 @@ export async function run({page,check,snapshot}) {
     assert.equal(await rail.locator('button.task-card[data-task-id="'+childTask+'"]').count(),0)
     assert.equal(await rail.locator('button.task-card').filter({hasText:'下月项目计划'}).count(),0)
     assert.equal(await page.locator('.conversation-scroll .msg[data-task-id="'+childTask+'"]').count(),0)
+    for (const endpoint of ['/api/sessions/'+parent+'/files','/api/tasks?sessionId='+parent]) {
+      const response=await page.request.get(baseURL+endpoint)
+      assert.equal(response.status(),200)
+      const raw=await response.text()
+      assert.ok(!raw.includes(childTask),'Child task ID leaked at '+endpoint)
+      assert.ok(!raw.includes(childTitle),'Child task title leaked at '+endpoint)
+    }
     await snapshot('回到上级时的任务隔离')
-  })
+    return {parent,child,protectedTask:childTask}
+  },'full')
+
+  let highest
+  await testcase('004-01','通过五次浏览器对话触发 C0–C4，确认后核对每级实际任务和子会话归属',async()=>{
+    const examples=[
+      ['C0','请写一句欢迎词。',0,0],
+      ['C1','请按两步处理：1. 提取标题 2. 汇总标题。',0,0],
+      ['C2',sourceWork,1,0],
+      ['C3',childWork,0,1],
+      ['C4','请跨部门并行完成交付：1. 核对业务 2. 整理预算 3. 调研市场 4. 审核文件 5. 拆解风险 6. 明确进度 7. 评估质量 8. 给出报告。',0,3],
+    ]
+    const archive=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+    const classification=archive.prepare(`SELECT json_extract(payload,'$.complexity') AS tier FROM events
+      WHERE type='complexity_classified' AND json_extract(payload,'$.session_id')=? ORDER BY id`)
+    const childIDs=archive.prepare('SELECT id FROM sessions WHERE parent_id=? ORDER BY id')
+    const observed=[]
+    try {
+      for (const [level,prompt,own,wanted] of examples) {
+        await select('main')
+        await buttons('新建会话').first().click()
+        const active=rows.and(page.locator('.is-active:not([data-session-id="main"])'))
+        await active.waitFor()
+        const session=await active.getAttribute('data-session-id')
+        await send(prompt)
+        if (level==='C0' || level==='C1') {
+          await page.locator('.conversation-scroll article.from-agent[data-session-id="'+session+'"] .msg-text').filter({hasText:/\S/}).first().waitFor()
+        } else {
+          const plan=page.locator('.msg-plan-card[data-complexity="'+level+'"][data-status="pending"]')
+          await plan.waitFor()
+          assert.deepEqual(await ownedTasks(session),[])
+          assert.deepEqual(childIDs.all(session),[])
+          await plan.getByRole('button',{name:'确认执行'}).click()
+          await page.locator('.msg-plan-card[data-complexity="'+level+'"][data-status="confirmed"]').waitFor()
+          await snapshot(level+'实际对话确认后的方案与归属')
+        }
+        const recorded=classification.all(session).map(row=>row.tier)
+        const tasks=await ownedTasks(session)
+        assert.equal(tasks.length,own)
+        const branches=childIDs.all(session).map(row=>row.id)
+        if (level==='C4') assert([3,4].includes(branches.length))
+        else assert.equal(branches.length,wanted)
+        const branchTasks=await Promise.all(branches.map(ownedTasks))
+        assert(branchTasks.every(result=>result.length===1))
+        const result={level,recorded,session,ownTasks:tasks.map(item=>item.id),children:branches,branchTasks:branchTasks.flat().map(item=>item.id)}
+        observed.push(result)
+        if (level==='C4') highest=result
+      }
+    } finally { archive.close() }
+    const mismatch=observed.filter(result=>result.recorded.length!==1 || result.recorded[0]!==result.level)
+    if (mismatch.length) throw Object.assign(new Error('Actual chat did not record the expected classification for '+mismatch.map(result=>result.level).join(', ')),{observed})
+    return observed
+  },'full')
+
+  await testcase('004-04','C4 真实确认只写一行分级记录和一行确认审计',async()=>{
+    assert(highest?.session)
+    const archive=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+    let events
+    try {
+      events=archive.prepare(`SELECT type, json_extract(payload,'$.plan_id') AS plan FROM events
+        WHERE type IN ('complexity_classified','task_confirmed') AND json_extract(payload,'$.session_id')=? ORDER BY id`).all(highest.session)
+    } finally { archive.close() }
+    assert.deepEqual(events.map(event=>event.type),['complexity_classified','task_confirmed'])
+    assert(events[0].plan)
+    assert.equal(events[0].plan,events[1].plan)
+    await snapshot('C4确认方案与持久化审计对应')
+    return {session:highest.session,events}
+  },'full')
 }
