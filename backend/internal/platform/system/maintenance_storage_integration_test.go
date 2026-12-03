@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"simo/internal/core/eventlog"
+	"simo/internal/core/store"
 	"simo/internal/platform/sqlite"
 )
 
@@ -117,6 +118,109 @@ func TestIntegrationP8PendingRestoreRepairsAMissingDatabase(t *testing.T) {
 	var value string
 	if err := original.QueryRow(t.Context(), "SELECT body FROM notes WHERE id=1").Scan(&value); err != nil || value != "later project data" {
 		t.Fatalf("restore lost the displaced database contents: %q (%v)", value, err)
+	}
+}
+
+func TestIntegrationP8RestoreStorageFailuresKeepCurrentDataAndAllowVerifiedRetry(t *testing.T) {
+	for _, scenario := range []struct {
+		name      string
+		interrupt func(*Recovery)
+	}{
+		{"verified image displaced", func(recovery *Recovery) {
+			verify := recovery.verifyArchive
+			recovery.verifyArchive = func(ctx context.Context, archive, stage string) (string, error) {
+				id, err := verify(ctx, archive, stage)
+				if err != nil {
+					return "", err
+				}
+				return id, os.Rename(filepath.Join(stage, "simo.db"), filepath.Join(stage, "displaced.db"))
+			}
+		}},
+		{"verified workspace path blocked", func(recovery *Recovery) {
+			verify := recovery.verifyArchive
+			recovery.verifyArchive = func(ctx context.Context, archive, stage string) (string, error) {
+				id, err := verify(ctx, archive, stage)
+				if err != nil {
+					return "", err
+				}
+				workspace := filepath.Join(stage, "workspace")
+				if err := os.Rename(workspace, filepath.Join(stage, "displaced-workspace")); err != nil {
+					return "", err
+				}
+				return id, os.WriteFile(workspace, []byte("storage obstruction"), 0600)
+			}
+		}},
+		{"rollback snapshot path blocked", func(recovery *Recovery) {
+			snapshot := recovery.snapshotLocked
+			recovery.snapshotLocked = func(ctx context.Context, source, output string) error {
+				if err := os.Mkdir(output, 0700); err != nil {
+					return err
+				}
+				return snapshot(ctx, source, output)
+			}
+		}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			home := t.TempDir()
+			fixture := openSystemFixture(t, home, false)
+			const backups, confirm = "/api/system/backups", `{"confirm":true}`
+			writeSystemData(t, fixture, "archive data")
+			backup := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, backups, nil, 201)).Backup
+			writeSystemData(t, fixture, "active data before restore")
+			restore := backups + "/" + backup.ID + "/restore"
+			download := backups + "/" + backup.ID + "/download"
+			archive := fixture.call(t, http.MethodGet, download, nil, 200).Body.Bytes()
+			fixture.call(t, http.MethodPost, restore, []byte(confirm), 202)
+			if err := fixture.db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			recovery := NewRecovery(fixture.cfg)
+			scenario.interrupt(recovery)
+			active, err := sqlite.OpenAfterLock(fixture.cfg.DBPath, func(path string) error {
+				return recovery.Apply(t.Context(), path)
+			})
+			if err != nil {
+				t.Fatalf("the failed restore blocked startup with the original database: %v", err)
+			}
+			t.Cleanup(func() { _ = active.Close() })
+			events := eventlog.New(store.New(active))
+			if err := recovery.Record(t.Context(), events); err != nil {
+				t.Fatal(err)
+			}
+			fixture.db, fixture.service = active, New(fixture.cfg, active, events)
+			fixture.mux = http.NewServeMux()
+			fixture.service.Register(fixture.mux)
+			assertSystemData(t, fixture, "active data before restore")
+			result := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodGet, backups, nil, 200))
+			if result.Pending != nil || result.LastResult == nil || result.LastResult.Success || result.LastResult.ID != backup.ID ||
+				len(result.Backups) != 1 || result.Backups[0].ID != backup.ID {
+				t.Fatalf("failed preparation changed the public archive inventory or lacked a failure result: %+v", result)
+			}
+			if saved := fixture.call(t, http.MethodGet, download, nil, 200).Body.Bytes(); !bytes.Equal(saved, archive) {
+				t.Fatal("failed preparation changed the confirmed archive")
+			}
+			for _, directory := range []string{home, filepath.Join(home, "backups")} {
+				entries, err := os.ReadDir(directory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, child := range entries {
+					if strings.HasPrefix(child.Name(), ".") {
+						t.Fatalf("failed preparation left private recovery files behind: %s", child.Name())
+					}
+				}
+			}
+			fixture.call(t, http.MethodPost, restore, []byte(confirm), 202)
+			if err := active.Close(); err != nil {
+				t.Fatal(err)
+			}
+			retried := openSystemFixture(t, home, true)
+			assertSystemData(t, retried, "archive data")
+			result = decodeSystem[systemBackupResponse](t, retried.call(t, http.MethodGet, backups, nil, 200))
+			if result.Pending != nil || result.LastResult == nil || !result.LastResult.Success || result.LastResult.ID != backup.ID {
+				t.Fatalf("the verified archive could not be restored after repair: %+v", result)
+			}
+		})
 	}
 }
 

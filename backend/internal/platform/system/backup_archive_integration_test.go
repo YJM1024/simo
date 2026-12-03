@@ -121,7 +121,7 @@ func TestIntegrationP8ImportRejectsIncompatibleSQLitePlatformMetadata(t *testing
 	}
 }
 
-func TestIntegrationP8ImportRejectsBrokenManifestWithoutRemovingTheOriginalArchive(t *testing.T) {
+func TestIntegrationP8ImportRejectsBrokenEntriesWithoutRemovingTheOriginalArchive(t *testing.T) {
 	fixture := openSystemFixture(t, t.TempDir(), false)
 	writeSystemData(t, fixture, "current ledger and attachments")
 	const route = "/api/system/backups"
@@ -133,18 +133,20 @@ func TestIntegrationP8ImportRejectsBrokenManifestWithoutRemovingTheOriginalArchi
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
-		name, cause string
-		change      func(*zip.FileHeader)
+		name, entry, cause string
+		change             func(*zip.FileHeader)
 	}{
-		{"unsupported compression", "unsupported compression", func(header *zip.FileHeader) { header.Method = 99 }},
-		{"invalid checksum", "checksum error", func(header *zip.FileHeader) { header.CRC32 ^= 1 }},
-		{"unreasonable logical size", "无效的备份清单", func(header *zip.FileHeader) { header.UncompressedSize64 = maxManifest + 1 }},
+		{"unsupported manifest compression", "manifest.json", "unsupported compression", func(header *zip.FileHeader) { header.Method = 99 }},
+		{"invalid manifest checksum", "manifest.json", "checksum error", func(header *zip.FileHeader) { header.CRC32 ^= 1 }},
+		{"unreasonable manifest size", "manifest.json", "无效的备份清单", func(header *zip.FileHeader) { header.UncompressedSize64 = maxManifest + 1 }},
+		{"unsupported workspace compression", "workspace/value.txt", "unsupported compression", func(header *zip.FileHeader) { header.Method = 99 }},
+		{"invalid workspace checksum", "workspace/value.txt", "checksum error", func(header *zip.FileHeader) { header.CRC32 ^= 1 }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var altered bytes.Buffer
 			writer := zip.NewWriter(&altered)
 			for _, file := range reader.File {
-				if file.Name != "manifest.json" {
+				if file.Name != test.entry {
 					if err := writer.Copy(file); err != nil {
 						t.Fatal(err)
 					}
@@ -169,7 +171,7 @@ func TestIntegrationP8ImportRejectsBrokenManifestWithoutRemovingTheOriginalArchi
 			}
 			response := fixture.call(t, http.MethodPost, route+"/import", altered.Bytes(), 400)
 			if !strings.Contains(response.Body.String(), test.cause) {
-				t.Fatalf("broken archive did not identify the manifest failure: %s", response.Body.String())
+				t.Fatalf("broken archive did not report the blocked entry: %s", response.Body.String())
 			}
 			state := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodGet, route, nil, 200))
 			if len(state.Backups) != 1 || state.Backups[0].ID != first.ID || !state.Backups[0].Available || state.Pending != nil {
