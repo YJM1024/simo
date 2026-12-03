@@ -122,6 +122,21 @@ type Approval = {
 const SETTINGS_SECTIONS = ['模型与权限', '外观与快捷键', '数据与能力', '安全与备份', '运维与安装'] as const;
 type SettingSection = typeof SETTINGS_SECTIONS[number];
 function apiMessage(e: unknown) { return e instanceof Error ? e.message : '操作失败，请重试'; }
+function isPermission(value: unknown): value is Permission {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  const sandbox = record.sandbox ?? record.mode;
+  const approval = record.approval ?? record.policy;
+  return ['read-only', 'workspace-write', 'danger-full-access'].includes(String(sandbox)) &&
+    ['ask', 'auto', 'never'].includes(String(approval));
+}
+function isSystemInfo(value: unknown): value is SystemInfo {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Record<string, unknown>;
+  return ['version', 'os', 'arch', 'listenAddress', 'dataDirectory', 'databasePath', 'backupDirectory']
+    .every(key => typeof record[key] === 'string' && (record[key] as string).length > 0) &&
+    typeof record.localOnly === 'boolean';
+}
 function humanBytes(bytes: number) {
   if (!Number.isFinite(bytes) || bytes < 0)
     return '大小未知'; if (bytes < 1024)
@@ -134,6 +149,7 @@ export function SettingsAndSystem(): React.ReactNode {
   const [mode, setMode] = useState('mock');
   const [name, setName] = useState('');
   const [permission, setPermission] = useState<Permission | null>(null);
+  const [permissionError, setPermissionError] = useState('');
   const [info, setInfo] = useState<SystemInfo | null>(null);
   const [health, setHealth] = useState(false);
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
@@ -161,13 +177,16 @@ export function SettingsAndSystem(): React.ReactNode {
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
+    setPermission(null);
+    setPermissionError('');
+    setInfo(null);
+    setSystemDataKnown(false);
     try {
-      const [modelRes, permRes, infoRes, auditRes, backupRes, healthRes, runtimeRes] = await Promise.all([
+      const [modelRes, infoResponse, auditRes, backupRes, healthRes, runtimeRes] = await Promise.all([
         request<{
           model: Model;
         }>('/api/settings/model'),
-        request<Permission>('/api/permissions?sessionId=main'),
-        request<SystemInfo>('/api/system/info'),
+        request<unknown>('/api/system/info'),
         request<{
           events?: AuditEvent[];
           nextBefore?: number;
@@ -184,11 +203,11 @@ export function SettingsAndSystem(): React.ReactNode {
         }>('/api/health'),
         request<RuntimeInfo>('/api/runtime/status'),
       ]);
+      if (!isSystemInfo(infoResponse)) throw new Error('系统信息服务未返回有效状态；请刷新重试');
       setModel(modelRes.model);
       setMode(modelRes.model.mode);
       setName(modelRes.model.name);
-      setPermission(permRes);
-      setInfo(infoRes);
+      setInfo(infoResponse);
       setEvents(auditRes.events ?? []);
       setNextBefore(auditRes.nextBefore ?? 0);
       setBackups(backupRes.backups ?? []);
@@ -196,6 +215,7 @@ export function SettingsAndSystem(): React.ReactNode {
       setHealth(Boolean(healthRes.ready));
       setRuntime(runtimeRes);
       setSystemDataKnown(true);
+      await loadSessionPermission('main');
       void refreshLogs();
       try {
         const pkg = await request<{
@@ -210,6 +230,10 @@ export function SettingsAndSystem(): React.ReactNode {
       }
     }
     catch (cause) {
+      setPermission(null);
+      setPermissionError('');
+      setInfo(null);
+      setSystemDataKnown(false);
       setError(apiMessage(cause));
     }
     finally {
@@ -260,12 +284,18 @@ export function SettingsAndSystem(): React.ReactNode {
     setBusy(true);
     setError('');
     setNotice('');
+    setPermission(null);
+    setPermissionError('');
     try {
-      const res = await request<Permission>('/api/permissions', { method: 'POST', body: JSON.stringify({ sessionId: 'main', ...patch, ...(needsFullAccessConfirmation ? { confirm: true } : {}) }) });
+      const res: unknown = await request<unknown>('/api/permissions', { method: 'POST', body: JSON.stringify({ sessionId: 'main', ...patch, ...(needsFullAccessConfirmation ? { confirm: true } : {}) }) });
+      if (!isPermission(res)) throw new Error('服务未返回有效权限策略；请刷新重试');
       setPermission(res);
+      setPermissionError('');
       setNotice('权限策略已保存');
     }
     catch (cause) {
+      setPermission(null);
+      setPermissionError(apiMessage(cause));
       setError(apiMessage(cause));
     }
     finally {
@@ -420,11 +450,19 @@ export function SettingsAndSystem(): React.ReactNode {
     }
   }
   async function loadSessionPermission(id: string) {
-    setSessionId(id); try {
-      const r = await request<Permission>(`/api/permissions?sessionId=${encodeURIComponent(id)}`);
+    setSessionId(id);
+    setPermission(null);
+    setPermissionError('');
+    try {
+      const r: unknown = await request<unknown>(`/api/permissions?sessionId=${encodeURIComponent(id)}`);
+      if (!isPermission(r)) throw new Error('服务未返回有效权限策略；请刷新重试');
       setPermission(r);
+      setPermissionError('');
+      setError('');
     }
       catch (e) {
+        setPermission(null);
+        setPermissionError(apiMessage(e));
         setError(apiMessage(e));
       }
   }
@@ -475,7 +513,11 @@ export function SettingsAndSystem(): React.ReactNode {
             <label>{text('作用会话', 'Session scope')}<input value={sessionId} onChange={e => setSessionId(e.target.value)} onBlur={() => void loadSessionPermission(sessionId)} aria-label={text('作用会话', 'Session scope')} />
               <small>{text('修改会话 ID 后离开输入框读取该会话策略。', 'Change the session ID and leave the field to load its policy.')}</small>
             </label>
-            <label>{text('文件与命令沙盒', 'File and command sandbox')}<select value={permission?.sandbox ?? permission?.mode ?? ''} disabled={busy || !permission} onChange={e => void savePermissions({ sandbox: e.target.value })}>{!permission && <option value="">{text('读取失败', 'Unavailable')}</option>}<option value="read-only">{text('只读', 'Read only')}</option>
+            {!permission && <div className="system-empty" role="alert">
+              {permissionError || (loading ? text('正在读取权限策略…', 'Loading permission policy…') : text('权限策略不可用；刷新后重试。', 'Permission policy is unavailable. Refresh to retry.'))}
+              <button className="btn sm" type="button" onClick={() => void loadSessionPermission(sessionId)}>{text('重试读取权限', 'Retry permission read')}</button>
+            </div>}
+            <label>{text('文件与命令沙盒', 'File and command sandbox')}<select value={permission?.sandbox ?? permission?.mode ?? ''} disabled={busy || !permission} onChange={e => void savePermissions({ sandbox: e.target.value })}>{!permission && <option value="">{text('未知', 'Unknown')}</option>}<option value="read-only">{text('只读', 'Read only')}</option>
               <option value="workspace-write">{text('工作区写入', 'Workspace write')}</option>
               <option value="danger-full-access">{text('完整访问（高风险）', 'Full access (high risk)')}</option>
             </select>
@@ -621,9 +663,9 @@ export function SettingsAndSystem(): React.ReactNode {
         <article className="system-card">
           <span className="eyebrow">LOCAL SECURITY</span>
           <h2>{text('本机访问边界', 'Local access boundary')}</h2>
-          <p>{info ? (info.localOnly ? text('仅本机访问', 'Local access only') : text('访问令牌已配置', 'Access token configured')) : text('读取失败', 'Unavailable')}</p>
-          <p className="muted">服务监听：{info?.listenAddress || '读取失败'}</p>
-          <p className="muted">权限由服务端对每次操作重新校验；审批状态和审计记录可在对应页面追踪。</p>
+          <p>{info ? (info.localOnly ? text('仅本机访问', 'Local access only') : text('非本机监听', 'Non-local listener')) : text('访问状态未知；请刷新重试', 'Access state unknown. Refresh to retry.')}</p>
+          <p className="muted">{text('服务监听：', 'Listener: ')}{info?.listenAddress || text('未知', 'Unknown')}</p>
+          <p className="muted">{text('权限由服务端对每次操作重新校验；审批状态和审计记录可在对应页面追踪。', 'The server checks permissions for every operation. Approval state and audit records are available in their respective sections.')}</p>
         </article>
       </div>}
       {section === '运维与安装' && <div className="system-grid">

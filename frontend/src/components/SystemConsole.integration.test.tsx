@@ -211,6 +211,55 @@ it('localizes capability controls, approval feedback and retry state while keepi
   expect(screen.getByRole('button',{name:'Retry'})).toBeVisible()
 })
 
+it('treats empty system info and permission responses as unknown, locks stale permissions, and recovers on retry', async () => {
+  let infoValue:Record<string,unknown>={}
+  let permissionState:'empty'|'forbidden'|'valid'='empty'
+  api.request.mockImplementation(async(path:string) => {
+    if(path==='/api/settings/model')return {model}
+    if(path==='/api/permissions?sessionId=main') {
+      if(permissionState==='forbidden')throw new Error('403 forbidden')
+      if(permissionState==='empty')return {}
+      return {sandbox:'read-only',approval:'ask'}
+    }
+    if(path==='/api/system/info')return infoValue
+    if(path==='/api/system/audit?limit=50')return {events:[],nextBefore:0}
+    if(path==='/api/system/backups')return {backups:[]}
+    if(path==='/api/health')return {ready:true}
+    if(path==='/api/runtime/status')return {uptimeMs:1000,activeTasks:0,recovering:false}
+    if(path==='/api/system/package')return {package:{available:false,version:'1',os:'darwin',arch:'arm64'}}
+    if(path==='/api/system/logs?limit=50')return {entries:[]}
+    throw new Error(`unexpected API request ${path}`)
+  })
+  render(<SettingsAndSystem />)
+  fireEvent.click(screen.getByRole('button',{name:'安全与备份'}))
+  expect(await screen.findByText('访问状态未知；请刷新重试')).toBeVisible()
+  expect(screen.queryByText('访问令牌已配置')).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'模型与权限'}))
+  const sandbox=screen.getByLabelText('文件与命令沙盒')
+  const policy=screen.getByLabelText('操作审批')
+  expect(sandbox).toBeDisabled()
+  expect(policy).toBeDisabled()
+
+  infoValue={version:'5.0.0',os:'darwin',arch:'arm64',listenAddress:'0.0.0.0:8787',localOnly:false,dataDirectory:'/tmp/simo',databasePath:'/tmp/simo/simo.db',backupDirectory:'/tmp/simo/backups'}
+  fireEvent.click(screen.getByRole('button',{name:'刷新状态'}))
+  fireEvent.click(screen.getByRole('button',{name:'安全与备份'}))
+  expect(await screen.findByText('非本机监听')).toBeVisible()
+  expect(screen.queryByText('访问令牌已配置')).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'模型与权限'}))
+  await waitFor(()=>expect(screen.getAllByText('服务未返回有效权限策略；请刷新重试').length).toBeGreaterThan(0))
+
+  permissionState='forbidden'
+  fireEvent.click(screen.getByRole('button',{name:'重试读取权限'}))
+  await waitFor(()=>expect(screen.getAllByText('403 forbidden').length).toBeGreaterThan(0))
+  expect(sandbox).toBeDisabled()
+  expect(policy).toBeDisabled()
+  permissionState='valid'
+  fireEvent.click(screen.getByRole('button',{name:'重试读取权限'}))
+  await waitFor(()=>expect(screen.getByLabelText('文件与命令沙盒')).toBeEnabled())
+  expect(screen.getByLabelText('文件与命令沙盒')).toHaveValue('read-only')
+  expect(screen.getByLabelText('操作审批')).toHaveValue('ask')
+})
+
 it('recovers diagnostic logs, reads an older audit page, and downloads the available native package', async () => {
   let logReads=0
   let auditReads=0

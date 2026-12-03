@@ -26,12 +26,17 @@ export async function run({page,context,check,snapshot}) {
     const approvalResponse=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/approvals/'+pending.approvalId)
     await approvalRow.getByRole('button',{name:'仅本次允许'}).click();const approved=await approvalResponse;assert.equal(approved.status(),200)
     const resolved=await approved.json();assert.equal(resolved.status,'approved');assert.match(resolved.result,/echo:registry-audit-link/)
+    const receipt=await page.evaluate(async id=>fetch('/api/approvals/'+encodeURIComponent(id)+'?sessionId=main').then(r=>r.json()),pending.approvalId)
+    assert.equal(receipt.approval?.id,pending.approvalId,'durable receipt must be addressable by the exact run approval ID')
+    assert.equal(receipt.approval?.tool,capabilityId,'durable approval must retain the exact capability ID')
+    assert.equal(receipt.approval?.status,'approved')
+    assert.match(receipt.approval?.result,/echo:registry-audit-link/)
     const audit=await page.evaluate(async()=>fetch('/api/system/audit?limit=100').then(r=>r.json()))
-    const linked=audit.events?.find(event=>event.type==='tool.call'&&event.tool===capabilityId&&event.sessionId==='main'&&event.result==='allow')
-    assert.ok(linked,'persisted audit must record an allowed call for this exact capability and session')
+    const linked=audit.events?.find(event=>event.type==='approval.resolved'&&event.tool===capabilityId&&event.sessionId==='main'&&event.result==='allow_once')
+    assert.ok(linked,'persisted approval audit must record the allowed decision for this exact capability and session')
     assert.equal(await page.evaluate(async()=>fetch('/api/capabilities/mcp').then(r=>r.json()).then(r=>r.servers.find(s=>s.id==='acceptance-echo')?.enabled)),true)
     await snapshot('P9同一注册能力审批执行和持久审计关联')
-    return {entries,name:'Acceptance echo',capabilityId,serverStatePersisted:true,approvalId:pending.approvalId,approvalTool:approvalState.tool,approvedResult:resolved.result,auditEventId:linked.id,auditTool:linked.tool,auditSessionId:linked.sessionId,auditDecision:linked.result,nativeEvidence:'TestIntegrationP9RealMCPStdioDiscoveryPermissionsAndApprovedExecution; TestIntegrationP9CatalogDiscoversSkillsRespectsScopeAndPersistsEnablement'}
+    return {entries,name:'Acceptance echo',capabilityId,serverStatePersisted:true,approvalId:pending.approvalId,approvalTool:approvalState.tool,receiptId:receipt.approval.id,receiptStatus:receipt.approval.status,approvedResult:resolved.result,auditEventId:linked.id,auditType:linked.type,auditTool:linked.tool,auditSessionId:linked.sessionId,auditDecision:linked.result,nativeEvidence:'TestIntegrationP9RealMCPStdioDiscoveryPermissionsAndApprovedExecution; TestIntegrationP9CatalogDiscoversSkillsRespectsScopeAndPersistsEnablement'}
   }})
   await check({id:'AC-TOOL-001-02',scope:'partial',title:'工具目录加载失败可见并可重新读取',run:async()=>{
     await open();await context.setOffline(true);try{await page.getByRole('button',{name:'刷新',exact:true}).click();await page.locator('.system-alert[role="alert"]').waitFor();await snapshot('P9能力目录离线错误')}finally{await context.setOffline(false)}await page.getByRole('button',{name:'刷新',exact:true}).click();await page.getByRole('heading',{name:'能力清单'}).waitFor();await snapshot('P9能力目录恢复')
@@ -43,9 +48,8 @@ export async function run({page,context,check,snapshot}) {
     await fixture.waitFor();await fixture.getByRole('button',{name:'检查连接'}).click();await page.getByRole('status').filter({hasText:'连接检查已完成'}).waitFor()
     if(await fixture.getByRole('button',{name:'Acceptance echo启用'}).count()){await fixture.getByRole('button',{name:'Acceptance echo启用'}).click();await page.getByRole('status').filter({hasText:'MCP 服务已启用'}).waitFor()}
     await page.getByRole('button',{name:'刷新能力目录'}).click();await page.waitForFunction(()=>!document.querySelector('.capability-grid')?.innerText.includes('正在读取本机能力清单…'))
-    let echo=cards.filter({has:page.locator('.capability-id').filter({hasText:'mcp.acceptance-echo.echo'})})
-    if(!(await echo.count())&&await page.getByRole('button',{name:'加载更多能力'}).count()){for(let i=0;i<5&&!(await echo.count());i++){await page.getByRole('button',{name:'加载更多能力'}).click();await page.waitForTimeout(150);echo=cards.filter({has:page.locator('.capability-id').filter({hasText:'mcp.acceptance-echo.echo'})})}}
-    await echo.waitFor();await echo.getByRole('button',{name:'运行'}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('参数（JSON 对象）').fill('{"message":"browser-approval"}');await dialog.getByRole('button',{name:'提交执行'}).click()
+    const echo=await findCapability('mcp.acceptance-echo.echo')
+    await echo.getByRole('button',{name:'运行'}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('参数（JSON 对象）').fill('{"message":"browser-approval"}');await dialog.getByRole('button',{name:'提交执行'}).click()
     await page.getByText('操作已提交审批').waitFor();const approval=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname.startsWith('/api/approvals/'));await page.getByRole('button',{name:'仅本次允许'}).click();const approvalResponse=await approval;assert.equal(approvalResponse.status(),200);const resolved=await approvalResponse.json();assert.equal(resolved.status,'approved');assert.match(resolved.result,/echo:browser-approval/);await page.getByText('echo:browser-approval').waitFor();await snapshot('P9真实MCP审批执行与结果')
     const audit=await page.evaluate(async()=>fetch('/api/system/audit?limit=50').then(r=>r.json()));const events=audit.events??[];assert.ok(events.length>0,'server audit must return actual events')
     const body=await page.locator('.system-grid').innerText();assert.match(body,/待审批[\s\S]+当前会话没有待处理审批|仅本次允许|拒绝/)
