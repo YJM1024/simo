@@ -1,0 +1,143 @@
+package chat
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"simo/internal/platform/llm"
+)
+
+func TestIntegrationP9RegistrySurfacesMalformedLocalDocumentsAndUsesOnlyRepairedConfiguration(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	const base = "/api/capabilities"
+	const good = "skill.review-playbook"
+	const contents = "以交接账册中的实际签收记录为准。"
+	const header = "\ufeff---\r\nname: Review playbook\r\ndescription: Validate ledger\r\nversion: 2.1.0\r\n---\r\n"
+	home := site.chat.sandbox.Home
+	p9InstallSkill(t, home, "review-playbook", header+contents)
+	p9InstallSkill(t, home, "unstructured", "a standalone note without metadata")
+	p9InstallSkill(t, home, "large", header+strings.Repeat("x", maxSkillBytes))
+	if err := os.Mkdir(filepath.Join(home, "skills", "missing"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(file, raw string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(home, file), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("cli.local.json", `{"tools":[{"id":"duplicate"},{"id":"duplicate"}]}`)
+	write("mcp.local.json", `{"servers":[{"id":"test","transport":"sse","url":"https://mcp.fixture.test","allowTools":["tool with spaces"]}]}`)
+	refresh := func() map[string]any {
+		t.Helper()
+		return p9Request(t, mux, "POST", base+"/refresh", nil, 200)
+	}
+	detail := func(id string) map[string]any {
+		t.Helper()
+		return p9Request(t, mux, "GET", base+"/"+id, nil, 200)["capability"].(map[string]any)
+	}
+	set := func(id string, enabled bool, status int) {
+		t.Helper()
+		p9Request(t, mux, "PUT", base+"/"+id, map[string]bool{"enabled": enabled}, status)
+	}
+	if status := refresh(); !strings.Contains(fmt.Sprint(status["problem"]), "不重复的工具标识") {
+		t.Fatalf("CLI configuration diagnostics were hidden: %v", status)
+	}
+	mcpError := p9Request(t, mux, "GET", base+"/mcp", nil, 409)
+	if !strings.Contains(fmt.Sprint(mcpError["error"]), "白名单的名称无效") {
+		t.Fatalf("invalid MCP tool name was registered silently: %v", mcpError)
+	}
+	for _, row := range []struct{ id, reason string }{
+		{"skill.unstructured", "缺少 YAML"},
+		{"skill.large", "超过 96 KiB"},
+		{"skill.missing", "找不到普通的 SKILL.md"},
+	} {
+		node := detail(row.id)
+		if node["available"] != false || node["enabled"] != false || !strings.Contains(fmt.Sprint(node["reason"]), row.reason) {
+			t.Fatalf("malformed input was presented as an executable skill: %v", node)
+		}
+		set(row.id, true, 409)
+	}
+	set(good, true, 200)
+	if node := detail(good); node["content"] != contents || node["version"] != "2.1.0" {
+		t.Fatalf("valid portable skill did not preserve its document: %v", node)
+	}
+	goodFile := filepath.Join(home, "skills", "review-playbook", "SKILL.md")
+	if err := os.Rename(goodFile, goodFile+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	if stale := p9Request(t, mux, "GET", base+"/"+good, nil, 409); !strings.Contains(fmt.Sprint(stale["error"]), "SKILL.md") {
+		t.Fatalf("removing a loaded skill returned an old body or a misleading error: %v", stale)
+	}
+	if err := os.Rename(goodFile+".bak", goodFile); err != nil {
+		t.Fatal(err)
+	}
+	write("capabilities.local.json", strings.Repeat(" ", 256<<10+1))
+	if status := refresh(); !strings.Contains(fmt.Sprint(status["problem"]), "256 KiB") {
+		t.Fatalf("oversized local selection file was silently accepted: %v", status)
+	}
+	if hidden := detail(good); hidden["content"] != nil || hidden["enabled"] != false {
+		t.Fatalf("damaged local settings exposed enabled skill content: %v", hidden)
+	}
+	set(good, true, 500)
+	write("capabilities.local.json", `{}`)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := []localCLI{
+		{ID: "review", Command: executable, Args: []string{"{label}"}, Parameters: map[string]cliParameter{"label": {Type: "integer", Enum: []string{"3"}}}},
+		{ID: "list", Name: "List saved review metadata", Command: executable},
+	}
+	manifest, err := json.Marshal(map[string]any{"tools": local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("cli.local.json", string(manifest))
+	write("mcp.local.json", `{"servers":[
+		{"id":"plain","transport":"http","url":"http://mcp.fixture.test","allowTools":["echo"]},
+		{"id":"secret","transport":"http","url":"https://mcp.fixture.test","allowTools":["echo"],"headerRefs":{"Authorization":"PRIVATE_FIXTURE_ENV"}}
+	]}`)
+	if status := refresh(); status["problem"] != "" {
+		t.Fatalf("repaired local registry did not reload: %v", status)
+	}
+	servers := p9Request(t, mux, "GET", base+"/mcp", nil, 200)["servers"].([]any)
+	if len(servers) != 2 || !strings.Contains(fmt.Sprint(servers[0]), "公开 HTTPS") ||
+		!strings.Contains(fmt.Sprint(servers[1]), "凭据引用无效") || strings.Contains(fmt.Sprint(servers), "PRIVATE_FIXTURE_ENV") {
+		t.Fatalf("MCP registry failed to diagnose the rejected configuration safely: %v", servers)
+	}
+	set("mcp/plain", true, 409)
+	set("mcp/secret", true, 409)
+	if node := detail("cli_local_review"); node["available"] != false || !strings.Contains(fmt.Sprint(node["reason"]), "枚举只支持文本") {
+		t.Fatalf("CLI definition with an invalid enumeration was available: %v", node)
+	}
+	if node := detail("cli_local_list"); node["available"] != true {
+		t.Fatalf("valid CLI record disappeared with an unrelated error: %v", node)
+	}
+	set(good, true, 200)
+	cfg := filepath.Join(home, "capabilities.local.json")
+	if err := os.Remove(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	set(good, false, 500)
+	if intact := detail(good); intact["enabled"] != true || intact["content"] != contents {
+		t.Fatalf("an unsuccessful settings write changed the published capability: %v", intact)
+	}
+	if err := os.Remove(cfg); err != nil {
+		t.Fatal(err)
+	}
+	set(good, false, 200)
+	if disabled := detail(good); disabled["enabled"] != false || disabled["content"] != nil {
+		t.Fatalf("repair did not allow disabling the capability: %v", disabled)
+	}
+}
