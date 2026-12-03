@@ -103,7 +103,18 @@ func TestUnitRealExecutorSendsOnlyDirectWorkflowInputsAndRecordsStepTrace(t *tes
 		u.mock.ExpectQuery("SELECT EXISTS.*FROM tasks WHERE id=. AND attempt=. AND status=. AND waiting_reason=.").
 			WithArgs(task.ID, task.Attempt, coretask.StatusRunning, WaitingConfirmation).
 			WillReturnRows(unitRows("current", []driver.Value{true}))
+		u.mock.ExpectBegin()
+		u.mock.ExpectExec("UPDATE workflows SET status = .*.AND status='running' AND EXISTS").
+			WithArgs(workflowPaused, workflowToolConfirmationSummary, a, task.WorkflowID, task.ID, task.Attempt).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		u.mock.ExpectQuery("UPDATE tasks SET status='pending'.*RETURNING id,attempt").
+			WithArgs(a, task.WorkflowID).WillReturnRows(unitRows("id attempt"))
+		u.mock.ExpectCommit()
 		u.workflowRead(task.WorkflowID, "paused")
+		u.expectWorkflowEvent(task.WorkflowID, eventlog.TypeWorkflowUpdated)
+		u.workflowRead(task.WorkflowID, "paused")
+		u.mock.ExpectQuery("SELECT id FROM workflows w WHERE status='running' AND id<>").
+			WithArgs(task.WorkflowID).WillReturnRows(unitRows("id"))
 
 		u.runAttempt(u.ctx, task.ID, task.Attempt)
 
@@ -135,8 +146,9 @@ func TestUnitRealExecutorSendsOnlyDirectWorkflowInputsAndRecordsStepTrace(t *tes
 			traces[1].payload["seq"] != 2 {
 			t.Errorf("traces = %+v", traces)
 		}
-		if len(reports) != 1 || reports[0].payload["status"] != coretask.StatusBlocked ||
-			!strings.Contains(reports[0].payload["text"].(string), executor.result.Report) {
+		if len(reports) != 2 || reports[0].payload["status"] != coretask.StatusBlocked ||
+			!strings.Contains(reports[0].payload["text"].(string), executor.result.Report) ||
+			reports[1].payload["status"] != workflowPaused || !strings.Contains(reports[1].payload["text"].(string), "等待工具审批") {
 			t.Errorf("reports = %+v", reports)
 		}
 	})
