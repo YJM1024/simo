@@ -446,6 +446,10 @@ func (s *Service) stageBackup(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteErrorCode(w, http.StatusConflict, "recovery_pending", "已有待执行的恢复操作")
 		return
 	}
+	if current != nil && current.DB != s.db.Path() {
+		httpserver.WriteErrorCode(w, http.StatusConflict, "backup_layout_incompatible", "待恢复操作属于其他数据库")
+		return
+	}
 	roots, err := backupLayout(s.cfg)
 	if err != nil {
 		httpserver.WriteErrorCode(w, http.StatusConflict, "backup_layout_incompatible", err.Error())

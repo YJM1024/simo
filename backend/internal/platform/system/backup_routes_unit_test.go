@@ -155,6 +155,19 @@ func TestUnitP8BackupRoutesSortStableInventoryAndRejectIncompleteImportAndRestag
 	if conflict := fixture.call(t, "POST", route+"/"+ids[0]+"/restore", []byte(confirm), 409); !strings.Contains(conflict.Body.String(), "backup_layout_incompatible") {
 		t.Fatalf("layout change did not block restaging a confirmed file: %s", conflict.Body)
 	}
+	pendingFile := filepath.Join(dir, "pending.json")
+	pending.DB = filepath.Join(t.TempDir(), "previous.sqlite")
+	pending.Roots = nil
+	if err := writeLocalJSON(pendingFile, pending); err != nil {
+		t.Fatal(err)
+	}
+	if conflict := fixture.call(t, http.MethodPost, route+"/"+ids[0]+"/restore", []byte(confirm), http.StatusConflict); !strings.Contains(conflict.Body.String(), "待恢复操作属于其他数据库") ||
+		strings.Contains(conflict.Body.String(), "previous.sqlite") {
+		t.Fatalf("repeat confirmation did not preserve the original database boundary: %s", conflict.Body)
+	}
+	if saved, err := readLocalJSON[pendingBackup](pendingFile); err != nil || saved == nil || saved.DB != pending.DB {
+		t.Fatalf("repeat confirmation changed the approved database: %v (%v)", saved, err)
+	}
 	fixture.call(t, "DELETE", route+"/pending", nil, 200)
 	if denied := fixture.call(t, "POST", route+"/"+ids[1]+"/restore", []byte(confirm), 400); !strings.Contains(denied.Body.String(), "备份校验失败") {
 		t.Fatalf("incomplete archive did not fail its full content check before being staged: %s", denied.Body)
