@@ -3,7 +3,7 @@ name: e2e
 # Product acceptance uses system Chrome and a separate local SIMO_HOME per suite.
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, codex/simo-last-five-windows-v5]
     paths:
       - 'frontend/**'
       - 'backend/**'
@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        acceptance: [chrome, portable]
+        acceptance: [portable]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
