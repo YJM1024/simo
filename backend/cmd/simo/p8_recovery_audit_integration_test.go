@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"simo/internal/core/eventlog"
+	platformlog "simo/internal/platform/log"
 )
 
 func TestIntegrationP8RestoredServiceReplaysARecoveryAuditAfterStorageRepair(t *testing.T) {
@@ -90,5 +91,73 @@ func TestIntegrationP8RestoredServiceReplaysARecoveryAuditAfterStorageRepair(t *
 			t.Fatalf("after repaired boot %d expected exactly one recovery audit, got %d", boot+1, observed)
 		}
 		stop(site)
+	}
+}
+
+func TestIntegrationP8StartupCanFinalizeACommittedRestoreAfterReceiptStorageIsRepaired(t *testing.T) {
+	cfg := i95IsolatedConfig(t)
+	current := i95OpenSite(t, cfg)
+	marker := filepath.Join(cfg.WorkspaceDir, "restart-receipt-note.txt")
+	const original = "approved archived version"
+	if err := os.WriteFile(marker, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const route = "/api/system/backups"
+	approved := i95Decode[struct{ Backup struct{ ID string } }](t,
+		i95HTTP(t, current, http.MethodPost, route, nil, 201)).Backup.ID
+	if approved == "" {
+		t.Fatal("new archive had no identifier")
+	}
+	if err := os.WriteFile(marker, []byte("newer current version"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	i95HTTP(t, current, http.MethodPost, route+"/"+approved+"/restore", map[string]bool{"confirm": true}, 202)
+	current.Server.Close()
+	if err := current.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(cfg.Home, "backups", "last-result.json")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocked, "operator-note.txt"), []byte("existing file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := buildApp(t.Context(), cfg, platformlog.Discard())
+	if failed != nil {
+		_ = failed.Close()
+	}
+	if err == nil || failed != nil {
+		t.Fatalf("startup claimed to finish a restore whose receipt could not be written")
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != original {
+		t.Fatalf("failure after commit rolled back or lost the restored data: %q (%v)", data, err)
+	}
+	if err := os.Rename(blocked, blocked+".preserved"); err != nil {
+		t.Fatal(err)
+	}
+	restarted := i95OpenSite(t, cfg)
+	state := i95Decode[struct {
+		Backups    []struct{ Kind string }
+		Pending    any
+		LastResult struct {
+			ID      string
+			Success bool
+		}
+	}](t, i95HTTP(t, restarted, http.MethodGet, route, nil, 200))
+	if state.Pending != nil || state.LastResult.ID != approved || !state.LastResult.Success {
+		t.Fatalf("second startup did not complete the recorded generation: %+v", state)
+	}
+	var rollbacks int
+	for _, item := range state.Backups {
+		if item.Kind == "rollback" {
+			rollbacks++
+		}
+	}
+	if rollbacks != 1 {
+		t.Fatalf("second startup repeated the completed data swap: %d rollback images", rollbacks)
+	}
+	if data, err := os.ReadFile(filepath.Join(blocked+".preserved", "operator-note.txt")); err != nil || string(data) != "existing file" {
+		t.Fatalf("restore replaced operator data occupying the receipt path: %q (%v)", data, err)
 	}
 }
