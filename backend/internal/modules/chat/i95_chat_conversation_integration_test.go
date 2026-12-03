@@ -760,7 +760,7 @@ func TestIntegrationI95SocketTransportLossCancelsWriterAndRetainsDurableReplay(t
 				pumpDone, writerDone := make(chan struct{}), make(chan struct{})
 				go func() {
 					defer close(pumpDone)
-					m.wsPump(lifetime, 0, true, owner, out)
+					m.subscribeWS(lifetime, 0, true, owner, out)()
 				}()
 				go func() {
 					defer close(writerDone)
@@ -831,18 +831,25 @@ func TestIntegrationI95SocketTransportLossCancelsWriterAndRetainsDurableReplay(t
 	}
 }
 
-type i95LatestEventProbe struct {
+type i95LiveSubscriptionProbe struct {
 	chatEvents
-	once  sync.Once
-	ready chan struct{}
+	once         sync.Once
+	ready        chan struct{}
+	armed        atomic.Bool
+	onRegistered func(context.Context)
 }
 
-func (p *i95LatestEventProbe) LatestID(ctx context.Context) (int64, error) {
-	latest, err := p.chatEvents.LatestID(ctx)
-	if err == nil {
-		p.once.Do(func() { close(p.ready) })
+func (p *i95LiveSubscriptionProbe) Subscribe(ctx context.Context) (<-chan eventlog.Event, func()) {
+	sub, unsubscribe := p.chatEvents.Subscribe(ctx)
+	if p.armed.Load() {
+		p.once.Do(func() {
+			if p.onRegistered != nil {
+				p.onRegistered(ctx)
+			}
+			close(p.ready)
+		})
 	}
-	return latest, err
+	return sub, unsubscribe
 }
 
 func TestIntegrationI95WebSocketWithoutReplayOnlyDeliversLiveScopedMessages(t *testing.T) {
@@ -850,7 +857,17 @@ func TestIntegrationI95WebSocketWithoutReplayOnlyDeliversLiveScopedMessages(t *t
 	owner := i95ChatSession(t, mux, "main", "Live notifications")
 	other := i95ChatSession(t, mux, "main", "Other notifications")
 	_, history := i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
-	probe := &i95LatestEventProbe{chatEvents: m.events, ready: make(chan struct{})}
+	type publication struct {
+		event eventlog.Event
+		err   error
+	}
+	admitted := make(chan publication, 1)
+	probe := &i95LiveSubscriptionProbe{chatEvents: m.events, ready: make(chan struct{})}
+	probe.onRegistered = func(ctx context.Context) {
+		event, err := probe.chatEvents.Append(ctx, eventlog.TypeStatus, statusPayload{State: "thinking", SessionID: owner})
+		admitted <- publication{event, err}
+	}
+	probe.armed.Store(true)
 	m.events = probe
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -864,6 +881,7 @@ func TestIntegrationI95WebSocketWithoutReplayOnlyDeliversLiveScopedMessages(t *t
 	type frame struct {
 		Type string         `json:"type"`
 		Data map[string]any `json:"data"`
+		ID   int64          `json:"id"`
 	}
 	var hello frame
 	if err := wsjson.Read(ctx, client, &hello); err != nil || hello.Type != "hello" {
@@ -873,6 +891,14 @@ func TestIntegrationI95WebSocketWithoutReplayOnlyDeliversLiveScopedMessages(t *t
 		t.Fatal(err)
 	}
 	awaitChatTest(t, probe.ready, "real event journal has captured the live subscription boundary")
+	first := awaitChatTest(t, admitted, "a durable event published before the queue starts draining")
+	if first.err != nil || first.event.ID <= 0 {
+		t.Fatalf("fixture could not admit an event while the socket registered: %+v", first)
+	}
+	var firstFrame frame
+	if err := wsjson.Read(ctx, client, &firstFrame); err != nil || firstFrame.Type != eventlog.TypeStatus || firstFrame.ID != first.event.ID {
+		t.Fatalf("socket lost the first queued live event: %+v expected=%d (%v)", firstFrame, first.event.ID, err)
+	}
 	_, unrelated := i95ChatActionCard(t, mux, other, fiveCardSchema(""))
 	_, current := i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
 	for {
@@ -895,7 +921,7 @@ func TestIntegrationI95ConversationLiveUnreadHintRecoversFromUnreadableCursor(t 
 	m.sessions.(*sessions.Module).SetUnreadSource(m)
 	owner := i95ChatSession(t, mux, "main", "Live read marker")
 	const unread = "session_unread"
-	probe := &i95LatestEventProbe{chatEvents: m.events, ready: make(chan struct{})}
+	probe := &i95LiveSubscriptionProbe{chatEvents: m.events, ready: make(chan struct{})}
 	m.events = probe
 	observed := &i95LogObserver{match: "判定会话未读失败", seen: make(chan struct{})}
 	m.log = slog.New(slog.NewTextHandler(observed, nil))
@@ -904,6 +930,7 @@ func TestIntegrationI95ConversationLiveUnreadHintRecoversFromUnreadableCursor(t 
 	if err := m.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	probe.armed.Store(true)
 	t.Cleanup(func() {
 		if err := m.Stop(context.Background()); err != nil {
 			t.Error(err)

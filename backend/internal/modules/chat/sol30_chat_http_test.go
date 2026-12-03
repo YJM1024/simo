@@ -240,7 +240,6 @@ type sol30WSJournal struct {
 	chatEvents
 	replayRows   []eventlog.Event
 	live         <-chan eventlog.Event
-	last         int64
 	replayCursor int64
 	replayErr    error
 	closed       bool
@@ -250,8 +249,6 @@ func (j *sol30WSJournal) Replay(_ context.Context, from int64) ([]eventlog.Event
 	j.replayCursor = from
 	return j.replayRows, j.replayErr
 }
-
-func (j *sol30WSJournal) LatestID(context.Context) (int64, error) { return j.last, j.replayErr }
 
 func (j *sol30WSJournal) Subscribe(context.Context) (<-chan eventlog.Event, func()) {
 	return j.live, func() { j.closed = true }
@@ -279,7 +276,7 @@ func TestUnitSol30MessageWebSocketReplayFiltersAndHydratesEvents(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"session_id"}).AddRow("owner"))
 
 	out := make(chan wsEnvelope, len(journal.replayRows)+cap(live))
-	f.m.wsPump(t.Context(), 3, true, "owner", out)
+	f.m.subscribeWS(t.Context(), 3, true, "owner", out)()
 	close(out)
 	var frames []wsEnvelope
 	for frame := range out {
@@ -298,19 +295,19 @@ func TestUnitSol30MessageWebSocketReplayFiltersAndHydratesEvents(t *testing.T) {
 	}
 }
 
-func TestUnitSol30WebSocketSessionLiveWatermarkAndReplayFailure(t *testing.T) {
-	t.Run("new subscription starts at latest event", func(t *testing.T) {
+func TestUnitSol30WebSocketSessionLiveQueueAndReplayFailure(t *testing.T) {
+	t.Run("new subscription delivers everything published after registration", func(t *testing.T) {
 		f := unitLoop(t)
 		live := make(chan eventlog.Event, 2)
 		live <- eventlog.Event{ID: 20, Type: eventlog.TypeStatus, Payload: []byte(`{"state":"thinking"}`)}
 		live <- eventlog.Event{ID: 21, Type: eventlog.TypeStatus, Payload: []byte(`{"state":"idle"}`)}
 		close(live)
-		journal := &sol30WSJournal{live: live, last: 20, replayCursor: -1}
+		journal := &sol30WSJournal{live: live, replayCursor: -1}
 		f.m.events = journal
 		out := make(chan wsEnvelope, 2)
-		f.m.wsPump(t.Context(), 0, false, "", out)
-		if len(out) != 1 || (<-out).ID != 21 || !journal.closed || journal.replayCursor != -1 {
-			t.Fatal("live subscription replayed old data or did not release subscription")
+		f.m.subscribeWS(t.Context(), 0, false, "", out)()
+		if len(out) != 2 || (<-out).ID != 20 || (<-out).ID != 21 || !journal.closed || journal.replayCursor != -1 {
+			t.Fatal("live subscription lost an admitted event, tried to replay history, or did not unsubscribe")
 		}
 	})
 	t.Run("unavailable replay drops subscription with error frame", func(t *testing.T) {
@@ -318,7 +315,7 @@ func TestUnitSol30WebSocketSessionLiveWatermarkAndReplayFailure(t *testing.T) {
 		journal := &sol30WSJournal{replayErr: errors.New("journal unavailable")}
 		f.m.events = journal
 		out := make(chan wsEnvelope, 1)
-		f.m.wsPump(t.Context(), 5, true, "owner", out)
+		f.m.subscribeWS(t.Context(), 5, true, "owner", out)()
 		if len(out) != 1 || !journal.closed || journal.replayCursor != 5 {
 			t.Fatal("replay failure did not close subscription or emit a frame")
 		}

@@ -371,8 +371,8 @@ func TestIntegrationFix2ApprovalExpiryDoesNotOverwriteConcurrentDecision(t *test
 		_, err := tx.ExecContext(ctx, "UPDATE approvals SET status='denied', decision='deny', decided_by='local_user' WHERE id=?", resolved.ID)
 		return err
 	}}
-	m.expireApprovals()
-	m.expireApprovals()
+	m.expireApprovals(t.Context())
+	m.expireApprovals(t.Context())
 
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM approvals WHERE id=? AND status='denied' AND decided_by='local_user'", 1, resolved.ID)
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM approvals WHERE id=? AND status='expired' AND decided_by='timeout'", 1, expired.ID)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
@@ -639,38 +639,39 @@ func TestIntegrationServiceShutdownDeadlineStillPreservesCommittedData(t *testin
 	if created.StatusCode != http.StatusCreated || decodeErr != nil || envelope.Session.ID == "" {
 		t.Fatalf("real session was not accepted before shutdown: %d / %+v / %v", created.StatusCode, envelope, decodeErr)
 	}
-	requestReading := make(chan struct{})
-	body, pending := io.Pipe()
-	defer body.Close()
-	defer pending.Close()
-	requestCtx, cancelRequest := context.WithCancel(t.Context())
-	defer cancelRequest()
-	requestCtx = httptrace.WithClientTrace(requestCtx, &httptrace.ClientTrace{Got100Continue: func() { close(requestReading) }})
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, base+"/api/chat", body)
+	socketCtx, cancelSocket := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancelSocket()
+	socket, _, err := websocket.Dial(socketCtx, "ws"+strings.TrimPrefix(base, "http")+"/api/ws", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Expect", "100-continue")
-	request.ContentLength = int64(len(`{"sessionId":"` + envelope.Session.ID + `","text":"客户尚未提交的正文"}`))
-	type clientResult struct {
-		status int
-		err    error
+	defer socket.CloseNow()
+	var hello struct{ Type string }
+	if err := wsjson.Read(socketCtx, socket, &hello); err != nil || hello.Type != "hello" {
+		t.Fatalf("real websocket did not complete its handshake: %+v (%v)", hello, err)
 	}
-	clientFinished := make(chan clientResult, 1)
-	go func() {
-		reply, err := client.Do(request)
-		result := clientResult{err: err}
-		if reply != nil {
-			result.status = reply.StatusCode
-			_ = reply.Body.Close()
-		}
-		clientFinished <- result
-	}()
-	select {
-	case <-requestReading:
-	case <-time.After(5 * time.Second):
-		t.Fatal("server did not acknowledge the unfinished client request body")
+	host := strings.TrimPrefix(base, "http://")
+	unfinished, err := net.DialTimeout("tcp", host, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unfinished.Close()
+	if err := unfinished.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	contentLength := len(`{"sessionId":"` + envelope.Session.ID + `","text":"客户尚未提交的正文"}`)
+	if _, err := fmt.Fprintf(unfinished, "POST /api/chat HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n",
+		host, contentLength); err != nil {
+		t.Fatal(err)
+	}
+	var reader = bufio.NewReader(unfinished)
+	continued, err := http.ReadResponse(reader, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("service did not acknowledge the unfinished body: %v", err)
+	}
+	_ = continued.Body.Close()
+	if continued.StatusCode != http.StatusContinue {
+		t.Fatalf("expected the service to begin reading the outstanding body: %s", continued.Status)
 	}
 	interrupt <- os.Interrupt
 	select {
@@ -686,24 +687,24 @@ func TestIntegrationServiceShutdownDeadlineStillPreservesCommittedData(t *testin
 		if code != 0 || !strings.Contains(logs.snapshot(), "HTTP 关闭时出错") {
 			t.Fatalf("shutdown failed to settle the application: %d / %s", code, logs.snapshot())
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("application did not release after the listener reached its deadline")
+	case <-time.After(10 * time.Second):
+		t.Fatalf("application did not release after the listener reached its deadline: %s", logs.snapshot())
 	}
 	select {
 	case <-unsubscribed:
 	default:
 		t.Fatal("application did not release its interrupt subscription")
 	}
-	cancelRequest()
-	_ = pending.CloseWithError(context.Canceled)
-	select {
-	case result := <-clientFinished:
-		// HTTP/1.1 can report cancellation or the resulting socket closure first.
-		if result.status != 0 || (!errors.Is(result.err, context.Canceled) && !errors.Is(result.err, net.ErrClosed)) {
-			t.Fatalf("unfinished request returned an unexpected result: HTTP status %d, error %v", result.status, result.err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("unfinished client did not release")
+	if err := unfinished.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("service did not close the unfinished HTTP connection: %v", err)
+	}
+	readCtx, cancelRead := context.WithTimeout(socketCtx, 2*time.Second)
+	defer cancelRead()
+	if _, _, err := socket.Read(readCtx); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("service did not close the upgraded websocket: %v", err)
 	}
 	reopened, err := sqlite.Open(cfg.DBPath)
 	if err != nil {

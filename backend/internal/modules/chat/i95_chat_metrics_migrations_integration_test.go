@@ -486,7 +486,7 @@ func TestIntegrationI95ChatRuntimeUpgradeDoesNotApplyAnExpiryToLegacyPendingAppr
 		t.Fatalf("new approval did not receive an expiry: %d (%v)", newDeadline, err)
 	}
 	m.runtimeCfg.FakeNowMs = newDeadline
-	m.expireApprovals()
+	m.expireApprovals(t.Context())
 	for id, status := range map[string]string{"legacy-pending": "pending", newID: "expired"} {
 		state := sol30Object(t, fiveHTTP(t, mux, "GET", approvals+"/"+id, nil, 200)["approval"])
 		if state["status"] != status {

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -405,6 +406,7 @@ func serveWithRuntime(args []string, logger *slog.Logger, runtime serveRuntime) 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           httpserver.ProtectOperator(app.handler, cfg.AccessToken),
+		BaseContext:       func(net.Listener) context.Context { return runCtx },
 		ReadHeaderTimeout: 5 * time.Second,
 		// 不设 Read/WriteTimeout：/api/ws 是长连接；普通 HTTP 由 handler 的
 		// RequestTimeout + 请求体上限约束，避免误杀 WebSocket。
@@ -424,6 +426,7 @@ func serveWithRuntime(args []string, logger *slog.Logger, runtime serveRuntime) 
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("HTTP 服务异常", "err", err)
+			cancelRun()
 			_ = app.Stop(context.Background())
 			return 1
 		}
@@ -433,15 +436,21 @@ func serveWithRuntime(args []string, logger *slog.Logger, runtime serveRuntime) 
 
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelShutdown()
-	if err := runtime.shutdown(srv, shutdownCtx); err != nil {
-		logger.Warn("HTTP 关闭时出错", "err", err)
+	shutdownErr := runtime.shutdown(srv, shutdownCtx)
+	cancelRun()
+	if shutdownErr != nil {
+		logger.Warn("HTTP 关闭时出错", "err", shutdownErr)
+		if closeErr := srv.Close(); closeErr != nil {
+			logger.Warn("强制关闭 HTTP 连接失败", "err", closeErr)
+		}
 	}
 	if err := app.Stop(shutdownCtx); err != nil {
 		logger.Warn("模块关闭时出错", "err", err)
 	}
-	if err := app.Close(); err != nil {
-		logger.Warn("资源关闭时出错", "err", err)
+	closeErr := app.Close()
+	if closeErr != nil {
+		logger.Warn("资源关闭时出错", "err", closeErr)
 	}
-	logger.Info("已退出", "lockReleased", true)
+	logger.Info("已退出", "lockReleased", closeErr == nil)
 	return 0
 }

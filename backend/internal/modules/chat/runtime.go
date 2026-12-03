@@ -73,7 +73,7 @@ func (m *Module) startRuntime(ctx context.Context) {
 			case <-runtimeCtx.Done():
 				return
 			case <-ticker.C:
-				m.expireApprovals()
+				m.expireApprovals(runtimeCtx)
 				m.checkTurnWatchdog()
 			}
 		}
@@ -87,8 +87,7 @@ func (m *Module) stopRuntime() {
 	m.runtimeWG.Wait()
 }
 
-func (m *Module) expireApprovals() {
-	ctx := context.Background()
+func (m *Module) expireApprovals(ctx context.Context) {
 	now := m.runtimeNow().UnixMilli()
 	rows, err := m.store.Query(ctx, `SELECT id, session_id FROM approvals
 		WHERE status = 'pending' AND expires_at > 0 AND expires_at <= ?`, now)

@@ -241,7 +241,7 @@ func TestUnitSol95RuntimeExpiryEmitsOnlyAfterSuccessfulStatusWrite(t *testing.T)
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	f.sql.ExpectCommit().WillReturnError(errors.New("commit failed"))
 	f.writeError("SET status = 'expired'")
-	f.m.expireApprovals()
+	f.m.expireApprovals(t.Context())
 	if len(f.events.entries) != 1 || f.events.entries[0].typ != "approval.expired" {
 		t.Fatalf("expiry failed to preserve durable notification boundary: %v", f.events.kinds())
 	}
@@ -250,7 +250,7 @@ func TestUnitSol95RuntimeExpiryEmitsOnlyAfterSuccessfulStatusWrite(t *testing.T)
 		t.Fatalf("wrong expired item report: %v", expired)
 	}
 	f.sql.ExpectQuery("SELECT id, session_id FROM approvals").WithArgs(now).WillReturnError(errors.New("unavailable"))
-	f.m.expireApprovals()
+	f.m.expireApprovals(t.Context())
 	if len(f.events.entries) != 1 {
 		t.Fatalf("unavailable expiry query emitted events: %v", f.events.kinds())
 	}

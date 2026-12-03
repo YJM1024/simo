@@ -66,7 +66,6 @@ type chatStore interface {
 type chatEvents interface {
 	AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error)
 	Append(context.Context, string, any) (eventlog.Event, error)
-	LatestID(context.Context) (int64, error)
 	Replay(context.Context, int64) ([]eventlog.Event, error)
 	Subscribe(context.Context) (<-chan eventlog.Event, func())
 }

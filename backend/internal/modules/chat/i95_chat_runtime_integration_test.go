@@ -372,19 +372,19 @@ func TestIntegrationI95ApprovalExpiryWaitsForPersistentStateAndSurvivesRestart(t
 	i95ChatItems(t, fiveHTTP(t, mux, "GET", approvals+"?sessionId=main", nil, 200)["approvals"], 2)
 	m.runtimeCfg.FakeNowMs = deadline
 	platformFixtureExec(t, db, "ALTER TABLE approvals RENAME TO temporarily_unavailable_expiry_approvals")
-	m.expireApprovals()
+	m.expireApprovals(t.Context())
 	fiveHTTP(t, mux, "GET", approvals+"?sessionId=main", nil, 500)
 	platformFixtureExec(t, db, "ALTER TABLE temporarily_unavailable_expiry_approvals RENAME TO approvals")
 	platformFixtureExec(t, db, `CREATE TRIGGER fixture_refuses_expired_approval BEFORE UPDATE OF status ON approvals
 		WHEN NEW.status='expired' BEGIN SELECT RAISE(ABORT, 'expiry did not commit'); END`)
-	m.expireApprovals()
+	m.expireApprovals(t.Context())
 	if pending := get(due); pending["status"] != "pending" {
 		t.Fatal(pending)
 	}
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM events WHERE type=?", 0, eventlog.TypeApprovalExpired)
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM recovery_actions WHERE action='superseded_approval'", 0)
 	platformFixtureExec(t, db, "DROP TRIGGER fixture_refuses_expired_approval")
-	m.expireApprovals()
+	m.expireApprovals(t.Context())
 	if expired := get(due); expired["status"] != "expired" || expired["decidedBy"] != "timeout" || expired["decidedAt"] != float64(deadline) {
 		t.Fatal(expired)
 	}
@@ -403,7 +403,7 @@ func TestIntegrationI95ApprovalExpiryWaitsForPersistentStateAndSurvivesRestart(t
 	restarted.runtimeCfg.FakeNowMs = deadline
 	mux = http.NewServeMux()
 	restarted.Register(mux)
-	restarted.expireApprovals()
+	restarted.expireApprovals(t.Context())
 	if expired, pending := get(due), get(fresh); expired["status"] != "expired" || pending["status"] != "pending" {
 		t.Fatal(expired, pending)
 	}
