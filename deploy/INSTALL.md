@@ -96,6 +96,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\restore.ps1 `
 | 端口占用 | 先判断端口；若已是 Simo（`/api/health` 200）提示"已有实例"；被其他程序占用则报 PID 并退出 3 |
 | 健康检查 | 启动后轮询 `/api/health`（默认 60s 超时，`-HealthTimeoutSec` 可调），未就绪则**只停自己启动的进程**，打印日志尾并退出 1 |
 | 日志 | `<DataDir>\logs\simo-<时间戳>.out.log/.err.log`；控制台同时打印路径 |
+| 后台启动 | 健康检查通过后 `-Background` 返回。服务只继承自己的日志文件和空输入，脚本调用者可以继续读取输出并等待命令结束。 |
 | 停止 | `start.ps1 -Stop -DataDir <目录>`：只停状态文件记录且 exe 路径一致的进程；**绝不杀无关进程/其他实例** |
 | 参数 | `-Listen host:port`、`-Model real\|mock`、`-DataDir`、`-Exe`、`-Background`、`-OpenBrowser` |
 

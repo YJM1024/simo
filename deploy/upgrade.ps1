@@ -37,13 +37,11 @@ if (-not $DataDir) { $DataDir = [string]$cur.dataDir }
 $DataDir = [System.IO.Path]::GetFullPath($DataDir)
 if ($Port -le 0) { $Port = if ($cur.port) { [int]$cur.port } else { 8787 } }
 
-$startPs1 = Join-Path $cur.appDir 'start.ps1'
 $backupPs1 = Join-Path $PSScriptRoot 'backup.ps1'
 $restorePs1 = Join-Path $PSScriptRoot 'restore.ps1'
 
-function Stop-Installed([string]$launcher) {
-  if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { Fail "installed launcher is missing: $launcher" }
-  & powershell -NoProfile -ExecutionPolicy Bypass -File $launcher -Stop -DataDir $DataDir
+function Stop-Installed {
+  & (Get-SimoPortableLauncher) -Stop -DataDir $DataDir
   if ($LASTEXITCODE -ne 0) { Fail "could not stop the recorded instance (exit $LASTEXITCODE)" }
 }
 
@@ -64,7 +62,7 @@ if ($Rollback) {
   if (-not $prevBackup -or -not (Test-Path $prevBackup)) {
     Fail ("no data backup recorded/found for rollback (" + $prevBackup + "). Refusing to switch version: the newer schema would be unreadable to the old binary. Restore a backup manually with deploy\restore.ps1 first.")
   }
-  Stop-Installed $startPs1
+  Stop-Installed
   Info "restoring data backup: $prevBackup"
   & powershell -NoProfile -ExecutionPolicy Bypass -File $restorePs1 -Backup $prevBackup -DataDir $DataDir -Force
   if ($LASTEXITCODE -ne 0) { Fail "restore failed; version NOT switched (still $($cur.version))" }
@@ -86,7 +84,7 @@ try {
   Info "target version: $newVersion (current: $($cur.version))"
 
   # ---------------------------------------------------------------- stop + backup
-  Stop-Installed $startPs1
+  Stop-Installed
 
   $backupZip = ''
   if (-not $SkipBackup -and (Test-Path $backupPs1)) {
@@ -132,10 +130,9 @@ $newStart = Join-Path $newApp 'start.ps1'
 $smokeOk = $false
 if (Test-Path $newStart) {
   Info "smoke: starting $newVersion in background on 127.0.0.1:$Port ..."
-  $startArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$newStart,'-DataDir',$DataDir,'-Listen',("127.0.0.1:" + $Port),'-Background')
-  & powershell @startArgs
+  & $newStart -DataDir $DataDir -Listen ("127.0.0.1:" + $Port) -Background
   $smokeOk = ($LASTEXITCODE -eq 0)
-  Stop-Installed $newStart
+  Stop-Installed
 } else {
   Info "start.ps1 missing after install; smoke test failed"
 }

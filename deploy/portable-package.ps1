@@ -1,6 +1,10 @@
 # Shared validation for Windows archives from Settings and package.ps1.
 # Launch managed installations with the deployment tools' own launcher.
 
+function Get-SimoPortableLauncher {
+  Join-Path (Split-Path -Parent $PSScriptRoot) 'start.ps1'
+}
+
 function Expand-SimoPortablePackage([string]$Package, [string]$Stage) {
   if (-not (Test-Path -LiteralPath $Package -PathType Leaf)) { throw "package not found: $Package" }
   $sidecar = $Package + '.sha256'
@@ -48,11 +52,10 @@ function Expand-SimoPortablePackage([string]$Package, [string]$Stage) {
     throw 'package file list or simo.exe sha256 does not match manifest'
   }
 
-  $launcher = Join-Path (Split-Path -Parent $PSScriptRoot) 'start.ps1'
   foreach ($name in @('start.ps1', 'start.cmd')) {
     if ($files.ContainsKey($name)) { Remove-Item -LiteralPath $files[$name] }
   }
   Move-Item -LiteralPath $files['manifest.json'] -Destination (Join-Path $Stage 'package-manifest.json')
-  Copy-Item -LiteralPath $launcher -Destination (Join-Path $Stage 'start.ps1')
+  Copy-Item -LiteralPath (Get-SimoPortableLauncher) -Destination (Join-Path $Stage 'start.ps1')
   return $manifest
 }

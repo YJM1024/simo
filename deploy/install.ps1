@@ -91,8 +91,7 @@ Info "launch:    $InstallDir\start.cmd"
 Info "data:      $DataDir"
 if ($Start) {
   Info "starting in background ..."
-  $startArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $appDir 'start.ps1'),'-DataDir',$DataDir,'-Listen',("127.0.0.1:" + $Port),'-Background')
-  & powershell @startArgs
+  & (Join-Path $appDir 'start.ps1') -DataDir $DataDir -Listen ("127.0.0.1:" + $Port) -Background
   if ($LASTEXITCODE -ne 0) { Fail "start.ps1 failed (exit $LASTEXITCODE)" }
 }
 Info "done. Next: fill $cfg and run `"$InstallDir\start.cmd`" (or start.cmd -Model mock)."

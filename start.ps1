@@ -89,14 +89,216 @@ function Read-StateFile {
   try { return (Get-Content $statePath -Raw | ConvertFrom-Json) } catch { return $null }
 }
 
+function Start-SimoProcess {
+  param([string]$Path, [string[]]$Arguments, [string]$Directory, [string]$OutputLog, [string]$ErrorLog)
+  if (-not ('SimoWindowsProcess' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class SimoWindowsProcess
+{
+    private const uint StartWithStandardHandles = 0x00000100;
+    private const uint ExtendedStartupInfo = 0x00080000;
+    private const uint CreateNoWindow = 0x08000000;
+    private const uint ShareReadWriteDelete = 0x00000007;
+    private const uint NormalFileAttributes = 0x00000080;
+    private static readonly IntPtr HandleListAttribute = new IntPtr(0x00020002);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes
+    {
+        public int Length;
+        public IntPtr Descriptor;
+        [MarshalAs(UnmanagedType.Bool)] public bool Inherit;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StartupInfo
+    {
+        public int Size;
+        public IntPtr Reserved, Desktop, Title;
+        public uint X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags;
+        public ushort ShowWindow, ReservedLength;
+        public IntPtr ReservedBuffer, Input, Output, Error;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StartupInfoEx
+    {
+        public StartupInfo Info;
+        public IntPtr Attributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInfo
+    {
+        public IntPtr Process, Thread;
+        public int ProcessId, ThreadId;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+        ref SecurityAttributes security, uint creation, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool InitializeProcThreadAttributeList(IntPtr attributes, int count, int flags, ref IntPtr size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool UpdateProcThreadAttribute(IntPtr attributes, uint flags, IntPtr attribute,
+        IntPtr value, IntPtr size, IntPtr previousValue, IntPtr returnSize);
+
+    [DllImport("kernel32.dll")]
+    private static extern void DeleteProcThreadAttributeList(IntPtr attributes);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool CreateProcessW(string executable, StringBuilder commandLine, IntPtr processAttributes,
+        IntPtr threadAttributes, bool inheritHandles, uint flags, IntPtr environment, string directory,
+        ref StartupInfoEx startup, out ProcessInfo process);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+    public static Process Start(string executable, string[] args, string directory, string stdout, string stderr)
+    {
+        using (var input = OpenStream("NUL", 0x80000000, 3)) // GENERIC_READ, OPEN_EXISTING
+        using (var output = OpenStream(stdout, 0x40000000, 2)) // GENERIC_WRITE, CREATE_ALWAYS
+        using (var error = OpenStream(stderr, 0x40000000, 2))
+        {
+            return StartWithStreams(executable, args, directory, input, output, error);
+        }
+    }
+
+    private static SafeFileHandle OpenStream(string path, uint access, uint disposition)
+    {
+        var security = new SecurityAttributes { Length = Marshal.SizeOf(typeof(SecurityAttributes)), Inherit = true };
+        var handle = CreateFileW(path, access, ShareReadWriteDelete, ref security, disposition, NormalFileAttributes, IntPtr.Zero);
+        if (handle.IsInvalid)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Unable to open process stream " + path);
+        return handle;
+    }
+
+    private static Process StartWithStreams(string executable, string[] args, string directory,
+        SafeFileHandle input, SafeFileHandle output, SafeFileHandle error)
+    {
+        var size = IntPtr.Zero;
+        InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+        if (size == IntPtr.Zero)
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+
+        var startup = new StartupInfoEx();
+        startup.Info.Size = Marshal.SizeOf(typeof(StartupInfoEx));
+        startup.Info.Flags = StartWithStandardHandles;
+        startup.Info.Input = input.DangerousGetHandle();
+        startup.Info.Output = output.DangerousGetHandle();
+        startup.Info.Error = error.DangerousGetHandle();
+        startup.Attributes = Marshal.AllocHGlobal(size);
+        var handles = IntPtr.Zero;
+        var initialized = false;
+        try
+        {
+            initialized = InitializeProcThreadAttributeList(startup.Attributes, 1, 0, ref size);
+            if (!initialized)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            handles = Marshal.AllocHGlobal(3 * IntPtr.Size);
+            Marshal.WriteIntPtr(handles, 0, startup.Info.Input);
+            Marshal.WriteIntPtr(handles, IntPtr.Size, startup.Info.Output);
+            Marshal.WriteIntPtr(handles, 2 * IntPtr.Size, startup.Info.Error);
+            // Do not inherit the outer shell's redirected streams or other handles.
+            if (!UpdateProcThreadAttribute(startup.Attributes, 0, HandleListAttribute, handles,
+                new IntPtr(3 * IntPtr.Size), IntPtr.Zero, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            var command = new StringBuilder(Quote(executable));
+            foreach (var arg in args)
+                command.Append(' ').Append(Quote(arg));
+            ProcessInfo info;
+            if (!CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, true,
+                ExtendedStartupInfo | CreateNoWindow, IntPtr.Zero, directory, ref startup, out info))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                var process = Process.GetProcessById(info.ProcessId);
+                if (process.Handle == IntPtr.Zero)
+                    throw new InvalidOperationException("Could not keep the Simo process handle.");
+                return process;
+            }
+            catch
+            {
+                TerminateProcess(info.Process, 1);
+                throw;
+            }
+            finally
+            {
+                CloseHandle(info.Thread);
+                CloseHandle(info.Process);
+            }
+        }
+        finally
+        {
+            if (initialized)
+                DeleteProcThreadAttributeList(startup.Attributes);
+            Marshal.FreeHGlobal(handles);
+            Marshal.FreeHGlobal(startup.Attributes);
+        }
+    }
+
+    private static string Quote(string value)
+    {
+        var quoted = new StringBuilder("\"");
+        var slashes = 0;
+        foreach (var c in value)
+        {
+            if (c == '\\')
+            {
+                slashes++;
+                continue;
+            }
+            quoted.Append('\\', c == '"' ? 2 * slashes + 1 : slashes);
+            quoted.Append(c);
+            slashes = 0;
+        }
+        return quoted.Append('\\', 2 * slashes).Append('"').ToString();
+    }
+}
+'@
+  }
+  return [SimoWindowsProcess]::Start($Path, $Arguments, $Directory, $OutputLog, $ErrorLog)
+}
+
+function Show-SimoLogTail {
+  foreach ($file in @($errLog, $outLog)) {
+    if (Test-Path -LiteralPath $file) {
+      $tail = (Get-Content -LiteralPath $file -Tail 20 -ErrorAction SilentlyContinue) -join [Environment]::NewLine
+      if ($tail) { Write-Host ("--- " + (Split-Path -Leaf $file) + " (tail) ---"); Write-Host $tail }
+    }
+  }
+}
+
 # ---------------------------------------------------------------- -Stop
 if ($Stop) {
   $state = Read-StateFile
   if (-not $state) {
+    if (Test-Path -LiteralPath $statePath) {
+      Write-Host "[start] instance record is unreadable: $statePath"
+      exit 4
+    }
     Write-Host "[start] no recorded instance for data dir: $DataDir"
     exit 0
   }
-  $proc = Get-Process -Id ([int]$state.pid) -ErrorAction SilentlyContinue
+  $pidFromState = 0
+  if (-not [int]::TryParse([string]$state.pid, [ref]$pidFromState) -or $pidFromState -le 0) {
+    Write-Host "[start] invalid process id in instance record: $statePath"
+    exit 4
+  }
+  $proc = Get-Process -Id $pidFromState -ErrorAction SilentlyContinue
   if (-not $proc) {
     Write-Host "[start] recorded process $($state.pid) is not running; state file kept at $statePath"
     exit 0
@@ -177,7 +379,7 @@ if ($ownerPid -ne 0) {
 }
 
 # ---------------------------------------------------------------- start
-$stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+$stamp = (Get-Date).ToString('yyyyMMdd-HHmmss-fff')
 $outLog = Join-Path $LogDir ("simo-" + $stamp + ".out.log")
 $errLog = Join-Path $LogDir ("simo-" + $stamp + ".err.log")
 
@@ -213,8 +415,14 @@ Write-Host "        model: $Model"
 Write-Host "        url:   http://${listenHost}:$port"
 Write-Host "        logs:  $LogDir"
 
-$proc = Start-Process -FilePath $exePath -ArgumentList $argList -WorkingDirectory $DataDir `
-  -RedirectStandardOutput $outLog -RedirectStandardError $errLog -WindowStyle Hidden -PassThru
+try {
+  $proc = Start-SimoProcess -Path $exePath -Arguments $argList -Directory $DataDir -OutputLog $outLog -ErrorLog $errLog
+} catch {
+  Write-Host "[start] could not launch Simo: $($_.Exception.Message)"
+  Show-SimoLogTail
+  $lockStream.Dispose()
+  exit 1
+}
 
 $processStartedTicks = ''
 try { $processStartedTicks = [string]$proc.StartTime.ToUniversalTime().Ticks } catch { }
@@ -223,7 +431,14 @@ $state = [ordered]@{
   startedAt = (Get-Date).ToString('o'); processStartedTicks = $processStartedTicks
   stdoutLog = $outLog; stderrLog = $errLog
 } | ConvertTo-Json -Depth 3
-Set-Content -Path $statePath -Value $state -Encoding UTF8
+try {
+  Set-Content -LiteralPath $statePath -Value $state -Encoding UTF8
+} catch {
+  if (-not $proc.HasExited) { $proc.Kill(); [void]$proc.WaitForExit(5000) }
+  $lockStream.Dispose()
+  Write-Host "[start] could not record the launched process: $($_.Exception.Message)"
+  exit 1
+}
 
 # health check
 $ready = $false
@@ -240,12 +455,7 @@ if (-not $ready) {
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
   }
-  foreach ($f in @($errLog, $outLog)) {
-    if (Test-Path $f) {
-      $tail = (Get-Content $f -Tail 20 -ErrorAction SilentlyContinue) -join [Environment]::NewLine
-      if ($tail) { Write-Host ("--- " + (Split-Path -Leaf $f) + " (tail) ---"); Write-Host $tail }
-    }
-  }
+  Show-SimoLogTail
   if ($proc.HasExited) { Write-Host "[start] process exited with code $($proc.ExitCode)" }
   if ($lockStream) { $lockStream.Dispose() }
   exit 1
