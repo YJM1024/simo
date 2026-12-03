@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,5 +112,48 @@ func TestIntegrationP8AuditFailsCleanlyAndRecoversWhenAStoredEventIsUnreadable(t
 	if len(recovered.Events) != 1 || recovered.Events[0].ID != actual.ID || recovered.Events[0].Tool != "read" ||
 		recovered.Events[0].SessionID != "main" || recovered.Events[0].Result != "allow" {
 		t.Fatalf("schema repair lost the original durable audit event: %+v", recovered)
+	}
+}
+
+func TestIntegrationP8ExportCancelsDuringPackagingAndKeepsExistingDownloads(t *testing.T) {
+	fixture := openSystemFixture(t, t.TempDir(), false)
+	writeSystemData(t, fixture, "ordinary application data")
+	const route = "/api/system/backups"
+	prior := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route, nil, 201)).Backup
+	priorPath := route + "/" + prior.ID + "/download"
+	priorZip := fixture.call(t, http.MethodGet, priorPath, nil, 200).Body.String()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	snapshot := fixture.service.backupSnapshot
+	var captured bool
+	fixture.service.backupSnapshot = func(_ context.Context, target string, consume func() error) error {
+		return snapshot(t.Context(), target, func() error {
+			captured = true
+			cancel()
+			return consume()
+		})
+	}
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:8787"+route, nil)
+	request.RemoteAddr = "127.0.0.1:9329"
+	failed := httptest.NewRecorder()
+	fixture.mux.ServeHTTP(failed, request)
+	fixture.service.backupSnapshot = snapshot
+	if !captured || failed.Code != http.StatusInternalServerError || !strings.Contains(failed.Body.String(), "context canceled") {
+		t.Fatalf("cancelled packaging published a file or never captured SQLite: %t, HTTP %d %s", captured, failed.Code, failed.Body)
+	}
+	state := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodGet, route, nil, 200))
+	if len(state.Backups) != 1 || state.Backups[0].ID != prior.ID || !state.Backups[0].Available {
+		t.Fatalf("aborted packaging changed inventory: %+v", state)
+	}
+	if entries, err := os.ReadDir(backupDir(fixture.cfg)); err != nil || len(entries) != 1 {
+		t.Fatalf("aborted packaging left a staging directory: %v (%v)", entries, err)
+	}
+	if preserved := fixture.call(t, http.MethodGet, priorPath, nil, 200).Body.String(); preserved != priorZip {
+		t.Fatal("aborted export overwrote the already downloaded backup")
+	}
+	assertSystemData(t, fixture, "ordinary application data")
+	retry := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route, nil, 201)).Backup
+	if !retry.Available || retry.ID == prior.ID {
+		t.Fatalf("cancelled backup left the storage lock or archive stuck: %+v", retry)
 	}
 }

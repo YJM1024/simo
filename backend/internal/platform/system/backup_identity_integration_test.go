@@ -1,6 +1,8 @@
 package system
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"net/http"
 	"os"
@@ -156,6 +158,101 @@ func TestIntegrationP8RestorationDoesNotSwapDataUntilThePreparedJournalCanBePubl
 	if state.Pending != nil || state.LastResult == nil || !state.LastResult.Success || state.LastResult.ID != backup.ID {
 		t.Fatalf("repair did not retry and commit the originally confirmed restore: %+v", state)
 	}
+}
+
+func TestIntegrationP8RestoreConfirmsOnlyTheArchiveInspectedBeforeVerification(t *testing.T) {
+	home := t.TempDir()
+	fixture := openSystemFixture(t, home, false)
+	const route, confirm = "/api/system/backups", `{"confirm":true}`
+	backup := func(value string) (backupSummary, []byte) {
+		t.Helper()
+		writeSystemData(t, fixture, value)
+		entry := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route, nil, 201)).Backup
+		return entry, fixture.call(t, http.MethodGet, route+"/"+entry.ID+"/download", nil, 200).Body.Bytes()
+	}
+	selected, original := backup("operator's selected snapshot")
+	_, replacement := backup("different but valid snapshot")
+	writeSystemData(t, fixture, "newer data remains active")
+	archivePath := filepath.Join(backupDir(fixture.cfg), selected.ID+".zip")
+	restore := route + "/" + selected.ID + "/restore"
+	if err := os.WriteFile(archivePath, p8AlterWorkspaceMember(t, original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	invalid := fixture.call(t, http.MethodPost, restore, []byte(confirm), 400)
+	if !strings.Contains(invalid.Body.String(), "备份校验失败") || !strings.Contains(invalid.Body.String(), "workspace/value.txt") {
+		t.Fatalf("valid manifest concealed a changed file: %s", invalid.Body.String())
+	}
+	if state := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodGet, route, nil, 200)); state.Pending != nil {
+		t.Fatalf("damaged data was scheduled for recovery: %+v", state.Pending)
+	}
+	if err := os.WriteFile(archivePath, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	verify := fixture.service.verifyArchive
+	var changed bool
+	fixture.service.verifyArchive = func(ctx context.Context, archive, scratch string) (string, error) {
+		if filepath.Base(archive) != selected.ID+".zip" {
+			t.Fatalf("unexpected archive verification target %q", archive)
+		}
+		if err := os.WriteFile(archive, replacement, 0o600); err != nil {
+			return "", err
+		}
+		changed = true
+		return verify(ctx, archive, scratch)
+	}
+	denied := fixture.call(t, http.MethodPost, restore, []byte(confirm), 409)
+	if !changed || !strings.Contains(denied.Body.String(), "backup_contents_changed") {
+		t.Fatalf("a second valid archive raced past the operator's selection: %s", denied.Body.String())
+	}
+	state := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodGet, route, nil, 200))
+	if state.Pending != nil || len(state.Backups) != 2 {
+		t.Fatalf("rejected verification altered available recovery: %+v", state)
+	}
+	assertSystemData(t, fixture, "newer data remains active")
+	if entries, err := os.ReadDir(backupDir(fixture.cfg)); err != nil || len(entries) != 2 {
+		t.Fatalf("rejected verification retained private files: %v (%v)", entries, err)
+	}
+	fixture.service.verifyArchive = verify
+	if err := os.WriteFile(archivePath, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.call(t, http.MethodPost, restore, []byte(confirm), 202)
+	if err := fixture.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := openSystemFixture(t, home, true)
+	assertSystemData(t, restarted, "operator's selected snapshot")
+}
+
+func p8AlterWorkspaceMember(t *testing.T, original []byte) []byte {
+	t.Helper()
+	reader, err := zip.NewReader(bytes.NewReader(original), int64(len(original)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var altered bytes.Buffer
+	writer := zip.NewWriter(&altered)
+	var changed bool
+	for _, file := range reader.File {
+		if file.Name != "workspace/value.txt" {
+			if err := writer.Copy(file); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		entry, err := writer.Create(file.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(bytes.Repeat([]byte{'x'}, int(file.UncompressedSize64))); err != nil {
+			t.Fatal(err)
+		}
+		changed = true
+	}
+	if err := writer.Close(); err != nil || !changed {
+		t.Fatalf("fixture could not alter a real workspace member: %t (%v)", changed, err)
+	}
+	return altered.Bytes()
 }
 
 func TestIntegrationP8RecoveryRestoresCurrentGenerationAfterARealDirectorySwapFailure(t *testing.T) {

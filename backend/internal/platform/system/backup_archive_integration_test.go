@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -117,6 +118,72 @@ func TestIntegrationP8ImportRejectsIncompatibleSQLitePlatformMetadata(t *testing
 	imported := decodeSystem[systemBackupResponse](t, current.call(t, http.MethodPost, route+"/import", archive, 201)).Backup
 	if !imported.Available {
 		t.Fatalf("compatible SQLite snapshot did not import: %+v", imported)
+	}
+}
+
+func TestIntegrationP8ImportRejectsBrokenManifestWithoutRemovingTheOriginalArchive(t *testing.T) {
+	fixture := openSystemFixture(t, t.TempDir(), false)
+	writeSystemData(t, fixture, "current ledger and attachments")
+	const route = "/api/system/backups"
+	first := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route, nil, 201)).Backup
+	download := route + "/" + first.ID + "/download"
+	original := fixture.call(t, http.MethodGet, download, nil, 200).Body.Bytes()
+	reader, err := zip.NewReader(bytes.NewReader(original), int64(len(original)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, cause string
+		change      func(*zip.FileHeader)
+	}{
+		{"unsupported compression", "unsupported compression", func(header *zip.FileHeader) { header.Method = 99 }},
+		{"invalid checksum", "checksum error", func(header *zip.FileHeader) { header.CRC32 ^= 1 }},
+		{"unreasonable logical size", "无效的备份清单", func(header *zip.FileHeader) { header.UncompressedSize64 = maxManifest + 1 }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var altered bytes.Buffer
+			writer := zip.NewWriter(&altered)
+			for _, file := range reader.File {
+				if file.Name != "manifest.json" {
+					if err := writer.Copy(file); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				changed := file.FileHeader
+				test.change(&changed)
+				entry, err := writer.CreateRaw(&changed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := file.OpenRaw()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.Copy(entry, raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			response := fixture.call(t, http.MethodPost, route+"/import", altered.Bytes(), 400)
+			if !strings.Contains(response.Body.String(), test.cause) {
+				t.Fatalf("broken archive did not identify the manifest failure: %s", response.Body.String())
+			}
+			state := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodGet, route, nil, 200))
+			if len(state.Backups) != 1 || state.Backups[0].ID != first.ID || !state.Backups[0].Available || state.Pending != nil {
+				t.Fatalf("broken archive altered maintenance inventory: %+v", state)
+			}
+			assertSystemData(t, fixture, "current ledger and attachments")
+		})
+	}
+	if preserved := fixture.call(t, http.MethodGet, download, nil, 200).Body.Bytes(); !bytes.Equal(preserved, original) {
+		t.Fatal("failed imports changed the previously available download")
+	}
+	retry := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route+"/import", original, 201)).Backup
+	if !retry.Available || retry.ID == first.ID {
+		t.Fatalf("corrected upload did not publish a new independent archive: %+v", retry)
 	}
 }
 
