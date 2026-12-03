@@ -35,7 +35,7 @@ export async function run({page,context,check,snapshot}) {
     return {session:await page.getByLabel('作用会话').inputValue(),approvalExecuted:true,result:'echo:browser-approval',auditEvents:events.length,auditTypes:[...new Set(events.map(e=>e.type))].slice(0,10),nativeEvidence:'TestIntegrationP9RealMCPStdioDiscoveryPermissionsAndApprovedExecution; core/native-smoke.json (real MCP init/list/call and approval)'}
   }})
   await check({id:'AC-TOOL-002-02',scope:'full',title:'审批读取失败可见、可恢复且不显示虚假待审批项',run:async()=>{
-    await open();await context.setOffline(true);try{await page.getByRole('button',{name:'刷新',exact:true}).click();await page.getByRole('alert').waitFor();await snapshot('P9审批读取失败提示')}finally{await context.setOffline(false)}await page.getByRole('button',{name:'刷新',exact:true}).click();await page.getByLabel('作用会话').fill('main');await page.getByRole('heading',{name:/待审批/}).waitFor()
+    await open();await context.setOffline(true);try{await page.getByRole('button',{name:'刷新',exact:true}).click();await page.locator('.system-alert[role="alert"]').waitFor();await snapshot('P9审批读取失败提示')}finally{await context.setOffline(false)}await page.getByRole('button',{name:'刷新',exact:true}).click();await page.getByLabel('作用会话').fill('main');await page.getByRole('heading',{name:/待审批/}).waitFor()
   }})
   await check({id:'AC-TOOL-003-01',scope:'partial',title:'Skills 扫描发现项与加载状态如实展示',run:async()=>{
     await open();const skillRows=cards.filter({hasText:/skill|Skill|技能/i});const n=await skillRows.count();await snapshot('P9Skills发现和加载状态');return {skillRows:n,observed:n?await skillRows.first().innerText():'服务端当前未发现可用 Skill'}
