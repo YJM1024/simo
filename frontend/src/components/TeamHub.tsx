@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { request } from '../api';
 import { useAppPreferences } from '../preferences';
 type Agent = {
@@ -89,6 +89,10 @@ export function TeamHub({ sessionId }: {
   const [taskGoal, setTaskGoal] = useState('独立核验材料，整理可验证结论与来源。');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const activeSessionId = useRef(sessionId);
+  activeSessionId.current = sessionId;
+  const loadGeneration = useRef(0);
+  const isCurrentSession = () => activeSessionId.current === sessionId;
   useEffect(() => {
     try {
       setTemplateId(window.sessionStorage.getItem(`simo.team.template.${sessionId}`) ?? '');
@@ -98,6 +102,8 @@ export function TeamHub({ sessionId }: {
     }
   }, [sessionId]);
   const load = useCallback(async () => {
+    const generation = ++loadGeneration.current;
+    const isCurrentLoad = () => generation === loadGeneration.current && isCurrentSession();
     setLoading(true);
     setError('');
     try {
@@ -107,10 +113,13 @@ export function TeamHub({ sessionId }: {
         }>('/api/agents'),
         request<Snapshot>(`/api/sessions/${encodeURIComponent(sessionId)}/team`),
       ]);
+      if (!isCurrentLoad()) return;
       setAgents(roster.agents ?? []);
       const nextSnapshot = { team: projection.team ?? null, members: projection.members ?? [] };
       setSnapshot(nextSnapshot);
-      setBoard(await readTeamBoard(sessionId, nextSnapshot.team, nextSnapshot.members));
+      const nextBoard = await readTeamBoard(sessionId, nextSnapshot.team, nextSnapshot.members);
+      if (!isCurrentLoad()) return;
+      setBoard(nextBoard);
       if (projection.team?.id) {
         const teamPath = `/api/teams/${encodeURIComponent(projection.team.id)}`;
         const [triggerData, messageData] = await Promise.all([
@@ -121,6 +130,7 @@ export function TeamHub({ sessionId }: {
             messages?: TeamMessage[];
           }>(`${teamPath}/messages?sessionId=${encodeURIComponent(sessionId)}`),
         ]);
+        if (!isCurrentLoad()) return;
         setTriggers(triggerData.triggers ?? []);
         setMessages(messageData.messages ?? []);
       }
@@ -130,13 +140,23 @@ export function TeamHub({ sessionId }: {
       }
     }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : '团队信息加载失败');
+      if (isCurrentLoad()) setError(cause instanceof Error ? cause.message : '团队信息加载失败');
     }
     finally {
-      setLoading(false);
+      if (isCurrentLoad()) setLoading(false);
     }
   }, [sessionId]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    setSnapshot({ team: null, members: [] });
+    setBoard([]);
+    setTriggers([]);
+    setMessages([]);
+    setError('');
+    setNotice('');
+    setBusy(false);
+    void load();
+    return () => { loadGeneration.current += 1; };
+  }, [load]);
   const roleTitles = memberNames.split(',').map(title => title.trim()).filter(Boolean);
   const recommendedAgentId = (title: string, index: number) => {
     const normalized = title.toLocaleLowerCase();
@@ -145,23 +165,26 @@ export function TeamHub({ sessionId }: {
   };
   const roleAgentId = (title: string, index: number) => roleAgentIds[index] ?? recommendedAgentId(title, index);
   const create = async () => {
+    const isCurrent = isCurrentSession;
     setBusy(true);
     setError('');
     setNotice('');
     try {
       const args = { sessionId, name: name.trim() || '新团队', ...(templateId ? { templateId } : { members: roleTitles.map((member, index) => ({ name: member, roleKey: `member-${index + 1}`, agentId: roleAgentId(member, index) })) }) };
       await request('/api/actions/team.create', { method: 'POST', body: JSON.stringify(args) });
+      if (!isCurrent()) return;
       setNotice(text('团队已创建并保存', 'Team created and saved.'));
       await load();
     }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : text('创建团队失败', 'Could not create the team.'));
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : text('创建团队失败', 'Could not create the team.'));
     }
     finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   };
   const saveTemplate = async () => {
+    const isCurrent = isCurrentSession;
     setBusy(true);
     setError('');
     setNotice('');
@@ -173,6 +196,7 @@ export function TeamHub({ sessionId }: {
         };
         id?: string;
       }>('/api/actions/team.template.upsert', { method: 'POST', body: JSON.stringify({ sessionId, name: name.trim() || '团队角色模板', roles }) });
+      if (!isCurrent()) return;
       const id = result.data?.id ?? result.id;
       if (!id)
         throw new Error('模板已保存但没有返回模板编号，请刷新后重试');
@@ -184,31 +208,34 @@ export function TeamHub({ sessionId }: {
       setNotice(text(`角色模板已保存（${id}），可用于创建团队`, `Role template saved (${id}) and ready to use.`));
     }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : text('保存模板失败', 'Could not save the template.'));
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : text('保存模板失败', 'Could not save the template.'));
     }
     finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   };
   const createTrigger = async () => {
     if (!snapshot.team || snapshot.members.length < 2)
       return;
+    const isCurrent = isCurrentSession;
     setBusy(true);
     setError('');
     setNotice('');
     try {
       await request('/api/actions/team.trigger.create', { method: 'POST', body: JSON.stringify({ sessionId, teamId: snapshot.team.id, fromMemberId: snapshot.members[0].id, toSessionId: snapshot.members[1].sessionId, content: '请复核对方提交的团队交付物', idempotencyKey: `team-trigger-${snapshot.team.id}` }) });
+      if (!isCurrent()) return;
       setNotice(text('角色触发器已保存', 'Role handoff trigger saved.'));
       await load();
     }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : text('创建触发器失败', 'Could not create the trigger.'));
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : text('创建触发器失败', 'Could not create the trigger.'));
     }
     finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   };
   const fireTrigger = async (trigger: Trigger) => {
+    const isCurrent = isCurrentSession;
     setBusy(true);
     setError('');
     setNotice('');
@@ -218,34 +245,37 @@ export function TeamHub({ sessionId }: {
           id: trigger.id, artifactId: '', summary: '上游成员已完成交付，请下游角色开始复核。',
         })
       });
+      if (!isCurrent()) return;
       setNotice(text('角色交接已投递到目标成员会话', 'Role handoff sent to the target member session.'));
       await load();
     }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : text('角色交接失败', 'Role handoff failed.'));
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : text('角色交接失败', 'Role handoff failed.'));
     }
     finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   };
   const sendInternal = async () => {
     const team = snapshot.team;
     if (!team || snapshot.members.length < 2 || !message.trim())
       return;
+    const isCurrent = isCurrentSession;
     setBusy(true);
     setError('');
     setNotice('');
     try {
       await request('/api/actions/team.message.send', { method: 'POST', body: JSON.stringify({ sessionId, teamId: team.id, fromSessionId: snapshot.members[0].sessionId, toSessionId: snapshot.members[1].sessionId, content: message.trim(), idempotencyKey: `team-ui-${crypto.randomUUID()}` }) });
+      if (!isCurrent()) return;
       setMessage('');
       setNotice(text('内部消息已投递', 'Internal message delivered.'));
       await load();
     }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : text('消息投递失败', 'Could not deliver the message.'));
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : text('消息投递失败', 'Could not deliver the message.'));
     }
     finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   };
   const dispatchParallelTasks = async () => {
@@ -253,6 +283,7 @@ export function TeamHub({ sessionId }: {
     const members = snapshot.members.filter(member => member.status === 'active').slice(0, 3);
     if (!team || team.leadSessionId !== sessionId || members.length < 2 || !taskGoal.trim())
       return;
+    const isCurrent = isCurrentSession;
     setBusy(true);
     setError('');
     setNotice('');
@@ -275,6 +306,7 @@ export function TeamHub({ sessionId }: {
           assignments: members.map(member => ({ memberId: member.id, title: `${member.name}：${taskGoal.trim()}` })),
         })
       });
+      if (!isCurrent()) return;
       try {
         window.sessionStorage.removeItem(storageKey);
       }
@@ -283,39 +315,46 @@ export function TeamHub({ sessionId }: {
       await load();
     }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : text('并行任务派发失败', 'Could not dispatch parallel tasks.'));
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : text('并行任务派发失败', 'Could not dispatch parallel tasks.'));
     }
     finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   };
   const cancelTask = async (item: BoardItem) => {
     if (!item.taskId)
       return;
+    const isCurrent = isCurrentSession;
     setBusy(true);
     setError('');
     setNotice('');
     try {
       await request(`/api/tasks/${encodeURIComponent(item.taskId)}/cancel?sessionId=${encodeURIComponent(item.sessionId)}`, { method: 'POST' });
+      if (!isCurrent()) return;
       setNotice(text(`已取消任务：${item.name}`, `Cancelled task: ${item.name}`));
       await load();
     }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : text('取消团队任务失败', 'Could not cancel the team task.'));
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : text('取消团队任务失败', 'Could not cancel the team task.'));
     }
     finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   };
   useEffect(() => {
     if (!snapshot.team || !board.some(item => item.taskId && ['queued', 'pending', 'running'].includes(item.status)))
       return;
+    let active = true;
+    let requestSequence = 0;
     const timer = window.setInterval(() => {
-      void readTeamBoard(sessionId, snapshot.team, snapshot.members).then(setBoard).catch(cause => {
-        setError(cause instanceof Error ? cause.message : text('读取任务进度失败', 'Could not load task progress.'));
+      const requestId = ++requestSequence;
+      void readTeamBoard(sessionId, snapshot.team, snapshot.members).then(nextBoard => {
+        if (active && requestId === requestSequence && isCurrentSession()) setBoard(nextBoard);
+      }).catch(cause => {
+        if (active && requestId === requestSequence && isCurrentSession()) setError(cause instanceof Error ? cause.message : text('读取任务进度失败', 'Could not load task progress.'));
       });
     }, 1200);
-    return () => window.clearInterval(timer);
+    return () => { active = false; window.clearInterval(timer); };
   }, [board, sessionId, snapshot]);
   return <section className="page-workbench" aria-label={text('团队与智能体', 'Teams & agents')}><div className="page"><div className="page-inner">
     <header className="page-head"><div><h1>{text('团队与智能体', 'Teams & agents')}</h1><p>{text('查看可用智能体、团队成员和保存后的协作投影。', 'View available agents, team members, and saved collaboration state.')}</p></div><button type="button" className="btn sm" onClick={() => void load()} disabled={loading}>{text('刷新', 'Refresh')}</button></header>

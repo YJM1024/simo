@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
@@ -160,4 +160,73 @@ it('dispatches separate member tasks over HTTP and refreshes their live task-boa
   const done = boardSnapshots.flat().filter(task => task.status === 'done' && task.progress === 100)
   expect([...new Set(done.map(task => task.sessionId))].sort()).toEqual(['child-research', 'child-review'])
   expect(tasks.map(task => task.sessionId)).toEqual(['child-research', 'child-review'])
+})
+
+it('ignores a late team projection from the previous active session', async () => {
+  let releaseOldResponse: (() => void) | undefined
+  let oldResponseStarted = false
+  const oldResponseObserved = new Promise<void>(resolve => {
+    server.events.on('response:mocked', ({ request }) => {
+      if (new URL(request.url).pathname === '/api/sessions/old-session/team') {
+        resolve()
+      }
+    })
+  })
+  server.use(http.get('/api/sessions/:sessionId/team', async ({ params }) => {
+    if (params.sessionId === 'old-session') {
+      oldResponseStarted = true
+      await new Promise<void>(resolve => { releaseOldResponse = resolve })
+      return HttpResponse.json({ team: { id: 'old-team', name: '旧会话团队', leadSessionId: 'old-session', status: 'active' }, members: [] })
+    }
+    const nextTeam = { id: 'new-team', name: '新会话团队', leadSessionId: 'new-session', status: 'active' }
+    team = nextTeam
+    members = []
+    return HttpResponse.json({ team: nextTeam, members: [] })
+  }))
+  const view = render(<TeamHub sessionId="old-session" />)
+  await waitFor(() => expect(oldResponseStarted).toBe(true))
+  view.rerender(<TeamHub sessionId="new-session" />)
+  expect(await screen.findByText('新会话团队', { selector: 'strong' })).toBeVisible()
+  await act(async () => {
+    releaseOldResponse?.()
+    await oldResponseObserved
+  })
+  expect(screen.getByText('新会话团队', { selector: 'strong' })).toBeVisible()
+  expect(screen.queryByText('旧会话团队', { selector: 'strong' })).not.toBeInTheDocument()
+})
+
+it('keeps a completed mutation notice scoped to the session that submitted it', async () => {
+  let releaseMutation: (() => void) | undefined
+  let mutationStarted = false
+  team = { id: 'old-team', name: '旧会话团队', leadSessionId: 'old-session', status: 'active' }
+  members = [
+    { id: 'old-1', sessionId: 'old-child-1', roleKey: 'r1', agentId: 'research', name: '研究员', status: 'active' },
+    { id: 'old-2', sessionId: 'old-child-2', roleKey: 'r2', agentId: 'engineer', name: '工程师', status: 'active' },
+  ]
+  server.use(
+    http.get('/api/sessions/:sessionId/team', ({ params }) => params.sessionId === 'new-session'
+      ? HttpResponse.json({ team: null, members: [] })
+      : HttpResponse.json({ team, members })),
+    http.post('/api/actions/team.message.send', async ({ request }) => {
+      actionBodies.push({ path: '/api/actions/team.message.send', body: await request.json() as Record<string, unknown> })
+      mutationStarted = true
+      await new Promise<void>(resolve => { releaseMutation = resolve })
+      return HttpResponse.json({ data: { id: 'late-msg', status: 'delivered' } })
+    }),
+  )
+  const view = render(<TeamHub sessionId="old-session" />)
+  expect(await screen.findByText('旧会话团队', { selector: 'strong' })).toBeVisible()
+  fireEvent.change(screen.getByLabelText('发送团队内部消息'), { target: { value: '旧会话中的待完成消息' } })
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  await waitFor(() => expect(mutationStarted).toBe(true))
+  view.rerender(<TeamHub sessionId="new-session" />)
+  expect(await screen.findByText('当前会话还没有团队。主会话可以保持为空。')).toBeVisible()
+  expect(actionBodies.find(item => item.path.endsWith('team.message.send'))?.body.sessionId).toBe('old-session')
+  await act(async () => {
+    releaseMutation?.()
+    await new Promise<void>(resolve => queueMicrotask(resolve))
+  })
+  expect(screen.queryByText('内部消息已投递')).not.toBeInTheDocument()
+  expect(screen.queryByText('旧会话团队', { selector: 'strong' })).not.toBeInTheDocument()
+  expect(screen.getByText('当前会话还没有团队。主会话可以保持为空。')).toBeVisible()
 })
