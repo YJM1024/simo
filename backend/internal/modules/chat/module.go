@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -91,6 +92,7 @@ type Module struct {
 	launchTool       func(context.Context, toolCommand) toolProcess
 	openUploads      func(string, string) (uploadDirectory, error)
 	webResolver      webHostResolver
+	webDial          func(context.Context, string, string) (net.Conn, error)
 	webLimits        *webQuota
 	chromePath       string
 	pythonPath       string

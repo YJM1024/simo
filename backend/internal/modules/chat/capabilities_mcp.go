@@ -378,11 +378,14 @@ func (m *Module) runMCP(ctx context.Context, node capability, args map[string]an
 	server, found := m.capabilities.servers[node.serverID]
 	m.capabilities.mu.RUnlock()
 	if !found || !server.Enabled || !slices.Contains(server.allowed, node.toolName) ||
-		ctx.Value(mcpApprovedKey{}) != mcpBinding(node, server) {
+		ctx.Value(capabilityApprovalKey{}) != mcpBinding(node, server) {
 		return "Error: MCP 已禁用或不可用 (code=capability_disabled)"
 	}
 	var result json.RawMessage
-	err := m.connectMCP(ctx, server, func(rpc mcpClient, _ string) error {
+	err := m.connectMCP(ctx, server, func(rpc mcpClient, version string) error {
+		if truncateRunes(version, 48) != node.Version {
+			return errors.New("MCP 服务版本已变化，请刷新并重新申请")
+		}
 		return rpc.call("tools/call", map[string]any{"name": node.toolName, "arguments": args}, &result)
 	})
 	if err != nil {
@@ -425,19 +428,22 @@ func (c *capabilityStore) updateMCPLocked(server mcpServer, nodes []capability, 
 
 func isExternalMCP(name string) bool { return strings.HasPrefix(name, "mcp.") }
 
-const mcpApprovalField = "_simoMcpBinding"
+const capabilityApprovalField = "_simoCapabilityBinding"
 
-type mcpApprovedKey struct{}
+type capabilityApprovalKey struct{}
 
 func mcpBinding(node capability, server mcpServer) string {
 	hash := sha256.Sum256([]byte(server.version + ":" + node.Version + ":" + string(node.Schema)))
 	return hex.EncodeToString(hash[:])
 }
 
-func (c *capabilityStore) approvedMCPBinding(tool string) string {
+func (c *capabilityStore) currentApprovalBinding(tool string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	node, found := c.nodes[tool]
+	if isLocalCLI(tool) && found && node.Available && node.Enabled {
+		return node.fingerprint
+	}
 	server, exists := c.servers[node.serverID]
 	if !found || !exists || !node.Enabled || !server.Enabled {
 		return ""
@@ -445,30 +451,34 @@ func (c *capabilityStore) approvedMCPBinding(tool string) string {
 	return mcpBinding(node, server)
 }
 
+func requiresCapabilityApprovalBinding(tool string) bool {
+	return isExternalMCP(tool) || isLocalCLI(tool)
+}
+
 func (m *Module) encodeApprovalArguments(tool string, args map[string]any) ([]byte, error) {
-	if isExternalMCP(tool) {
+	if requiresCapabilityApprovalBinding(tool) {
 		if m.capabilities == nil {
-			return nil, errors.New("MCP 不可用")
+			return nil, errors.New("能力不可用")
 		}
-		binding := m.capabilities.approvedMCPBinding(tool)
+		binding := m.capabilities.currentApprovalBinding(tool)
 		if binding == "" {
-			return nil, errors.New("MCP 配置已变化")
+			return nil, errors.New("能力配置已变化")
 		}
 		args = maps.Clone(args)
-		args[mcpApprovalField] = binding
+		args[capabilityApprovalField] = binding
 	}
 	return json.Marshal(args)
 }
 
-func (m *Module) approvedMCPArguments(ctx context.Context, tool string, args map[string]any) (context.Context, map[string]any, error) {
-	if !isExternalMCP(tool) {
+func (m *Module) approvedCapabilityArguments(ctx context.Context, tool string, args map[string]any) (context.Context, map[string]any, error) {
+	if !requiresCapabilityApprovalBinding(tool) {
 		return ctx, args, nil
 	}
-	binding, _ := args[mcpApprovalField].(string)
-	if binding == "" || m.capabilities == nil || binding != m.capabilities.approvedMCPBinding(tool) {
-		return ctx, nil, errors.New("MCP 配置或工具版本已变化，请重新申请")
+	binding, _ := args[capabilityApprovalField].(string)
+	if binding == "" || m.capabilities == nil || binding != m.capabilities.currentApprovalBinding(tool) {
+		return ctx, nil, errors.New("能力配置或工具版本已变化，请重新申请")
 	}
 	clean := maps.Clone(args)
-	delete(clean, mcpApprovalField)
-	return context.WithValue(ctx, mcpApprovedKey{}, binding), clean, nil
+	delete(clean, capabilityApprovalField)
+	return context.WithValue(ctx, capabilityApprovalKey{}, binding), clean, nil
 }

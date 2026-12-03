@@ -230,6 +230,10 @@ func (s *Service) createBackup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) importBackup(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > maxBackupBytes+maxManifest {
+		httpserver.WriteError(w, http.StatusRequestEntityTooLarge, "备份超过数据容量上限")
+		return
+	}
 	if !s.mu.TryLock() {
 		httpserver.WriteErrorCode(w, http.StatusConflict, "backup_busy", "另一个维护操作正在进行")
 		return

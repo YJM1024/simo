@@ -645,3 +645,67 @@ func TestIntegrationSystemRuntimeLogIsBoundedAndRedactsConfiguredSecrets(t *test
 	f.call(t, "GET", "/api/system/logs?limit=0", nil, 400)
 	f.call(t, "GET", "/api/system/logs?before=NaN", nil, 400)
 }
+
+func TestIntegrationSystemMaintenanceRefusesUnreadableStorageAndOversizedImports(t *testing.T) {
+	f := openSystemFixture(t, t.TempDir(), false)
+	root := backupDir(f.cfg)
+	if err := os.WriteFile(root, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backup := "/api/system/backups"
+	id := "manual-000000000000000000000000"
+	f.call(t, "GET", backup, nil, 500)
+	f.call(t, "POST", backup, nil, 500)
+	f.call(t, "POST", backup+"/import", []byte("malformed"), 500)
+	f.call(t, "POST", backup+"/"+id+"/restore", []byte(`{"confirm":true}`), 500)
+	f.call(t, "GET", backup+"/"+id+"/download", nil, 500)
+	f.call(t, "DELETE", backup+"/pending", nil, 500)
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest("POST", "http://127.0.0.1:8787"+backup+"/import", http.NoBody)
+	request.RemoteAddr = "127.0.0.1:3100"
+	request.ContentLength = maxBackupBytes + maxManifest + 1
+	output := httptest.NewRecorder()
+	f.mux.ServeHTTP(output, request)
+	if output.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized import accepted or read: %d", output.Code)
+	}
+	bodyPath := filepath.Join(f.cfg.Home, config.ModelSelectionFile)
+	if err := os.Mkdir(bodyPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.call(t, "GET", "/api/settings/model", nil, 500)
+	f.call(t, "PUT", "/api/settings/model", []byte(`{"mode":"mock","name":"configured-model"}`), 500)
+	if info, err := os.Stat(bodyPath); err != nil || !info.IsDir() {
+		t.Fatalf("rejected settings mutation replaced file path: %v %v", info, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	request = httptest.NewRequestWithContext(ctx, "POST", "http://127.0.0.1:8787"+backup, http.NoBody)
+	request.RemoteAddr = "127.0.0.1:3100"
+	output = httptest.NewRecorder()
+	f.mux.ServeHTTP(output, request)
+	if output.Code != http.StatusInternalServerError {
+		t.Fatalf("cancelled backup request claimed success: %d", output.Code)
+	}
+	list := decodeSystem[systemBackupResponse](t, f.call(t, "GET", backup, nil, 200))
+	if len(list.Backups) != 0 {
+		t.Fatalf("failed attempts produced a published backup: %+v", list)
+	}
+}
+
+func TestIntegrationSystemCannotScheduleTwoDifferentRecoveryRequests(t *testing.T) {
+	f := openSystemFixture(t, t.TempDir(), false)
+	first := decodeSystem[systemBackupResponse](t, f.call(t, "POST", "/api/system/backups", nil, 201)).Backup
+	second := decodeSystem[systemBackupResponse](t, f.call(t, "POST", "/api/system/backups", nil, 201)).Backup
+	confirm := []byte(`{"confirm":true}`)
+	f.call(t, "POST", "/api/system/backups/"+first.ID+"/restore", confirm, 202)
+	f.call(t, "POST", "/api/system/backups/"+second.ID+"/restore", confirm, 409)
+	view := decodeSystem[systemBackupResponse](t, f.call(t, "GET", "/api/system/backups", nil, 200))
+	if view.Pending == nil || view.Pending.ID != first.ID {
+		t.Fatalf("second request replaced active recovery: %+v", view)
+	}
+	f.call(t, "DELETE", "/api/system/backups/pending", nil, 200)
+	f.call(t, "POST", "/api/system/backups/"+second.ID+"/restore", confirm, 202)
+}

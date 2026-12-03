@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -204,6 +205,7 @@ func runCLI(args []string) int {
 		return cliError(1, "ACTION_TRANSPORT", err.Error())
 	}
 	req.Header.Set("Content-Type", "application/json")
+	addCLIOperatorAuthorization(req)
 	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -283,13 +285,27 @@ func cliDescribe(baseURL, name string) (map[string]any, error) {
 
 func cliGet(baseURL, path string) ([]byte, int, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(strings.TrimRight(baseURL, "/") + path)
+	request, err := http.NewRequest(http.MethodGet, strings.TrimRight(baseURL, "/")+path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	addCLIOperatorAuthorization(request)
+	resp, err := client.Do(request)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	return raw, resp.StatusCode, nil
+}
+
+func addCLIOperatorAuthorization(request *http.Request) {
+	value := strings.TrimSpace(os.Getenv("SIMO_ACCESS_TOKEN"))
+	host := request.URL.Hostname()
+	address := net.ParseIP(host)
+	if value != "" && request.URL.User == nil && (strings.EqualFold(host, "localhost") || address != nil && address.IsLoopback()) {
+		request.Header.Set("Authorization", "Bearer "+value)
+	}
 }
 
 func flagArgKey(key string) string {

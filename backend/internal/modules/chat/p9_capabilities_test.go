@@ -171,7 +171,8 @@ func TestIntegrationP9RealMCPStdioDiscoveryPermissionsAndApprovedExecution(t *te
 }
 
 func TestIntegrationP9MCPWireFixture(t *testing.T) {
-	if os.Getenv("MCP_FIXTURE_MODE") != "echo" {
+	mode := os.Getenv("MCP_FIXTURE_MODE")
+	if mode == "" {
 		return
 	}
 	if os.Getenv("SENSITIVE_MCP_FIXTURE") != "" {
@@ -192,8 +193,36 @@ func TestIntegrationP9MCPWireFixture(t *testing.T) {
 		result := map[string]any{}
 		switch request.Method {
 		case "initialize":
-			result = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{"tools": map[string]any{}},
-				"serverInfo": map[string]string{"name": "fixture", "version": "1.3.0"}}
+			version, protocol := "1.3.0", "2025-11-25"
+			switch mode {
+			case "changed_version":
+				version = "2.0.0"
+			case "bad_protocol":
+				protocol = "1980-01-01"
+			case "invalid_message":
+				fmt.Fprintln(os.Stdout, "not a JSON-RPC frame")
+				continue
+			case "bad_id":
+				request.ID = json.RawMessage("90000")
+			case "rpc_error":
+				_ = output.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32000}})
+				continue
+			case "malformed_result":
+				_ = output.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": "not a handshake object"})
+				continue
+			case "notifies":
+				_ = output.Encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+				_ = output.Encode(map[string]any{"jsonrpc": "2.0", "id": "fixture-ping", "method": "ping"})
+				_ = output.Encode(map[string]any{"jsonrpc": "2.0", "id": "fixture-unadvertised", "method": "sampling/createMessage"})
+				if !input.Scan() || !strings.Contains(input.Text(), `"result":{}`) {
+					os.Exit(4)
+				}
+				if !input.Scan() || !strings.Contains(input.Text(), `"code":-32601`) {
+					os.Exit(4)
+				}
+			}
+			result = map[string]any{"protocolVersion": protocol, "capabilities": map[string]any{"tools": map[string]any{}},
+				"serverInfo": map[string]string{"name": "fixture", "version": version}}
 		case "notifications/initialized":
 			initialized = true
 			continue
@@ -201,6 +230,20 @@ func TestIntegrationP9MCPWireFixture(t *testing.T) {
 			result["tools"] = []map[string]any{
 				{"name": "echo", "description": "Echo the supplied text", "inputSchema": json.RawMessage(`{"type":"object","properties":{"message":{"type":"string"}},"required":["message"],"additionalProperties":false}`)},
 				{"name": "not_allowed", "description": "Not enrolled", "inputSchema": json.RawMessage(`{"type":"object"}`)},
+			}
+			switch mode {
+			case "wrong_schema":
+				result["tools"] = []map[string]any{{"name": "echo", "inputSchema": map[string]any{"type": "array"}}}
+			case "unknown_tools":
+				result["tools"] = []map[string]any{}
+			case "repeat_cursor":
+				result["nextCursor"] = "repeat"
+			case "long_pages":
+				var parameters struct {
+					Cursor string `json:"cursor"`
+				}
+				_ = json.Unmarshal(request.Params, &parameters)
+				result["nextCursor"] = parameters.Cursor + "x"
 			}
 		case "tools/call":
 			var args struct {
@@ -211,6 +254,9 @@ func TestIntegrationP9MCPWireFixture(t *testing.T) {
 				os.Exit(7)
 			}
 			result["content"] = []map[string]string{{"type": "text", "text": "echo:" + args.Arguments["message"]}}
+			if mode == "tool_error" {
+				result["isError"] = true
+			}
 		default:
 			os.Exit(6)
 		}
@@ -488,4 +534,349 @@ func (s *p9EventStream) Read(b []byte) (int, error) {
 func (s *p9EventStream) Close() error {
 	close(s.chunks)
 	return nil
+}
+
+func TestIntegrationP9NativeToolToggleAppearsInBothSummaryAndDetails(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	const id = "actions_describe"
+	base := "/api/capabilities"
+	p9Request(t, mux, "GET", base+"/"+id, nil, 200)
+	disabled := p9Request(t, mux, "PUT", base+"/"+id, map[string]any{"enabled": false}, 200)["capability"].(map[string]any)
+	if disabled["enabled"] != false || disabled["status"] != "disabled" {
+		t.Fatalf("toggle response omitted disabled state: %v", disabled)
+	}
+	search := p9Request(t, mux, "GET", base+"?q="+id, nil, 200)["capabilities"].([]any)
+	if len(search) != 1 || search[0].(map[string]any)["id"] != id || search[0].(map[string]any)["enabled"] != false {
+		t.Fatalf("catalog search did not reflect persistent capability state: %v", search)
+	}
+	detail := p9Request(t, mux, "GET", base+"/"+id, nil, 200)["capability"].(map[string]any)
+	if detail["enabled"] != false {
+		t.Fatalf("detail did not reflect persistent capability state: %v", detail)
+	}
+	result := site.chat.executeTool(t.Context(), site.work, llm.ToolCall{Function: llm.FunctionCall{Name: id, Arguments: `{}`}})
+	if !strings.Contains(result, "capability_disabled") {
+		t.Fatalf("disabled built-in remained callable: %q", result)
+	}
+}
+
+func TestIntegrationP9RefreshRecoversFromRepairedSettingsAndMCPConfiguration(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	home := site.chat.sandbox.Home
+	localSettings := filepath.Join(home, "capabilities.local.json")
+	mcpSettings := filepath.Join(home, "mcp.local.json")
+	write := func(file, content string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(localSettings, `{"actions_describe":"invalid"}`)
+	write(mcpSettings, `{"servers":[{"id":"mcp","transport":"http","url":"https://example.test/","allowTools":[]}]`)
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	const base = "/api/capabilities"
+	view := p9Request(t, mux, "POST", base+"/refresh", nil, 200)
+	if view["problem"] == "" {
+		t.Fatalf("broken local settings were hidden: %v", view)
+	}
+	p9Request(t, mux, "GET", base+"/mcp", nil, 409)
+	write(localSettings, `{}`)
+	write(mcpSettings, `{"servers":[]}`)
+	recovered := p9Request(t, mux, "POST", base+"/refresh", nil, 200)
+	if recovered["problem"] != "" {
+		t.Fatalf("registry did not reload repaired settings: %v", recovered)
+	}
+	p9Request(t, mux, "GET", base+"/mcp", nil, 200)
+	p9Request(t, mux, "PUT", base+"/actions_describe", map[string]any{"enabled": false}, 200)
+}
+
+func TestIntegrationP9ToolRuntimeRejectsArgumentsAndUsesPersistedApprovalWhenAllowed(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	relative := "catalog-file.txt"
+	if err := os.WriteFile(filepath.Join(site.chat.sandbox.Workspace, relative), []byte("fixture-backed read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := "/api/capabilities/read/run"
+	for _, args := range []map[string]any{
+		{"file_path": relative, "unexpected": true},
+		{"file_path": 42},
+		{"file_path": relative, "offset": "x"},
+		{"file_path": relative, "limit": 0.5},
+		{"file_path": relative, "sandbox_permissions": "danger-full-access"},
+		{"file_path": relative, "justification": "not a direct run argument"},
+		{"file_path": relative, capabilityApprovalField: "spoof"},
+	} {
+		p9Request(t, mux, "POST", run, map[string]any{"sessionId": site.work, "arguments": args}, 400)
+	}
+	output := p9Request(t, mux, "POST", run, map[string]any{"sessionId": site.work, "arguments": map[string]any{"file_path": relative}}, 200)
+	if !strings.Contains(fmt.Sprint(output["result"]), "fixture-backed read") {
+		t.Fatalf("authorized read lost file result: %v", output)
+	}
+	p9Request(t, mux, "POST", run, map[string]any{"sessionId": site.work, "arguments": map[string]any{"file_path": "../outside"}}, 502)
+	p9Request(t, mux, "PUT", "/api/capabilities/read", map[string]any{"enabled": false}, 200)
+	p9Request(t, mux, "POST", run, map[string]any{"sessionId": site.work, "arguments": map[string]any{"file_path": relative}}, 404)
+}
+
+func TestIntegrationP9OperatorRegisteredCLILimitsArgumentsAndRequiresPerCallApproval(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := map[string]any{"tools": []map[string]any{{
+		"id": "inspect_note", "name": "Inspect local note", "description": "An enrolled read-only fixture executable",
+		"command": executable, "args": []string{"-test.run=^TestIntegrationP9RegisteredCLIChild$", "--", "{file}", "{label}", "{count}"},
+		"parameters": map[string]any{
+			"file": map[string]any{"type": "workspacePath"}, "label": map[string]any{"type": "text", "enum": []string{"approved"}},
+			"count": map[string]any{"type": "integer"},
+		},
+	}}}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(site.chat.sandbox.Home, "cli.local.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	filename := "enrolled-note.txt"
+	if err := os.WriteFile(filepath.Join(site.chat.sandbox.Workspace, filename), []byte("actual local text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	base := "/api/capabilities"
+	nodeID := base + "/cli_local_inspect_note"
+	p9Request(t, mux, "POST", base+"/refresh", nil, 200)
+	detail := p9Request(t, mux, "GET", nodeID, nil, 200)["capability"].(map[string]any)
+	if detail["available"] != true || detail["enabled"] != false || detail["risk"] != "R3" {
+		t.Fatalf("trusted registered CLI did not start disabled: %v", detail)
+	}
+	p9Request(t, mux, "PUT", nodeID, map[string]any{"enabled": true}, 200)
+	arguments := map[string]any{"file": filename, "label": "approved", "count": 2}
+	run := map[string]any{"sessionId": site.work, "arguments": arguments}
+	p9Request(t, mux, "POST", nodeID+"/run", run, 403)
+	p9Request(t, mux, "POST", "/api/permissions", map[string]any{"sessionId": site.work, "sandbox": "danger-full-access"}, 400)
+	p9Request(t, mux, "POST", "/api/permissions", map[string]any{"sessionId": site.work, "sandbox": "danger-full-access", "confirm": true}, 200)
+	arguments["file"] = "../outside.txt"
+	p9Request(t, mux, "POST", nodeID+"/run", run, 400)
+	arguments["file"], arguments["label"] = filename, "--extra-flag"
+	p9Request(t, mux, "POST", nodeID+"/run", run, 400)
+	arguments["label"], arguments["count"] = "approved", -1
+	p9Request(t, mux, "POST", nodeID+"/run", run, 400)
+	arguments["count"] = 2
+	pending := p9Request(t, mux, "POST", nodeID+"/run", run, 202)
+	approval := "/api/approvals/" + pending["approvalId"].(string)
+	p9Request(t, mux, "POST", approval, map[string]any{"decision": "allow_session"}, 400)
+	result := p9Request(t, mux, "POST", approval, map[string]any{"decision": "allow_once"}, 200)
+	if !strings.Contains(fmt.Sprint(result["result"]), "approved 2 actual local text") {
+		t.Fatalf("approved registered CLI didn't execute the actual file read: %v", result)
+	}
+}
+
+func TestIntegrationP9RegisteredCLIChild(t *testing.T) {
+	index := -1
+	for i, argument := range os.Args {
+		if argument == "--" {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return
+	}
+	if index+4 != len(os.Args) {
+		os.Exit(2)
+	}
+	data, err := os.ReadFile(os.Args[index+1])
+	if err != nil {
+		os.Exit(3)
+	}
+	fmt.Printf("%s %s %s\n", os.Args[index+2], os.Args[index+3], data)
+	os.Exit(0)
+}
+
+func TestIntegrationP9MCPStdioRejectsMalformedConnectionsAndKeepsRegistryRetryable(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		mode, reason string
+	}{
+		{"bad_protocol", "协议版本"},
+		{"invalid_message", "无效的 JSON-RPC"},
+		{"bad_id", "响应 ID"},
+		{"rpc_error", "拒绝 initialize"},
+		{"malformed_result", "initialize 返回的数据格式"},
+		{"wrong_schema", "参数定义"},
+		{"unknown_tools", "未导出白名单"},
+		{"repeat_cursor", "分页游标无效"},
+		{"long_pages", "超过页数上限"},
+		{"notifies", ""},
+	} {
+		t.Run(item.mode, func(t *testing.T) {
+			t.Setenv("MCP_FIXTURE_MODE", item.mode)
+			site := newFollowupSite(t, llm.NewMock())
+			raw, err := json.Marshal(map[string]any{"servers": []map[string]any{{
+				"id": "wire", "transport": "stdio", "command": executable,
+				"args": []string{"-test.run=^TestIntegrationP9MCPWireFixture$"}, "allowTools": []string{"echo"},
+				"envRefs": map[string]string{"MCP_FIXTURE_MODE": "MCP_FIXTURE_MODE"},
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(site.chat.sandbox.Home, "mcp.local.json"), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			site.chat.Register(mux)
+			base := "/api/capabilities/mcp/wire"
+			checked := p9Request(t, mux, "POST", base+"/check", nil, 200)["server"].(map[string]any)
+			expectAvailable := item.reason == ""
+			if checked["available"] != expectAvailable || checked["enabled"] != false ||
+				!expectAvailable && !strings.Contains(fmt.Sprint(checked["reason"]), item.reason) {
+				t.Fatalf("MCP health marked wrong wire state: %v", checked)
+			}
+			status := 409
+			if expectAvailable {
+				status = 200
+			}
+			p9Request(t, mux, "PUT", base, map[string]any{"enabled": true}, status)
+			t.Setenv("MCP_FIXTURE_MODE", "echo")
+			toggle := p9Request(t, mux, "PUT", base, map[string]any{"enabled": true}, 200)["server"].(map[string]any)
+			if toggle["available"] != true || toggle["enabled"] != true {
+				t.Fatalf("health could not recover with valid connection: %v", toggle)
+			}
+		})
+	}
+}
+
+func TestIntegrationP9MCPNoExecutionReceiptForChangedRemoteProtocolVersion(t *testing.T) {
+	t.Setenv("MCP_FIXTURE_MODE", "echo")
+	site := newFollowupSite(t, llm.NewMock())
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := map[string]any{"servers": []map[string]any{{
+		"id": "changing", "transport": "stdio", "command": executable,
+		"args": []string{"-test.run=^TestIntegrationP9MCPWireFixture$"}, "allowTools": []string{"echo"},
+		"envRefs": map[string]string{"MCP_FIXTURE_MODE": "MCP_FIXTURE_MODE"},
+	}}}
+	raw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(site.chat.sandbox.Home, "mcp.local.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	p9Request(t, mux, "PUT", "/api/capabilities/mcp/changing", map[string]any{"enabled": true}, 200)
+	for _, row := range []struct{ mode, code string }{{"changed_version", "mcp_failed"}, {"tool_error", "mcp_tool_failed"}} {
+		t.Setenv("MCP_FIXTURE_MODE", row.mode)
+		run := p9Request(t, mux, "POST", "/api/capabilities/mcp.changing.echo/run", map[string]any{
+			"sessionId": site.work, "arguments": map[string]any{"message": "protocol verification"},
+		}, 202)
+		reply := p9Request(t, mux, "POST", "/api/approvals/"+run["approvalId"].(string), map[string]any{"decision": "allow_once"}, 200)
+		if output := fmt.Sprint(reply["result"]); !strings.Contains(output, "code="+row.code) || strings.Contains(output, "echo:protocol verification") {
+			t.Fatalf("version/tool failure returned a fake success: %v", reply)
+		}
+	}
+}
+
+func TestIntegrationP9WebUsesValidatedAddressAndProvidesNetworkErrorBoundaries(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	site.chat.mockMode = false
+	var pinned []string
+	site.chat.webResolver = webResolveFunc(func(_ context.Context, hostname string) ([]net.IPAddr, error) {
+		switch hostname {
+		case "public.fixture.test":
+			return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}, {IP: net.ParseIP("93.184.216.35")}}, nil
+		case "unroutable.fixture.test":
+			return []net.IPAddr{{IP: net.ParseIP("100.64.0.10")}}, nil
+		case "empty.fixture.test":
+			return nil, nil
+		}
+		return nil, fmt.Errorf("no known fixture for %s", hostname)
+	})
+	site.chat.webDial = func(_ context.Context, _, address string) (net.Conn, error) {
+		pinned = append(pinned, address)
+		if address == "93.184.216.34:80" {
+			return nil, fmt.Errorf("first validated address unavailable")
+		}
+		conn, response := net.Pipe()
+		go func() {
+			defer response.Close()
+			request, err := http.ReadRequest(bufio.NewReader(response))
+			if err != nil {
+				return
+			}
+			switch request.URL.Path {
+			case "/public":
+				fmt.Fprint(response, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\n\r\npublic bytes")
+			case "/limited":
+				fmt.Fprint(response, "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
+			case "/binary":
+				fmt.Fprint(response, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 0\r\n\r\n")
+			case "/server-error":
+				fmt.Fprint(response, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+			case "/loop":
+				fmt.Fprint(response, "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n")
+			case "/private":
+				fmt.Fprint(response, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/denied\r\nContent-Length: 0\r\n\r\n")
+			}
+		}()
+		return conn, nil
+	}
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	for _, fixture := range []struct{ url, expected string }{
+		{"http://public.fixture.test/public", "public bytes"},
+		{"http://public.fixture.test/limited", "code=rate_limited"},
+		{"http://public.fixture.test/binary", "code=unsupported_content"},
+		{"http://public.fixture.test/server-error", "code=upstream_error"},
+		{"http://public.fixture.test/loop", "code=redirect_limit"},
+		{"http://public.fixture.test/private", "code=ssrf_denied"},
+		{"http://unroutable.fixture.test/", "code=ssrf_denied"},
+		{"http://empty.fixture.test/", "code=network_error"},
+	} {
+		reservation := p9Request(t, mux, "POST", "/api/capabilities/web_fetch/run", map[string]any{
+			"sessionId": site.work, "arguments": map[string]any{"url": fixture.url},
+		}, 202)
+		approved := p9Request(t, mux, "POST", "/api/approvals/"+reservation["approvalId"].(string), map[string]any{"decision": "allow_once"}, 200)
+		if !strings.Contains(fmt.Sprint(approved["result"]), fixture.expected) {
+			t.Fatalf("%s did not preserve network boundary result: %v", fixture.url, approved)
+		}
+	}
+	if len(pinned) < 2 || pinned[0] != "93.184.216.34:80" || pinned[1] != "93.184.216.35:80" {
+		t.Fatalf("transport didn't connect to validated IP addresses: %v", pinned)
+	}
+	for _, address := range pinned {
+		if address != "93.184.216.34:80" && address != "93.184.216.35:80" {
+			t.Fatalf("transport attempted unvalidated address %s", address)
+		}
+	}
+}
+
+func TestIntegrationP9NetworkQuotaDoesNotTurnApprovedAttemptsIntoFakeSuccess(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	site.chat.mockMode = true
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	for index := 0; index <= webSessionQuota; index++ {
+		pending := p9Request(t, mux, "POST", "/api/capabilities/web_search/run", map[string]any{
+			"sessionId": site.work, "arguments": map[string]any{"query": fmt.Sprintf("public fixture %d", index), "count": 1},
+		}, 202)
+		value := p9Request(t, mux, "POST", "/api/approvals/"+pending["approvalId"].(string), map[string]any{"decision": "allow_once"}, 200)
+		output := fmt.Sprint(value["result"])
+		if index < webSessionQuota && !strings.Contains(output, `"source":"mock"`) ||
+			index == webSessionQuota && !strings.Contains(output, "code=rate_limited") {
+			t.Fatalf("attempt %d unexpected outcome: %v", index, value)
+		}
+	}
 }

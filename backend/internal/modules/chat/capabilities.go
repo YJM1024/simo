@@ -50,6 +50,7 @@ type capability struct {
 	serverID     string
 	fingerprint  string
 	executable   string
+	cli          *localCLI
 }
 
 type capabilityStore struct {
@@ -64,6 +65,7 @@ type capabilityStore struct {
 	revision        uint64
 	problem         string
 	mcpProblem      string
+	cliProblem      string
 }
 
 var catalogCategories = []capability{
@@ -103,18 +105,33 @@ func (c *capabilityStore) initialize() {
 	c.once.Do(func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		raw, err := os.ReadFile(filepath.Join(c.home, "capabilities.local.json"))
-		switch {
-		case err == nil:
-			if json.Unmarshal(raw, &c.settings) != nil || c.settings == nil {
-				c.settings = map[string]bool{}
-				c.problem = "本地能力设置损坏，已拒绝启动外部能力"
-			}
-		case !errors.Is(err, os.ErrNotExist):
-			c.problem = "无法读取本地能力设置"
-		}
+		c.readSettingsLocked()
 		c.reloadLocalLocked()
 	})
+}
+
+func (c *capabilityStore) readSettingsLocked() {
+	c.settings, c.problem = map[string]bool{}, ""
+	filename := filepath.Join(c.home, "capabilities.local.json")
+	info, err := os.Lstat(filename)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<10 {
+		c.problem = "本地能力设置必须为不超过 256 KiB 的普通文件"
+		return
+	}
+	raw, err := os.ReadFile(filename)
+	if err != nil {
+		c.problem = "无法读取本地能力设置"
+		return
+	}
+	var settings map[string]bool
+	if json.Unmarshal(raw, &settings) != nil || settings == nil {
+		c.problem = "本地能力设置损坏，已拒绝启动外部能力"
+		return
+	}
+	c.settings = settings
 }
 
 func (c *capabilityStore) reloadLocalLocked() {
@@ -146,6 +163,7 @@ func (c *capabilityStore) reloadLocalLocked() {
 	}
 	c.addActionNodes()
 	c.discoverSkills()
+	c.cliProblem = c.discoverLocalCLI()
 	servers, err := c.readMCPConfig()
 	if err != nil {
 		c.servers = map[string]mcpServer{}
@@ -367,7 +385,11 @@ func (c *capabilityStore) list() ([]capability, uint64, string) {
 		list = append(list, node)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
-	return list, c.revision, c.problem
+	problem := c.problem
+	if problem == "" {
+		problem = c.cliProblem
+	}
+	return list, c.revision, problem
 }
 
 func (c *capabilityStore) find(id string) (capability, bool) {
@@ -408,19 +430,29 @@ func (c *capabilityStore) skillContent(node capability) (string, error) {
 	return body, nil
 }
 
-func (m *Module) runRegisteredCLI(ctx context.Context, node capability) string {
+func (m *Module) runRegisteredCLI(ctx context.Context, node capability, args map[string]any) string {
 	path, allowed := m.capabilities.trustedExecutable(node.executable)
 	if !allowed || path != node.executable {
 		return "Error: CLI 路径不可用 (code=cli_unavailable)"
 	}
-	argument := "--version"
+	processArgs := []string{"--version"}
 	if node.ID == "cli_go_version" {
-		argument = "version"
+		processArgs[0] = "version"
+	}
+	if node.cli != nil {
+		if !m.verifyLocalCLIApproval(ctx, node) {
+			return "Error: CLI 配置变化或未获得本次批准 (code=denied)"
+		}
+		verified, err := m.localCLIArguments(node, args)
+		if err != nil {
+			return "Error: " + err.Error() + " (code=bad_arguments)"
+		}
+		processArgs = verified
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	output := &boundedToolBuffer{limit: maxToolOutputBytes}
-	process := m.toolProcess(ctx, toolCommand{executable: path, args: []string{argument},
+	process := m.toolProcess(ctx, toolCommand{executable: path, args: processArgs,
 		dir: m.sandbox.Workspace, env: sandboxEnvironment(m.sandbox.Home), stdout: output, stderr: output})
 	if err := process.Run(); err != nil {
 		return fmt.Sprintf("Error: CLI 运行失败 (code=cli_failed) [exit code: %d]", process.ExitCode())

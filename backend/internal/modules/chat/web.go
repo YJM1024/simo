@@ -458,10 +458,14 @@ func (m *Module) dialPublicWeb(ctx context.Context, network, endpoint string) (n
 			return nil, fmt.Errorf("拒绝内网或非公开解析结果 (code=ssrf_denied)")
 		}
 	}
-	dialer := net.Dialer{Timeout: 5 * time.Second}
+	dial := m.webDial
+	if dial == nil {
+		dialer := net.Dialer{Timeout: 5 * time.Second}
+		dial = dialer.DialContext
+	}
 	for _, address := range addresses {
 		// Dial an IP from the validated DNS set. No second resolver lookup occurs.
-		connection, err := dialer.DialContext(ctx, network, net.JoinHostPort(address.IP.String(), port))
+		connection, err := dial(ctx, network, net.JoinHostPort(address.IP.String(), port))
 		if err == nil {
 			return connection, nil
 		}

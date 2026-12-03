@@ -86,6 +86,9 @@ func (r *Recovery) Prepare(ctx context.Context, dbPath string) error {
 	if pending.DB != dbPath {
 		return errors.New("待恢复操作属于其他数据库")
 	}
+	if pending.Kind != "restore" && pending.Kind != "rollback" {
+		return errors.New("待恢复操作的类型无效")
+	}
 	journal = &recoveryJournal{Pending: *pending, Token: operationID("manual")}
 	if err := r.prepare(ctx, dir, dbPath, items, journal); err != nil {
 		return r.finish(dir, journal, items, err)

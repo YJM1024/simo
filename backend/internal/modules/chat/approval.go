@@ -235,8 +235,8 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 	if err != nil {
 		return Approval{}, err
 	}
-	if decision == "allow_session" && isExternalMCP(canonicalToolName(approval.Tool)) {
-		return Approval{}, &actionError{Code: "APPROVAL_ONCE_REQUIRED", Status: http.StatusBadRequest, Message: "MCP 工具必须逐次批准"}
+	if decision == "allow_session" && requiresCapabilityApprovalBinding(canonicalToolName(approval.Tool)) {
+		return Approval{}, &actionError{Code: "APPROVAL_ONCE_REQUIRED", Status: http.StatusBadRequest, Message: "此能力必须逐次批准"}
 	}
 	status, state, result := "approved", "executing", ""
 	if decision == "deny" {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -466,7 +467,7 @@ func (m *Module) executeTool(ctx context.Context, sessionID string, call llm.Too
 		m.auditToolCall(ctx, sessionID, name, args, auth, result, started)
 		return neutralize.Text(result)
 	}
-	if auth.needsApproval && !auth.escalated && !isExternalMCP(name) && m.currentPermissions(sessionID).Approval != approvalNever &&
+	if auth.needsApproval && !auth.escalated && !requiresCapabilityApprovalBinding(name) && m.currentPermissions(sessionID).Approval != approvalNever &&
 		m.hasSessionGrant(ctx, sessionID, name, args) {
 		auth.needsApproval = false
 		ctx = withUserDelivery(ctx)
@@ -590,6 +591,15 @@ func redactAuditValue(key string, value any) any {
 }
 
 func auditToolResult(result string) string {
+	var structured map[string]any
+	if json.Unmarshal([]byte(result), &structured) == nil && structured != nil {
+		redacted := redactAuditValue("", structured)
+		if !reflect.DeepEqual(structured, redacted) {
+			if raw, err := json.Marshal(redacted); err == nil {
+				result = string(raw)
+			}
+		}
+	}
 	return truncateRunes(redactAuditText(result), 500)
 }
 
@@ -604,7 +614,7 @@ func (m *Module) runTool(ctx context.Context, sessionID, tool string, args map[s
 	if tool == "actions_describe" {
 		name := stringArg(args, "name")
 		if name != "" {
-			if definition, ok := coreaction.Find(name); ok {
+			if definition, ok := coreaction.Find(name); ok && m.capabilityActionEnabled(definition.Name) {
 				raw, _ := json.Marshal(actionPayload(definition))
 				return string(raw)
 			}
@@ -613,7 +623,7 @@ func (m *Module) runTool(ctx context.Context, sessionID, tool string, args map[s
 		namespace := stringArg(args, "namespace")
 		list := make([]map[string]any, 0, 16)
 		for _, definition := range coreaction.List() {
-			if namespace != "" && definition.Namespace != namespace {
+			if !m.capabilityActionEnabled(definition.Name) || namespace != "" && definition.Namespace != namespace {
 				continue
 			}
 			list = append(list, map[string]any{"name": definition.Name, "description": definition.Description,
@@ -685,7 +695,7 @@ func (m *Module) runTool(ctx context.Context, sessionID, tool string, args map[s
 
 func (m *Module) checkApprovalPolicy(sessionID, tool string, args map[string]any, sandbox string) error {
 	name := canonicalToolName(tool)
-	_, clean, err := m.approvedMCPArguments(context.Background(), name, args)
+	_, clean, err := m.approvedCapabilityArguments(context.Background(), name, args)
 	if err != nil {
 		return err
 	}
@@ -706,7 +716,7 @@ func (m *Module) runApprovedTool(ctx context.Context, tool string, args map[stri
 		return "Error: " + err.Error() + " (code=denied)"
 	}
 	name := canonicalToolName(tool)
-	ctx, args, err := m.approvedMCPArguments(ctx, name, args)
+	ctx, args, err := m.approvedCapabilityArguments(ctx, name, args)
 	if err != nil {
 		return "Error: " + err.Error() + " (code=denied)"
 	}
