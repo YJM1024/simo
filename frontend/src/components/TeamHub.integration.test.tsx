@@ -15,7 +15,7 @@ let triggerStatus: string
 let failTriggerFire: boolean
 let templateRoles: Array<{ roleKey: string; title: string; agentId: string }>
 let actionBodies: Array<{ path: string; body: Record<string, unknown> }>
-let boardReads: number
+let boardSnapshots: Array<Array<{ taskId: string; sessionId: string; status: string; progress: number }>>
 
 beforeAll(() => server.listen())
 afterAll(() => server.close())
@@ -29,18 +29,18 @@ beforeEach(() => {
   triggerStatus = ''
   failTriggerFire = false
   templateRoles = []
-  boardReads = 0
+  boardSnapshots = []
   actionBodies = []
   server.use(
     http.get('/api/agents', () => HttpResponse.json(roster)),
     http.get('/api/sessions/:sessionId/team', () => HttpResponse.json({ team, members })),
     http.get('/api/team', ({ request }) => {
       const sessionId = new URL(request.url).searchParams.get('sessionId')
-      boardReads += 1
-      if (boardReads > 8) tasks = tasks.map(task => ({ ...task, status: 'done', progress: 100 }))
+      const visibleTasks = tasks.filter(task => task.sessionId === sessionId)
+      boardSnapshots.push(visibleTasks.map(({ taskId, sessionId: memberSessionId, status, progress }) => ({ taskId, sessionId: memberSessionId, status, progress })))
       return HttpResponse.json({ members: team ? [
         ...members.map(member => ({ ...member, role: 'session', progress: 0 })),
-        ...tasks.filter(task => task.sessionId === sessionId),
+        ...visibleTasks,
       ] : [] })
     }),
     http.get('/api/teams/:teamId/triggers', () => HttpResponse.json({ triggers: triggerCount ? [{ id: 'trigger-1', onEvent: 'deliverable_ready', status: triggerStatus || 'active', fromMemberId: members[0]?.id, toMemberId: members[1]?.id, retryCount: triggerStatus === 'fired' ? 1 : 0, maxRetries: 2 }] : [] })),
@@ -76,7 +76,6 @@ beforeEach(() => {
         const member = members.find(candidate => candidate.id === assignment.memberId)
         return { id: `task-${index + 1}`, taskId: `task-${index + 1}`, sessionId: member?.sessionId ?? '', agentId: member?.agentId ?? '', name: assignment.title, role: 'task', status: 'running', progress: 35 }
       })
-      boardReads = 0
       return HttpResponse.json({ data: { batchId: 'batch-1', tasks } })
     }),
     http.post('/api/actions/team.trigger.create', async ({ request }) => {
@@ -152,6 +151,13 @@ it('dispatches separate member tasks over HTTP and refreshes their live task-boa
   await waitFor(() => expect(actionBodies.some(item => item.path.endsWith('team.tasks.dispatch'))).toBe(true))
   expect(actionBodies.find(item => item.path.endsWith('team.tasks.dispatch'))?.body.assignments).toHaveLength(2)
   expect(await screen.findAllByText(/核验数据来源并给出结论/)).toHaveLength(2)
+  await waitFor(() => {
+    const running = boardSnapshots.flat().filter(task => task.status === 'running' && task.progress === 35)
+    expect([...new Set(running.map(task => task.sessionId))].sort()).toEqual(['child-research', 'child-review'])
+  })
+  tasks = tasks.map(task => ({ ...task, status: 'done', progress: 100 }))
   await waitFor(() => expect(screen.getAllByText(/done · 100%/)).toHaveLength(2), { timeout: 5000 })
+  const done = boardSnapshots.flat().filter(task => task.status === 'done' && task.progress === 100)
+  expect([...new Set(done.map(task => task.sessionId))].sort()).toEqual(['child-research', 'child-review'])
   expect(tasks.map(task => task.sessionId)).toEqual(['child-research', 'child-review'])
 })
