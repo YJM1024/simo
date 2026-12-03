@@ -544,7 +544,11 @@ func (m *Module) startReadyTasks(workflowID string) {
 		if previousStatus == coretask.StatusPending {
 			m.emit(context.Background(), eventlog.TypeTaskUpdated, m.taskEvent(context.Background(), task, "", ""))
 		}
-		m.startAttempt(task.ID, task.Attempt)
+		if len(task.DependsOn) > 0 {
+			m.startDependencyAttempt(task.ID, task.Attempt)
+		} else {
+			m.startAttempt(task.ID, task.Attempt)
+		}
 		started++
 	}
 	m.maybeFinishWorkflow(workflowID)

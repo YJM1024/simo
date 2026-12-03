@@ -7,6 +7,99 @@ import (
 	"time"
 )
 
+func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisite(t *testing.T) {
+	gates := map[string]chan struct{}{
+		"前置甲": make(chan struct{}),
+		"前置乙": make(chan struct{}),
+		"前置丙": make(chan struct{}),
+	}
+	type startedTask struct {
+		title string
+		at    time.Time
+	}
+	rootStarted := make(chan startedTask, len(gates))
+	joinedStarted := make(chan struct{}, 2)
+	s := newTaskSite(t, executionFunc(func(ctx context.Context, req coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
+		if gate, ok := gates[req.Task.Title]; ok {
+			rootStarted <- startedTask{title: req.Task.Title, at: time.Now()}
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return coretask.ExecutionResult{}, ctx.Err()
+			}
+		} else {
+			joinedStarted <- struct{}{}
+		}
+		return coretask.ExecutionResult{Report: "完成", Steps: 1}, nil
+	}))
+	// Keep the ordinary three-second start delay so this exercises the same
+	// execution entry point that produced the browser's delayed startedAt.
+	s.tasks.StartDelay = 3 * time.Second
+	owner := s.child("any dependency start timing")
+	admittedAt := time.Now()
+	batch, err := s.tasks.CreateBatch(s.ctx, owner, coretask.BatchCreateInput{Tasks: []coretask.BatchTaskInput{
+		{Key: "a", Title: "前置甲"},
+		{Key: "b", Title: "前置乙"},
+		{Key: "c", Title: "前置丙"},
+		{Key: "joined", Title: "any 下游", DependsOn: []string{"a", "b", "c"}, JoinMode: "any"},
+	}})
+	if err != nil || len(batch.Tasks) != 4 {
+		t.Fatal(batch, err)
+	}
+	for range gates {
+		select {
+		case started := <-rootStarted:
+			if time.Since(admittedAt) < 2500*time.Millisecond || started.at.Sub(admittedAt) < 2500*time.Millisecond {
+				t.Fatalf("ordinary root task %q skipped its configured start delay: admitted=%s started=%s",
+					started.title, admittedAt, started.at)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("all independent prerequisites should start through the normal delayed path")
+		}
+	}
+	joined, err := s.tasks.Get(s.ctx, batch.Tasks[3].ID)
+	if err != nil || joined.Status != coretask.StatusPending || joined.WaitingReason != "dependency" || joined.StartedAt != 0 || joined.TriggerCount != 0 {
+		t.Fatalf("any downstream started before a prerequisite completed: %+v (%v)", joined, err)
+	}
+	select {
+	case <-joinedStarted:
+		t.Fatal("any downstream executor was called before a prerequisite completed")
+	default:
+	}
+
+	close(gates["前置甲"])
+	completed := s.awaitTask(batch.Tasks[0].ID, func(task coretask.Task) bool {
+		return task.Status == coretask.StatusDone && task.EndMessageID != ""
+	})
+	select {
+	case <-joinedStarted:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("first completed any prerequisite did not start the downstream within 500ms")
+	}
+	joined = s.awaitTask(batch.Tasks[3].ID, func(task coretask.Task) bool { return task.StartedAt > 0 })
+	delay := time.Duration(joined.StartedAt-completed.FinishedAt) * time.Millisecond
+	if joined.Attempt != 1 || joined.TriggerCount != 1 || delay < 0 || delay > 500*time.Millisecond {
+		t.Fatalf("any release state=%+v predecessor=%+v delay=%s", joined, completed, delay)
+	}
+	for _, key := range []string{"前置乙", "前置丙"} {
+		close(gates[key])
+	}
+	for _, source := range batch.Tasks[1:3] {
+		s.awaitTask(source.ID, func(task coretask.Task) bool { return task.Status == coretask.StatusDone })
+	}
+	finished := s.awaitTask(batch.Tasks[3].ID, func(task coretask.Task) bool {
+		return task.Status == coretask.StatusDone && task.EndMessageID != ""
+	})
+	if finished.Attempt != 1 || finished.TriggerCount != 1 {
+		t.Fatalf("later prerequisite completions retriggered an any dependency: %+v", finished)
+	}
+	select {
+	case <-joinedStarted:
+		t.Fatal("any downstream executed more than once")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
 func TestIntegrationEachDependencyRetriggersOnceWithBothCompletionReceipts(t *testing.T) {
 	rootA, rootB, firstFollow := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	calls := make(chan int, 3)

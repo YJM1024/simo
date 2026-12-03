@@ -549,6 +549,16 @@ func (m *Module) Retry(ctx context.Context, id string) (coretask.Task, error) {
 }
 
 func (m *Module) startAttempt(id string, attempt int) {
+	m.startAttemptWithDelay(id, attempt, m.StartDelay)
+}
+
+// startDependencyAttempt dispatches work as soon as its dependency is satisfied.
+// The normal executor start delay remains in place for newly admitted work.
+func (m *Module) startDependencyAttempt(id string, attempt int) {
+	m.startAttemptWithDelay(id, attempt, 0)
+}
+
+func (m *Module) startAttemptWithDelay(id string, attempt int, delay time.Duration) {
 	ctx := m.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -577,17 +587,28 @@ func (m *Module) startAttempt(id string, attempt int) {
 			}
 			m.mu.Unlock()
 		}()
-		m.runAttempt(attemptCtx, id, attempt)
+		m.runAttemptWithDelay(attemptCtx, id, attempt, delay)
 	}()
 }
 
 func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
+	m.runAttemptWithDelay(ctx, id, attempt, m.StartDelay)
+}
+
+func (m *Module) runAttemptWithDelay(ctx context.Context, id string, attempt int, delay time.Duration) {
 	if m.executor != nil {
-		m.runRealAttempt(ctx, id, attempt)
+		m.runRealAttemptWithDelay(ctx, id, attempt, delay)
 		return
 	}
+	if delay <= 0 {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+	}
 	select {
-	case <-time.After(m.StartDelay):
+	case <-time.After(delay):
 	case <-ctx.Done():
 		return
 	}

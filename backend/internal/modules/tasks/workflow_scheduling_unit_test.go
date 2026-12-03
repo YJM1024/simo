@@ -53,6 +53,11 @@ func TestUnitWorkflowSchedulesOnlyReadyTasksWithinLimits(t *testing.T) {
 				used = 3
 			}
 			count.WillReturnRows(unitRows("count", []driver.Value{used}))
+			if name == "one slot" {
+				// The queued dependent is selected below, but this unit test only
+				// verifies the scheduler's slot claim, not its worker's DB lifecycle.
+				u.cancel()
+			}
 			if name != "full" {
 				for _, task := range items[3:] {
 					u.mock.ExpectBegin()

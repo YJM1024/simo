@@ -2567,7 +2567,7 @@ func (m *Module) triggerConvAttempt(ctx context.Context, observed coretask.Task,
 	}
 	if claimed {
 		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, changed))
-		m.startAttempt(task.ID, task.Attempt)
+		m.startDependencyAttempt(task.ID, task.Attempt)
 	}
 }
 

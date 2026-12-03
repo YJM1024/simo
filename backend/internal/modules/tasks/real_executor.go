@@ -24,10 +24,17 @@ type tracedTaskExecutor interface {
 	ExecuteTaskWithTrace(ctx context.Context, request coretask.ExecutionRequest, onAction func(tool, text string)) (coretask.ExecutionResult, error)
 }
 
-// runRealAttempt 是 M10.1 真实执行分支；Mock 模式不设置 executor，仍走 runAttempt 的 Mock 逻辑。
-func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
+// runRealAttemptWithDelay 是 M10.1 真实执行分支；Mock 模式不设置 executor，仍走 runAttempt 的 Mock 逻辑。
+func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt int, delay time.Duration) {
+	if delay <= 0 {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+	}
 	select {
-	case <-time.After(m.StartDelay):
+	case <-time.After(delay):
 	case <-ctx.Done():
 		return
 	}
