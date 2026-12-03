@@ -50,7 +50,7 @@ func TestUnitWorkbenchMetricsCombinesPublicSourcesAndDeduplicatesTurnFallback(t 
 		f := unitLoop(t)
 		loc := time.FixedZone("+08:00", 8*60*60)
 		from := time.Date(1999, time.December, 26, 0, 0, 0, 0, loc)
-		to := time.Now().UnixMilli() - 1
+		to := time.Now().UnixMilli()
 		day := from.AddDate(0, 0, 2).Add(12 * time.Hour).UnixMilli()
 		atFirst := from.UnixMilli()
 		slotMetricQuery(f, slotTurnMetrics, atFirst, to).WillReturnRows(slotMetricRows("status started ttft elapsed prompt completion reasoning total model source session reply").
@@ -77,7 +77,7 @@ func TestUnitWorkbenchMetricsCombinesPublicSourcesAndDeduplicatesTurnFallback(t 
 		slotMetricQuery(f, slotSessionMetrics).WillReturnRows(slotMetricRows("id title archived created_at").
 			AddRow("owner", "核验回执", 0, day).AddRow("peer", "上季度", 1, atFirst-1)).RowsWillBeClosed()
 		got := slotJSONHandler[metricsPayload](t, f.m.handleMetrics, "/api/metrics?range=7d&tz=%2B08%3A00", 200)
-		if got.Range != "7d" || got.Timezone != "+08:00" || got.From != atFirst || got.To != to+1 || got.Window.From != "1999-12-26T00:00:00+08:00" || !got.PartialToday || len(got.Series) != 7 {
+		if got.Range != "7d" || got.Timezone != "+08:00" || got.From != atFirst || got.To != to || got.Window.From != "1999-12-26T00:00:00+08:00" || !got.PartialToday || len(got.Series) != 7 {
 			t.Fatalf("metric window drifted: %+v", got.Window)
 		}
 		totals := got.Totals
@@ -118,13 +118,13 @@ func TestUnitWorkbenchMetricsThirtyDayAliasShowsEmptyAvailabilityAndLastBucket(t
 			t.Fatal(err)
 		}
 		from := time.Date(1999, time.December, 3, 0, 0, 0, 0, loc)
-		to := time.Now().UnixMilli() - 1
+		to := time.Now().UnixMilli()
 		for _, source := range []string{slotTurnMetrics, slotUsageEvents, slotMessageMetrics, slotTaskMetrics} {
 			slotMetricQuery(f, source, from.UnixMilli(), to).WillReturnRows(slotMetricRows("empty")).RowsWillBeClosed()
 		}
 		slotMetricQuery(f, slotSessionMetrics).WillReturnRows(slotMetricRows("empty")).RowsWillBeClosed()
 		got := slotJSONHandler[metricsPayload](t, f.m.handleMetrics, "/api/metrics/dashboard?window=30D&timezone=Asia/Shanghai", 200)
-		if got.Range != "30d" || got.Timezone != "Asia/Shanghai" || len(got.Series) != 30 || got.Series[0].Date != "1999-12-03" || got.Series[29].End != to+1 || got.Series[29].Date != "2000-01-01" {
+		if got.Range != "30d" || got.Timezone != "Asia/Shanghai" || len(got.Series) != 30 || got.Series[0].Date != "1999-12-03" || got.Series[29].End != to || got.Series[29].Date != "2000-01-01" {
 			t.Fatalf("empty 30-day alias did not respect localized window: %+v", got.Window)
 		}
 		for _, key := range []string{"tokens", "replySpeed", "ttft", "taskCompletion", "taskAttempts", "taskReopen"} {

@@ -9,14 +9,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startFixture } from './model-fixture.mjs'
-import { knownSuite } from './suites.mjs'
+import { allSuites, knownSuite } from './suites.mjs'
 
-const [buildFile, output, start, list='p1,p1-sync,p1-rail,p2,p2-ui,p3,p4,p5']=process.argv.slice(2)
+const [buildFile, output, start, list]=process.argv.slice(2)
 assert(buildFile && output && start,'Provide BUILD.json OUTPUT_DIR FIRST_PORT')
 const build=JSON.parse(fs.readFileSync(buildFile,'utf8'))
 const binary=build.binary || build.executable
 assert.equal(createHash('sha256').update(fs.readFileSync(binary)).digest('hex'), build.sha256 || build.binarySHA256)
-const suites=list.split(',')
+const suites=list === 'all' ? allSuites : (list ?? 'p1,p1-sync,p1-rail,p2,p2-ui,p3,p4,p5').split(',')
 const out=path.resolve(output)
 const runner=fileURLToPath(new URL('./run.mjs',import.meta.url))
 const root=fileURLToPath(new URL('../../../',import.meta.url))
@@ -74,8 +74,8 @@ const replay={manifest:path.resolve(buildFile),entry:'frontend/e2e/five/isolated
   scriptSHA256:sha(fileURLToPath(import.meta.url)),fixtureSHA256:sha(fileURLToPath(new URL('./model-fixture.mjs',import.meta.url)))}
 
 for (const [index,suite] of suites.entries()) {
-  const domain=suite.slice(0,2)
-  assert(/^p[1-5]$/.test(domain) && (knownSuite(domain,suite) || ['p5-r1','p5-r2','p5-ranking','p5-upgrade-restart','p1-persistence-restart'].includes(suite)))
+  const domain=/^p(?:10|[1-9])(?=-|$)/.exec(suite)?.[0]
+  assert(domain && (knownSuite(domain,suite) || ['p5-r1','p5-r2','p5-ranking','p5-upgrade-restart','p1-persistence-restart'].includes(suite)), 'Unknown suite: '+suite)
   const port=firstPort+index
   const address='127.0.0.1:'+port
   const probe=net.createServer()
@@ -91,6 +91,11 @@ for (const [index,suite] of suites.entries()) {
   if (upgrade && !restart) installHistoricalFixture(home)
   if (!restart) restartHomes.set(suite,home)
   const env={...process.env,...build.env,SIMO_HOME:home,SIMO_MODEL:'mock',SIMO_LLM:'mock',SIMO_TEST_MODEL:'mock'}
+  if (domain==='p9' && !restart) {
+    const fixture=path.join(dir,'mcp-acceptance-fixture.mjs')
+    fs.writeFileSync(fixture,`import readline from 'node:readline';\nlet initialized=false;\nconst input=readline.createInterface({input:process.stdin});\ninput.on('line',line=>{let q;try{q=JSON.parse(line)}catch{return}if(q.method==='notifications/initialized'){initialized=true;return}if(!q.id)return;let result={};if(q.method==='initialize'){result={protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'acceptance-echo',version:'1.0.0'}}}else if(q.method==='tools/list'){result={tools:[{name:'echo',description:'Acceptance echo tool',inputSchema:{type:'object',properties:{message:{type:'string'}},required:['message'],additionalProperties:false}}]}}else if(q.method==='tools/call'){if(!initialized||q.params?.name!=='echo')process.exit(7);result={content:[{type:'text',text:'echo:'+String(q.params.arguments?.message||'')}]}}else{process.exit(6)}process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:q.id,result})+'\\n')})\n`,{mode:0o600})
+    fs.writeFileSync(path.join(home,'mcp.local.json'),JSON.stringify({servers:[{id:'acceptance-echo',name:'Acceptance echo',transport:'stdio',command:process.execPath,args:[fixture],allowTools:['echo']}]}),{mode:0o600})
+  }
   for (const key of ['SIMO_MEMORY_CONSOLIDATE','SIMO_CHROME','SIMO_PYTHON']) {
     if (build[key]) env[key]=build[key]
   }
@@ -133,7 +138,7 @@ for (const [index,suite] of suites.entries()) {
       summary.comparison={r1:'http://'+address,r2:'http://'+peer,r2Home:otherHome,assets:served,buildId:build.buildId}
     }
     const moduleName=restart?initialSuite:suite==='p5-ranking'?'p5-more':suite.startsWith('p5-r')?'p5':suite
-    const child=spawn(process.execPath,[runner,'--domains',suite.slice(0,2),'--suite',moduleName,
+    const child=spawn(process.execPath,[runner,'--domains',domain,'--suite',moduleName,
       '--base','http://'+address,'--out',dir,'--build',path.resolve(buildFile)],{env,stdio:'inherit'})
     const [code]=await once(child,'exit')
     summary.exit=code

@@ -489,3 +489,166 @@ func (s *p9EventStream) Close() error {
 	close(s.chunks)
 	return nil
 }
+
+func TestIntegrationP9NativeToolToggleAppearsInBothSummaryAndDetails(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	const id = "actions_describe"
+	base := "/api/capabilities"
+	p9Request(t, mux, "GET", base+"/"+id, nil, 200)
+	disabled := p9Request(t, mux, "PUT", base+"/"+id, map[string]any{"enabled": false}, 200)["capability"].(map[string]any)
+	if disabled["enabled"] != false || disabled["status"] != "disabled" {
+		t.Fatalf("toggle response omitted disabled state: %v", disabled)
+	}
+	search := p9Request(t, mux, "GET", base+"?q="+id, nil, 200)["capabilities"].([]any)
+	if len(search) != 1 || search[0].(map[string]any)["id"] != id || search[0].(map[string]any)["enabled"] != false {
+		t.Fatalf("catalog search did not reflect persistent capability state: %v", search)
+	}
+	detail := p9Request(t, mux, "GET", base+"/"+id, nil, 200)["capability"].(map[string]any)
+	if detail["enabled"] != false {
+		t.Fatalf("detail did not reflect persistent capability state: %v", detail)
+	}
+	result := site.chat.executeTool(t.Context(), site.work, llm.ToolCall{Function: llm.FunctionCall{Name: id, Arguments: `{}`}})
+	if !strings.Contains(result, "capability_disabled") {
+		t.Fatalf("disabled built-in remained callable: %q", result)
+	}
+}
+
+func TestIntegrationP9RefreshRecoversFromRepairedSettingsAndMCPConfiguration(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	home := site.chat.sandbox.Home
+	localSettings := filepath.Join(home, "capabilities.local.json")
+	mcpSettings := filepath.Join(home, "mcp.local.json")
+	write := func(file, content string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(localSettings, `{"actions_describe":"invalid"}`)
+	write(mcpSettings, `{"servers":[{"id":"mcp","transport":"http","url":"https://example.test/","allowTools":[]}]`)
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	const base = "/api/capabilities"
+	view := p9Request(t, mux, "POST", base+"/refresh", nil, 200)
+	if view["problem"] == "" {
+		t.Fatalf("broken local settings were hidden: %v", view)
+	}
+	p9Request(t, mux, "GET", base+"/mcp", nil, 409)
+	write(localSettings, `{}`)
+	write(mcpSettings, `{"servers":[]}`)
+	recovered := p9Request(t, mux, "POST", base+"/refresh", nil, 200)
+	if recovered["problem"] != "" {
+		t.Fatalf("registry did not reload repaired settings: %v", recovered)
+	}
+	p9Request(t, mux, "GET", base+"/mcp", nil, 200)
+	p9Request(t, mux, "PUT", base+"/actions_describe", map[string]any{"enabled": false}, 200)
+}
+
+func TestIntegrationP9ToolRuntimeRejectsArgumentsAndUsesPersistedApprovalWhenAllowed(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	relative := "catalog-file.txt"
+	if err := os.WriteFile(filepath.Join(site.chat.sandbox.Workspace, relative), []byte("fixture-backed read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := "/api/capabilities/read/run"
+	for _, args := range []map[string]any{
+		{"file_path": relative, "unexpected": true},
+		{"file_path": 42},
+		{"file_path": relative, "offset": "x"},
+		{"file_path": relative, "limit": 0.5},
+		{"file_path": relative, "sandbox_permissions": "danger-full-access"},
+		{"file_path": relative, "justification": "not a direct run argument"},
+		{"file_path": relative, capabilityApprovalField: "spoof"},
+	} {
+		p9Request(t, mux, "POST", run, map[string]any{"sessionId": site.work, "arguments": args}, 400)
+	}
+	output := p9Request(t, mux, "POST", run, map[string]any{"sessionId": site.work, "arguments": map[string]any{"file_path": relative}}, 200)
+	if !strings.Contains(fmt.Sprint(output["result"]), "fixture-backed read") {
+		t.Fatalf("authorized read lost file result: %v", output)
+	}
+	p9Request(t, mux, "POST", run, map[string]any{"sessionId": site.work, "arguments": map[string]any{"file_path": "../outside"}}, 502)
+	p9Request(t, mux, "PUT", "/api/capabilities/read", map[string]any{"enabled": false}, 200)
+	p9Request(t, mux, "POST", run, map[string]any{"sessionId": site.work, "arguments": map[string]any{"file_path": relative}}, 404)
+}
+
+func TestIntegrationP9OperatorRegisteredCLILimitsArgumentsAndRequiresPerCallApproval(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := map[string]any{"tools": []map[string]any{{
+		"id": "inspect_note", "name": "Inspect local note", "description": "An enrolled read-only fixture executable",
+		"command": executable, "args": []string{"-test.run=^TestIntegrationP9RegisteredCLIChild$", "--", "{file}", "{label}", "{count}"},
+		"parameters": map[string]any{
+			"file": map[string]any{"type": "workspacePath"}, "label": map[string]any{"type": "text", "enum": []string{"approved"}},
+			"count": map[string]any{"type": "integer"},
+		},
+	}}}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(site.chat.sandbox.Home, "cli.local.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	filename := "enrolled-note.txt"
+	if err := os.WriteFile(filepath.Join(site.chat.sandbox.Workspace, filename), []byte("actual local text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	base := "/api/capabilities"
+	nodeID := base + "/cli_local_inspect_note"
+	p9Request(t, mux, "POST", base+"/refresh", nil, 200)
+	detail := p9Request(t, mux, "GET", nodeID, nil, 200)["capability"].(map[string]any)
+	if detail["available"] != true || detail["enabled"] != false || detail["risk"] != "R3" {
+		t.Fatalf("trusted registered CLI did not start disabled: %v", detail)
+	}
+	p9Request(t, mux, "PUT", nodeID, map[string]any{"enabled": true}, 200)
+	arguments := map[string]any{"file": filename, "label": "approved", "count": 2}
+	run := map[string]any{"sessionId": site.work, "arguments": arguments}
+	p9Request(t, mux, "POST", nodeID+"/run", run, 403)
+	p9Request(t, mux, "POST", "/api/permissions", map[string]any{"sessionId": site.work, "sandbox": "danger-full-access"}, 400)
+	p9Request(t, mux, "POST", "/api/permissions", map[string]any{"sessionId": site.work, "sandbox": "danger-full-access", "confirm": true}, 200)
+	arguments["file"] = "../outside.txt"
+	p9Request(t, mux, "POST", nodeID+"/run", run, 400)
+	arguments["file"], arguments["label"] = filename, "--extra-flag"
+	p9Request(t, mux, "POST", nodeID+"/run", run, 400)
+	arguments["label"], arguments["count"] = "approved", -1
+	p9Request(t, mux, "POST", nodeID+"/run", run, 400)
+	arguments["count"] = 2
+	pending := p9Request(t, mux, "POST", nodeID+"/run", run, 202)
+	approval := "/api/approvals/" + pending["approvalId"].(string)
+	p9Request(t, mux, "POST", approval, map[string]any{"decision": "allow_session"}, 400)
+	result := p9Request(t, mux, "POST", approval, map[string]any{"decision": "allow_once"}, 200)
+	if !strings.Contains(fmt.Sprint(result["result"]), "approved 2 actual local text") {
+		t.Fatalf("approved registered CLI didn't execute the actual file read: %v", result)
+	}
+}
+
+func TestIntegrationP9RegisteredCLIChild(t *testing.T) {
+	index := -1
+	for i, argument := range os.Args {
+		if argument == "--" {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return
+	}
+	if index+4 != len(os.Args) {
+		os.Exit(2)
+	}
+	data, err := os.ReadFile(os.Args[index+1])
+	if err != nil {
+		os.Exit(3)
+	}
+	fmt.Printf("%s %s %s\n", os.Args[index+2], os.Args[index+3], data)
+	os.Exit(0)
+}

@@ -1,8 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+const metricMock = vi.hoisted(() => ({ getMetrics: vi.fn(), request: vi.fn() }))
+vi.mock('../api', () => metricMock)
 import { MetricsDashboard, type MetricsDashboardData } from './library'
 
-it('指标缺测和部分采样有明确标注，明细保留公开字段并跳过内部标识', () => {
+it('指标缺测和部分采样有明确标注，明细保留公开字段并跳过内部标识', async () => {
   const data: MetricsDashboardData = {
     range: '7d', timezone: 'Asia/Shanghai', from: 1_760_000_000_000, to: 1_760_001_000_000, partialToday: true,
     totals: {
@@ -25,6 +27,7 @@ it('指标缺测和部分采样有明确标注，明细保留公开字段并跳�
     },
   }
   const switchWindow = vi.fn()
+  metricMock.getMetrics.mockResolvedValue({ ...data, range: '30d' })
   render(<MetricsDashboard state="partial" data={data} onWindowChange={switchWindow} />)
   expect(screen.getByText(/今日未完整/)).toBeVisible()
   expect(screen.getByText('待埋点：首字延迟、任务重开')).toBeVisible()
@@ -35,6 +38,20 @@ it('指标缺测和部分采样有明确标注，明细保留公开字段并跳�
   expect(screen.getByText('任务响应 p50 120ms / p90 280ms')).toHaveTextContent('样本不足')
   fireEvent.click(screen.getByRole('button', { name: '30天' }))
   expect(switchWindow).toHaveBeenCalledExactlyOnceWith('30d')
+
+  const compareButton = screen.getByRole('button', { name: '对比周期' })
+  fireEvent.click(compareButton)
+  await waitFor(() => expect(metricMock.getMetrics).toHaveBeenCalledExactlyOnceWith('30d'))
+  expect(await screen.findByText('窗口对比')).toBeVisible()
+  fireEvent.change(screen.getByLabelText('告警指标'), { target: { value: 'replyP90' } })
+  const alertThreshold = screen.getByLabelText('告警阈值')
+  expect(alertThreshold).toBeVisible()
+  fireEvent.change(alertThreshold, { target: { value: '1' } })
+  expect(screen.getByRole('alert')).toHaveTextContent('回复耗时 p90达到告警阈值')
+  expect(localStorage.getItem('simo.metrics.failureAlert')).toBe('1')
+  expect(localStorage.getItem('simo.metrics.alertMetric')).toBe('replyP90')
+  expect(screen.getByRole('table', { name: '指标窗口对比' })).toBeVisible()
+  expect(screen.getByRole('button', { name: '导出 CSV' })).toBeEnabled()
 
   const sessionDetail = screen.getByText('Token 按会话').closest('details')!
   fireEvent.click(within(sessionDetail).getByText('Token 按会话'))

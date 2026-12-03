@@ -3,6 +3,7 @@ export const standardSuites={
   p1:['p1','p1-sync','p1-rail'],
   p2:['p2','p2-ui'],
   p3:['p3'],p4:['p4'],p5:['p5'],
+  p6:['p6'],p7:['p7'],p8:['p8'],p9:['p9'],p10:['p10'],
 }
 
 export const additionalSuites={
@@ -12,5 +13,14 @@ export const additionalSuites={
 }
 
 export function knownSuite(domain,name) {
-  return [...standardSuites[domain],...additionalSuites[domain]].includes(name)
+  return [...(standardSuites[domain] ?? []),...(additionalSuites[domain] ?? [])].includes(name)
 }
+
+export const allSuites = [
+  ...standardSuites.p1, 'p1-persistence', 'p1-persistence-restart', ...additionalSuites.p1.slice(1),
+  ...standardSuites.p2, ...additionalSuites.p2,
+  ...standardSuites.p3, ...additionalSuites.p3,
+  ...standardSuites.p4, ...additionalSuites.p4,
+  'p5-r1', 'p5-r2', 'p5-ranking', 'p5-upgrade', 'p5-upgrade-restart',
+  ...standardSuites.p6, ...standardSuites.p7, ...standardSuites.p8, ...standardSuites.p9, ...standardSuites.p10,
+]

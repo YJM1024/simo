@@ -128,8 +128,11 @@ func (m *Module) catalogPage(ctx context.Context, query catalogQuery, management
 		}
 		return capabilityMatch(x, query.query) > capabilityMatch(y, query.query)
 	})
-	if query.query == "" && query.parent == "" && query.kind == "" {
-		page.Categories = catalogCategories
+	if query.query == "" && query.parent == "" && query.kind == "" && query.cursor == "" {
+		page.Categories = slices.Clone(catalogCategories)
+		for index := range page.Categories {
+			page.Categories[index].Available = true
+		}
 	}
 	page.Total = len(filtered)
 	for i := offset; i < len(filtered); i++ {
@@ -272,6 +275,7 @@ func (m *Module) handleCapabilityRefresh(w http.ResponseWriter, r *http.Request)
 	catalog := m.capabilities
 	catalog.initialize()
 	catalog.mu.Lock()
+	catalog.readSettingsLocked()
 	catalog.reloadLocalLocked()
 	enabled := make([]mcpServer, 0, len(catalog.servers))
 	for _, server := range catalog.servers {
@@ -295,6 +299,10 @@ func (m *Module) handleMCPServers(w http.ResponseWriter, _ *http.Request) {
 	catalog.initialize()
 	catalog.mu.RLock()
 	defer catalog.mu.RUnlock()
+	if catalog.mcpProblem != "" {
+		httpserver.WriteErrorCode(w, http.StatusConflict, "mcp_config_invalid", catalog.mcpProblem)
+		return
+	}
 	servers := make([]mcpServer, 0, len(catalog.servers))
 	for _, server := range catalog.servers {
 		servers = append(servers, server)
@@ -464,6 +472,9 @@ func (m *Module) handleCapabilityRun(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusBadGateway
 		if !auth.allowed {
 			status = http.StatusForbidden
+			if auth.code == "bad_arguments" {
+				status = http.StatusBadRequest
+			}
 		}
 		code := safeToolErrorCode(result)
 		httpserver.WriteErrorCode(w, status, code, result)
@@ -480,7 +491,7 @@ func checkCapabilityArgs(node capability, args map[string]any) error {
 	if len(args) > 64 {
 		return errors.New("能力参数过多")
 	}
-	if _, found := args[mcpApprovalField]; found {
+	if _, found := args[capabilityApprovalField]; found {
 		return errors.New("不允许设置内部能力参数")
 	}
 	if _, found := args["sandbox_permissions"]; found {
@@ -695,6 +706,14 @@ func (m *Module) authorizeRegisteredCapability(sessionID, name string, args map[
 	if err := checkCapabilityArgs(node, args); err != nil {
 		return toolAuthorization{sandbox: auth.sandbox, risk: node.Risk, reason: err.Error(), code: "bad_arguments"}, true
 	}
+	if node.cli != nil {
+		if auth.sandbox != sandboxFullAccess {
+			return toolAuthorization{sandbox: auth.sandbox, risk: node.Risk, reason: "本机注册 CLI 需要完整访问权限并逐次审批", code: "capability_denied"}, true
+		}
+		if _, err := m.localCLIArguments(node, args); err != nil {
+			return toolAuthorization{sandbox: auth.sandbox, risk: node.Risk, reason: err.Error(), code: "bad_arguments"}, true
+		}
+	}
 	return auth, true
 }
 
@@ -707,7 +726,7 @@ func (m *Module) runRegisteredCapability(ctx context.Context, name string, args 
 		return "Error: 能力已禁用或不可用 (code=capability_disabled)", true
 	}
 	if node.Kind == "cli" {
-		return m.runRegisteredCLI(ctx, node), true
+		return m.runRegisteredCLI(ctx, node, args), true
 	}
 	return m.runMCP(ctx, node, args), true
 }

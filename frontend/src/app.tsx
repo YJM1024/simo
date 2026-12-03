@@ -2,6 +2,7 @@ import {publishViewChange} from './workbench/view-events'
 import { CustomViews } from './workbench/CustomViews'
 import { WorkbenchSummary } from './workbench/WorkbenchSummary'
 import { WorkbenchDeliverables } from './components/WorkbenchDeliverables'
+import { TeamHub } from './components/TeamHub'
 import { renderFileMarkdown } from './components'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -43,9 +44,11 @@ import { appendTrace, mergeTaskStep, mergeTaskView, preferTaskSnapshot, TaskEven
 import { normalizeTaskDetail, normalizeTaskGraph, normalizeTaskView, normalizeTrace } from './taskData'
 import { MemoryEntry } from './memory/MemoryEntry'
 import { SessionFollowups, type FollowupLocation } from './components/SessionFollowups'
+import { ScheduleDashboard } from './components/ScheduleDashboard'
+import { SettingsAndSystem, ToolsCapabilities } from './components/SystemConsole'
 import { Composer, ConversationPanel, EmptyState, ErrorState, Icon, MessageItem, MetricsDashboard, RightPanel, Segmented, Sidebar, StatusBar, TimelineGroups, readInspCollapsed, saveInspCollapsed, type MessageTaskInfo, type RightTab, type TaskFilter } from './components'
 
-type Page = 'chat' | 'workbench'
+type Page = 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools'
 
 /** 底部全局汇总的刷新节流窗口：窗口内连续到达的消息事件合并成一次 GET /api/stats。 */
 const STATS_REFRESH_THROTTLE_MS = 1000
@@ -1842,7 +1845,7 @@ export default function App(): React.ReactNode {
       </aside>
       <div className="main">
         <header className="topbar">
-          <div className="crumb">司墨 / <b>{page === 'chat' ? activeSession?.title ?? '未选择会话' : '工作台'}</b></div>
+          <div className="crumb">司墨 / <b>{page === 'chat' ? activeSession?.title ?? '未选择会话' : page === 'schedules' ? '调度' : page === 'settings' ? '设置与系统' : page === 'tools' ? '工具与能力' : page === 'team' ? '团队与智能体' : '工作台'}</b></div>
           <Segmented value={page} onChange={setPage} />
           <div className="top-right">
             <MemoryEntry sessionId={activeId} />
@@ -1850,7 +1853,7 @@ export default function App(): React.ReactNode {
               <button type="button" className="topbar-task-graph" aria-label="任务图" title="任务图" aria-disabled={taskCounts.all === 0} onClick={openTaskGraph}>任务图</button>
             )}
             <span className="status"><i className={`connection-dot ${connection === 'open' ? 'open' : connection === 'error' || connection === 'closed' ? 'closed' : ''}`} />{connection === 'open' ? '已连接' : connection === 'reconnecting' ? '重连中' : connection === 'error' ? '订阅失败' : connection === 'closed' ? '连接已关闭' : '连接中'}</span>
-            <button type="button" className="icon-btn" aria-label="设置" title="设置"><Icon name="gear" /></button>
+            <button type="button" className="icon-btn" aria-label="设置" title="设置" onClick={() => setPage('settings')}><Icon name="gear" /></button>
             <span className="ok-avatar">Y</span>
           </div>
         </header>
@@ -1958,6 +1961,14 @@ export default function App(): React.ReactNode {
               />
             </div>
           </section>
+        ) : page === 'team' ? (
+          <TeamHub sessionId={activeId || MAIN_SESSION_ID} />
+        ) : page === 'schedules' ? (
+          <section className="page-workbench" aria-label="调度"><div className="page"><div className="page-inner"><ScheduleDashboard sessionId={activeId || MAIN_SESSION_ID} onOpenSession={id => { switchSession(id); setPage('chat') }} /></div></div></section>
+        ) : page === 'settings' ? (
+          <SettingsAndSystem />
+        ) : page === 'tools' ? (
+          <ToolsCapabilities />
         ) : (
           <section className="page-workbench" aria-label="工作台">
             <div className="page"><div className="page-inner">

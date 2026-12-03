@@ -84,13 +84,13 @@ $record = [ordered]@{
 $record | ConvertTo-Json -Depth 4 | Set-Content -Path $currentPath -Encoding UTF8
 
 $launchPs1 = @'
-param([string]$StartArgs = '')
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $cur = Get-Content (Join-Path $here 'current.json') -Raw | ConvertFrom-Json
 $start = Join-Path $cur.appDir 'start.ps1'
 $argv = @('-DataDir', $cur.dataDir, '-Listen', ('127.0.0.1:' + $cur.port))
-if ($StartArgs) { $argv += ($StartArgs -split ' ') }
+$argv += $args
 & powershell -NoProfile -ExecutionPolicy Bypass -File $start @argv
+exit $LASTEXITCODE
 '@
 Set-Content -Path (Join-Path $InstallDir 'launch.ps1') -Value $launchPs1 -Encoding UTF8
 $startCmd = @"
