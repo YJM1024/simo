@@ -492,6 +492,9 @@ func (m *Module) runTurn(active *activeTurn, user Message, decision DecisionEnve
 		m.streamClarify(ctx, active, decision, userText)
 		return
 	}
+	if taskIntent, _ := classifyTaskIntent(userText); !taskIntent {
+		m.recordConversationalClassification(ctx, active.SessionID)
+	}
 
 	if decision.Kind == DecisionDelegate {
 		if note, handled := m.delegate(ctx, active, decision, userText); handled {
@@ -524,6 +527,22 @@ func (m *Module) runTurn(active *activeTurn, user Message, decision DecisionEnve
 		return
 	}
 	m.finish(ctx, active)
+}
+
+// recordConversationalClassification records the C0 outcome without persisting
+// the user's message text or creating a plan/task. Empty classification input
+// intentionally keeps the event limited to safe decision metadata.
+func (m *Module) recordConversationalClassification(ctx context.Context, sessionID string) {
+	planner, ok := m.taskSvc.(coretask.PlanCreator)
+	if !ok {
+		return
+	}
+	_, err := planner.PlanTask(ctx, sessionID, coretask.PlanRequest{
+		StepReason: coretask.StepReason{Source: coretask.StepSourceNone},
+	})
+	if err != nil {
+		m.log.Warn("记录普通对话分级失败", "err", err, "sessionId", sessionID)
+	}
 }
 
 func (m *Module) streamText(ctx context.Context, active *activeTurn, text string) {

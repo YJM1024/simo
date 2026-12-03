@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -24,7 +25,11 @@ import (
 
 func p6ShortTeamSite(t *testing.T) (*Module, *http.ServeMux, *tasksModule.Module) {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", "p6-team-")
+	tempRoot := os.TempDir()
+	if runtime.GOOS != "windows" {
+		tempRoot = "/tmp"
+	}
+	home, err := os.MkdirTemp(tempRoot, "p6-team-")
 	if err != nil {
 		t.Fatal(err)
 	}
