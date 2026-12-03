@@ -21,37 +21,29 @@ func (p unitTaskConfirmationPort) ResolveToolConfirmation(ctx context.Context, d
 }
 
 func TestUnitP9TaskApprovalPersistsAnAttemptScopedQueueReceiptWithoutExecuting(t *testing.T) {
-	for _, tc := range []struct{ decision, approval, dispatch, result string }{
-		{"allow_once", "approved", "ready", ""},
-		{"deny", "denied", "done", "denied by user"},
-	} {
-		t.Run(tc.decision, func(t *testing.T) {
-			f := unitLoop(t)
-			f.m.sandbox = unitToolModule(t).sandbox
-			f.sql.ExpectQuery("FROM approvals WHERE id =").WithArgs("appr-unit").
-				WillReturnRows(sol30ApprovalRows("write", `{"file_path":"decision-note.txt","content":"fixture"}`, "owner", "task-1", 3))
-			f.sql.ExpectBegin()
-			f.sql.ExpectExec("UPDATE approvals SET status=.*AND task_id=.+ AND session_id=.+ AND task_attempt=.+").
-				WithArgs(tc.approval, tc.result, tc.decision, sqlmock.AnyArg(), "user", tc.dispatch, "appr-unit", sqlmock.AnyArg(), "task-1", "owner", 3).
-				WillReturnResult(sqlmock.NewResult(0, 1))
-			f.sql.ExpectCommit()
-			handoffs := 0
-			f.m.taskSvc = unitTaskConfirmationPort{resolve: func(ctx context.Context, decision coretask.ToolConfirmation) error {
-				handoffs++
-				if decision.TaskID != "task-1" || decision.SessionID != "owner" || decision.Attempt != 3 ||
-					decision.Approved != (tc.decision == "allow_once") {
-					t.Fatalf("approval received an inappropriate task owner or decision: %+v", decision)
-				}
-				return f.m.store.Write(ctx, decision.Record)
-			}}
-			result, err := f.m.resolveApproval(t.Context(), "appr-unit", tc.decision, "user", "owner")
-			if err != nil || result.Status != tc.approval || result.Result != tc.result || handoffs != 1 {
-				t.Fatalf("bound decision was not handed to the task writer exactly once: %+v (%v), handoffs=%d", result, err, handoffs)
-			}
-			if got := f.events.kinds(); len(got) != 1 || got[0] != eventlog.TypeApprovalResolved {
-				t.Fatalf("request published a tool completion before the task consumed its receipt: %v", got)
-			}
-		})
+	f := unitLoop(t)
+	f.m.sandbox = unitToolModule(t).sandbox
+	f.sql.ExpectQuery("FROM approvals WHERE id =").WithArgs("appr-unit").
+		WillReturnRows(sol30ApprovalRows("write", `{"file_path":"decision-note.txt","content":"fixture"}`, "owner", "task-1", 3))
+	f.sql.ExpectBegin()
+	f.sql.ExpectExec("UPDATE approvals SET status=.*AND task_id=.+ AND session_id=.+ AND task_attempt=.+").
+		WithArgs("approved", "", "allow_once", sqlmock.AnyArg(), "user", "ready", "appr-unit", sqlmock.AnyArg(), "task-1", "owner", 3).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	f.sql.ExpectCommit()
+	handoffs := 0
+	f.m.taskSvc = unitTaskConfirmationPort{resolve: func(ctx context.Context, decision coretask.ToolConfirmation) error {
+		handoffs++
+		if decision.TaskID != "task-1" || decision.SessionID != "owner" || decision.Attempt != 3 {
+			t.Fatalf("approval received an inappropriate task owner or decision: %+v", decision)
+		}
+		return f.m.store.Write(ctx, decision.Record)
+	}}
+	result, err := f.m.resolveApproval(t.Context(), "appr-unit", "allow_once", "user", "owner")
+	if err != nil || result.Status != "approved" || result.Result != "" || handoffs != 1 {
+		t.Fatalf("bound decision was not handed to the task writer exactly once: %+v (%v), handoffs=%d", result, err, handoffs)
+	}
+	if got := f.events.kinds(); len(got) != 1 || got[0] != eventlog.TypeApprovalResolved {
+		t.Fatalf("request published a tool completion before the task consumed its receipt: %v", got)
 	}
 }
 
@@ -70,6 +62,35 @@ func TestUnitP9TaskApprovalConflictsWhenTheOwningAttemptChanges(t *testing.T) {
 	}
 	if len(f.events.kinds()) != 0 {
 		t.Fatal("superseded task emitted approval events")
+	}
+}
+
+func TestUnitP9TaskApprovalDenialCanOnlyRecordAgainstTheWaitingAttempt(t *testing.T) {
+	for _, failure := range []error{nil, sql.ErrConnDone} {
+		f := unitLoop(t)
+		f.sql.ExpectQuery("FROM approvals WHERE id =").WithArgs("appr-unit").
+			WillReturnRows(sol30ApprovalRows("write", `{}`, "owner", "task-1", 3))
+		f.sql.ExpectBegin()
+		waiting := f.sql.ExpectQuery("SELECT EXISTS.*FROM tasks.*attempt=.+status='running' AND waiting_reason='confirmation'").
+			WithArgs("task-1", "owner", 3)
+		if failure == nil {
+			waiting.WillReturnRows(sqlmock.NewRows([]string{"current"}).AddRow(false))
+		} else {
+			waiting.WillReturnError(failure)
+		}
+		f.sql.ExpectRollback()
+		result, err := f.m.resolveApproval(t.Context(), "appr-unit", "deny", "user", "owner")
+		var conflict *actionError
+		if failure == nil {
+			if !errors.As(err, &conflict) || conflict.Status != 409 {
+				t.Fatalf("denial for a stale attempt returned %v", err)
+			}
+		} else if !errors.Is(err, failure) {
+			t.Fatalf("unavailable approval owner returned %v", err)
+		}
+		if result.ID != "" || len(f.events.kinds()) != 0 {
+			t.Fatalf("denial recorded a receipt without a verified waiting task: %+v", result)
+		}
 	}
 }
 

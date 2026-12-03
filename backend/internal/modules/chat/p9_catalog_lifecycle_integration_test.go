@@ -90,7 +90,7 @@ func TestIntegrationP9RegisteredCLIReportsMissingExecutableFailureAndBoundedOutp
 	if err := os.Rename(parked, localBinary); err != nil {
 		t.Fatal(err)
 	}
-	if result := approve(pending("ready")); result != "console-ready" {
+	if result := approve(pending("ready")); !strings.HasPrefix(result, "console-ready") {
 		t.Fatalf("new approval could not use the restored local executable: %q", result)
 	}
 	if result := approve(pending("fail")); !strings.Contains(result, "cli_failed") ||

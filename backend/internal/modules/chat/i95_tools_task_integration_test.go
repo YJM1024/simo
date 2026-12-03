@@ -145,6 +145,25 @@ func waitI95ToolTask(t *testing.T, site *followupSite, id string, predicate func
 	return actual
 }
 
+func waitI95ApprovalResult(t *testing.T, mux *http.ServeMux, path string) map[string]any {
+	t.Helper()
+	deadline := time.NewTimer(35 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		receipt := sol30Object(t, fiveHTTP(t, mux, "GET", path, nil, http.StatusOK)["approval"])
+		if result := stringArg(receipt, "result"); result != "" {
+			return receipt
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("approved tool did not publish a result: %v", receipt)
+		case <-poll.C:
+		}
+	}
+}
+
 func TestIntegrationI95ToolsModelTokenBudgetPausesAndResumesBeforeSideEffects(t *testing.T) {
 	const output = "not-authorized-at-token-limit.txt"
 	model := llm.NewMockWithScripts(

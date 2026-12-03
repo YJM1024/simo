@@ -1826,11 +1826,7 @@ func (m *Module) ResolveToolConfirmation(ctx context.Context, resolution coretas
 	if resolution.Record == nil {
 		return coretask.ErrToolConfirmationChanged
 	}
-	input := ConfirmationInput{Decision: "cancel"}
-	if resolution.Approved {
-		input.Decision = "confirm"
-	}
-	_, _, err := m.confirmTask(ctx, resolution.TaskID, input, true, &resolution)
+	_, _, err := m.confirmTask(ctx, resolution.TaskID, ConfirmationInput{Decision: "confirm"}, true, &resolution)
 	return err
 }
 

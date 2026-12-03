@@ -52,7 +52,7 @@ func TestUnitToolConfirmationQueuesOnlyTheOwningAttemptAndCommitsItsApprovalOnce
 			}
 			calls := 0
 			err := u.ResolveToolConfirmation(u.ctx, coretask.ToolConfirmation{
-				TaskID: task.ID, SessionID: "main", Attempt: 1, Approved: true,
+				TaskID: task.ID, SessionID: "main", Attempt: 1,
 				Record: func(tx *sql.Tx) error {
 					if tx == nil {
 						t.Fatal("approval decision had no writer transaction")
@@ -101,7 +101,7 @@ func TestUnitToolConfirmationDoesNotResumeAManuallyPausedWorkflow(t *testing.T) 
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	u.mock.ExpectCommit()
 	resolution := &coretask.ToolConfirmation{TaskID: task.ID, SessionID: task.SessionID, Attempt: task.Attempt,
-		Approved: true, Record: func(*sql.Tx) error { return nil }}
+		Record: func(*sql.Tx) error { return nil }}
 	if err := u.commitTaskConfirmation(u.ctx, &task, nil, true, true, resolution); err != nil {
 		t.Fatal(err)
 	}

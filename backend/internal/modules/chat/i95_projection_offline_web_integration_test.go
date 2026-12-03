@@ -48,7 +48,6 @@ func TestIntegrationI95ProjectionOfflineWebTaskReadsReviewedSearchResultAfterTwo
 		"mode": "react", "title": "离线核对公开网页样例", "payload": "通过经批准的搜索与网页读取核对第二项模拟文档",
 	}, http.StatusCreated)
 	id := stringArg(sol30Object(t, i95ChatItems(t, accepted["tasks"], 1)[0]), "id")
-	taskPath := base + "/" + id
 	approve := func(tool string, requests int) (string, map[string]any) {
 		t.Helper()
 		pending := waitI95ToolTask(t, site, id, func(task coretask.Task) bool {
@@ -60,16 +59,13 @@ func TestIntegrationI95ProjectionOfflineWebTaskReadsReviewedSearchResultAfterTwo
 		if approval == "" || stored["status"] != "pending" || stored["tool"] != tool {
 			t.Fatalf("model operation was not held under its own approval: %v", stored)
 		}
-		result := fiveHTTP(t, mux, "POST", path+"?sessionId="+site.work, map[string]string{"decision": "allow_once"}, http.StatusOK)
+		decision := fiveHTTP(t, mux, "POST", path+"?sessionId="+site.work, map[string]string{"decision": "allow_once"}, http.StatusOK)
+		result := waitI95ApprovalResult(t, mux, path+"?sessionId="+site.work)
 		var payload map[string]any
-		if err := json.Unmarshal([]byte(stringArg(result, "result")), &payload); err != nil || result["status"] != "approved" {
+		if err := json.Unmarshal([]byte(stringArg(result, "result")), &payload); err != nil || decision["status"] != "approved" || result["status"] != "approved" {
 			t.Fatalf("approved offline operation did not produce a durable structured receipt: %+v (%v)", result, err)
 		}
 		return approval, payload
-	}
-	resume := func() {
-		t.Helper()
-		fiveHTTP(t, mux, "POST", taskPath+"/confirmation", map[string]string{"decision": "confirm"}, http.StatusOK)
 	}
 	searchID, search := approve("web_search", 1)
 	rows := i95ChatItems(t, search["results"], 10)
@@ -77,13 +73,11 @@ func TestIntegrationI95ProjectionOfflineWebTaskReadsReviewedSearchResultAfterTwo
 		sol30Object(t, rows[1])["url"] != selected || !strings.Contains(stringArg(sol30Object(t, rows[9]), "snippet"), query) || resolutions.Load() != 0 {
 		t.Fatalf("offline approval returned an incorrect ordered search receipt: %v", search)
 	}
-	resume()
 	fetchID, fetch := approve("web_fetch", 2)
 	if searchID == fetchID || fetch["status"] != float64(200) || fetch["url"] != selected || fetch["domain"] != "example.com" ||
 		!strings.Contains(stringArg(fetch, "text"), "公开页面正文") || resolutions.Load() == 0 {
 		t.Fatalf("offline document receipt did not refer to the selected item: %v", fetch)
 	}
-	resume()
 	finished := waitI95ToolTask(t, site, id, func(task coretask.Task) bool { return task.EndMessageID != "" })
 	requests := model.Requests()
 	if finished.Status != coretask.StatusDone || finished.Summary != summary || len(requests) != 3 {

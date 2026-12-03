@@ -179,17 +179,19 @@ func TestIntegrationP9GenericApprovalResumesTheOwningWorkflowAndReusesItsReceipt
 	if bytes, err := os.ReadFile(output); err != nil || string(bytes) != content {
 		t.Fatalf("workflow did not preserve the published bytes: %q (%v)", bytes, err)
 	}
-	var startCount, endCount, deliveries, documentApprovals, audited int
+	var startCount, endCount, deliveries, documentApprovals, audited, visibleReceipts int
 	if err := site.db.QueryRow(t.Context(), `SELECT
 		(SELECT COUNT(*) FROM messages WHERE task_id=? AND text LIKE '任务开始：%'),
 		(SELECT COUNT(*) FROM messages WHERE id=? AND session_id=? AND category='progress'),
 		(SELECT COUNT(*) FROM task_artifacts WHERE task_id=? AND name=?),
 		(SELECT COUNT(*) FROM approvals WHERE task_id=? AND task_attempt=1),
-		(SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.id')=?)`,
-		item.ID, done.EndMessageID, owner, item.ID, filename, item.ID, eventlog.TypeApprovalResolved, approvalID).
-		Scan(&startCount, &endCount, &deliveries, &documentApprovals, &audited); err != nil ||
-		startCount != 1 || endCount != 1 || deliveries != 1 || documentApprovals != 1 || audited != 1 {
-		t.Fatalf("workflow duplicated or misplaced a visible receipt: %d %d %d %d %d (%v)", startCount, endCount, deliveries, documentApprovals, audited, err)
+		(SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.id')=?),
+		(SELECT COUNT(*) FROM messages WHERE approval_id=? AND session_id=? AND category='progress')`,
+		item.ID, done.EndMessageID, owner, item.ID, filename, item.ID, eventlog.TypeApprovalResolved, approvalID, approvalID, owner).
+		Scan(&startCount, &endCount, &deliveries, &documentApprovals, &audited, &visibleReceipts); err != nil ||
+		startCount != 1 || endCount != 1 || deliveries != 1 || documentApprovals != 1 || audited != 1 || visibleReceipts != 1 {
+		t.Fatalf("workflow duplicated or misplaced a visible receipt: %d %d %d %d %d %d (%v)",
+			startCount, endCount, deliveries, documentApprovals, audited, visibleReceipts, err)
 	}
 	i95HTTP(t, site, "POST", approvalRoute+"?sessionId="+owner, argsHTTP, 409)
 }
@@ -206,7 +208,11 @@ func TestIntegrationP9TaskApprovalRespectsExplicitWorkflowPauseAndDenial(t *test
 					write := fmt.Sprintf(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"gated-write","type":"function","function":{"name":"write","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args)
 					i95ModelEvents(w, write, "[DONE]")
 				case 2:
-					i95ModelEvents(w, `{"choices":[{"delta":{"content":"审批确认后已保存文件。"}}]}`, "[DONE]")
+					summary := "审批确认后已保存文件。"
+					if denied {
+						summary = "用户拒绝了写入，保留原始数据。"
+					}
+					i95ModelEvents(w, fmt.Sprintf(`{"choices":[{"delta":{"content":%q}}]}`, summary), "[DONE]")
 				default:
 					http.Error(w, "unexpected extra execution", 500)
 				}
@@ -243,11 +249,16 @@ func TestIntegrationP9TaskApprovalRespectsExplicitWorkflowPauseAndDenial(t *test
 			i95HTTP(t, site, "POST", approvalRoute, map[string]string{"decision": decision}, 200)
 			file := filepath.Join(site.sandbox.Workspace, filename)
 			if denied {
-				i95AwaitWithin(t, "拒绝后的工作流收口", 35*time.Second, func() bool { return readWorkflow().Status == "failed" })
+				waiting := readWorkflow()
+				if waiting.Status != "paused" || waiting.Tasks[0].WaitingReason != "confirmation" || requests.Load() != 1 {
+					t.Fatalf("denying a tool also settled the separate task confirmation: %+v", waiting)
+				}
+				i95HTTP(t, site, "POST", "/api/sessions/main/tasks/"+task.ID+"/confirmation", map[string]string{"decision": "confirm"}, 200)
+				i95AwaitWithin(t, "工作流读取用户拒绝的回执并完成", 35*time.Second, func() bool { return readWorkflow().Status == "done" })
 				finished := readWorkflow().Tasks[0]
-				if finished.Status != "failed" || finished.Outcome != "cancelled_by_user" || finished.EndMessageID == "" ||
-					finished.WaitingReason != "" || requests.Load() != 1 {
-					t.Fatalf("denial did not settle the task without starting its tool: %+v", finished)
+				if finished.Status != "done" || finished.Outcome != "success" || finished.EndMessageID == "" ||
+					finished.WaitingReason != "" || requests.Load() != 2 {
+					t.Fatalf("task did not continue from the denial without performing the requested tool: %+v", finished)
 				}
 				if _, err := os.Stat(file); !os.IsNotExist(err) {
 					t.Fatalf("a denied approval created output: %v", err)

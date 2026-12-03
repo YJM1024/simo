@@ -241,6 +241,7 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 	}
 	status, state, result := "approved", "executing", ""
 	boundTask := approval.taskID != ""
+	resumeTask := boundTask && decision != "deny"
 	switch {
 	case decision == "deny":
 		status, state, result = "denied", "done", "denied by user"
@@ -259,6 +260,17 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 	}
 	now := clock.NowUnixMilli()
 	record := func(tx *sql.Tx) error {
+		if boundTask && !resumeTask {
+			var current bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks
+				WHERE id=? AND session_id=? AND attempt=? AND status='running' AND waiting_reason='confirmation')`,
+				approval.taskID, approval.SessionID, approval.taskAttempt).Scan(&current); err != nil {
+				return err
+			}
+			if !current {
+				return coretask.ErrToolConfirmationChanged
+			}
+		}
 		query := `UPDATE approvals SET status=?,result=?,decision=?,decided_at=?,decided_by=?,dispatch_state=?
 			WHERE id=? AND status='pending' AND (expires_at=0 OR expires_at>?)`
 		values := []any{status, result, decision, now, actor, state, id, now}
@@ -283,25 +295,25 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 		}
 		return nil
 	}
-	if boundTask {
+	if resumeTask {
 		confirmation, ok := m.taskSvc.(coretask.ToolConfirmationService)
 		if !ok {
 			return Approval{}, &actionError{Code: "APPROVAL_NOT_PENDING", Message: "该任务的审批状态不可用", Status: http.StatusConflict}
 		}
 		err = confirmation.ResolveToolConfirmation(ctx, coretask.ToolConfirmation{
 			TaskID: approval.taskID, SessionID: approval.SessionID, Attempt: approval.taskAttempt,
-			Approved: decision != "deny", Record: record,
+			Record: record,
 		})
-		if errors.Is(err, coretask.ErrToolConfirmationChanged) {
-			return Approval{}, &actionError{Code: "APPROVAL_NOT_PENDING", Message: err.Error(), Status: http.StatusConflict}
-		}
 	} else {
 		err = m.store.Write(ctx, record)
+	}
+	if errors.Is(err, coretask.ErrToolConfirmationChanged) {
+		return Approval{}, &actionError{Code: "APPROVAL_NOT_PENDING", Message: "该任务已结束或已进入另一次尝试", Status: http.StatusConflict}
 	}
 	if err != nil {
 		return Approval{}, err
 	}
-	if !boundTask && decision != "deny" {
+	if !resumeTask && decision != "deny" {
 		result = m.executeApprovedTool(approval.Tool, args, approval.Sandbox, approval.SessionID, approval.deliveryTaskID)
 		if err := m.finishApproval(ctx, id, result); err != nil {
 			return Approval{}, err
@@ -309,7 +321,7 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 	}
 	approval.Status, approval.Decision, approval.Result, approval.DecidedAt, approval.DecidedBy = status, decision, result, now, actor
 	m.auditEvent(ctx, eventlog.TypeApprovalResolved, map[string]any{"id": approval.ID, "sessionId": approval.SessionID, "tool": approval.Tool, "decision": decision, "status": status, "effectiveSandbox": approval.Sandbox, "approvedSandbox": approval.Sandbox, "requestedSandbox": stringArg(args, "sandbox_permissions")})
-	if !boundTask {
+	if !resumeTask {
 		m.appendApprovalReport(ctx, approval, status, result)
 	}
 	return approval, nil

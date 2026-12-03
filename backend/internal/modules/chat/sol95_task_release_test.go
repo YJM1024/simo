@@ -109,7 +109,7 @@ func TestUnitSol95ReadyTaskApprovalSurfacesValidationAndCompletionFailure(t *tes
 			request := coreTask.Task{ID: "task", SessionID: "owner", Attempt: 2}
 			f.m.perms.set("owner", permissionSettings{Sandbox: sandboxReadOnly, Approval: approvalNever})
 			expectApprovalDispatch(f, request, approvalDispatchRows().
-				AddRow("receipt", tool, tc.raw, sandboxWorkspaceWrite, "approved", "", "ready"))
+				AddRow("receipt", tool, tc.raw, sandboxWorkspaceWrite, "approved", "", "ready", "task_confirmation"))
 			f.sql.ExpectBegin()
 			claim := f.sql.ExpectExec("UPDATE approvals SET dispatch_state='executing'").WithArgs("receipt")
 			if !tc.changed {

@@ -180,7 +180,6 @@ var ErrToolConfirmationChanged = errors.New("任务审批已失效或该执行�
 type ToolConfirmation struct {
 	TaskID, SessionID string
 	Attempt           int
-	Approved          bool
 	Record            func(*sql.Tx) error
 }
 

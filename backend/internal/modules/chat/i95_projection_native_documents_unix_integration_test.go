@@ -76,11 +76,12 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 			originalTask := submit(report)
 			waiting := i95WaitNativeDocumentTask(t, site, originalTask, func(task coretask.Task) bool { return task.WaitingReason == "confirmation" })
 			approval := i95ApprovalIDForTaskAttempt(t, site, originalTask, waiting.Attempt)
-			approved := fiveHTTP(t, mux, "POST", "/api/approvals/"+approval+"?sessionId="+site.work, map[string]string{"decision": "allow_session"}, http.StatusOK)
-			if approved["status"] != "approved" || !strings.Contains(stringArg(approved, "result"), `"artifact"`) {
-				t.Fatalf("native user approval did not generate the first actual delivery: %v", approved)
+			approvalPath := "/api/approvals/" + approval + "?sessionId=" + site.work
+			decision := fiveHTTP(t, mux, "POST", approvalPath, map[string]string{"decision": "allow_session"}, http.StatusOK)
+			if result := waitI95ApprovalResult(t, mux, approvalPath); decision["status"] != "approved" ||
+				result["status"] != "approved" || !strings.Contains(stringArg(result, "result"), `"artifact"`) {
+				t.Fatalf("native user approval did not generate the first actual delivery: %v", result)
 			}
-			fiveHTTP(t, mux, "POST", base+"/"+originalTask+"/confirmation", map[string]string{"decision": "confirm"}, http.StatusOK)
 			originalDone := i95WaitNativeDocumentTask(t, site, originalTask, func(task coretask.Task) bool { return task.EndMessageID != "" })
 			if originalDone.Status != coretask.StatusDone || originalDone.Summary != "原始凭证已生成。" {
 				t.Fatalf("original document task did not complete: %+v", originalDone)
