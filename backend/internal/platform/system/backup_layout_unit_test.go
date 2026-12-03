@@ -92,6 +92,37 @@ func TestUnitP8BackupLayoutHonorsTheFilesystemIdentityOfCaseVariants(t *testing.
 	}
 }
 
+func TestUnitP8BackupLayoutHandlesConfiguredRootsExceedingLegacyPathLimits(t *testing.T) {
+	cfg := unitRecoveryConfig(t)
+	root := cfg.Home
+	for len(root) < 290 {
+		root = filepath.Join(root, "configured-local-records-"+strings.Repeat("x", 24))
+	}
+	cfg.WorkspaceDir = filepath.Join(root, "workspace")
+	cfg.ArtifactsDir = filepath.Join(root, "artifacts")
+	for _, directory := range []string{cfg.WorkspaceDir, cfg.ArtifactsDir} {
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolved, err := backupLayout(cfg)
+	if err != nil || len(resolved) != 3 {
+		t.Fatalf("configured long directory layout could not be bound: %v (%v)", resolved, err)
+	}
+	for index, input := range []string{cfg.WorkspaceDir, cfg.ArtifactsDir} {
+		original, sourceErr := os.Stat(input)
+		canonical, targetErr := os.Stat(resolved[index])
+		if sourceErr != nil || targetErr != nil || !os.SameFile(original, canonical) {
+			t.Fatalf("canonical long directory does not identify the configured directory: %q versus %q (%v, %v)",
+				input, resolved[index], sourceErr, targetErr)
+		}
+	}
+	cfg.DBPath = filepath.Join(cfg.WorkspaceDir, "simo.db")
+	if _, err := backupLayout(cfg); err == nil || !strings.Contains(err.Error(), "数据库必须位于") {
+		t.Fatalf("a future database inside a long workspace was not rejected: %v", err)
+	}
+}
+
 func TestUnitP8RecoveryPreservesInterruptedJournalWhenStorageWasReconfigured(t *testing.T) {
 	home := t.TempDir()
 	cfg := config.Config{Home: home, DBPath: filepath.Join(home, "simo.db"),
