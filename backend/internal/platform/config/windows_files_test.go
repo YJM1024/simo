@@ -6,7 +6,9 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -181,4 +183,47 @@ func TestIntegrationWindowsHomeMigrationPublishesACompleteSnapshotAndRetainsLega
 		t.Fatalf("transient WAL file was copied separately: %v", err)
 	}
 	assertSQLiteReceipt(database)
+}
+
+func TestIntegrationWindowsStartupReportsAndRecoversFromReadOnlyArtifactsDirectory(t *testing.T) {
+	base := t.TempDir()
+	artifacts := filepath.Join(base, "artifacts")
+	if err := os.MkdirAll(artifacts, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(artifacts, "operator-note.txt")
+	if err := os.WriteFile(marker, []byte("keep this operator note"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	username := os.Getenv("USERNAME")
+	if username == "" {
+		t.Fatal("Windows test runner has no USERNAME for scoped ACL fixture")
+	}
+	setDeny := exec.Command("icacls.exe", artifacts, "/deny", username+":(W)")
+	if output, err := setDeny.CombinedOutput(); err != nil {
+		t.Fatalf("apply isolated artifact write denial: %v: %s", err, output)
+	}
+	removeDeny := func() {
+		t.Helper()
+		if output, err := exec.Command("icacls.exe", artifacts, "/remove:d", username).CombinedOutput(); err != nil {
+			t.Fatalf("restore isolated artifact ACL: %v: %s", err, output)
+		}
+	}
+	t.Cleanup(removeDeny)
+	t.Setenv("SIMO_HOME", base)
+	t.Setenv("SIMO_CONFIG", "")
+	args := []string{"-model", "mock", "-addr", "127.0.0.1:0"}
+	if _, err := Parse(args); err == nil || !strings.Contains(err.Error(), "SIMO_HOME 不可写") {
+		t.Fatalf("startup did not report the read-only artifacts directory: %v", err)
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "keep this operator note" {
+		t.Fatalf("failed startup altered existing operator data: %q (%v)", got, err)
+	}
+	removeDeny()
+	if cfg, err := Parse(args); err != nil || cfg.Home != base || cfg.ArtifactsDir != artifacts {
+		t.Fatalf("startup did not recover after fixing directory permissions: %#v (%v)", cfg, err)
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "keep this operator note" {
+		t.Fatalf("recovered startup altered existing operator data: %q (%v)", got, err)
+	}
 }
