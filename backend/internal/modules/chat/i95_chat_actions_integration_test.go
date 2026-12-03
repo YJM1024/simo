@@ -213,12 +213,33 @@ func TestIntegrationWorkflowActionPreservesItsTypedPlan(t *testing.T) {
 		t.Helper()
 		return i95ChatObjectAction(t, mux, "permission.approve", map[string]any{"id": id, "sessionId": owner, "decision": "allow_once"})
 	}
-	invalid := open(`{"title":`)
-	failed := approve(invalid)
-	if failed["approvalId"] != invalid || !strings.Contains(stringArg(failed, "result"), "无法解析工作流计划") {
-		t.Fatalf("invalid plan produced the wrong approval result: %v", failed)
+	const countWorkflows = "SELECT COUNT(*) FROM workflows WHERE session_id=?"
+	toggle := "/api/capabilities/workflow.start"
+	p9Request(t, mux, "PUT", toggle, map[string]any{"enabled": false}, 200)
+	blocked := fiveHTTP(t, mux, "POST", start, map[string]any{"sessionId": owner, "plan": map[string]any{"title": "Blocked workflow"}}, 403)
+	if blocked["code"] != "capability_disabled" {
+		t.Fatalf("disabled workflow action produced the wrong response: %v", blocked)
 	}
-	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM workflows WHERE session_id=?", 0, owner)
+	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM approvals WHERE session_id=?", 0, owner)
+	assertDeliveryCount(t, m, countWorkflows, 0, owner)
+	p9Request(t, mux, "PUT", toggle, map[string]any{"enabled": true}, 200)
+
+	for _, invalid := range []struct {
+		plan any
+		want string
+	}{
+		{`{"title":`, "无法解析工作流计划"},
+		{true, "plan 必须是 JSON 对象或文本"},
+		{map[string]any{"tasks": []any{}}, "工作流至少需要一个任务"},
+		{map[string]any{"tasks": []map[string]any{{"title": "Broken dependency", "dependsOn": []string{"absent"}}}}, "依赖不存在"},
+	} {
+		id := open(invalid.plan)
+		failed := approve(id)
+		if failed["approvalId"] != id || !strings.Contains(stringArg(failed, "result"), invalid.want) {
+			t.Fatalf("invalid plan %+v produced the wrong approval result: %v", invalid.plan, failed)
+		}
+		assertDeliveryCount(t, m, countWorkflows, 0, owner)
+	}
 	id := open(map[string]any{"title": "Nested title", "tasks": []map[string]string{{"title": "Typed input task"}}})
 	result := approve(id)
 	if result["approvalId"] != id {

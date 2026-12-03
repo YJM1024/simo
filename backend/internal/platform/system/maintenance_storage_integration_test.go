@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"simo/internal/core/eventlog"
+	"simo/internal/platform/sqlite"
 )
 
 func TestIntegrationP8ConfirmationAndCancellationCanRecoverFromBlockedPendingStorage(t *testing.T) {
@@ -77,6 +78,45 @@ func TestIntegrationP8ConfirmationAndCancellationCanRecoverFromBlockedPendingSto
 		count(CASE WHEN json_extract(payload,'$.action')='backup.cancel' THEN 1 END)
 		FROM events WHERE type='system.backup.staged'`).Scan(&staged, &cancelled); err != nil || staged != 1 || cancelled != 1 {
 		t.Fatalf("failed and repeated confirmation changed audit count: %d staged, %d cancelled (%v)", staged, cancelled, err)
+	}
+}
+
+func TestIntegrationP8PendingRestoreRepairsAMissingDatabase(t *testing.T) {
+	home := t.TempDir()
+	fixture := openSystemFixture(t, home, false)
+	const backups = "/api/system/backups"
+	writeSystemData(t, fixture, "recoverable project")
+	created := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, backups, nil, 201)).Backup
+	download := backups + "/" + created.ID + "/download"
+	archive := fixture.call(t, http.MethodGet, download, nil, 200).Body.Bytes()
+	writeSystemData(t, fixture, "later project data")
+	fixture.call(t, http.MethodPost, backups+"/"+created.ID+"/restore", []byte(`{"confirm":true}`), 202)
+	if err := fixture.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	displaced := filepath.Join(t.TempDir(), "displaced.sqlite")
+	if err := os.Rename(fixture.cfg.DBPath, displaced); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := openSystemFixture(t, home, true)
+	assertSystemData(t, restarted, "recoverable project")
+	reply := decodeSystem[systemBackupResponse](t, restarted.call(t, http.MethodGet, backups, nil, 200))
+	if reply.Pending != nil || reply.LastResult == nil || !reply.LastResult.Success ||
+		reply.LastResult.ID != created.ID || len(reply.Backups) != 1 || reply.Backups[0].ID != created.ID {
+		t.Fatalf("restoring a missing database changed the archive inventory or did not commit: %+v", reply)
+	}
+	if rebuilt := restarted.call(t, http.MethodGet, download, nil, 200).Body.Bytes(); !bytes.Equal(archive, rebuilt) {
+		t.Fatal("the restore changed the verified backup archive")
+	}
+	original, err := sqlite.Open(displaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer original.Close()
+	var value string
+	if err := original.QueryRow(t.Context(), "SELECT body FROM notes WHERE id=1").Scan(&value); err != nil || value != "later project data" {
+		t.Fatalf("restore lost the displaced database contents: %q (%v)", value, err)
 	}
 }
 
