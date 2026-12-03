@@ -25,13 +25,7 @@ func TestUnitP8BackupLayoutResolvesMissingTargetsUnderExistingWorkspaceAlias(t *
 		t.Fatalf("independent missing roots were unusable: %v (%v)", resolved, err)
 	}
 	link := filepath.Join(home, "alias")
-	if runtime.GOOS == "windows" {
-		if output, err := exec.Command("cmd", "/c", "mklink", "/J", link, workspace).CombinedOutput(); err != nil {
-			t.Fatalf("fixture junction: %v: %s", err, output)
-		}
-	} else if err := os.Symlink(workspace, link); err != nil {
-		t.Fatal(err)
-	}
+	joinP8StorageAlias(t, link, workspace)
 	cfg.ArtifactsDir = filepath.Join(link, "later", "reports")
 	if roots, err := backupLayout(cfg); err == nil || !strings.Contains(err.Error(), "彼此独立") {
 		t.Fatalf("a missing root bypassed overlap checks through an alias: %v (%v)", roots, err)
@@ -40,6 +34,42 @@ func TestUnitP8BackupLayoutResolvesMissingTargetsUnderExistingWorkspaceAlias(t *
 	cfg.DBPath = filepath.Join(link, "new-parent", "simo.db")
 	if _, err := backupLayout(cfg); err == nil || !strings.Contains(err.Error(), "数据库必须位于") {
 		t.Fatalf("a future database lease inside an alias was accepted: %v", err)
+	}
+}
+
+func TestUnitP8RecoveryBindsDescendantsOfAliasesToTheirPhysicalTarget(t *testing.T) {
+	cfg := unitRecoveryConfig(t)
+	first := filepath.Join(cfg.Home, "first-volume")
+	second := filepath.Join(cfg.Home, "second-volume")
+	for _, root := range []string{first, second} {
+		if err := os.MkdirAll(filepath.Join(root, "workspace"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alias := filepath.Join(cfg.Home, "configured-volume")
+	joinP8StorageAlias(t, alias, first)
+	cfg.WorkspaceDir = filepath.Join(alias, "workspace")
+	initial, err := backupLayout(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	joinP8StorageAlias(t, alias, second)
+	if err := NewRecovery(cfg).matchLayout(initial); err == nil || !strings.Contains(err.Error(), "自确认恢复以来已变化") {
+		t.Fatalf("changing a junction target silently rebound recovery to different data: %v", err)
+	}
+}
+
+func joinP8StorageAlias(t *testing.T, link, target string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if output, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+			t.Fatalf("fixture junction: %v: %s", err, output)
+		}
+	} else if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
 	}
 }
 

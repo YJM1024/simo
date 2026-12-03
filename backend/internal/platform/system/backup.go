@@ -122,7 +122,7 @@ func resolvedBackupPath(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resolved, err := filepath.EvalSymlinks(absolute)
+	resolved, err := resolveExistingBackupPath(absolute)
 	if !errors.Is(err, os.ErrNotExist) {
 		return resolved, err
 	}
