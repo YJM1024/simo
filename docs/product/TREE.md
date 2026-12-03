@@ -75,13 +75,13 @@ mindmap
 | [`P4`](#p4) | 文件与交付物 | `FILE` | 5 | 6 | 1 | 5 | 0 | [spec](../../specs/product/P4-FILE/spec.md) | [test](../../specs/test/P4-FILE/test-plan.md) |
 | [`P5`](#p5) | 记忆 | `MEM` | 3 | 6 | 0 | 5 | 1 | [spec](../../specs/product/P5-MEM/spec.md) | [test](../../specs/test/P5-MEM/test-plan.md) |
 | [`P6`](#p6) | 团队与智能体 | `TEAM` | 4 | 6 | 6 | 0 | 0 | [spec](../../specs/product/P6-TEAM/spec.md) | [test](../../specs/test/P6-TEAM/test-plan.md) |
-| [`P7`](#p7) | 调度 | `SCHED` | 4 | 5 | 0 | 4 | 1 | [spec](../../specs/product/P7-SCHED/spec.md) | [test](../../specs/test/P7-SCHED/test-plan.md) |
+| [`P7`](#p7) | 调度 | `SCHED` | 4 | 5 | 5 | 0 | 0 | [spec](../../specs/product/P7-SCHED/spec.md) | [test](../../specs/test/P7-SCHED/test-plan.md) |
 | [`P8`](#p8) | 设置与系统 | `SET`/`SYS` | 5 | 12 | 1 | 8 | 3 | [spec](../../specs/product/P8-SET/spec.md) | [test](../../specs/test/P8-SET/test-plan.md) |
 | [`P9`](#p9) | 工具与能力 | `TOOL` | 4 | 7 | 0 | 4 | 3 | [spec](../../specs/product/P9-TOOL/spec.md) | [test](../../specs/test/P9-TOOL/test-plan.md) |
-| [`P10`](#p10) | 指标 | `METRIC` | 3 | 6 | 3 | 2 | 1 | [spec](../../specs/product/P10-METRIC/spec.md) | [test](../../specs/test/P10-METRIC/test-plan.md) |
+| [`P10`](#p10) | 指标 | `METRIC` | 3 | 6 | 6 | 0 | 0 | [spec](../../specs/product/P10-METRIC/spec.md) | [test](../../specs/test/P10-METRIC/test-plan.md) |
 | **合计** | — | 12 个技术域码 | **41** | **73** | **25** | **35** | **13** | **10/10** | **10/10** |
 
-> 2026-11-28 新增 `PRD-CONV-011`，仍归 P1 现有“会话内任务与编排”。全树为 **10 域、41 个 L2、73 个 L3**。逐行登记的实现状态为 **25 / 35 / 13**（已实现 / 部分实现 / 未实现），验收覆盖为 **13 / 37 / 23**（完整 / 部分 / 缺口）。P1 的 14 项中已有 13 项覆盖，新增 1 项待实现。
+> 2026-12-04 P7/P10 实现状态更新：P7 为 5/0/0、P10 为 6/0/0（implemented / partial / unimplemented）；对应真浏览器 AC 分别为 10/10、12/12 full。追溯覆盖仍为 P7 0/4/1、P10 0/5/1，需完整产物链后再升级。更新后全树实现状态为 **33 / 29 / 11**，追溯覆盖仍为 **13 / 37 / 23**。P1 的 14 项中已有 13 项覆盖，新增 1 项待实现。
 >
 > P2 的 R5 历史记录为 31 条 AC 通过。11 月 27 日的后续复核把六项分为四项已实现、两项部分实现（TASK-004、TASK-006）。[未实现清单](BACKLOG.md)已按复核移出三个旧项，加入 CONV-011 后实际登记 13 项。上表采用复核后的实现状态。[复核明细](SPEC-GAP.md#domain-task) · [R5 原始记录](../../specs/speckit/task-domain/evidence.md)
 
@@ -312,26 +312,26 @@ mindmap
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SCHED-001` | 定时任务 CRUD | P1 | `partial` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-001) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-001](../../specs/test/P7-SCHED/test-plan.md#tc-p7-001) |
-| `PRD-SCHED-002` | 列表与下次运行时间 | P1 | `partial` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-002) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-002](../../specs/test/P7-SCHED/test-plan.md#tc-p7-002) |
+| `PRD-SCHED-001` | 定时任务 CRUD | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-001) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-001](../../specs/test/P7-SCHED/test-plan.md#tc-p7-001) |
+| `PRD-SCHED-002` | 列表与下次运行时间 | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-002) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-002](../../specs/test/P7-SCHED/test-plan.md#tc-p7-002) |
 
 #### L2 · 执行与幂等
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SCHED-003` | 立即运行与幂等 | P1 | `partial` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-003) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-003](../../specs/test/P7-SCHED/test-plan.md#tc-p7-003) |
+| `PRD-SCHED-003` | 立即运行与幂等 | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-003) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-003](../../specs/test/P7-SCHED/test-plan.md#tc-p7-003) |
 
 #### L2 · 规则与时区
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SCHED-004` | 重复规则与时区 | P1 | `partial` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-004) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-004](../../specs/test/P7-SCHED/test-plan.md#tc-p7-004) |
+| `PRD-SCHED-004` | 重复规则与时区 | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-004) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-004](../../specs/test/P7-SCHED/test-plan.md#tc-p7-004) |
 
 #### L2 · 失败与通知
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SCHED-005` | 失败·重试·通知 | P2 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-005) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-005](../../specs/test/P7-SCHED/test-plan.md#tc-p7-005) |
+| `PRD-SCHED-005` | 失败·重试·通知 | P2 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-005) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-005](../../specs/test/P7-SCHED/test-plan.md#tc-p7-005) |
 
 ### P8 · 设置与系统
 <a id="p8"></a>
@@ -417,13 +417,13 @@ mindmap
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
 | `PRD-METRIC-001` | 系统性能指标 | P1 | `implemented` | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-001) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [M1](../m1-contract.md) | — | [TC-P10-001](../../specs/test/P10-METRIC/test-plan.md#tc-p10-001) |
-| `PRD-METRIC-002` | 任务质量指标 | P1 | `partial` | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-002) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [M18](../m18-contract.md) | — | [TC-P10-002](../../specs/test/P10-METRIC/test-plan.md#tc-p10-002) |
+| `PRD-METRIC-002` | 任务质量指标 | P1 | `implemented` | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-002) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [M18](../m18-contract.md) | — | [TC-P10-002](../../specs/test/P10-METRIC/test-plan.md#tc-p10-002) |
 
 #### L2 · 延迟与窗口
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-METRIC-003` | 延迟 p50/p90 | P1 | `partial` | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-003) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [M1](../m1-contract.md) | — | [TC-P10-003](../../specs/test/P10-METRIC/test-plan.md#tc-p10-003) |
+| `PRD-METRIC-003` | 延迟 p50/p90 | P1 | `implemented` | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-003) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [M1](../m1-contract.md) | — | [TC-P10-003](../../specs/test/P10-METRIC/test-plan.md#tc-p10-003) |
 | `PRD-METRIC-004` | 7/30 天窗口与 partial | P1 | `implemented` | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-004) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [M1](../m1-contract.md) | — | [TC-P10-004](../../specs/test/P10-METRIC/test-plan.md#tc-p10-004) |
 
 #### L2 · 明细与导出
@@ -431,7 +431,7 @@ mindmap
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
 | `PRD-METRIC-005` | 明细表与口径说明 | P1 | `implemented` | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-005) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [M1](../m1-contract.md) | — | [TC-P10-005](../../specs/test/P10-METRIC/test-plan.md#tc-p10-005) |
-| `PRD-METRIC-006` | 导出·对比·告警 | P2 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-006) | — | — | — | [TC-P10-006](../../specs/test/P10-METRIC/test-plan.md#tc-p10-006) |
+| `PRD-METRIC-006` | 导出·对比·告警 | P2 | `implemented` | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-006) | — | — | — | [TC-P10-006](../../specs/test/P10-METRIC/test-plan.md#tc-p10-006) |
 
 
 ## 4. 域边界

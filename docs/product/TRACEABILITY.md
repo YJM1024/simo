@@ -136,11 +136,11 @@
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
-| `PRD-SCHED-001` | 定时任务 CRUD | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-001](../../specs/test/P7-SCHED/test-plan.md#tc-p7-001) | `partial` | once/pause/run-now 测试 pass；完整 CRUD/分页/权限未测。 |
-| `PRD-SCHED-002` | 列表与下次运行时间 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-002](../../specs/test/P7-SCHED/test-plan.md#tc-p7-002) | `partial` | next-run 测试 pass；时区口径未产品化。 |
-| `PRD-SCHED-003` | 立即运行与幂等 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-003](../../specs/test/P7-SCHED/test-plan.md#tc-p7-003) | `partial` | run-now/事件测试 pass；幂等/并发未测。 |
-| `PRD-SCHED-004` | 重复规则与时区 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-004](../../specs/test/P7-SCHED/test-plan.md#tc-p7-004) | `partial` | 非法 cron/next-run 测试 pass；DST/时区未测。 |
-| `PRD-SCHED-005` | 失败·重试·通知 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-005](../../specs/test/P7-SCHED/test-plan.md#tc-p7-005) | `gap` | 失败重试/通知未实现；无测试。 |
+| `PRD-SCHED-001` | 定时任务 CRUD | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-001](../../specs/test/P7-SCHED/test-plan.md#tc-p7-001) | `partial` | AC-SCHED-001-01/02 真浏览器全通过（468cc86）；追溯六类产物未齐。 |
+| `PRD-SCHED-002` | 列表与下次运行时间 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-002](../../specs/test/P7-SCHED/test-plan.md#tc-p7-002) | `partial` | AC-SCHED-002-01/02 真浏览器全通过（468cc86）；追溯六类产物未齐。 |
+| `PRD-SCHED-003` | 立即运行与幂等 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-003](../../specs/test/P7-SCHED/test-plan.md#tc-p7-003) | `partial` | AC-SCHED-003-01/02 真浏览器全通过，含不同毫秒重复触发幂等（468cc86）；追溯产物未齐。 |
+| `PRD-SCHED-004` | 重复规则与时区 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-004](../../specs/test/P7-SCHED/test-plan.md#tc-p7-004) | `partial` | AC-SCHED-004-01/02 真浏览器全通过（468cc86）；DST 专项及追溯产物仍待补。 |
+| `PRD-SCHED-005` | 失败·重试·通知 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-005](../../specs/test/P7-SCHED/test-plan.md#tc-p7-005) | `gap` | AC-SCHED-005-01/02 真浏览器全通过，含跨页面/重启回读（468cc86）；开发产物未签收，保留 gap。 |
 ### P8 · 设置与系统
 <a id="p8"></a>
 
@@ -175,12 +175,12 @@
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
-| `PRD-METRIC-001` | 系统性能指标 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-001](../../specs/test/P10-METRIC/test-plan.md#tc-p10-001) | `partial` | 指标口径只存在于仪表盘文档。 |
-| `PRD-METRIC-002` | 任务质量指标 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-002](../../specs/test/P10-METRIC/test-plan.md#tc-p10-002) | `partial` | 完成率/一次完成/返工数据不全；无产品 AC。 |
-| `PRD-METRIC-003` | 延迟 p50/p90 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-003](../../specs/test/P10-METRIC/test-plan.md#tc-p10-003) | `partial` | TTFT/耗时分位数未完整采集；无延迟口径测试。 |
-| `PRD-METRIC-004` | 7/30 天窗口与 partial | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-004](../../specs/test/P10-METRIC/test-plan.md#tc-p10-004) | `partial` | 时区/今日未完整已有实现但无产品级 AC。 |
-| `PRD-METRIC-005` | 明细表与口径说明 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-005](../../specs/test/P10-METRIC/test-plan.md#tc-p10-005) | `partial` | 口径变更流程未定义。 |
-| `PRD-METRIC-006` | 导出·对比·告警 | [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-006](../../specs/test/P10-METRIC/test-plan.md#tc-p10-006) | `gap` | 未实现；无导出/告警测试。 |
+| `PRD-METRIC-001` | 系统性能指标 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-001](../../specs/test/P10-METRIC/test-plan.md#tc-p10-001) | `partial` | AC-METRIC-001-01/02 真浏览器全通过（e25e694）；完整追溯产物未齐。 |
+| `PRD-METRIC-002` | 任务质量指标 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-002](../../specs/test/P10-METRIC/test-plan.md#tc-p10-002) | `partial` | AC-METRIC-002-01/02 真浏览器全通过并核对真实分子分母（e25e694）；完整追溯产物未齐。 |
+| `PRD-METRIC-003` | 延迟 p50/p90 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-003](../../specs/test/P10-METRIC/test-plan.md#tc-p10-003) | `partial` | AC-METRIC-003-01/02 真浏览器全通过，含真实分位样本及错误恢复（e25e694）；完整追溯产物未齐。 |
+| `PRD-METRIC-004` | 7/30 天窗口与 partial | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-004](../../specs/test/P10-METRIC/test-plan.md#tc-p10-004) | `partial` | AC-METRIC-004-01/02 真浏览器全通过，含 7/30 天、键盘/窄屏（e25e694）；完整追溯产物未齐。 |
+| `PRD-METRIC-005` | 明细表与口径说明 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-005](../../specs/test/P10-METRIC/test-plan.md#tc-p10-005) | `partial` | AC-METRIC-005-01/02 真浏览器全通过，含错误隐藏旧数据与恢复（e25e694）；完整追溯产物未齐。 |
+| `PRD-METRIC-006` | 导出·对比·告警 | [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-006](../../specs/test/P10-METRIC/test-plan.md#tc-p10-006) | `gap` | AC-METRIC-006-01/02 真浏览器全通过，含真实 CSV/告警与阈值持久化（e25e694）；开发产物未签收，保留 gap。 |
 
 ## 4. 历史 FE/COMP 变更映射
 

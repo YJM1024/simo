@@ -1,10 +1,20 @@
 # P10 · 指标 测试计划
 
-状态：**active（2026-11-20 执行证据回写；用例 0 pass / 8 partial / 1 missing）** — 覆盖口径见 §1、§4；pass 只表示该用例的断言已执行，不表示 PRD 的 AC 全覆盖。
+状态：**执行证据已回写（2026-12-04；PRD 场景 6/6 pass，域级边界 3 partial；AC 12/12 full）** — AC 执行率与追溯覆盖率分开统计；追溯覆盖仍为 0 covered / 5 partial / 1 gap。
 > 产品域 spec：[`../../product/P10-METRIC/spec.md`](../../product/P10-METRIC/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
 
-<!-- EVIDENCE-SUMMARY-20261120 -->
-> **2026-11-20 证据汇总**：本域 9 个用例，**pass 0 / partial 8 / missing 1**；PRD 覆盖仍 **0 covered / 5 partial / 1 gap**。前端 `cd frontend && npm test`（**69/69 PASS**）、CDP `npm run test:e2e:cdp`（**11/11**，5 次）与后端 **223/223 PASS** 的交集；命令/环境见 [EVIDENCE](../../../docs/testing/EVIDENCE-20261120.md) 与 [BACKEND-EVIDENCE](../../../docs/testing/BACKEND-EVIDENCE-20261120.md)。
+<!-- EVIDENCE-SUMMARY-20261204 -->
+> **2026-12-04 独立真实浏览器证据**：macOS Chrome 158 对 `e25e69480ae6fa7ed1df86c54447dbfa39c07473` 执行 12 条 AC，**12/12 passed、12/12 scope=full**，18 张截图；真实任务/消息样本、p50/p90、7/30 天对比、告警阈值持久化与 CSV 下载均已回读。证据：[`P10 report`](../../../验收记录/司墨后五域-20261203/qa/schedules-metrics-independent.5ZFcxc/browser/p10/report.json)，真实 CSV 同目录。PRD 场景用例 **6 pass / 0 partial / 0 missing**；域级边界 **0 pass / 3 partial / 0 missing**。追溯覆盖仍 **0 covered / 5 partial / 1 gap**，因为完整 CHANGE / 开发契约等产物尚未全部签收。
+
+| PRD / AC | 真实浏览器结果 | 证据定位 |
+|---|---|---|
+| METRIC-001-01/02 | full / full | 空窗口、真实指标、服务错/403/离线与恢复；`p10-001`, `004`, `011`–`014` |
+| METRIC-002-01/02 | full / full | 完成/取消任务真实分子分母及零样本边界；`p10-005`, `010` |
+| METRIC-003-01/02 | full / full | 回复与 TTFT 真实 p50/p90、错误/403/离线与重试；`p10-006`, `011`–`013` |
+| METRIC-004-01/02 | full / full | 7d/30d 切换、时区、今日 partial、375px 与键盘；`p10-004`, `007`, `015` |
+| METRIC-005-01/02 | full / full | 明细真实样本、失败隐藏旧数据、重试恢复；`p10-008`, `016`–`017` |
+| METRIC-006-01/02 | full / full | CSV 下载、真实窗口比较、真实阈值告警持久化、禁止错误/403 导出；`p10-009`, `018` |
+| 截图与 CSV | — | `qa/schedules-metrics-independent.5ZFcxc/browser/p10/`；CSV `simo-metrics-7d-Asia-Shanghai.csv`（218 bytes） |
 
 ## 1. 范围与证据口径
 
@@ -26,8 +36,8 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-METRIC-001-01` 主路径通过；`AC-METRIC-001-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：component/integration（待接线；复用 FE-008 用例）
-- 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/MetricsDashboard.test.tsx`（9/9） + `npm run test:e2e:cdp` 01a；只覆盖展示/局部路径。未覆盖：指标展示/窗口切换/空态已测；真实性能数据与采样未覆盖；保持 partial。
+- 自动化层级：component/integration + real-browser E2E（独立 Chrome 158）
+- 当前证据：**pass** — `AC-METRIC-001-01/02` 独立 Chrome 158 全通过：真实会话/任务/消息样本形成指标，空态、服务错误、403、离线与重试恢复均验证。截图 `p10-001`, `p10-004`, `p10-011`–`p10-014`；报告见本文件证据汇总。
 - 实现状态：`implemented`
 
 <a id="tc-p10-002"></a>
@@ -40,9 +50,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-METRIC-002-01` 主路径通过；`AC-METRIC-002-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：component/integration（待接线；复用 FE-008 用例）
-- 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/MetricsDashboard.test.tsx`（9/9）；只覆盖展示/局部路径。未覆盖：质量卡片/明细展示已测；真实任务质量口径未覆盖；保持 partial。
-- 实现状态：`partial`
+- 自动化层级：component/integration + real-browser E2E（独立 Chrome 158）
+- 当前证据：**pass** — `AC-METRIC-002-01/02` 独立 Chrome 158 全通过：由真实完成/取消任务核对完成率分子分母，并验证零样本边界不造假。截图 `p10-005`, `p10-010`；报告见本文件证据汇总。
+- 实现状态：`implemented`
 
 <a id="tc-p10-003"></a>
 #### TC-P10-003 · PRD-METRIC-003 延迟 p50/p90
@@ -54,9 +64,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-METRIC-003-01` 主路径通过；`AC-METRIC-003-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：component/integration（待接线；复用 FE-008 用例）
-- 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/MetricsDashboard.test.tsx`（9/9）；只覆盖展示/局部路径。未覆盖：延迟/窗口展示已测；真实分位/采样未覆盖；保持 partial。
-- 实现状态：`partial`
+- 自动化层级：component/integration + real-browser E2E（独立 Chrome 158）
+- 当前证据：**pass** — `AC-METRIC-003-01/02` 独立 Chrome 158 全通过：真实采样显示回复与 TTFT p50/p90；服务错误、403 与离线状态区分，重试后恢复。截图 `p10-006`, `p10-011`–`p10-013`；报告见本文件证据汇总。
+- 实现状态：`implemented`
 
 <a id="tc-p10-004"></a>
 #### TC-P10-004 · PRD-METRIC-004 7/30 天窗口与 partial
@@ -68,8 +78,8 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-METRIC-004-01` 主路径通过；`AC-METRIC-004-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：component/integration（待接线；复用 FE-008 用例）
-- 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/MetricsDashboard.test.tsx`（9/9）；只覆盖展示/局部路径。未覆盖：7d/30d 切换已测；真实窗口数据与 partialToday 的边界未覆盖；保持 partial。
+- 自动化层级：component/integration + real-browser E2E（独立 Chrome 158）
+- 当前证据：**pass** — `AC-METRIC-004-01/02` 独立 Chrome 158 全通过：真实 7 天/30 天窗口切换，核对时区、当日未完整状态、窄屏无外溢且键盘可达。截图 `p10-004`, `p10-007`, `p10-015`；报告见本文件证据汇总。
 - 实现状态：`implemented`
 
 <a id="tc-p10-005"></a>
@@ -82,8 +92,8 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-METRIC-005-01` 主路径通过；`AC-METRIC-005-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：component/integration（待接线；复用 FE-008 用例）
-- 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/MetricsDashboard.test.tsx`（9/9）；只覆盖展示/局部路径。未覆盖：明细/分组展示已测；真实后端聚合未覆盖；保持 partial。
+- 自动化层级：component/integration + real-browser E2E（独立 Chrome 158）
+- 当前证据：**pass** — `AC-METRIC-005-01/02` 独立 Chrome 158 全通过：真实样本按日列入明细；错误时隐藏旧数据，重试后恢复。截图 `p10-008`, `p10-016`, `p10-017`；报告见本文件证据汇总。
 - 实现状态：`implemented`
 
 <a id="tc-p10-006"></a>
@@ -96,9 +106,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-METRIC-006-01` 主路径通过；`AC-METRIC-006-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**missing** — `PRD-METRIC-006` 导出未实现；无测试。
-- 实现状态：`unimplemented`（unimplemented，不得当通过）
+- 自动化层级：integration + real-browser E2E（独立 Chrome 158）
+- 当前证据：**pass** — `AC-METRIC-006-01/02` 全通过；导出真实 CSV（`simo-metrics-7d-Asia-Shanghai.csv`, 218 bytes），验证窗口对比、以真实样本触发告警、阈值配置持久化及错误/403 时禁止导出旧数据。CSV、截图与 [`P10 report`](../../../验收记录/司墨后五域-20261203/qa/schedules-metrics-independent.5ZFcxc/browser/p10/report.json) 同目录。
+- 实现状态：`implemented`（追溯覆盖仍 gap，待完整产物签收）
 
 
 ### 2.x 域级边界用例
@@ -111,7 +121,7 @@
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：空态可见，加载不闪烁；加载结束进入正确状态；不展示假 0。
 - 自动化层级：component/integration（待接线）
-- 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/MetricsDashboard.test.tsx`（9/9）；只覆盖展示/局部路径。未覆盖：指标空/加载已测；全域空态未覆盖；保持 partial。
+- 当前证据：**partial** — 真浏览器 AC-METRIC-001-02 与 006-02 覆盖指标空窗口和导出边界；独立域级边界用例尚未覆盖各数据子域全部空/加载组合，保持 partial。
 
 <a id="tc-p10-e2"></a>
 #### TC-P10-E2 · 错误/恢复
@@ -121,7 +131,7 @@
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：错误提示可见，重试/返回可用；失败不写脏数据、不重复提交。
 - 自动化层级：component/integration（待接线）
-- 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/MetricsDashboard.test.tsx`（9/9）；只覆盖展示/局部路径。未覆盖：错误/重试/partial 已测；接口超时/权限未覆盖；保持 partial。
+- 当前证据：**partial** — 真浏览器 AC-METRIC-001-02/003-02/005-02/006-02 验证服务错误、403、离线、旧明细隐藏、导出禁止及重试；独立边界用例尚未覆盖超时组合，保持 partial。
 
 <a id="tc-p10-e3"></a>
 #### TC-P10-E3 · 响应式/键盘/权限
@@ -131,7 +141,7 @@
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：无横向溢出；键盘可完成主路径；越权被默认拒绝。
 - 自动化层级：component/integration（待接线）
-- 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/MetricsDashboard.test.tsx`（9/9） + `npm run test:e2e:cdp` 01b；只覆盖展示/局部路径。未覆盖：375 由 E2E 01b 覆盖；表格键盘/导出/权限未覆盖；保持 partial。
+- 当前证据：**partial** — 真浏览器 AC-METRIC-004-02 验证 375px 无横向溢出及键盘操作；AC-METRIC-006-02 验证权限拒绝导出；独立边界用例仍缺覆盖面，保持 partial。
 
 
 ## 3. 验收映射（A1–A8）
@@ -149,13 +159,11 @@
 
 ## 4. 未实现与缺口
 
-- **unimplemented**：`PRD-METRIC-006` 导出。
-- **用例级证据**：9 个用例 **pass 0 / partial 8 / missing 1**；pass 只表示该用例的断言已执行，不等于 PRD 覆盖。
-- **PRD 覆盖**：**0 covered / 5 partial / 1 gap**；本轮没有因局部证据升级任何 PRD 为 covered。
-- **未覆盖**：`TC-P10-006` 仍 missing；真实采样、7d/30d 真实口径、任务质量、延迟分位、导出/权限均未覆盖。
-- **证据命令/入口**：前端 `cd frontend && npm test`（**69/69 PASS**）、CDP `npm run test:e2e:cdp`（**11/11**，5 次）与后端 **223/223 PASS** 的交集；命令/环境见 [EVIDENCE](../../../docs/testing/EVIDENCE-20261120.md) 与 [BACKEND-EVIDENCE](../../../docs/testing/BACKEND-EVIDENCE-20261120.md)。
-- **限制**：本域 E2E/前端证据只覆盖既有 UI 路径；后端 223 PASS 只证明既有测试通过，不证明产品 AC 完成。Playwright Test 普通路径受沙箱限制，CI 未实跑。
-- **不得宣称**：在 AC 全量、权限/异常/真实数据补齐前，不能标记 `covered`，也不能对外说“测试通过”。
+- **功能实现状态**：6 项 PRD 均有可运行实现；实现轴与追溯覆盖轴分开计算。
+- **用例级证据**：6 个 PRD 场景 **pass 6 / partial 0 / missing 0**；3 个域级边界 **pass 0 / partial 3 / missing 0**。
+- **AC 场景执行**：12/12 条 AC 为 `passed` 且 `scope=full`。追溯覆盖保持 **0 covered / 5 partial / 1 gap**，CHANGE/开发契约/签收链仍待补齐。
+- **功能边界**：独立域级边界矩阵尚未完整覆盖；不能把 AC 场景通过率误读为全产物追溯覆盖率。
+- **证据**：独立 macOS Chrome 158，SHA `e25e69480ae6fa7ed1df86c54447dbfa39c07473`；[`P10 report`](../../../验收记录/司墨后五域-20261203/qa/schedules-metrics-independent.5ZFcxc/browser/p10/report.json)、真实 CSV `simo-metrics-7d-Asia-Shanghai.csv` 和截图均同目录。
 
 ## 5. 执行后的回写
 

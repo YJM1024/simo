@@ -8,7 +8,7 @@
 
 把“调度”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
 
-本域覆盖 5 个 L3 功能点：implemented 0、partial 4、unimplemented 1。
+本域覆盖 5 个 L3 功能点：implemented 5、partial 0、unimplemented 0。追溯覆盖为 0 covered / 4 partial / 1 gap，见 TRACEABILITY。
 
 ## 2. 非目标
 
@@ -34,10 +34,10 @@
 <a id="prd-sched-001"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P7-SCHED](../../changes/CHG-LEGACY-P7-SCHED/spec.md)；开发 [M13](../../../docs/m13-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：后端 CRUD 存在，前端无调度页；
-- 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P7-SCHED/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
+- 当前剩余缺口：AC-SCHED-001-01/02 已于独立 Chrome 158 真浏览器全通过（详见 [test-plan](../../test/P7-SCHED/test-plan.md)）；追溯矩阵仍 partial，等待完整变更/开发产物签收。
 - 目标行为：系统在“调度 / 任务与列表”中提供“定时任务 CRUD”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-SCHED-001-01` 主路径：用户能完成“定时任务 CRUD”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -47,10 +47,10 @@
 <a id="prd-sched-002"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P7-SCHED](../../changes/CHG-LEGACY-P7-SCHED/spec.md)；开发 [M13](../../../docs/m13-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：仅后端返回；时区/下次运行口径未产品化。
-- 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P7-SCHED/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
+- 当前剩余缺口：AC-SCHED-002-01/02 已于独立 Chrome 158 真浏览器全通过（详见 [test-plan](../../test/P7-SCHED/test-plan.md)）；追溯矩阵仍 partial，等待完整变更/开发产物签收。
 - 目标行为：系统在“调度 / 任务与列表”中提供“列表与下次运行时间”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-SCHED-002-01` 主路径：用户能完成“列表与下次运行时间”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -62,10 +62,10 @@
 <a id="prd-sched-003"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P7-SCHED](../../changes/CHG-LEGACY-P7-SCHED/spec.md)；开发 [M13](../../../docs/m13-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：run-now 后端存在；重复触发/并发幂等未验收。
-- 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P7-SCHED/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
+- 当前剩余缺口：AC-SCHED-003-01/02 已于独立 Chrome 158 真浏览器全通过（含多毫秒重复触发幂等）；追溯矩阵仍 partial，等待完整变更/开发产物签收。
 - 目标行为：系统在“调度 / 执行与幂等”中提供“立即运行与幂等”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-SCHED-003-01` 主路径：用户能完成“立即运行与幂等”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -77,10 +77,10 @@
 <a id="prd-sched-004"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P7-SCHED](../../changes/CHG-LEGACY-P7-SCHED/spec.md)；开发 [M13](../../../docs/m13-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：规则解析存在；DST/非法规则/边界无测试。
-- 当前剩余缺口：已有部分测试证据（见 [test-plan](../../test/P7-SCHED/test-plan.md) 的 pass/partial）；产品 AC 全量、异常/权限/真实数据未齐；部分项仍缺产品确认。
+- 当前剩余缺口：AC-SCHED-004-01/02 已于独立 Chrome 158 真浏览器全通过；DST/时区边界测试仍需补充，追溯矩阵仍 partial。
 - 目标行为：系统在“调度 / 规则与时区”中提供“重复规则与时区”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-SCHED-004-01` 主路径：用户能完成“重复规则与时区”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -92,11 +92,11 @@
 <a id="prd-sched-005"></a>
 
 - 优先级：P2
-- 实现状态：`unimplemented`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P7-SCHED](../../changes/CHG-LEGACY-P7-SCHED/spec.md)；开发 [M13](../../../docs/m13-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：失败重试/通知未实现；无产品规则。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前剩余缺口：AC-SCHED-005-01/02 已于独立 Chrome 158 真浏览器全通过，包含跨页面持久失败通知、重试成功回执和重启后回读；追溯矩阵仍 gap，待完整变更/开发产物签收。
+> 状态提示：以上功能已有可运行实现及独立真实浏览器 AC 证据；全产物追溯尚未闭环，不代表可以标记 `covered`。
 
 - 目标行为：系统在“调度 / 失败与通知”中提供“失败·重试·通知”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
@@ -121,13 +121,13 @@
 
 | PRD | 功能点 | 状态 | 说明 |
 |---|---|---|---|
-| `PRD-SCHED-001` | 定时任务 CRUD | `partial` | 部分；后端 CRUD 存在，前端无调度页； |
-| `PRD-SCHED-002` | 列表与下次运行时间 | `partial` | 部分；仅后端返回；时区/下次运行口径未产品化。 |
-| `PRD-SCHED-003` | 立即运行与幂等 | `partial` | 部分；run-now 后端存在；重复触发/并发幂等未验收。 |
-| `PRD-SCHED-004` | 重复规则与时区 | `partial` | 部分；规则解析存在；DST/非法规则/边界无测试。 |
-| `PRD-SCHED-005` | 失败·重试·通知 | `unimplemented` | 设计；失败重试/通知未实现；无产品规则。 |
+| `PRD-SCHED-001` | 定时任务 CRUD | `implemented` | CRUD UI 与后端已实现，AC-SCHED-001-01/02 独立真浏览器通过；追溯覆盖仍 partial。 |
+| `PRD-SCHED-002` | 列表与下次运行时间 | `implemented` | 列表、时区和下次运行显示已实现，AC-SCHED-002-01/02 独立真浏览器通过；追溯覆盖仍 partial。 |
+| `PRD-SCHED-003` | 立即运行与幂等 | `implemented` | 即时运行及重复触发幂等已实现，AC-SCHED-003-01/02 独立真浏览器通过；追溯覆盖仍 partial。 |
+| `PRD-SCHED-004` | 重复规则与时区 | `implemented` | Cron/时区配置与错误恢复已实现，AC-SCHED-004-01/02 独立真浏览器通过；DST 仍待补充，追溯覆盖 partial。 |
+| `PRD-SCHED-005` | 失败·重试·通知 | `implemented` | 持久通知、重试与重启回读已实现，AC-SCHED-005-01/02 独立真浏览器通过；追溯覆盖仍 gap。 |
 
-**未实现项（unimplemented）**：`PRD-SCHED-005` 失败·重试·通知。
+**未实现项（unimplemented）**：无。实现状态与追溯覆盖状态分开维护；见 [test-plan](../../test/P7-SCHED/test-plan.md) 的 AC 证据汇总。
 
 > 说明：`implemented` 只表示“有验收/可运行实现”的现状摘要；不等于本 spec 的 AC 已全部重跑。所有执行证据见测试计划的“当前证据”列。
 
@@ -135,5 +135,5 @@
 
 - 依赖：`SCHED` 的能力必须与现有 FE/COMP/契约一致；冲突时以本 spec 的产品行为为准，并开变更包修正。
 - 风险：旧 `docs/tasks/frontend.md` 与后端能力面不一致；本 spec 不把“后端有接口”当“前端可用”。
-- 待确认：未实现项的排期与 owner（PRD-SCHED-005）。
+- 待确认：完整变更/开发产物签收；DST 边界补测。
 - 证据：测试计划 [`../../test/P7-SCHED/test-plan.md`](../../test/P7-SCHED/test-plan.md)；未执行项一律 `missing`。

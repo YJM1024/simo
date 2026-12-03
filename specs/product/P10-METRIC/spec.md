@@ -8,7 +8,7 @@
 
 把“指标”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
 
-本域覆盖 6 个 L3 功能点：implemented 3、partial 2、unimplemented 1。
+本域覆盖 6 个 L3 功能点：implemented 6、partial 0、unimplemented 0。追溯覆盖为 0 covered / 5 partial / 1 gap，见 TRACEABILITY。
 
 ## 2. 非目标
 
@@ -36,7 +36,7 @@
 - 实现状态：`implemented`
 - 关联：CHANGE [FE-008](../../FE-008-metrics-dashboard/spec.md)；开发 [FE-008](../../FE-008-metrics-dashboard/spec.md) / [M1](../../../docs/m1-contract.md)；组件 —；任务卡 [前端任务](../../../docs/tasks/frontend.md)
 - 落地前差距（历史审计）：指标口径只存在于仪表盘文档。
-- 当前剩余缺口：域级执行证据仍为 missing；测试计划骨架已建、未运行；部分项仍缺产品确认。
+- 当前剩余缺口：AC-METRIC-001-01/02 独立真浏览器全通过；追溯矩阵仍 partial，等待完整变更/开发产物签收。
 - 目标行为：系统在“指标 / 性能与质量”中提供“系统性能指标”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-METRIC-001-01` 主路径：用户能完成“系统性能指标”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -46,10 +46,10 @@
 <a id="prd-metric-002"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [FE-008](../../FE-008-metrics-dashboard/spec.md)；开发 [FE-008](../../FE-008-metrics-dashboard/spec.md) / [M18](../../../docs/m18-contract.md)；组件 —；任务卡 [前端任务](../../../docs/tasks/frontend.md)
 - 落地前差距（历史审计）：完成率/一次完成/返工数据不全；无产品 AC。
-- 当前剩余缺口：域级执行证据仍为 missing；测试计划骨架已建、未运行；部分项仍缺产品确认。
+- 当前剩余缺口：AC-METRIC-002-01/02 独立真浏览器全通过；追溯矩阵仍 partial，等待完整变更/开发产物签收。
 - 目标行为：系统在“指标 / 性能与质量”中提供“任务质量指标”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-METRIC-002-01` 主路径：用户能完成“任务质量指标”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -61,10 +61,10 @@
 <a id="prd-metric-003"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [FE-008](../../FE-008-metrics-dashboard/spec.md)；开发 [FE-008](../../FE-008-metrics-dashboard/spec.md) / [M1](../../../docs/m1-contract.md)；组件 —；任务卡 [前端任务](../../../docs/tasks/frontend.md)
 - 落地前差距（历史审计）：TTFT/耗时分位数未完整采集；无延迟口径测试。
-- 当前剩余缺口：域级执行证据仍为 missing；测试计划骨架已建、未运行；部分项仍缺产品确认。
+- 当前剩余缺口：AC-METRIC-003-01/02 独立真浏览器全通过；追溯矩阵仍 partial，等待完整变更/开发产物签收。
 - 目标行为：系统在“指标 / 延迟与窗口”中提供“延迟 p50/p90”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-METRIC-003-01` 主路径：用户能完成“延迟 p50/p90”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -77,7 +77,7 @@
 - 实现状态：`implemented`
 - 关联：CHANGE [FE-008](../../FE-008-metrics-dashboard/spec.md)；开发 [FE-008](../../FE-008-metrics-dashboard/spec.md) / [M1](../../../docs/m1-contract.md)；组件 —；任务卡 [前端任务](../../../docs/tasks/frontend.md)
 - 落地前差距（历史审计）：时区/今日未完整已有实现但无产品级 AC。
-- 当前剩余缺口：域级执行证据仍为 missing；测试计划骨架已建、未运行；部分项仍缺产品确认。
+- 当前剩余缺口：AC-METRIC-004-01/02 独立真浏览器全通过；追溯矩阵仍 partial，等待完整变更/开发产物签收。
 - 目标行为：系统在“指标 / 延迟与窗口”中提供“7/30 天窗口与 partial”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-METRIC-004-01` 主路径：用户能完成“7/30 天窗口与 partial”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -92,7 +92,7 @@
 - 实现状态：`implemented`
 - 关联：CHANGE [FE-008](../../FE-008-metrics-dashboard/spec.md)；开发 [FE-008](../../FE-008-metrics-dashboard/spec.md) / [M1](../../../docs/m1-contract.md)；组件 —；任务卡 [前端任务](../../../docs/tasks/frontend.md)
 - 落地前差距（历史审计）：口径变更流程未定义。
-- 当前剩余缺口：域级执行证据仍为 missing；测试计划骨架已建、未运行；部分项仍缺产品确认。
+- 当前剩余缺口：AC-METRIC-005-01/02 独立真浏览器全通过；追溯矩阵仍 partial，等待完整变更/开发产物签收。
 - 目标行为：系统在“指标 / 明细与导出”中提供“明细表与口径说明”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-METRIC-005-01` 主路径：用户能完成“明细表与口径说明”并看到一致结果；状态与关联数据不互相矛盾。判定=`人工:按目标行为走查并留截图`；脚本=N/A：scripts/ac 未建，按人工判据执行。
@@ -102,11 +102,11 @@
 <a id="prd-metric-006"></a>
 
 - 优先级：P2
-- 实现状态：`unimplemented`
+- 实现状态：`implemented`
 - 关联：CHANGE —；开发 —；组件 —；任务卡 [前端任务](../../../docs/tasks/frontend.md)
 - 落地前差距（历史审计）：未实现；无导出/告警测试。
-- 当前剩余缺口：`unimplemented`，无可用实现/无完整验收。
-> **unimplemented**：当前无可用实现/无完整验收；不得对外宣称已完成。
+- 当前剩余缺口：AC-METRIC-006-01/02 独立真浏览器全通过，包括真实 CSV、窗口比较、样本阈值告警与持久化配置；追溯矩阵仍 gap，待完整产物签收。
+> 状态提示：以上功能已有可运行实现及独立真实浏览器 AC 证据；全产物追溯尚未闭环，不代表可以标记 `covered`。
 
 - 目标行为：系统在“指标 / 明细与导出”中提供“导出·对比·告警”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
@@ -131,14 +131,14 @@
 
 | PRD | 功能点 | 状态 | 说明 |
 |---|---|---|---|
-| `PRD-METRIC-001` | 系统性能指标 | `implemented` | 已签；指标口径只存在于仪表盘文档。 |
-| `PRD-METRIC-002` | 任务质量指标 | `partial` | 部分；完成率/一次完成/返工数据不全；无产品 AC。 |
-| `PRD-METRIC-003` | 延迟 p50/p90 | `partial` | 部分；TTFT/耗时分位数未完整采集；无延迟口径测试。 |
-| `PRD-METRIC-004` | 7/30 天窗口与 partial | `implemented` | 已签；时区/今日未完整已有实现但无产品级 AC。 |
-| `PRD-METRIC-005` | 明细表与口径说明 | `implemented` | 已签；口径变更流程未定义。 |
-| `PRD-METRIC-006` | 导出·对比·告警 | `unimplemented` | 未实现；未实现；无导出/告警测试。 |
+| `PRD-METRIC-001` | 系统性能指标 | `implemented` | 实际样本、窗口与错误/恢复路径已实现，AC 全通过；追溯覆盖 partial。 |
+| `PRD-METRIC-002` | 任务质量指标 | `implemented` | 真实任务质量分子/分母和零样本边界已实现，AC 全通过；追溯覆盖 partial。 |
+| `PRD-METRIC-003` | 延迟 p50/p90 | `implemented` | 真实回复/TTFT 采样分位及错误恢复已实现，AC 全通过；追溯覆盖 partial。 |
+| `PRD-METRIC-004` | 7/30 天窗口与 partial | `implemented` | 窗口、时区、当日 partial 和窄屏键盘路径已实现，AC 全通过；追溯覆盖 partial。 |
+| `PRD-METRIC-005` | 明细表与口径说明 | `implemented` | 真实明细和失败后重试恢复已实现，AC 全通过；追溯覆盖 partial。 |
+| `PRD-METRIC-006` | 导出·对比·告警 | `implemented` | CSV、周期对比、阈值告警及持久配置已实现，AC 全通过；追溯覆盖仍 gap。 |
 
-**未实现项（unimplemented）**：`PRD-METRIC-006` 导出·对比·告警。
+**未实现项（unimplemented）**：无。实现状态与追溯覆盖状态分开维护；详见 [test-plan](../../test/P10-METRIC/test-plan.md) 的 AC 证据汇总。
 
 > 说明：`implemented` 只表示“有验收/可运行实现”的现状摘要；不等于本 spec 的 AC 已全部重跑。所有执行证据见测试计划的“当前证据”列。
 
@@ -146,5 +146,5 @@
 
 - 依赖：`METRIC` 的能力必须与现有 FE/COMP/契约一致；冲突时以本 spec 的产品行为为准，并开变更包修正。
 - 风险：旧 `docs/tasks/frontend.md` 与后端能力面不一致；本 spec 不把“后端有接口”当“前端可用”。
-- 待确认：未实现项的排期与 owner（PRD-METRIC-006）。
+- 待确认：完整变更/开发产物签收与指标口径的持续维护。
 - 证据：测试计划 [`../../test/P10-METRIC/test-plan.md`](../../test/P10-METRIC/test-plan.md)；未执行项一律 `missing`。
