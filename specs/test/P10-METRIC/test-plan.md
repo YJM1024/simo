@@ -1,10 +1,10 @@
 # P10 · 指标 测试计划
 
-状态：**执行证据已回写（2026-12-04；PRD 场景 6/6 pass，域级边界 3 partial；AC 12/12 full）** — AC 执行率与追溯覆盖率分开统计；追溯覆盖仍为 0 covered / 5 partial / 1 gap。
+状态：**执行证据已回写（2026-12-04；PRD 场景 6/6 pass，域级边界 3 partial；AC 12/12 full）** — AC 执行率与追溯覆盖率分开统计；追溯覆盖为 0 covered / 6 partial / 0 gap。
 > 产品域 spec：[`../../product/P10-METRIC/spec.md`](../../product/P10-METRIC/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
 
 <!-- EVIDENCE-SUMMARY-20261204 -->
-> **2026-12-04 独立真实浏览器证据**：macOS Chrome 158 对 `e25e69480ae6fa7ed1df86c54447dbfa39c07473` 执行 12 条 AC，**12/12 passed、12/12 scope=full**，18 张截图；真实任务/消息样本、p50/p90、7/30 天对比、告警阈值持久化与 CSV 下载均已回读。证据：[`P10 report`](../../../验收记录/司墨后五域-20261203/qa/schedules-metrics-independent.5ZFcxc/browser/p10/report.json)，真实 CSV 同目录。PRD 场景用例 **6 pass / 0 partial / 0 missing**；域级边界 **0 pass / 3 partial / 0 missing**。追溯覆盖仍 **0 covered / 5 partial / 1 gap**，因为完整 CHANGE / 开发契约等产物尚未全部签收。
+> **2026-12-04 独立真实浏览器证据**：macOS Chrome 158 对 `e25e69480ae6fa7ed1df86c54447dbfa39c07473` 执行 12 条 AC，**12/12 passed、12/12 scope=full**，18 张截图；真实任务/消息样本、p50/p90、7/30 天对比、告警阈值持久化与 CSV 下载均已回读。正式结果、CSV 与截图由[十域验收记录](../ten-domain-acceptance.md)索引。PRD 场景用例 **6 pass / 0 partial / 0 missing**；域级边界 **0 pass / 3 partial / 0 missing**。追溯覆盖 **0 covered / 6 partial / 0 gap**，因为完整 CHANGE / 开发契约等产物尚未全部签收。
 
 | PRD / AC | 真实浏览器结果 | 证据定位 |
 |---|---|---|
@@ -14,7 +14,7 @@
 | METRIC-004-01/02 | full / full | 7d/30d 切换、时区、今日 partial、375px 与键盘；`p10-004`, `007`, `015` |
 | METRIC-005-01/02 | full / full | 明细真实样本、失败隐藏旧数据、重试恢复；`p10-008`, `016`–`017` |
 | METRIC-006-01/02 | full / full | CSV 下载、真实窗口比较、真实阈值告警持久化、禁止错误/403 导出；`p10-009`, `018` |
-| 截图与 CSV | — | `qa/schedules-metrics-independent.5ZFcxc/browser/p10/`；CSV `simo-metrics-7d-Asia-Shanghai.csv`（218 bytes） |
+| 截图与 CSV | — | 同 SHA 的浏览器报告、截图与 CSV 由[十域验收记录](../ten-domain-acceptance.md)索引；CSV 为 `simo-metrics-7d-Asia-Shanghai.csv`（218 bytes） |
 
 ## 1. 范围与证据口径
 
@@ -107,8 +107,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-METRIC-006-01` 主路径通过；`AC-METRIC-006-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：integration + real-browser E2E（独立 Chrome 158）
-- 当前证据：**pass** — `AC-METRIC-006-01/02` 全通过；导出真实 CSV（`simo-metrics-7d-Asia-Shanghai.csv`, 218 bytes），验证窗口对比、以真实样本触发告警、阈值配置持久化及错误/403 时禁止导出旧数据。CSV、截图与 [`P10 report`](../../../验收记录/司墨后五域-20261203/qa/schedules-metrics-independent.5ZFcxc/browser/p10/report.json) 同目录。
-- 实现状态：`implemented`（追溯覆盖仍 gap，待完整产物签收）
+- 当前证据：**pass** — `AC-METRIC-006-01/02` 全通过；导出真实 CSV（`simo-metrics-7d-Asia-Shanghai.csv`, 218 bytes），验证窗口对比、以真实样本触发告警、阈值配置持久化及错误/403 时禁止导出旧数据。CSV 与截图由[十域验收记录](../ten-domain-acceptance.md)索引。
+- 实现状态：`implemented`（追溯覆盖 partial，完整产物链未齐）
 
 
 ### 2.x 域级边界用例
@@ -161,9 +161,10 @@
 
 - **功能实现状态**：6 项 PRD 均有可运行实现；实现轴与追溯覆盖轴分开计算。
 - **用例级证据**：6 个 PRD 场景 **pass 6 / partial 0 / missing 0**；3 个域级边界 **pass 0 / partial 3 / missing 0**。
-- **AC 场景执行**：12/12 条 AC 为 `passed` 且 `scope=full`。追溯覆盖保持 **0 covered / 5 partial / 1 gap**，CHANGE/开发契约/签收链仍待补齐。
+- **AC 场景执行**：12/12 条 AC 为 `passed` 且 `scope=full`。追溯覆盖为 **0 covered / 6 partial / 0 gap**，CHANGE/开发契约/签收链仍待补齐。
 - **功能边界**：独立域级边界矩阵尚未完整覆盖；不能把 AC 场景通过率误读为全产物追溯覆盖率。
-- **证据**：独立 macOS Chrome 158，SHA `e25e69480ae6fa7ed1df86c54447dbfa39c07473`；[`P10 report`](../../../验收记录/司墨后五域-20261203/qa/schedules-metrics-independent.5ZFcxc/browser/p10/report.json)、真实 CSV `simo-metrics-7d-Asia-Shanghai.csv` 和截图均同目录。
+- **证据**：独立 macOS Chrome 158，SHA `e25e69480ae6fa7ed1df86c54447dbfa39c07473`；真实 CSV `simo-metrics-7d-Asia-Shanghai.csv` 和截图由[十域验收记录](../ten-domain-acceptance.md)索引。
+- **复跑入口**：`node frontend/e2e/five/build.mjs <out>/build`；`node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p10`。复跑结果按 SHA 追加到[十域验收记录](../ten-domain-acceptance.md)。
 
 ## 5. 执行后的回写
 

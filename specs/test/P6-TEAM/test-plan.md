@@ -3,7 +3,7 @@
 状态：**已验收（2026-12-04；12/12 AC full）** — 每项 AC 均有独立真实浏览器场景与截图；Go / 前端单测和集成证据另列。
 > 产品域 spec：[`../../product/P6-TEAM/spec.md`](../../product/P6-TEAM/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
 
-> **2026-12-04 验收证据**：精确候选 `7900ecf` 的真实 Chrome 158 报告 12/12 `full`、28 张截图：[report.json](../../../../验收记录/司墨后五域-20261203/qa/team-canonical-receipt.ewsmbU/browser/p6/report.json)。关键路径包含两次独立非主会话建队及模板角色重载、真实对话创建及投影、触发器失败重试和实际交接、成员/外部读写隔离、两个成员任务并行终态和真实取消/权限拒绝，以及空态、离线恢复、375px 和键盘焦点。
+> **2026-12-04 验收证据**：精确候选 `7900ecf` 的真实 Chrome 158 报告 12/12 `full`、28 张截图，结果已录入[十域验收记录](../ten-domain-acceptance.md)。关键路径包含两次独立非主会话建队及模板角色重载、真实对话创建及投影、触发器失败重试和实际交接、成员/外部读写隔离、两个成员任务并行终态和真实取消/权限拒绝，以及空态、离线恢复、375px 和键盘焦点。可按下方 runner 命令重跑 P6。
 >
 > **自动化回归**：后端 `TestIntegrationP6TeamRosterMembersIsolationTriggersAndBoardReload`、`TestIntegrationP6TeamTasksExecuteInParallelPersistProgressAndCancelByMemberScope`、`TestIntegrationP6TeamBatchPersistsReplaysAndScopesMemberTasks`、`TestIntegrationP6TeamBatchTransactionFailuresRollBack`、`TestIntegrationP6TeamBatchRejectsInvalidAssignmentsWithoutSideEffects` 及 `TestUnitP6TeamDispatchRejectsMissingScopeAndReturnsStorageErrors`；前端 `TeamHub.test.tsx`、`TeamHub.integration.test.tsx`。浏览器候选由独立 QA 构建，不把 fixture-only 测试计入用户流程。
 
@@ -154,7 +154,7 @@
 - **用例级证据**：9 个用例 **pass 9 / partial 0 / missing 0**；12 条 AC 真实浏览器 12/12 full。
 - **PRD 覆盖**：**6 covered / 0 partial / 0 gap**。
 - **未覆盖**：无本 spec 所列 AC 缺口；完整性以本页关联报告和所列自动化用例为准。
-- **证据命令/入口**：`cd backend && GOCACHE=/tmp/simo-p6-gocache go test ./internal/modules/chat -run '^(TestIntegrationP6Team|TestUnitP6TeamDispatch|TestIntegrationI95Team|TestIntegrationFixTeamTrigger)' -count=1`；任务服务与批量分派测试见各 PRD 条目。前端 `npm test -- --run src/components/TeamHub.test.tsx src/components/TeamHub.integration.test.tsx`、`npm run typecheck`。独立 Chrome 报告在页首链接。
+- **证据命令/入口**：`cd backend && GOCACHE=/tmp/simo-p6-gocache go test ./internal/modules/chat -run '^(TestIntegrationP6Team|TestUnitP6TeamDispatch|TestIntegrationI95Team|TestIntegrationFixTeamTrigger)' -count=1`；任务服务与批量分派测试见各 PRD 条目。前端 `npm test -- --run src/components/TeamHub.test.tsx src/components/TeamHub.integration.test.tsx`、`npm run typecheck`。浏览器重跑：`node frontend/e2e/five/build.mjs <out>/build`，随后 `node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p6`；结果归档到[十域验收记录](../ten-domain-acceptance.md)。
 - **限制**：Chrome UI 流程使用 mock 模型；团队持久化、成员权限、触发投递和并行任务通过真实后端/SQLite 集成路径验证。Windows 与 Linux 独立运行结果由统一验收记录汇总；本页只列出实际通过的案例，不把单平台输出视为跨平台签收。
 
 ## 5. 执行后的回写
