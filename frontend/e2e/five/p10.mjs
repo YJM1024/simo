@@ -25,10 +25,16 @@ export async function run({page, check, snapshot, out}) {
   assert.equal(createdTask.status,201,'real completed-task fixture must be accepted by the production task endpoint')
   const completedTaskId=createdTask.body.tasks?.[0]?.id
   assert.ok(completedTaskId,'task endpoint must return its durable task id')
-  await page.waitForFunction(async(id)=>{
-    const response=await fetch('/api/sessions/main/tasks?limit=50'); if(!response.ok)return false
-    const data=await response.json(); return data.tasks?.some(item=>item.id===id&&item.status==='done')
-  },completedTaskId,{timeout:45000,polling:500})
+  const completedState=await page.evaluate(async(id)=>{
+    for(let attempt=0;attempt<90;attempt++){
+      const response=await fetch('/api/sessions/main/tasks?limit=50')
+      if(response.ok){const data=await response.json();const task=data.tasks?.find(item=>item.id===id);if(task?.status==='done')return {status:task.status,progress:task.progress,steps:task.steps?.map(step=>step.status)}}
+      await new Promise(resolve=>setTimeout(resolve,500))
+    }
+    const response=await fetch('/api/sessions/main/tasks?limit=50');const data=await response.json();const task=data.tasks?.find(item=>item.id===id)
+    return {status:task?.status ?? 'missing',progress:task?.progress,steps:task?.steps?.map(step=>step.status)}
+  },completedTaskId)
+  assert.equal(completedState.status,'done',`deterministic mock task should complete: ${JSON.stringify(completedState)}`)
   const cancelledTask=await page.evaluate(async()=>{
     const response=await fetch('/api/sessions/main/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:'react',tasks:[{key:'metric-quality-cancelled',title:'指标取消质量样本',mode:'react',goal:'仅作为取消边界采样任务。'}]})})
     return {status:response.status,body:await response.json()}
