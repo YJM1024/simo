@@ -1936,7 +1936,7 @@ export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, err
     return () => { cancelled = true }
   }, [windowKind, compareEnabled])
   const exportRows = (): void => {
-    if (!data) return
+    if (!data || state === 'error' || state === 'loading') return
     const fields = ['date','messages','turns','tasks','failures','totalTokens']
     const csv = [fields.join(','), ...fresh.map(day => fields.map(field => JSON.stringify((day as unknown as Record<string, unknown>)[field] ?? '')).join(','))].join('\r\n')
     const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }))
