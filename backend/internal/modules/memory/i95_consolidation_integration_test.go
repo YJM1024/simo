@@ -10,12 +10,74 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"simo/internal/core/eventlog"
 	corememory "simo/internal/core/memory"
 	"simo/internal/core/store"
 )
+
+func TestIntegrationI95ConsolidationRecordsDistinctWritebacksAtTheSameInstant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newTestMemory(t)
+		const endpoint = "/api/maintenance/memory/consolidate"
+		const input = `{"sessionId":"warehouse"}`
+		const legacyID = "waudit-1720000000000000000"
+		frozen := time.Now()
+		memorySQL(t, m, `INSERT INTO memory_writeback_audit(id,job_id,session_id,agent_id,target,outcome,created_at)
+			VALUES(?,'historical-job','warehouse','agent:simo','session','accepted',?)`, legacyID, frozen.Add(-time.Second).UnixMilli())
+		memorySQL(t, m, `INSERT INTO raw_messages(id,session_id,role,text,canonical_state,created_at) VALUES
+			('warehouse-name','warehouse','user','请记住项目名称为青萍。','ok',10),
+			('warehouse-code','warehouse','user','请记住项目代号是蓝鹭。','ok',11)`)
+		status, response := memoryRequest(t, m, http.MethodPost, endpoint, input)
+		if status.Code != http.StatusOK {
+			t.Fatalf("writebacks at a fixed instant failed: %d %s", status.Code, status.Body.String())
+		}
+		job := response["job"].(map[string]any)
+		jobID := job["id"].(string)
+		if job["createdCount"] != float64(2) || time.Now() != frozen {
+			t.Fatalf("job did not write both candidates at the same instant: %+v", job)
+		}
+		rows, err := m.store.Query(t.Context(), `SELECT id,target,source_json,created_at FROM memory_writeback_audit WHERE job_id=? ORDER BY rowid`, jobID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := make(map[string]bool)
+		for _, expected := range []struct{ target, source string }{
+			{"session", "raw:warehouse-code"}, {"agent", "raw:warehouse-code"},
+			{"session", "raw:warehouse-name"}, {"agent", "raw:warehouse-name"},
+		} {
+			if !rows.Next() {
+				rows.Close()
+				t.Fatalf("missing ordered writeback %+v: %v", expected, rows.Err())
+			}
+			var id, target, source string
+			var created int64
+			if err := rows.Scan(&id, &target, &source, &created); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(id, "waudit-") || seen[id] || created != frozen.UnixMilli() ||
+				target != expected.target || !strings.Contains(source, expected.source) {
+				rows.Close()
+				t.Fatalf("bad writeback %s %d %s %s, expected target and source %+v", id, created, target, source, expected)
+			}
+			seen[id] = true
+		}
+		if rows.Next() || rows.Err() != nil {
+			rows.Close()
+			t.Fatalf("unexpected audit rows or cursor error: %v", rows.Err())
+		}
+		rows.Close()
+		status, retry := memoryRequest(t, m, http.MethodPost, endpoint, input)
+		if status.Code != http.StatusOK || retry["job"].(map[string]any)["id"] != jobID || retry["data"].(map[string]any)["idempotent"] != true ||
+			memoryScalar[int](t, m, `SELECT COUNT(*) FROM memory_writeback_audit`) != 5 ||
+			memoryScalar[string](t, m, `SELECT id FROM memory_writeback_audit WHERE job_id='historical-job'`) != legacyID {
+			t.Fatalf("the retry changed audit history: %+v", retry)
+		}
+	})
+}
 
 func TestIntegrationI95ConsolidatedPreferenceUsesContractFiltersAndKeepsLegacyScope(t *testing.T) {
 	t.Setenv("SIMO_MEMORY_CONSOLIDATE", "1")

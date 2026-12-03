@@ -286,11 +286,11 @@ func (m *Module) consolidate(ctx context.Context, sessionID, agentID, trigger st
 			return err
 		}
 		now := time.Now().UnixMilli()
+		jobID = newID("mjob")
 		key := consolidationIdempotency(sessionID, ids)
 		if force {
-			key += ":force:" + strconv.FormatInt(time.Now().UnixNano(), 10)
+			key += ":force:" + jobID
 		}
-		jobID = newMemoryID("mjob")
 		candidates := buildConsolidationCandidates(sessionID, agentID, sources)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_consolidation_jobs(id,session_id,agent_id,trigger,status,source_json,
 			candidate_count,idempotency_key,created_at,updated_at) VALUES(?,?,?,?,'running',?,?,?,?,?)
@@ -324,7 +324,7 @@ func (m *Module) consolidate(ctx context.Context, sessionID, agentID, trigger st
 			if _, err := tx.ExecContext(ctx, `INSERT INTO agent_memory(id,agent_id,memory_id,source_conversation_ids_json,source_canonical_ids_json,job_key,created_at)
 				SELECT ?,?,?,?,canonical_refs_json,?,? FROM memories WHERE id=? AND NOT EXISTS
 				(SELECT 1 FROM agent_memory WHERE agent_id=? AND memory_id=? AND job_key=?)`,
-				newMemoryID("amem"), agentID, res.Item.ID, mustJSON([]string{sessionID}), key, now, res.Item.ID, agentID, res.Item.ID, key); err != nil {
+				newID("amem"), agentID, res.Item.ID, mustJSON([]string{sessionID}), key, now, res.Item.ID, agentID, res.Item.ID, key); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO memory_entities(memory_id,entity_id,role,source) VALUES(?,?,'about','canonical')`, res.Item.ID, entityIDForScope(agentID)); err != nil {
@@ -332,7 +332,7 @@ func (m *Module) consolidate(ctx context.Context, sessionID, agentID, trigger st
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO memory_writeback_audit(id,job_id,session_id,agent_id,target,memory_id,content_hash,outcome,source_json,created_at)
 				SELECT ?,?,?,?,'agent',?,?,'linked',?,? WHERE NOT EXISTS
-				(SELECT 1 FROM memory_writeback_audit WHERE job_id=? AND target='agent' AND memory_id=?)`, newMemoryID("waudit"), jobID, sessionID, agentID, res.Item.ID, hashMemoryText(c.Content), mustJSON(c.Refs), now, jobID, res.Item.ID); err != nil {
+				(SELECT 1 FROM memory_writeback_audit WHERE job_id=? AND target='agent' AND memory_id=?)`, newID("waudit"), jobID, sessionID, agentID, res.Item.ID, hashMemoryText(c.Content), mustJSON(c.Refs), now, jobID, res.Item.ID); err != nil {
 				return err
 			}
 
@@ -389,7 +389,7 @@ func (m *Module) submitConsolidationTx(ctx context.Context, tx *sql.Tx, jobID, t
 		return res, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO memory_writeback_audit(id,job_id,session_id,agent_id,target,memory_id,content_hash,outcome,source_json,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`, newMemoryID("waudit"), jobID, sessionID, agentID, target, res.Item.ID, hash, res.Outcome, mustJSON(c.Refs), now)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`, newID("waudit"), jobID, sessionID, agentID, target, res.Item.ID, hash, res.Outcome, mustJSON(c.Refs), now)
 	return res, err
 }
 
@@ -516,10 +516,6 @@ func hashMemoryText(text string) string {
 
 func shortHash(text string) string {
 	return hashMemoryText(text)[:16]
-}
-
-func newMemoryID(prefix string) string {
-	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
 }
 
 var _ = sql.ErrNoRows
