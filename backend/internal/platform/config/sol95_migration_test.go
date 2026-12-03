@@ -134,6 +134,68 @@ func TestUnitLegacyHomePublishesSnapshotAndUserFilesOnlyAfterTheCopyCompletes(t 
 	}
 }
 
+func TestUnitLegacySQLiteSnapshotReadsCommittedWALIntoIndependentImage(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "研究 100%20 #")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(root, legacyDBName)
+	destination := filepath.Join(t.TempDir(), "separate archive", "snapshot.db")
+	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := openLegacyFixture(t, source)
+	defer legacy.Close()
+
+	if err := copySQLiteSnapshot(source, destination); err != nil {
+		t.Fatalf("real SQLite WAL snapshot failed for escaped Windows/macOS path: %v", err)
+	}
+	if count := notesCount(t, destination); count != 2 {
+		t.Fatalf("snapshot omitted a committed WAL row: got %d rows", count)
+	}
+	if _, err := legacy.Exec(`INSERT INTO notes(n) VALUES('after snapshot')`); err != nil {
+		t.Fatal(err)
+	}
+	if count := notesCount(t, destination); count != 2 {
+		t.Fatalf("snapshot destination followed later writes to the source: %d rows", count)
+	}
+	var sourceCount int
+	if err := legacy.QueryRow(`SELECT count(*) FROM notes`).Scan(&sourceCount); err != nil || sourceCount != 3 {
+		t.Fatalf("snapshot mutated the legacy source: rows=%d error=%v", sourceCount, err)
+	}
+	if tmp, err := filepath.Glob(filepath.Join(filepath.Dir(destination), ".simo-db-*")); err != nil || len(tmp) != 0 {
+		t.Fatalf("snapshot left migration stage files: %v / %v", tmp, err)
+	}
+}
+
+func TestUnitConfigParseRejectsCorruptSavedStateBeforeOpeningServices(t *testing.T) {
+	home := sol30ConfigEnv(t)
+	modelPath := filepath.Join(home, ModelSelectionFile)
+	sol95File(t, modelPath, `{"mode":"real","name":`)
+	if cfg, err := Parse([]string{"-model=mock"}); err == nil || !strings.Contains(err.Error(), "读取本地模型设置失败") || cfg.Home != "" {
+		t.Fatalf("startup accepted corrupt model selection: cfg=%+v err=%v", cfg, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "workspace")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("invalid persisted state created runtime directories: %v", err)
+	}
+
+	// The recoverable archive case keeps the corrupt source untouched and does
+	// not publish a partial target before its SQLite image can be validated.
+	if err := os.Remove(modelPath); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(home, legacyDBName)
+	sol95File(t, legacy, "interrupted legacy SQLite image")
+	if cfg, err := Parse([]string{"-model=mock"}); err == nil || !strings.Contains(err.Error(), "迁移旧数据库失败") || cfg.Home != "" {
+		t.Fatalf("startup accepted an unreadable legacy database: cfg=%+v err=%v", cfg, err)
+	}
+	sol95Contents(t, legacy, "interrupted legacy SQLite image")
+	sol95Absent(t, filepath.Join(home, "simo.db"))
+	if _, err := os.Stat(filepath.Join(home, "workspace")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("failed migration created runtime directories: %v", err)
+	}
+}
+
 func TestUnitLegacyDatabasePublishesOnceAndRemovesFailedTemporarySnapshot(t *testing.T) {
 	for _, name := range []string{"first startup", "concurrent publisher", "snapshot failed", "cannot publish", "cannot prepare directory"} {
 		t.Run(name, func(t *testing.T) {
@@ -205,6 +267,48 @@ func TestUnitLegacyDatabasePublishesOnceAndRemovesFailedTemporarySnapshot(t *tes
 			sol95Contents(t, old, "legacy")
 		})
 	}
+}
+
+func TestUnitLegacyMigrationRejectsInvalidPathsAndInterruptedPublication(t *testing.T) {
+	base := t.TempDir()
+	called := false
+	never := func(string, string) error {
+		called = true
+		return nil
+	}
+
+	// Embedded NUL is rejected by the operating system on both supported host
+	// families and must not be mistaken for a missing location.
+	badDestination := filepath.Join(base, "invalid\x00home")
+	if err := migrateLegacyHomeWithSnapshot(badDestination, sol95UserHome(base), never); err == nil || errors.Is(err, fs.ErrNotExist) || called {
+		t.Fatalf("invalid target inspection = %v; snapshot called=%v", err, called)
+	}
+	if err := migrateLegacyHomeWithSnapshot(filepath.Join(base, "new-home"), sol95UserHome(base+"\x00"), never); err == nil || errors.Is(err, fs.ErrNotExist) || called {
+		t.Fatalf("invalid legacy-home inspection = %v; snapshot called=%v", err, called)
+	}
+	if err := migrateLegacyDBWithSnapshot(base, filepath.Join(base, "invalid\x00path", "simo.db"), never); err == nil || errors.Is(err, fs.ErrNotExist) || called {
+		t.Fatalf("invalid database destination inspection = %v; snapshot called=%v", err, called)
+	}
+	if err := migrateLegacyDBWithSnapshot(base+"\x00", filepath.Join(base, "simo.db"), never); err == nil || errors.Is(err, fs.ErrNotExist) || called {
+		t.Fatalf("invalid legacy database inspection = %v; snapshot called=%v", err, called)
+	}
+
+	oldHome := filepath.Join(base, legacyHomeDirName)
+	legacyFile := filepath.Join(oldHome, legacyDBName)
+	sol95File(t, legacyFile, "source remains intact")
+	newHome := filepath.Join(base, ".simo")
+	err := migrateLegacyHomeWithSnapshot(newHome, sol95UserHome(base), func(_, stagedDB string) error {
+		// Simulate the source stage disappearing after its SQLite image was
+		// produced but before the atomic directory rename.
+		sol95File(t, stagedDB, "complete snapshot")
+		return os.RemoveAll(filepath.Dir(stagedDB))
+	})
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("lost stage was published or returned an unrelated error: %v", err)
+	}
+	sol95Absent(t, newHome)
+	sol95Contents(t, legacyFile, "source remains intact")
+	sol95NoMigrationStages(t, base)
 }
 
 func TestUnitLegacySnapshotUsesReadonlyURIAndSyncsOnlyAfterSuccessfulVacuum(t *testing.T) {
