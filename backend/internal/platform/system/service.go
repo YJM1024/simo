@@ -28,7 +28,7 @@ type Service struct {
 	db             *sqlite.DB
 	runtimeLogs    *RuntimeLogs
 	backupSnapshot func(context.Context, string, func() error) error
-	verifyArchive  func(context.Context, string, string) error
+	verifyArchive  func(context.Context, string, string) (string, error)
 	verifySchema   func(context.Context, string, string) error
 	appendEvent    func(context.Context, string, any) (eventlog.Event, error)
 	auditRead      func(context.Context, int, int64) ([]auditEvent, int64, error)

@@ -26,10 +26,11 @@ import (
 var backupID = regexp.MustCompile(`^(manual|rollback|import)-[0-9a-f]{24}$`)
 
 type pendingBackup struct {
-	ID    string   `json:"id"`
-	Kind  string   `json:"kind"`
-	DB    string   `json:"database,omitempty"`
-	Roots []string `json:"roots,omitempty"`
+	ID              string   `json:"id"`
+	Kind            string   `json:"kind"`
+	DB              string   `json:"database,omitempty"`
+	Roots           []string `json:"roots,omitempty"`
+	ArchiveIdentity string   `json:"archiveIdentity,omitempty"`
 }
 
 type recoveryResult struct {
@@ -214,7 +215,7 @@ func archiveMetadata(dir, id string) (backupSummary, error) {
 		return backupSummary{}, err
 	}
 	kind, _, _ := strings.Cut(id, "-")
-	return backupSummary{ID: id, Kind: kind, CreatedAt: manifest.CreatedAt, Size: info.Size(), Available: true}, nil
+	return backupSummary{ID: id, Kind: kind, CreatedAt: manifest.CreatedAt, Size: info.Size(), Available: true, identity: manifest.identity}, nil
 }
 
 func makeBackup(ctx context.Context, cfg config.Config, directory, kind string, snapshot func(string, func() error) error) (backupSummary, error) {
@@ -279,7 +280,7 @@ func (s *Service) listBackups(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	if pending != nil {
-		pending.DB, pending.Roots = "", nil
+		pending = &pendingBackup{ID: pending.ID, Kind: pending.Kind}
 	}
 	if last != nil {
 		last.Attempt = ""
@@ -353,7 +354,7 @@ func (s *Service) importBackup(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_backup", "备份为空")
 		return
 	}
-	if err := s.verifyArchive(r.Context(), filename, filepath.Join(temp, "verify")); err != nil {
+	if _, err := s.verifyArchive(r.Context(), filename, filepath.Join(temp, "verify")); err != nil {
 		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_backup", "备份校验失败: "+err.Error())
 		return
 	}
@@ -426,7 +427,8 @@ func (s *Service) stageBackup(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusInternalServerError, "无法访问备份目录")
 		return
 	}
-	if _, err := archiveMetadata(dir, id); err != nil {
+	archive, err := archiveMetadata(dir, id)
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			httpserver.WriteError(w, http.StatusNotFound, "备份不存在")
 			return
@@ -453,6 +455,10 @@ func (s *Service) stageBackup(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteErrorCode(w, http.StatusConflict, "backup_layout_incompatible", "工作区、产物或技能目录已变化，请取消后重新确认恢复")
 		return
 	}
+	if current != nil && current.ArchiveIdentity != "" && current.ArchiveIdentity != archive.identity {
+		httpserver.WriteErrorCode(w, http.StatusConflict, "backup_contents_changed", "备份内容已变化，请取消后重新确认恢复")
+		return
+	}
 	if current == nil {
 		temp, err := os.MkdirTemp(dir, ".verify-")
 		if err != nil {
@@ -460,23 +466,28 @@ func (s *Service) stageBackup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer os.RemoveAll(temp)
-		if err := s.verifyArchive(r.Context(), filepath.Join(dir, id+".zip"), temp); err != nil {
+		identity, err := s.verifyArchive(r.Context(), filepath.Join(dir, id+".zip"), temp)
+		if err != nil {
 			httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_backup", "备份校验失败: "+err.Error())
+			return
+		}
+		if identity != archive.identity {
+			httpserver.WriteErrorCode(w, http.StatusConflict, "backup_contents_changed", "备份内容已变化，请重新确认恢复")
 			return
 		}
 		if err := s.verifySchema(r.Context(), filepath.Join(temp, "simo.db"), s.db.Path()); err != nil {
 			httpserver.WriteErrorCode(w, http.StatusConflict, "backup_schema_incompatible", err.Error())
 			return
 		}
-		current = &pendingBackup{ID: id, Kind: operation, DB: s.db.Path(), Roots: roots}
+		current = &pendingBackup{ID: id, Kind: operation, DB: s.db.Path(), Roots: roots, ArchiveIdentity: identity}
 		if err := writeLocalJSON(file, current); err != nil {
 			httpserver.WriteError(w, http.StatusInternalServerError, "登记恢复操作失败")
 			return
 		}
 		s.record(r.Context(), eventlog.TypeBackupStaged, map[string]any{"decision": "staged", "action": "backup." + operation})
 	}
-	current.DB, current.Roots = "", nil
-	httpserver.WriteJSON(w, http.StatusAccepted, map[string]any{"ok": true, "pending": current, "restartRequired": true})
+	presentation := pendingBackup{ID: current.ID, Kind: current.Kind}
+	httpserver.WriteJSON(w, http.StatusAccepted, map[string]any{"ok": true, "pending": presentation, "restartRequired": true})
 }
 
 func (s *Service) cancelBackup(w http.ResponseWriter, r *http.Request) {

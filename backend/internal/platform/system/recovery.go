@@ -19,7 +19,7 @@ type Recovery struct {
 	cfg            config.Config
 	result         *recoveryResult
 	active         *activeRecovery
-	verifyArchive  func(context.Context, string, string) error
+	verifyArchive  func(context.Context, string, string) (string, error)
 	verifySchema   func(context.Context, string, string) error
 	snapshotLocked func(context.Context, string, string) error
 }
@@ -170,8 +170,12 @@ func (r *Recovery) prepare(ctx context.Context, dir, dbPath string, items []rest
 		return err
 	}
 	defer os.RemoveAll(temp)
-	if err := r.verifyArchive(ctx, filepath.Join(dir, id+".zip"), temp); err != nil {
+	identity, err := r.verifyArchive(ctx, filepath.Join(dir, id+".zip"), temp)
+	if err != nil {
 		return err
+	}
+	if journal.Pending.ArchiveIdentity != "" && journal.Pending.ArchiveIdentity != identity {
+		return errors.New("备份内容自确认以来已变化，已保留原数据")
 	}
 	for _, item := range items {
 		info, err := os.Lstat(item.target)

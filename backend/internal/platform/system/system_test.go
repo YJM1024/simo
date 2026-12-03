@@ -586,7 +586,7 @@ func TestUnitSystemBackupManifestRejectsCorruptedZipEntries(t *testing.T) {
 			if err := file.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err := verifyBackup(t.Context(), path, t.TempDir()); err == nil {
+			if _, err := verifyBackup(t.Context(), path, t.TempDir()); err == nil {
 				t.Fatal("corrupt package must not verify")
 			}
 		})

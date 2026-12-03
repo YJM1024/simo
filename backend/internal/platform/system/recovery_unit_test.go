@@ -50,8 +50,8 @@ func TestUnitP8RecoveryKeepsTheOriginalWhenPreparedStateCannotBePublished(t *tes
 	journalPath := filepath.Join(dir, "recovery.json")
 	fixtureBackupArchive(t, filepath.Join(dir, pending.ID+".zip"), "archive candidate")
 	r := NewRecovery(cfg)
-	r.verifyArchive = func(_ context.Context, _, extract string) error {
-		return os.WriteFile(filepath.Join(extract, "simo.db"), []byte("archive candidate"), 0o600)
+	r.verifyArchive = func(_ context.Context, _, extract string) (string, error) {
+		return "fixture", os.WriteFile(filepath.Join(extract, "simo.db"), []byte("archive candidate"), 0o600)
 	}
 	r.verifySchema = func(context.Context, string, string) error { return nil }
 	r.snapshotLocked = func(_ context.Context, _, copy string) error {
@@ -143,12 +143,18 @@ func TestUnitSystemVerifiedImportStagesOneRestartWithoutLeakingTheDatabasePath(t
 	fixtureBackupArchive(t, archive, "candidate snapshot")
 	bytesOnDisk := mustRead(t, archive)
 	archivesVerified := 0
-	s.verifyArchive = func(_ context.Context, file, extract string) error {
+	s.verifyArchive = func(_ context.Context, file, extract string) (string, error) {
 		archivesVerified++
 		if !bytes.Equal(mustRead(t, file), bytesOnDisk) || !filepath.IsAbs(extract) {
 			t.Fatalf("backup validation did not receive original archive and private directory: %s %s", file, extract)
 		}
-		return nil
+		reader, err := zip.OpenReader(file)
+		if err != nil {
+			return "", err
+		}
+		defer reader.Close()
+		manifest, err := readBackupManifest(reader)
+		return manifest.identity, err
 	}
 	const route = "/api/system/backups"
 	imported := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route+"/import", bytesOnDisk, http.StatusCreated)).Backup
@@ -213,18 +219,18 @@ func TestUnitSystemRecoveryTransitionsKeepAUsableRollbackImageAndCleanPrivateSta
 				t.Fatal(err)
 			}
 			recovery := NewRecovery(cfg)
-			recovery.verifyArchive = func(_ context.Context, file, dest string) error {
+			recovery.verifyArchive = func(_ context.Context, file, dest string) (string, error) {
 				if file != archive {
 					t.Fatalf("recovery prepared a different selected archive: %s", file)
 				}
 				folder := filepath.Join(dest, "workspace")
 				if err := os.Mkdir(folder, 0o700); err != nil {
-					return err
+					return "", err
 				}
 				if err := os.WriteFile(filepath.Join(folder, "receipt.txt"), []byte("replacement workspace"), 0o600); err != nil {
-					return err
+					return "", err
 				}
-				return os.WriteFile(filepath.Join(dest, "simo.db"), []byte("candidate SQLite bytes"), 0o600)
+				return "fixture", os.WriteFile(filepath.Join(dest, "simo.db"), []byte("candidate SQLite bytes"), 0o600)
 			}
 			recovery.verifySchema = func(_ context.Context, candidate, original string) error {
 				if original != cfg.DBPath || string(mustRead(t, candidate)) != "candidate SQLite bytes" {
@@ -327,9 +333,9 @@ func TestUnitSystemPendingStateDisallowsMutationWhenUnreadableAndSurfacesUnavail
 	if err := os.WriteFile(pending, []byte(unreadable), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s.verifyArchive = func(context.Context, string, string) error {
+	s.verifyArchive = func(context.Context, string, string) (string, error) {
 		t.Error("unreadable pending operation reached archive validation")
-		return errors.New("cannot begin verification")
+		return "", errors.New("cannot begin verification")
 	}
 	fixture.call(t, http.MethodGet, route, nil, http.StatusInternalServerError)
 	fixture.call(t, http.MethodPost, route+"/"+id+"/restore", []byte(confirm), http.StatusInternalServerError)

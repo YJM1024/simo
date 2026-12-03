@@ -35,6 +35,7 @@ type backupSummary struct {
 	Size      int64  `json:"size,omitempty"`
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
+	identity  string
 }
 
 type backupFile struct {
@@ -48,6 +49,7 @@ type backupManifest struct {
 	CreatedAt int64        `json:"createdAt"`
 	Version   string       `json:"version"`
 	Files     []backupFile `json:"files"`
+	identity  string
 }
 
 type archiveRoot struct {
@@ -267,20 +269,22 @@ func readBackupManifest(arch *zip.ReadCloser) (backupManifest, error) {
 			manifest.CreatedAt <= 0 || len(manifest.Files) != len(arch.File)-1 {
 			return manifest, errors.New("备份格式或清单不兼容")
 		}
+		digest := sha256.Sum256(raw)
+		manifest.identity = hex.EncodeToString(digest[:])
 		return manifest, nil
 	}
 	return manifest, errors.New("备份缺少清单")
 }
 
-func verifyBackup(ctx context.Context, archive, into string) error {
+func verifyBackup(ctx context.Context, archive, into string) (string, error) {
 	arch, err := zip.OpenReader(archive)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer arch.Close()
 	manifest, err := readBackupManifest(arch)
 	if err != nil {
-		return err
+		return "", err
 	}
 	expected := make(map[string]backupFile, len(manifest.Files))
 	var total int64
@@ -289,13 +293,13 @@ func verifyBackup(ctx context.Context, archive, into string) error {
 		digest, hashErr := hex.DecodeString(item.SHA256)
 		if !validArchiveName(item.Path) || expected[key].Path != "" || item.Size < 0 ||
 			item.Size > maxBackupBytes-total || hashErr != nil || len(digest) != sha256.Size {
-			return errors.New("备份清单含重复或无效路径、大小或校验值")
+			return "", errors.New("备份清单含重复或无效路径、大小或校验值")
 		}
 		expected[key] = item
 		total += item.Size
 	}
 	if expected["simo.db"].Path != "simo.db" {
-		return errors.New("备份缺少 SQLite 快照")
+		return "", errors.New("备份缺少 SQLite 快照")
 	}
 	skippedManifest := false
 	for _, file := range arch.File {
@@ -306,14 +310,17 @@ func verifyBackup(ctx context.Context, archive, into string) error {
 		key := strings.ToLower(file.Name)
 		item, found := expected[key]
 		if !found || item.Path != file.Name || !file.Mode().IsRegular() || uint64(item.Size) != file.UncompressedSize64 {
-			return errors.New("备份内容与清单不符")
+			return "", errors.New("备份内容与清单不符")
 		}
 		delete(expected, key)
 		if err := extractVerified(ctx, file, item, into); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return sqlite.VerifySnapshot(ctx, filepath.Join(into, "simo.db"))
+	if err := sqlite.VerifySnapshot(ctx, filepath.Join(into, "simo.db")); err != nil {
+		return "", err
+	}
+	return manifest.identity, nil
 }
 
 func extractVerified(ctx context.Context, file *zip.File, item backupFile, into string) error {
