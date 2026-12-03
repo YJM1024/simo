@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -166,7 +167,18 @@ func TestIntegrationI95ToolsNativePowerShellApprovalCreatesOnlyOwnedWorkspaceFil
 	if _, err := os.Stat(filepath.Join(site.chat.sandbox.Workspace, delayed)); !os.IsNotExist(err) {
 		t.Fatalf("timeout left a work product: %v", err)
 	}
-
+	spill := filepath.Join(site.chat.sandbox.Artifacts, "spill")
+	if err := os.WriteFile(spill, []byte("operator-owned file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	truncated := runApproved("Write-Output ('x' * "+strconv.Itoa(maxToolOutputBytes+1000)+"); exit 9", 5000)
+	if !strings.Contains(truncated, "code=output_truncated") || !strings.HasSuffix(truncated, "[exit code: 9]") ||
+		strings.Contains(truncated, "full result at") {
+		t.Fatalf("blocked spill concealed the actual process status: %q", truncated[max(0, len(truncated)-180):])
+	}
+	if content, err := os.ReadFile(spill); err != nil || string(content) != "operator-owned file" {
+		t.Fatalf("temporary output replaced the existing path: %q (%v)", content, err)
+	}
 }
 
 func TestIntegrationI95ToolsApprovedPythonScriptCanBeRestoredAndResubmitted(t *testing.T) {

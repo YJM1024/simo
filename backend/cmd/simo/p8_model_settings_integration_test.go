@@ -91,6 +91,12 @@ func TestIntegrationP8ModelSettingsApplyTheSavedProviderOnRestart(t *testing.T) 
 	if len(upstream) != 0 {
 		t.Fatal("save tried to switch or call a new provider before restart")
 	}
+	const permission = "/api/permissions?sessionId=main"
+	selectedPermission := i95Decode[struct{ Sandbox, Approval string }](t, i95HTTP(t, site, "POST", "/api/permissions",
+		map[string]string{"sessionId": "main", "sandbox": "read-only", "approval": "never"}, 200))
+	if selectedPermission.Sandbox != "read-only" || selectedPermission.Approval != "never" {
+		t.Fatalf("running process did not apply local policy: %+v", selectedPermission)
+	}
 	site.Server.Close()
 	if err := site.app.Close(); err != nil {
 		t.Fatal(err)
@@ -99,6 +105,22 @@ func TestIntegrationP8ModelSettingsApplyTheSavedProviderOnRestart(t *testing.T) 
 	live := i95Decode[settings](t, i95HTTP(t, site, "GET", route, nil, 200)).Model
 	if live.Mode != "real" || live.Name != selected || live.Pending != nil || live.RestartRequired || !live.CredentialConfigured {
 		t.Fatalf("restart did not activate the persisted provider: %+v", live)
+	}
+	defaults := i95Decode[struct{ Sandbox, Approval string }](t, i95HTTP(t, site, "GET", permission, nil, 200))
+	if defaults.Sandbox != "workspace-write" || defaults.Approval != "auto" {
+		t.Fatalf("restart retained an in-process permission selection: %+v", defaults)
+	}
+	audit := i95Decode[struct {
+		Events []struct{ Type, SessionID string }
+	}](t, i95HTTP(t, site, "GET", "/api/system/audit", nil, 200))
+	var recorded bool
+	for _, event := range audit.Events {
+		if event.Type == "permission.changed" && event.SessionID == "main" {
+			recorded = true
+		}
+	}
+	if !recorded {
+		t.Fatalf("restart lost the durable receipt for the earlier permission selection: %+v", audit)
 	}
 	i95HTTP(t, site, "POST", "/api/chat", map[string]string{"sessionId": "main", "text": "请给出凭证核对结果"}, 202)
 	select {
