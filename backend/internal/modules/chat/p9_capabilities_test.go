@@ -326,6 +326,10 @@ func TestIntegrationP9MCPWireFixture(t *testing.T) {
 				result["nextCursor"] = parameters.Cursor + "x"
 			}
 		case "tools/call":
+			if mode == "null_tool_result" {
+				_ = output.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": nil})
+				continue
+			}
 			var args struct {
 				Name      string         `json:"name"`
 				Arguments map[string]any `json:"arguments"`
@@ -870,7 +874,9 @@ func TestIntegrationP9MCPNoExecutionReceiptForChangedRemoteProtocolVersion(t *te
 	mux := http.NewServeMux()
 	site.chat.Register(mux)
 	p9Request(t, mux, "PUT", "/api/capabilities/mcp/changing", map[string]any{"enabled": true}, 200)
-	for _, row := range []struct{ mode, code string }{{"changed_version", "mcp_failed"}, {"tool_error", "mcp_tool_failed"}} {
+	for _, row := range []struct{ mode, code string }{
+		{"changed_version", "mcp_failed"}, {"tool_error", "mcp_tool_failed"}, {"null_tool_result", "mcp_failed"},
+	} {
 		t.Setenv("MCP_FIXTURE_MODE", row.mode)
 		run := p9Request(t, mux, "POST", "/api/capabilities/mcp.changing.echo/run", map[string]any{
 			"sessionId": site.work, "arguments": map[string]any{"message": "protocol verification"},

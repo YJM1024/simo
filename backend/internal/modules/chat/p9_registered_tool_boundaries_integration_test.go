@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -138,4 +140,66 @@ func TestIntegrationP9MCPStdioCancelsAndReapsTheNativeProbe(t *testing.T) {
 	if repaired["available"] != true || repaired["toolCount"] != float64(1) {
 		t.Fatalf("clean native process did not restore discovery: %v", repaired)
 	}
+}
+
+func TestIntegrationP9MCPCheckRecoversWhenARegisteredExecutableIsReinstalled(t *testing.T) {
+	t.Setenv("MCP_FIXTURE_MODE", "echo")
+	site := newFollowupSite(t, llm.NewMock())
+	runner, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := filepath.Join(t.TempDir(), "registered-mcp")
+	if runtime.GOOS == "windows" {
+		registered += ".exe"
+	}
+	if err := os.WriteFile(registered, []byte("incomplete native installation"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(map[string]any{"servers": []map[string]any{{
+		"id": "reinstalled", "transport": "stdio", "command": registered, "allowTools": []string{"echo"},
+		"args": []string{"-test.run=^TestIntegrationP9MCPWireFixture$"}, "envRefs": map[string]string{"MCP_FIXTURE_MODE": "MCP_FIXTURE_MODE"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(site.chat.sandbox.Home, "mcp.local.json"), manifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	const path = "/api/capabilities/mcp/reinstalled"
+	check := func(reason string) {
+		t.Helper()
+		status := p9Request(t, mux, "POST", path+"/check", nil, 200)["server"].(map[string]any)
+		if status["available"] != (reason == "") || reason != "" && !strings.Contains(fmt.Sprint(status["reason"]), reason) {
+			t.Fatalf("native MCP diagnosis did not match the installed executable: %v", status)
+		}
+	}
+	check("本地进程无法启动")
+	binary, err := os.Open(runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer binary.Close()
+	replacement, err := os.OpenFile(registered, os.O_WRONLY|os.O_TRUNC, 0700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.Copy(replacement, binary)
+	closeErr := replacement.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("copy actual MCP executable: %v (%v)", err, closeErr)
+	}
+	check("")
+	p9Request(t, mux, "PUT", path, map[string]bool{"enabled": true}, 200)
+	parked := registered + ".uninstalled"
+	if err := os.Rename(registered, parked); err != nil {
+		t.Fatal(err)
+	}
+	check("可执行文件已变化")
+	if err := os.Rename(parked, registered); err != nil {
+		t.Fatal(err)
+	}
+	check("")
 }

@@ -399,10 +399,10 @@ func (m *Module) runMCP(ctx context.Context, node capability, args map[string]an
 	if err != nil {
 		return "Error: " + err.Error() + " (code=mcp_failed)"
 	}
-	var outcome struct {
+	var outcome *struct {
 		IsError bool `json:"isError"`
 	}
-	if json.Unmarshal(result, &outcome) != nil {
+	if json.Unmarshal(result, &outcome) != nil || outcome == nil {
 		return "Error: MCP 返回无效结果 (code=mcp_failed)"
 	}
 	if outcome.IsError {

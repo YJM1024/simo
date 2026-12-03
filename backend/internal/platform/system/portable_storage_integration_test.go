@@ -3,11 +3,13 @@ package system
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -37,6 +39,28 @@ func TestIntegrationSystemPortableDownloadRecoversAfterTemporaryStorageIsUnavail
 	if err := os.Mkdir(scratch, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:8787"+info.DownloadURL, nil)
+	request.RemoteAddr = "127.0.0.1:3100"
+	aborted := httptest.NewRecorder()
+	fixture.mux.ServeHTTP(aborted, request)
+	if aborted.Code != http.StatusInternalServerError || aborted.Header().Get("Content-Disposition") != "" ||
+		!strings.Contains(aborted.Body.String(), "生成便携包失败") {
+		t.Fatalf("canceled package was published as a download: %d %s", aborted.Code, aborted.Body.String())
+	}
+	if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+		t.Fatalf("canceled download left temporary output: %v (%v)", entries, err)
+	}
+	source := fixture.service.portableSource
+	fixture.service.portableSource = func() (packageInfo, string) {
+		return info, filepath.Join(parent, "missing-executable")
+	}
+	missing := fixture.call(t, "GET", info.DownloadURL, nil, http.StatusInternalServerError)
+	if missing.Header().Get("Content-Disposition") != "" || !strings.Contains(missing.Body.String(), "生成便携包失败") {
+		t.Fatalf("unavailable executable produced an ambiguous download: %s", missing.Body)
+	}
+	fixture.service.portableSource = source
 	response := fixture.call(t, "GET", info.DownloadURL, nil, http.StatusOK)
 	if response.Header().Get("Content-Type") != "application/zip" || !strings.Contains(response.Header().Get("Content-Disposition"), info.Filename) {
 		t.Fatalf("recovered package did not preserve original metadata: %+v", response.Header())

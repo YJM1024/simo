@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -212,24 +213,35 @@ func TestIntegrationSystemHotBackupRestoreRollbackAndPortableMigration(t *testin
 }
 
 func TestIntegrationSystemRecoveryRejectsDamagedStagedArchiveAndPreservesLiveData(t *testing.T) {
-	home := t.TempDir()
-	fixture := openSystemFixture(t, home, false)
-	writeSystemData(t, fixture, "old")
-	backup := decodeSystem[systemBackupResponse](t, fixture.call(t, "POST", "/api/system/backups", nil, 201)).Backup
-	url := "/api/system/backups/" + backup.ID + "/restore"
-	fixture.call(t, "POST", url, []byte(`{"confirm":true}`), 202)
-	writeSystemData(t, fixture, "new-current")
-	if err := fixture.db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "backups", backup.ID+".zip"), []byte("corrupted after staging"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fixture = openSystemFixture(t, home, true)
-	assertSystemData(t, fixture, "new-current")
-	state := decodeSystem[systemBackupResponse](t, fixture.call(t, "GET", "/api/system/backups", nil, 200))
-	if state.LastResult == nil || state.LastResult.Success || state.LastResult.Error == "" || state.Pending != nil {
-		t.Fatalf("did not expose failed recovery: %+v", state)
+	for _, fault := range []struct {
+		title  string
+		change func(string) error
+	}{
+		{"corrupted confirmed archive", func(path string) error { return os.WriteFile(path, []byte("corrupted after staging"), 0600) }},
+		{"removed confirmed archive", os.Remove},
+	} {
+		t.Run(fault.title, func(t *testing.T) {
+			home := t.TempDir()
+			fixture := openSystemFixture(t, home, false)
+			writeSystemData(t, fixture, "old")
+			backup := decodeSystem[systemBackupResponse](t, fixture.call(t, "POST", "/api/system/backups", nil, 201)).Backup
+			url := "/api/system/backups/" + backup.ID + "/restore"
+			fixture.call(t, "POST", url, []byte(`{"confirm":true}`), 202)
+			writeSystemData(t, fixture, "new-current")
+			if err := fixture.db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := fault.change(filepath.Join(home, "backups", backup.ID+".zip")); err != nil {
+				t.Fatal(err)
+			}
+			fixture = openSystemFixture(t, home, true)
+			assertSystemData(t, fixture, "new-current")
+			state := decodeSystem[systemBackupResponse](t, fixture.call(t, "GET", "/api/system/backups", nil, 200))
+			if state.LastResult == nil || state.LastResult.ID != backup.ID || state.LastResult.Success || state.LastResult.Error == "" ||
+				state.Pending != nil || len(state.Backups) > 1 {
+				t.Fatalf("did not expose failed recovery without a new rollback: %+v", state)
+			}
+		})
 	}
 }
 
@@ -250,8 +262,14 @@ func TestIntegrationSystemModelAndAuditExposeOnlyOperatorProjection(t *testing.T
 	fixture.call(t, "PUT", modelURL, []byte(`{"mode":"real","name":"bad model"}`), 400)
 	fixture.call(t, "PUT", modelURL, []byte(`{"mode":"mock","name":"test","apiKey":"secret"}`), 400)
 	fixture.service.cfg.ModelModeLocked = true
+	fixture.service.cfg.ModelNameLocked = true
+	locked := decodeSystem[struct{ Model modelState }](t, fixture.call(t, "GET", modelURL, nil, 200)).Model
+	if locked.Editable || locked.ModeEditable || locked.NameEditable || locked.Pending != nil || locked.RestartRequired {
+		t.Fatalf("saved model settings overrode active deployment defaults: %+v", locked)
+	}
 	fixture.call(t, "PUT", modelURL, []byte(`{"mode":"real","name":"next-model"}`), 409)
 	fixture.service.cfg.ModelModeLocked = false
+	fixture.service.cfg.ModelNameLocked = false
 	fixture.service.cfg.LLM.APIKey = ""
 	fixture.call(t, "PUT", modelURL, []byte(`{"mode":"real","name":"next-model"}`), 400)
 	_, err := fixture.service.appendEvent(t.Context(), eventlog.TypeToolCall, map[string]any{
@@ -275,6 +293,26 @@ func TestIntegrationSystemModelAndAuditExposeOnlyOperatorProjection(t *testing.T
 	}](t, response)
 	if len(page.Events) != 1 || page.Events[0].Tool != "web_fetch" || page.Events[0].Result != "deny" || page.NextBefore == 0 {
 		t.Fatalf("audit page %+v", page)
+	}
+	_, err = fixture.service.appendEvent(t.Context(), eventlog.TypeToolCall, map[string]any{
+		"tool": "web_fetch", "sessionId": strings.Repeat("x", 129), "action": "unexpected secret path",
+		"decision": "private token", "risk": "invalid",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := decodeSystem[struct {
+		Events     []auditEvent `json:"events"`
+		NextBefore int64        `json:"nextBefore"`
+	}](t, fixture.call(t, "GET", "/api/system/audit?limit=1", nil, 200))
+	if len(latest.Events) != 1 || latest.Events[0].SessionID != "" || latest.Events[0].Action != "" ||
+		latest.Events[0].Result != "" || latest.Events[0].Risk != "" || latest.NextBefore <= page.Events[0].ID {
+		t.Fatalf("audit exposed fields outside its public contract: %+v", latest)
+	}
+	prior := decodeSystem[struct{ Events []auditEvent }](t, fixture.call(t, "GET",
+		"/api/system/audit?limit=1&before="+strconv.FormatInt(latest.NextBefore, 10), nil, 200))
+	if len(prior.Events) != 1 || prior.Events[0] != page.Events[0] {
+		t.Fatalf("pagination did not preserve the real prior decision: %+v", prior.Events)
 	}
 	fixture.call(t, "GET", "/api/system/audit?before=invalid", nil, 400)
 	fixture.call(t, "GET", "/api/system/audit?limit=101", nil, 400)
@@ -876,6 +914,8 @@ func TestIntegrationSystemImportRejectsMalformedArchiveWithoutPublishingFiles(t 
 	digest := sha256.Sum256(image)
 	hash := hex.EncodeToString(digest[:])
 	valid := backupFile{Path: "simo.db", Size: int64(len(image)), SHA256: hash}
+	broken := []byte("not a SQLite database")
+	brokenDigest := sha256.Sum256(broken)
 	for _, item := range []struct {
 		name           string
 		presentFile    string
@@ -885,6 +925,7 @@ func TestIntegrationSystemImportRejectsMalformedArchiveWithoutPublishingFiles(t 
 		manifestFormat int
 		content        []byte
 	}{
+		{"empty archive", "", 0o600, nil, false, backupFormat, nil},
 		{"missing manifest", "simo.db", 0o600, nil, false, backupFormat, image},
 		{"incompatible manifest", "simo.db", 0o600, []backupFile{valid}, true, 100, image},
 		{"checksum mismatch", "simo.db", 0o600, []backupFile{{Path: "simo.db", Size: int64(len(image)), SHA256: strings.Repeat("a", 64)}}, true, backupFormat, image},
@@ -894,18 +935,23 @@ func TestIntegrationSystemImportRejectsMalformedArchiveWithoutPublishingFiles(t 
 		{"reserved Windows name", "workspace/CON.txt", 0o600, []backupFile{{Path: "workspace/CON.txt", Size: int64(len(image)), SHA256: hash}}, true, backupFormat, image},
 		{"archive file length differs", "simo.db", 0o600, []backupFile{valid}, true, backupFormat, image[:64]},
 		{"archive has no database", "workspace/some.txt", 0o600, []backupFile{{Path: "workspace/some.txt", Size: int64(len(image)), SHA256: hash}}, true, backupFormat, image},
+		{"valid zip with unusable database", "simo.db", 0o600, []backupFile{{
+			Path: "simo.db", Size: int64(len(broken)), SHA256: hex.EncodeToString(brokenDigest[:]),
+		}}, true, backupFormat, broken},
 	} {
 		t.Run(item.name, func(t *testing.T) {
 			var zipBytes bytes.Buffer
 			writer := zip.NewWriter(&zipBytes)
-			header := &zip.FileHeader{Name: item.presentFile}
-			header.SetMode(item.fileMode)
-			file, err := writer.CreateHeader(header)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := file.Write(item.content); err != nil {
-				t.Fatal(err)
+			if item.presentFile != "" {
+				header := &zip.FileHeader{Name: item.presentFile}
+				header.SetMode(item.fileMode)
+				file, err := writer.CreateHeader(header)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := file.Write(item.content); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if item.writeManifest {
 				entry, err := writer.Create("manifest.json")

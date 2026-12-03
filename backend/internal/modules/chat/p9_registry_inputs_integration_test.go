@@ -171,3 +171,73 @@ func TestIntegrationP9RegistrySurfacesMalformedLocalDocumentsAndUsesOnlyRepaired
 		t.Fatalf("repair did not allow disabling the capability: %v", disabled)
 	}
 }
+
+func TestIntegrationP9SkillReloadNeverServesMissingOrChangedAuthorizedInstructions(t *testing.T) {
+	site := newFollowupSite(t, llm.NewMock())
+	mux := http.NewServeMux()
+	site.chat.Register(mux)
+	const base = "/api/capabilities"
+	const checklist = "skill.checklist"
+	const dependent = "skill.follow-through"
+	const original = "使用已批准的核查表。"
+	const revised = "使用重新验证后的核查表。"
+	const header = "---\nname: Review checklist\ndescription: Approved local checklist\nversion: 1.0.0\n---\n"
+	home := site.chat.sandbox.Home
+	p9InstallSkill(t, home, "checklist", header+original)
+	p9InstallSkill(t, home, "follow-through", "---\nname: Follow-through\ndescription: Depends on the checklist\ndependencies: [skill.checklist@1.0.0]\n---\n最后检查回执。")
+	req := func(method, id string, status int) map[string]any {
+		t.Helper()
+		var body any
+		if method == "PUT" {
+			body = map[string]bool{"enabled": true}
+		}
+		return p9Request(t, mux, method, base+"/"+id, body, status)
+	}
+	req("PUT", checklist, 200)
+	req("PUT", dependent, 200)
+	root := filepath.Join(home, "skills")
+	parked := filepath.Join(home, "parked-skills")
+	if err := os.Rename(root, parked); err != nil {
+		t.Fatal(err)
+	}
+	stale := req("GET", checklist, 409)
+	if !strings.Contains(fmt.Sprint(stale["error"]), "技能目录已变化") || strings.Contains(fmt.Sprint(stale), original) {
+		t.Fatalf("removed skill directory returned its previous authorized body: %v", stale)
+	}
+	if err := os.Rename(parked, root); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(root, "checklist")
+	parked = filepath.Join(root, ".checklist-parked")
+	if err := os.Rename(directory, parked); err != nil {
+		t.Fatal(err)
+	}
+	req("GET", checklist, 409)
+	req("POST", "refresh", 200)
+	node := req("GET", dependent, 200)["capability"].(map[string]any)
+	if node["available"] != false || node["content"] != nil || node["reason"] == "" {
+		t.Fatalf("dependency removal revealed stale executable instructions: %v", node)
+	}
+	if err := os.Rename(parked, directory); err != nil {
+		t.Fatal(err)
+	}
+	req("POST", "refresh", 200)
+	content := req("GET", checklist, 200)["capability"].(map[string]any)
+	if content["content"] != original {
+		t.Fatalf("restored version did not recover its known body: %v", content)
+	}
+	p9InstallSkill(t, home, "checklist", header+revised)
+	rejected := req("GET", checklist, 409)
+	if !strings.Contains(fmt.Sprint(rejected["error"]), "技能版本已变化") {
+		t.Fatalf("changed body bypassed the catalog fingerprint: %v", rejected)
+	}
+	req("POST", "refresh", 200)
+	content = req("GET", checklist, 200)["capability"].(map[string]any)
+	if content["content"] != revised || content["version"] != "1.0.0" {
+		t.Fatalf("explicit refresh did not load the current fingerprint: %v", content)
+	}
+	node = req("GET", dependent, 200)["capability"].(map[string]any)
+	if node["available"] != true || node["enabled"] != true || node["content"] != "最后检查回执。" {
+		t.Fatalf("dependency repair lost the prior local selection: %v", node)
+	}
+}
