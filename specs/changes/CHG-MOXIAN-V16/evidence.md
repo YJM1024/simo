@@ -36,12 +36,12 @@
 
 | 校验项 | 结论 | 事实 |
 |---|---|---|
-| 信息一致 | pass | 版本行、状态、负责人、判级四个来源一致，判级在四份文件均写变更级 |
-| 符号可见 | pass | 本文件不新增术语与缩写；AC、TC、E 三类编号在首次出现处给出格式说明 |
-| 读写路径 | pass | spec.md 指向 tasks.md、evidence.md、test-plan.md 的三个路径均存在 |
-| 变更声明 | pass | proposal 第 3 节列明三句范围与三条非目标，与本包实际改动一致 |
-| 语言规则 | pass | `check-spec-language.mjs` 未在本包报 error；中文标点与术语按框架正文用词 |
-| 链接与编号 | pass | AC 12 条、TC 12 条、E 15 条，编号连续且双向可解析 |
+| 信息一致 | pass | 版本行、状态、负责人、判级四个来源一致，判级在四份文件均写变更级；规格来源：`specs/changes/CHG-MOXIAN-V16/spec.md` |
+| 符号可见 | pass | 本文件不新增术语与缩写；AC、TC、E 三类编号在首次出现处给出格式说明；测试计划：`specs/test/FRAMEWORK/test-plan.md` |
+| 读写路径 | pass | spec.md 指向 tasks.md、evidence.md、test-plan.md 的三个路径均存在；对应文件：`specs/changes/CHG-MOXIAN-V16/spec.md` |
+| 变更声明 | pass | proposal 第 3 节列明三句范围与三条非目标，与本包实际改动一致；来源：`specs/changes/CHG-MOXIAN-V16/proposal.md` |
+| 语言规则 | pass | `check-spec-language.mjs` 未在本包报 error；中文标点与术语按框架正文用词；执行计划：`specs/test/FRAMEWORK/test-plan.md` |
+| 链接与编号 | pass | AC 12 条、TC 12 条、E 15 条，编号连续且双向可解析；用例映射：`specs/test/FRAMEWORK/test-plan.md` |
 
 ## 4 未验证项与解除条件
 
