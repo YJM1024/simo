@@ -11,7 +11,6 @@ export async function run({page,baseURL,check,snapshot}) {
   const compare=(actual,expected)=>assert.deepEqual(actual,expected)
   const stamp=Date.now().toString(36)
   const browser='浏览器操作与页面观察'
-  const passive='网站正常操作，并对照该页面真实响应'
   page.on('request',req=>{
     const url=new URL(req.url())
     if(req.method()==='POST') records.push(url.pathname)
@@ -84,7 +83,7 @@ export async function run({page,baseURL,check,snapshot}) {
     await snapshot('主会话受保护且其他会话可以恢复')
     return {rootStatus:rejected.status(),rootCode:refusal.code,subject:archivedChild,restored}
   }})
-  await check({id:'AC-CONV-001-04',scope:'partial',method:browser,title:'三个同级中置顶最后一项，验证其他行顺序、父子层级，并在取消后恢复原顺序',run:async()=>{
+  await check({id:'AC-CONV-001-04',scope:'full',method:browser,title:'真实置顶只影响同级次序，端点各调用一次，取消后恢复原序',run:async()=>{
     const parent='main'
     const siblings=[]
     for(const name of ['甲','乙','丙']) siblings.push(await create(parent,name+stamp))
@@ -102,6 +101,12 @@ export async function run({page,baseURL,check,snapshot}) {
     subject=original[2]
     const parentDepth=Number(await row(parent).getAttribute('data-depth'))
     assert.equal(Number(await row(subject).getAttribute('data-depth')),parentDepth+1)
+    const stored=async()=>{
+      const response=await page.request.get(baseURL+'/api/sessions/tree')
+      assert.equal(response.status(),200)
+      return (await response.json()).sessions.find(session=>session.id===subject)
+    }
+    assert.equal(Boolean((await stored()).pinned),false)
     await menu(subject)
     await row(subject).getByRole('button',{name:'置顶',exact:true}).click()
     const expected=[subject,...original.slice(0,2)]
@@ -111,6 +116,7 @@ export async function run({page,baseURL,check,snapshot}) {
     await waitOrder(expected)
     ordered=await siblingOrder()
     compare(ordered,expected)
+    assert.equal(Boolean((await stored()).pinned),true)
     const entire=await all.evaluateAll(nodes=>nodes.map(n=>n.dataset.sessionId))
     assert(entire.indexOf(parent)<entire.indexOf(subject))
     assert(entire.indexOf(siblings[0])<entire.indexOf(grandchildID))
@@ -121,15 +127,12 @@ export async function run({page,baseURL,check,snapshot}) {
     await snapshot('同父级置顶及取消入口')
     await undo.click()
     await waitOrder(original)
+    assert.equal(Boolean((await stored()).pinned),false)
     await snapshot('取消置顶后同级恢复原序')
-    return {parent,original,ordered,restored:await siblingOrder(),subject,grandchildID}
-  }})
-  await check({id:'AC-CONV-001-04',scope:'full',method:passive,title:'在三兄弟置顶与取消的同一次用户操作中，核对正常端点各收到一次',run:async()=>{
-    assert(ordered && subject)
     const pin='/api/sessions/'+subject+'/pin',unpin='/api/sessions/'+subject+'/unpin'
     assert.equal(records.filter(path=>path===pin).length,1)
     assert.equal(records.filter(path=>path===unpin).length,1)
-    return {subject,original,ordered,pin:1,unpin:1}
+    return {parent,original,ordered,restored:await siblingOrder(),subject,grandchildID,pin:1,unpin:1}
   }})
   await check({id:'AC-SYNC-003-01',scope:'full',method:'网站正常操作，并核对本浏览器的持久化设置',
     title:'切换发送模式后百毫秒内状态反转，回车换行，刷新保留，再按 Shift+Enter 发送唯一新消息',run:async()=>{

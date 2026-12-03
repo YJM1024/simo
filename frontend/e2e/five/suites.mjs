@@ -8,8 +8,8 @@ export const standardSuites={
 
 export const additionalSuites={
   p1:['p1-persistence','p1-batch','p1-task-states','p1-resilience','p1-navigation','p1-progress','p1-search','p1-content','p1-tasks-ui','p1-stop','p1-wire'],
-  p2:['p2-cancel-window','p2-budget','p2-file','p2-list','p2-lifecycle','p2-states'],
-  p3:['p3-more'],p4:['p4-more'],p5:['p5-more','p5-upgrade'],
+  p2:['p2-cancel-window','p2-budget','p2-file','p2-list','p2-lifecycle','p2-states','p2-recovery'],
+  p3:['p3-more'],p4:['p4-more','p4-paths'],p5:['p5-more','p5-upgrade'],
 }
 
 export function knownSuite(domain,name) {
@@ -18,7 +18,7 @@ export function knownSuite(domain,name) {
 
 export const allSuites = [
   ...standardSuites.p1, 'p1-persistence', 'p1-persistence-restart', ...additionalSuites.p1.slice(1), 'p1-wire-restart',
-  ...standardSuites.p2, ...additionalSuites.p2,
+  ...standardSuites.p2, ...additionalSuites.p2, 'p2-recovery-restart',
   ...standardSuites.p3, ...additionalSuites.p3,
   ...standardSuites.p4, ...additionalSuites.p4,
   'p5-r1', 'p5-r2', 'p5-ranking', 'p5-upgrade', 'p5-upgrade-restart',

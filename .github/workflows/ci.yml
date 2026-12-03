@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, codex/simo-last-five-windows-v8]
   pull_request:
   workflow_dispatch:
 
@@ -105,7 +105,7 @@ jobs:
       - name: Install Office Python helpers
         shell: pwsh
         run: |
-          python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx
+          python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx pypdf
 
       # One command runs: preflight -> web build -> go vet/test -> build exe
       # -> mock evals (4 blocks, fresh server + GUID home per block) -> package -> docker (SKIP when absent)

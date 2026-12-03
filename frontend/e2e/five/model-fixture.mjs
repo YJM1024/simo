@@ -7,9 +7,14 @@ export async function startFixture(scenario) {
   const file=scenario==='p4-more'?'季度报告.md':'验收台账.md'
   const grant='我授权你在子会话独立跟进此预算差额。'
   const streams=new Map()
+  let observedFollowup
   const frame=(payload,finish=null)=>'data: '+JSON.stringify({id:'local-fixture',object:'chat.completion.chunk',
     model:'local-fixture',choices:[{index:0,delta:payload,finish_reason:finish}]})+'\n\n'
   const server=http.createServer(async(req,res)=>{
+    if(scenario==='p1-progress' && req.method==='GET' && req.url==='/acceptance/followup-context') {
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(observedFollowup??null))
+      return
+    }
     if(scenario==='p1-stop' && req.method==='GET' && req.url==='/acceptance/streams') {
       res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(
         Object.fromEntries([...streams].map(([key,stream])=>[key,{openedAt:stream.openedAt,disconnectedAt:stream.disconnectedAt,released:stream.released}]))))
@@ -42,8 +47,8 @@ export async function startFixture(scenario) {
       const held=['p1-stop','p1-wire'].includes(scenario) && /QA-STOP-(TARGET|SURVIVOR)/.exec(String(messages.at(-1)?.content??''))
       let delta
       if(system.startsWith('判断用户消息')) delta={content:'{}'}
-      else if(held) {
-        const id=held[1]
+      else if(held || scenario==='p2-recovery' && system.includes('任务执行器')) {
+        const id=held?.[1] || 'RECOVERY-TASK-'+streams.size
         if(streams.has(id)) throw new Error('Duplicate held stream '+id)
         res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'})
         const now=()=>performance.timeOrigin+performance.now()
@@ -66,7 +71,16 @@ export async function startFixture(scenario) {
       else if(['p2-file','p4-more'].includes(scenario)) delta=lastTool?.content?.includes('OK:')
         ? {content:summary}
         : call('one_authorized_file','write',{file_path:file,content:'# '+file.slice(0,-3)+'\n三项记录已经核对。'})
-      else if(system.includes('本次授权的输入为当前跟进任务')) delta={content:'凭证独立核查已完成。'}
+      else if(system.includes('本次授权的输入为当前跟进任务')) {
+        if(scenario==='p1-progress') {
+          const prompt=messages.map(message=>String(message.content??'')).join('\n')
+          observedFollowup={scopeInstruction:system.includes('额外的数据与操作需单独获得授权'),
+            hasApprovedEvidence:prompt.includes('执行当前预算核对时发现一处差额，需要独立核验凭证。'),
+            hasParentOnlyMarker:prompt.includes('QA-PARENT-PRIVATE-852'),
+            agent:system.match(/本任务负责人：[^（]+（([^)）]+)）/)?.[1]??null}
+        }
+        delta={content:'凭证独立核查已完成。'}
+      }
       else if(lastTool) delta={content:'原任务继续并已核对其余记录。'}
       else delta=call('one_progress_finding','follow_up',{issueKey:'预算差额',title:'预算差额核验',
         summary:'执行当前预算核对时发现一处差额，需要独立核验凭证。',grantQuote:grant})
