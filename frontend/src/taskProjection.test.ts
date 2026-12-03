@@ -13,6 +13,7 @@ import {
   currentStepId,
   EVENT_CACHE_LIMIT,
   mergeTaskStep,
+  mergeTaskStepView,
   mergeTaskView,
   TaskEventLog,
 } from './taskEvents'
@@ -153,4 +154,31 @@ it('迟到任务帧不覆盖持久进度，旧服务无时标仍区分终态与�
   const done = mergeTaskView(confirmed, update({ progress: 100, status: 'done', updatedAtMs: 500, attempt: 2 }))
   expect(mergeTaskView(done, update({ progress: 100, status: 'running', attempt: 2 }))).toBe(done)
   expect(mergeTaskView(done, update({ progress: 0, status: 'queued', updatedAtMs: 600, attempt: 3 }))).toMatchObject({ progress: 0, status: 'queued', attempt: 3, updatedAt: 600 })
+})
+
+it('步骤事件实时投影到列表卡并忽略旧执行代次，完整终态步骤可替换而缺省steps不清空', () => {
+  const task = normalizeTaskView({
+    id: 'scheduled', sessionId: 'owner', status: 'running', progress: 90, updatedAt: 400, attempt: 2,
+    steps: [
+      { id: 'one', title: '收集', status: 'done' },
+      { id: 'two', title: '核验', status: 'pending' },
+      { id: 'three', title: '交付', status: 'pending' },
+    ],
+  })
+  const doneStep = mergeTaskStepView(task, {
+    type: 'task.step', id: task.id, attempt: 2, stepId: 'two', seq: 2, status: 'done',
+  })
+  expect(doneStep.steps?.map((step) => step.status)).toEqual(['done', 'done', 'pending'])
+  expect(mergeTaskStepView(doneStep, {
+    type: 'task.step', id: task.id, attempt: 1, stepId: 'three', seq: 3, status: 'done',
+  })).toBe(doneStep)
+
+  const terminal = mergeTaskView(doneStep, {
+    type: 'task.updated', id: task.id, status: 'done', progress: 100, attempt: 2,
+    updatedAtMs: 500,
+    steps: task.steps?.map((step) => ({ ...step, status: 'done' })),
+  })
+  expect(terminal.steps?.map((step) => step.status)).toEqual(['done', 'done', 'done'])
+  const partial = mergeTaskView(terminal, { type: 'task.updated', id: task.id, status: 'done', attempt: 2 })
+  expect(partial.steps).toEqual(terminal.steps)
 })

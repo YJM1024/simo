@@ -40,7 +40,7 @@ import {
 import type { Card, DeliverableGroup, Message, PermissionState, Session, StatsBucket, StatsTotals, TaskCounts, TaskDetailPayload, TaskEvent, TaskFile, TaskGraphPayload, TaskView } from './types'
 import { publishTabSync, tabId, useTabSync, winsTabSyncTiebreak } from './tabsync'
 import { compareMessages, mergeMessagePage } from './messageOrder'
-import { appendTrace, mergeTaskStep, mergeTaskView, preferTaskSnapshot, TaskEventLog } from './taskEvents'
+import { appendTrace, mergeTaskStep, mergeTaskStepView, mergeTaskView, preferTaskSnapshot, TaskEventLog } from './taskEvents'
 import { normalizeTaskDetail, normalizeTaskGraph, normalizeTaskView, normalizeTrace } from './taskData'
 import { MemoryEntry } from './memory/MemoryEntry'
 import { SessionFollowups, type FollowupLocation } from './components/SessionFollowups'
@@ -1012,7 +1012,7 @@ export default function App(): React.ReactNode {
     if (event.sessionId && event.sessionId !== activeIdRef.current) return
     const verdict = taskEventLogRef.current.accept(event)
     if (!verdict.applied) return
-    if (event.type === 'task.progress' || event.type === 'task.updated' || event.type === 'task.created' || event.type === 'task.report') {
+    if (event.type === 'task.progress' || event.type === 'task.updated' || event.type === 'task.created' || event.type === 'task.report' || event.type === 'task.step') {
       taskEventRevisions.current.set(event.id, ++taskChangeSequence.current)
     }
     const terminal = event.type === 'task.updated' && (event.displayStatus === 'done' || event.displayStatus === 'failed')
@@ -1035,6 +1035,11 @@ export default function App(): React.ReactNode {
       return
     }
     if (event.type === 'task.step') {
+      setTasks((prev) => prev.map((task) => task.id === event.id ? mergeTaskStepView(task, event) : task))
+      setTaskIndex((current) => {
+        const existing = current[event.id]
+        return existing ? { ...current, [event.id]: mergeTaskStepView(existing, event) } : current
+      })
       setTaskDetail((prev) => prev && prev.task.id === event.id ? { ...prev, steps: prev.steps.map((step) => step.id === event.stepId ? mergeTaskStep(step, event) : step) } : prev)
       refreshTasksSoon()
       return

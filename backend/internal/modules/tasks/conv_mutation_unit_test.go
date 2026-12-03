@@ -58,6 +58,7 @@ func TestUnitCompletedStepsUseOneOrderedDurableEventBatch(t *testing.T) {
 	for i, step := range steps {
 		event := u.recorded.items[i]
 		if event.kind != eventlog.TypeTaskStep || event.payload["taskId"] != task.ID ||
+			event.payload["attempt"] != task.Attempt ||
 			event.payload["stepId"] != step.ID || event.payload["seq"] != step.Seq ||
 			event.payload["title"] != step.Title || event.payload["status"] != "done" ||
 			event.payload["summary"] != step.Summary || event.payload["finishedAt"] != step.FinishedAt {

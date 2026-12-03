@@ -330,7 +330,8 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	stepRows.Close()
 	var persistedStepEvents []string
 	var persistedStepEventIDs []int64
-	rows, err := s.db.Query(s.ctx, `SELECT id,json_extract(payload,'$.stepId') FROM events WHERE type=? AND json_extract(payload,'$.taskId')=? AND json_extract(payload,'$.status')='done' ORDER BY id`,
+	var persistedStepAttempts []int
+	rows, err := s.db.Query(s.ctx, `SELECT id,json_extract(payload,'$.stepId'),json_extract(payload,'$.attempt') FROM events WHERE type=? AND json_extract(payload,'$.taskId')=? AND json_extract(payload,'$.status')='done' ORDER BY id`,
 		eventlog.TypeTaskStep, parentID)
 	if err != nil {
 		t.Fatal(err)
@@ -338,11 +339,13 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	for rows.Next() {
 		var id string
 		var eventID int64
-		if err := rows.Scan(&eventID, &id); err != nil {
+		var eventAttempt int
+		if err := rows.Scan(&eventID, &id, &eventAttempt); err != nil {
 			rows.Close()
 			t.Fatal(err)
 		}
 		persistedStepEventIDs = append(persistedStepEventIDs, eventID)
+		persistedStepAttempts = append(persistedStepAttempts, eventAttempt)
 		persistedStepEvents = append(persistedStepEvents, id)
 	}
 	if err := rows.Err(); err != nil {
@@ -354,6 +357,9 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 		t.Fatalf("completed step events were lost or partially persisted: stored=%v events=%v", storedStepIDs, persistedStepEvents)
 	}
 	for i := range storedStepIDs {
+		if persistedStepAttempts[i] != completed.Attempt {
+			t.Fatalf("completed step event belongs to attempt %d, want %d: %v", persistedStepAttempts[i], completed.Attempt, persistedStepAttempts)
+		}
 		if persistedStepEvents[i] != storedStepIDs[i] {
 			t.Fatalf("completed step event order/identity changed: stored=%v events=%v", storedStepIDs, persistedStepEvents)
 		}

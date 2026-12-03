@@ -365,7 +365,7 @@ func (m *Module) emitStepEvents(ctx context.Context, task coretask.Task, steps [
 func taskStepEventEntry(task coretask.Task, step ConvStep) eventlog.Entry {
 	return eventlog.Entry{Type: eventlog.TypeTaskStep, Payload: map[string]any{
 		"taskId": task.ID, "sessionId": task.SessionID, "stepId": step.ID,
-		"seq": step.Seq, "title": step.Title, "status": step.Status,
+		"seq": step.Seq, "attempt": task.Attempt, "title": step.Title, "status": step.Status,
 		"summary": step.Summary, "failReason": step.FailReason,
 		"startedAt": step.StartedAt, "finishedAt": step.FinishedAt,
 		"traceCount":    step.TraceCount,

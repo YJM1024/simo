@@ -408,7 +408,12 @@ it('轨迹从真实详情入口按 traceBefore 分页并与实时增量合并，
 })
 
 it('真实执行器发送 taskId 与固定步骤位置 seq，running→done 连续送达，终态对账补回未送达的步骤', async () => {
-  rows = [{ ...newTask('child'), status: 'running', displayStatus: 'running', progress: 30 }]
+  rows = [{ ...newTask('child'), status: 'running', displayStatus: 'running', progress: 30, attempt: 1,
+    steps: [
+      { id: 'one', title: '收集', status: 'done' },
+      { id: 'two', title: '核验', status: 'pending' },
+      { id: 'three', title: '交付', status: 'pending' },
+    ] }]
   const steps = [
     { id: 'one', seq: 1, title: '收集', status: 'done', traceCount: 0 },
     { id: 'two', seq: 2, title: '核验', status: 'pending', traceCount: 0 },
@@ -429,10 +434,12 @@ it('真实执行器发送 taskId 与固定步骤位置 seq，running→done 连�
   fireEvent.click(await screen.findByText('验证价差'))
   const dialog = within(await screen.findByRole('dialog', { name: '任务详情' }))
   expect(await dialog.findByText(/3 步 · 已完成 1/)).toBeVisible()
+  const card = document.querySelector<HTMLElement>('.task-card[data-task-id="review"]')!
+  expect(card).toHaveTextContent('已完成 1/3 步')
   const emit = (id: number, type: string, data: object) =>
     act(() => socket().emit('message', { data: JSON.stringify({ id, type, data }) }))
   const taskId = rows[0].id
-  emit(100, 'task.step', { taskId, sessionId: 'child', stepId: 'two', seq: 2, status: 'running', traceCount: 1 })
+  emit(100, 'task.step', { taskId, sessionId: 'child', attempt: 1, stepId: 'two', seq: 2, status: 'running', traceCount: 1 })
   const stepButton = dialog.getByRole('button', { name: /核验/ })
   if (stepButton.getAttribute('aria-expanded') === 'false') fireEvent.click(stepButton)
   emit(101, 'task.trace', {
@@ -460,6 +467,7 @@ it('真实执行器发送 taskId 与固定步骤位置 seq，running→done 连�
   emit(103, 'task.step', {
     taskId,
     sessionId: 'child',
+    attempt: 1,
     stepId: 'two',
     seq: 2,
     status: 'done',
@@ -467,12 +475,14 @@ it('真实执行器发送 taskId 与固定步骤位置 seq，running→done 连�
     traceCount: 2,
   })
   expect(dialog.getByText(/3 步 · 已完成 2/)).toBeVisible()
+  expect(card).toHaveTextContent('已完成 2/3 步')
   expect(dialog.getByText('完成核验')).toBeVisible()
   for (const step of steps) step.status = 'done'
-  rows[0] = { ...rows[0], status: 'done', displayStatus: 'done', progress: 100 }
-  emit(104, 'task.updated', rows[0])
+  rows[0] = { ...rows[0], status: 'done', displayStatus: 'done', progress: 100, steps: steps.map(({ id, title, status }) => ({ id, title, status })) }
+  emit(105, 'task.updated', rows[0])
+  expect(card).toHaveTextContent('已完成 3/3 步')
   expect(await dialog.findByText(/3 步 · 已完成 3/)).toBeVisible()
-  expect(detailReads).toBeGreaterThan(1)
+  await waitFor(() => expect(detailReads).toBeGreaterThan(1))
   expect(dialog.getByRole('heading')).toHaveTextContent('验证价差')
 })
 
