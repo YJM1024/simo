@@ -13,8 +13,8 @@
 // 环境变量：
 //   BASE_URL      被测服务地址（默认 127.0.0.1:8787）
 //   SIMO_HOME   被测服务的**持久数据根**（默认 %USERPROFILE%\.simo）。
-//                 跑评测建议指向独立临时目录，避免污染真实数据；run.mjs 只读取该值用于
-//                 打印与诊断，**不会往里写任何东西**（唯一写盘是 M2 的自启临时目录）。
+//                 跑评测建议让被测服务指向独立临时目录，避免污染真实数据；run.mjs
+//                 只读取该值用于显示/诊断，但会通过产品 API 创建会话并写入被测服务数据。
 //
 // 设计依据：design/17（E0）§2.2/§3/§4；契约 docs/m1-contract.md §3.1/§3.2/§6。
 // 刻意取舍：
@@ -40,6 +40,13 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..');
 const CASES_DIR = path.join(HERE, 'cases');
 const CASES_REAL_DIR = path.join(HERE, 'cases-real'); // 真实模型 smoke（低 token，结构断言）
+const CASES_REQUIRING_PERSISTED_SESSION = new Set([
+  'message-persist', 'ws-order', 'reply-retraction', 'reasoning-echo', 'ambiguity',
+  'spec-invisible', 'markdown-passthrough', 'parallel-tasks', 'no-interrupt',
+  'task-phases', 'task-cancel', 'task-retry', 'artifact-preview', 'upload-attach',
+  'memory-write', 'memory-scope', 'memory-conflict', 'memory-search',
+  'preference-repeat', 'permission-ask',
+]);
 
 const DEFAULT_BASE_URL = '127.0.0.1:8787';
 const DEFAULT_SIMO_HOME = path.join(os.homedir(), '.simo');
@@ -323,11 +330,32 @@ async function loadCases(dir, onlyId, onlyIds) {
 async function runCase(c, opts, runId, bag) {
   const started = Date.now();
   const ctx = { case: c.id };
+  let caseSession = `evals-${c.id}-${runId}`;
+  if (CASES_REQUIRING_PERSISTED_SESSION.has(c.id)) {
+    // These legacy cases exercise existing session behavior. Allocate their isolated
+    // session through the product API so their original interactions use a real ID.
+    const created = await request(opts.baseURL, {
+      method: 'POST',
+      path: '/api/sessions',
+      body: { parentId: 'main', title: `eval ${c.id} ${runId}`, draft: false },
+      timeoutMs: opts.timeoutMs,
+    });
+    if (created.status !== 201 || !created.json?.session?.id) {
+      return {
+        id: c.id,
+        name: c.name,
+        pass: false,
+        ms: Date.now() - started,
+        error: `无法为旧用例创建隔离会话（HTTP ${created.status}）：${brief(created.body, 240)}`,
+        graders: [],
+      };
+    }
+    caseSession = created.json.session.id;
+  }
   const vars = {
     runId,
     // 每条 case 一个独立会话：避免 WS subscribe 回放历史、以及并行 case 的任务/流互相污染。
-    // 后端接受任意 sessionId（首次写入即建），所以不需要先创建会话。
-    caseSession: `evals-${c.id}-${runId}`,
+    caseSession,
     // 被测服务的持久数据根：M5 起要断言"产物真的写进 workspace"（如 <home>/workspace/notes.md）
     simoHome: opts.simoHome,
     ...(c.vars || {}),
