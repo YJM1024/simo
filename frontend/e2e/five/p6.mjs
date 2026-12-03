@@ -70,9 +70,22 @@ export async function run({ page, context, check, snapshot }) {
     const selected = page.locator('.session-row[aria-current="page"]:not([data-session-id="main"])')
     await selected.waitFor()
     const chatSession = await selected.getAttribute('data-session-id')
-    await page.locator('aside.inspector[data-session="' + chatSession + '"]').waitFor()
-    await page.getByRole('textbox', { name: '消息输入框' }).fill('mock:team')
-    await button('发送').click()
+    const inspector = page.locator('aside.inspector[data-session="' + chatSession + '"]')
+    await inspector.waitFor({ state: 'visible' })
+    const composer = page.getByRole('textbox', { name: '消息输入框' })
+    await composer.waitFor({ state: 'visible' })
+    await page.waitForFunction(() => {
+      const input = document.querySelector('textarea[aria-label="消息输入框"]')
+      return input instanceof HTMLTextAreaElement && !input.disabled
+    })
+    await composer.fill('mock:team')
+    await page.waitForFunction(() => {
+      const input = document.querySelector('textarea[aria-label="消息输入框"]')
+      const send = [...document.querySelectorAll('button.send')].find(button => button.textContent?.trim() === '发送')
+      return input instanceof HTMLTextAreaElement && input.value === 'mock:team' && send instanceof HTMLButtonElement && !send.disabled
+    })
+    await composer.press('Enter')
+    await page.getByText('mock:team', { exact: true }).waitFor()
     await page.getByText(/已创建演示团队并路由内部消息/).waitFor()
     await button('团队与智能体').click()
     const projection = page.getByRole('region', { name: '成员与隔离' })
@@ -112,13 +125,15 @@ export async function run({ page, context, check, snapshot }) {
     await snapshot('团队角色触发器真实投递')
   } })
 
-  await check({ id: 'AC-TEAM-006-02', scope: 'partial', title: '空任务板不展示虚构任务且加载错误可恢复', run: async () => {
+  await check({ id: 'AC-TEAM-006-02', scope: 'full', title: '空任务板、权限拒绝与真实取消恢复', run: async () => {
     await button('对话').click()
     await button('新建会话').first().click()
     await button('团队与智能体').click()
     const empty = page.getByRole('region', { name: '团队只读投影与任务板' })
     await empty.getByText('创建团队后，此处显示已保存的成员投影。未创建时不会显示虚构任务。').waitFor()
     assert.equal(await empty.locator('.team-board-list').count(), 0)
+    await empty.scrollIntoViewIfNeeded()
+    await snapshot('空团队不显示虚构任务')
     await page.route('**/api/team?*', route => route.abort())
     await button('刷新').click()
     await page.getByRole('alert').waitFor()
@@ -127,8 +142,49 @@ export async function run({ page, context, check, snapshot }) {
     await button('重试').click()
     await page.getByRole('heading', { name: '团队只读投影与任务板' }).waitFor()
     assert.equal(await empty.locator('.team-board-list').count(), 0)
-    await empty.scrollIntoViewIfNeeded()
-    await snapshot('空团队只读任务板')
+    const members = page.getByRole('region', { name: '成员与隔离' })
+    await members.getByLabel('团队名称').fill('P6 Cancellation Team')
+    await button('创建团队与子会话').click()
+    await page.getByRole('status').filter({ hasText: '团队已创建并保存' }).waitFor()
+    await members.getByText('P6 Cancellation Team', { exact: true }).waitFor()
+    const sessionId = await page.locator('.session-row[aria-current="page"]').getAttribute('data-session-id')
+    const projection = await page.evaluate(async id => {
+      const response = await fetch('/api/sessions/' + encodeURIComponent(id) + '/team')
+      return response.json()
+    }, sessionId)
+    const goal = 'P6-CANCEL-REAL-1847 cancellation recovery check'
+    await members.getByLabel('团队任务目标').fill(goal)
+    await members.getByRole('button', { name: '并行分派给团队成员' }).click()
+    await page.getByRole('status').filter({ hasText: '并行分派' }).waitFor()
+    const board = page.getByRole('region', { name: '团队只读投影与任务板' })
+    await board.locator('.team-board-list li').filter({ hasText: goal }).first().waitFor()
+    const tasks = await page.evaluate(async ({ members }) => {
+      const rows = await Promise.all(members.map(async member => {
+        const response = await fetch('/api/team?sessionId=' + encodeURIComponent(member.sessionId))
+        const body = await response.json()
+        return body.members.filter(row => row.taskId && row.name.includes('P6-CANCEL-REAL-1847'))
+      }))
+      return rows.flat()
+    }, { members: projection.members })
+    assert.equal(tasks.length, 2, 'two durable member tasks were created')
+    const firstTask = tasks[0]
+    const row = board.locator('.team-board-list li').filter({ hasText: firstTask.name })
+    await row.getByRole('button', { name: '取消任务' }).waitFor({ timeout: 2500 })
+    await page.route(`**/api/tasks/${firstTask.taskId}/cancel?*`, route => route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: '拒绝取消' }) }))
+    await row.getByRole('button', { name: '取消任务' }).click()
+    await page.getByRole('alert').waitFor()
+    await board.scrollIntoViewIfNeeded()
+    await snapshot('任务板显示权限拒绝并保留任务')
+    await page.unroute(`**/api/tasks/${firstTask.taskId}/cancel?*`)
+    await row.getByRole('button', { name: '取消任务' }).click()
+    await row.getByText(/cancelled · \d+%/).waitFor({ timeout: 5000 })
+    const unauthorized = await page.evaluate(async taskId => {
+      const response = await fetch('/api/tasks/' + encodeURIComponent(taskId) + '/cancel?sessionId=main', { method: 'POST' })
+      return response.status
+    }, firstTask.taskId)
+    assert.equal(unauthorized, 404, 'a non-member session cannot cancel the persisted task')
+    await board.scrollIntoViewIfNeeded()
+    await snapshot('任务真实取消并在团队任务板持久显示')
   } })
 
   await check({ id: 'AC-TEAM-002-01', scope: 'full', title: '在独立会话创建团队成员子会话并完成内部协作', run: async () => {
