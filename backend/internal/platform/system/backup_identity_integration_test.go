@@ -255,6 +255,59 @@ func p8AlterWorkspaceMember(t *testing.T, original []byte) []byte {
 	return altered.Bytes()
 }
 
+func TestIntegrationP8RecoveryRechecksTheEntireArchiveAfterConfirmation(t *testing.T) {
+	for _, scenario := range []struct {
+		name  string
+		alter func(*testing.T, []byte) []byte
+	}{
+		{"unreadable_archive", func(_ *testing.T, _ []byte) []byte { return []byte("incomplete portable archive") }},
+		{"unverified_file", p8AlterWorkspaceMember},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			home := t.TempDir()
+			fixture := openSystemFixture(t, home, false)
+			const route, confirm = "/api/system/backups", `{"confirm":true}`
+			writeSystemData(t, fixture, "original backup data")
+			archive := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route, nil, http.StatusCreated)).Backup
+			archivePath := filepath.Join(backupDir(fixture.cfg), archive.ID+".zip")
+			restorePath := route + "/" + archive.ID + "/restore"
+			original := fixture.call(t, http.MethodGet, route+"/"+archive.ID+"/download", nil, http.StatusOK).Body.Bytes()
+			writeSystemData(t, fixture, "current data which must survive")
+			fixture.call(t, http.MethodPost, restorePath, []byte(confirm), http.StatusAccepted)
+			if err := fixture.db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(archivePath, scenario.alter(t, original), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			started := openSystemFixture(t, home, true)
+			assertSystemData(t, started, "current data which must survive")
+			state := decodeSystem[systemBackupResponse](t, started.call(t, http.MethodGet, route, nil, http.StatusOK))
+			if state.Pending != nil || state.LastResult == nil || state.LastResult.ID != archive.ID || state.LastResult.Success ||
+				state.LastResult.Error == "" || len(state.Backups) != 1 {
+				t.Fatalf("startup did not publish a failed restore, or published a rollback it never needed: %+v", state)
+			}
+			if scenario.name == "unverified_file" && !strings.Contains(state.LastResult.Error, "workspace/value.txt") {
+				t.Fatalf("startup did not verify the archived file against the selected manifest: %+v", state.LastResult)
+			}
+			if err := os.WriteFile(archivePath, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			started.call(t, http.MethodPost, restorePath, []byte(confirm), http.StatusAccepted)
+			if err := started.db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			restarted := openSystemFixture(t, home, true)
+			assertSystemData(t, restarted, "original backup data")
+			state = decodeSystem[systemBackupResponse](t, restarted.call(t, http.MethodGet, route, nil, http.StatusOK))
+			if state.Pending != nil || state.LastResult == nil || !state.LastResult.Success || state.LastResult.ID != archive.ID || len(state.Backups) != 2 {
+				t.Fatalf("the repaired archive did not restore after a new confirmation: %+v", state)
+			}
+		})
+	}
+}
+
 func TestIntegrationP8RecoveryRestoresCurrentGenerationAfterARealDirectorySwapFailure(t *testing.T) {
 	home := t.TempDir()
 	fixture := openSystemFixture(t, home, false)

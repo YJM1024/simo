@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +14,111 @@ import (
 	"simo/internal/core/eventlog"
 	platformlog "simo/internal/platform/log"
 )
+
+func TestIntegrationP8NativeStartupDistinguishesBlockedBackupStorageFromADamagedReceipt(t *testing.T) {
+	cfg := i95IsolatedConfig(t)
+	t.Setenv("SIMO_AUTO_ROUTE", "0")
+	const backups = "/api/system/backups"
+	create := i95OpenSite(t, cfg)
+	session := i95Decode[struct{ Session struct{ ID string } }](t, i95HTTP(t, create,
+		"POST", "/api/sessions", map[string]any{"title": "关停后仍保存的会话", "draft": false}, http.StatusCreated))
+	if session.Session.ID == "" {
+		t.Fatal("expected an actual persistent session")
+	}
+	i95HTTP(t, create, "POST", "/api/chat", map[string]string{"sessionId": session.Session.ID, "text": "这条会话内容应在恢复后保留"}, http.StatusAccepted)
+	i95AwaitWithin(t, "已完成的会话回复", 30*time.Second, func() bool {
+		var count int
+		return create.db.QueryRow(t.Context(), `SELECT COUNT(*) FROM messages WHERE session_id=? AND role='agent' AND status='done'`,
+			session.Session.ID).Scan(&count) == nil && count > 0
+	})
+	archive := i95Decode[struct{ Backup struct{ ID string } }](t, i95HTTP(t, create, "POST", backups, nil, http.StatusCreated))
+	id := archive.Backup.ID
+	i95HTTP(t, create, "POST", backups+"/"+id+"/restore", map[string]bool{"confirm": true}, http.StatusAccepted)
+	stop := func(site i95LiveSite) {
+		t.Helper()
+		site.Server.Close()
+		if err := site.app.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop(create)
+	dir := filepath.Join(cfg.Home, "backups")
+	saved := dir + "-saved"
+	if err := os.Rename(dir, saved); err != nil {
+		t.Fatal(err)
+	}
+	const ownerNote = "operator-owned file where the backup directory belongs"
+	if err := os.WriteFile(dir, []byte(ownerNote), 0600); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := buildApp(t.Context(), cfg, platformlog.Discard())
+	if blocked != nil || err == nil || !strings.Contains(err.Error(), "备份目录必须是普通目录") {
+		if blocked != nil {
+			_ = blocked.Close()
+		}
+		t.Fatalf("startup did not report the obstructed backup path: %v", err)
+	}
+	if value, err := os.ReadFile(dir); err != nil || string(value) != ownerNote {
+		t.Fatalf("unsafe startup changed the operator's file: %q (%v)", value, err)
+	}
+	if _, err := os.Stat(cfg.DBPath + ".lock"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("startup refusal did not release the isolated data lease: %v", err)
+	}
+	if err := os.Rename(dir, dir+"-operator-note"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(saved, dir); err != nil {
+		t.Fatal(err)
+	}
+	firstRestart := i95OpenSite(t, cfg)
+	assertRestored := func(site i95LiveSite) {
+		t.Helper()
+		state := i95Decode[struct {
+			Pending    any
+			LastResult struct {
+				ID      string
+				Success bool
+			}
+		}](t, i95HTTP(t, site, "GET", backups, nil, http.StatusOK))
+		if state.Pending != nil || state.LastResult.ID != id || !state.LastResult.Success {
+			t.Fatalf("the originally confirmed recovery did not reconcile: %+v", state)
+		}
+		i95HTTP(t, site, "GET", "/api/sessions/"+session.Session.ID+"/overview", nil, http.StatusOK)
+		var count int
+		if err := site.db.QueryRow(t.Context(), "SELECT count(*) FROM events WHERE type=?", eventlog.TypeBackupApplied).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("maintenance receipt was lost or duplicated: %d (%v)", count, err)
+		}
+	}
+	assertRestored(firstRestart)
+	stop(firstRestart)
+
+	receipt := filepath.Join(dir, "last-result.json")
+	protectedReceipt := receipt + "-saved"
+	if err := os.Rename(receipt, protectedReceipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(receipt, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var startup i95LogCapture
+	degraded := i95OpenSiteWithLogger(t, cfg, slog.New(slog.NewTextHandler(&startup, nil)))
+	if !strings.Contains(startup.snapshot(), "写入恢复审计失败") {
+		t.Fatalf("degraded startup did not record the unreadable maintenance receipt: %s", startup.snapshot())
+	}
+	failed := i95HTTP(t, degraded, "GET", backups, nil, http.StatusInternalServerError)
+	if !strings.Contains(string(failed), "读取恢复状态失败") {
+		t.Fatalf("maintenance screen did not explain the unreadable receipt: %s", failed)
+	}
+	i95HTTP(t, degraded, "GET", "/api/sessions/"+session.Session.ID+"/overview", nil, http.StatusOK)
+	stop(degraded)
+	if err := os.Remove(receipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(protectedReceipt, receipt); err != nil {
+		t.Fatal(err)
+	}
+	assertRestored(i95OpenSite(t, cfg))
+}
 
 func TestIntegrationP8StartupRollsBackArchiveWhenCandidateMigrationsFail(t *testing.T) {
 	cfg := i95IsolatedConfig(t)
