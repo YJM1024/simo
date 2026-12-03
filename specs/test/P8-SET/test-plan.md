@@ -1,6 +1,6 @@
 # P8 · 设置与系统 测试计划
 
-状态：**active（2026-12-04：按 P8/P9 同候选资格矩阵回写）** — 实现状态与 AC 覆盖独立统计；单条测试通过不等于 PRD 的全部 AC 覆盖。
+状态：**active（2026-12-04：冻结候选同 SHA P8 资格矩阵 24/24 full）** — 实现状态与 AC 覆盖独立统计；单条测试通过不等于 PRD 的全部 AC 覆盖。
 > 产品域 spec：[`../../product/P8-SET/spec.md`](../../product/P8-SET/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)；独立验收索引：[`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
 
 ## 1. 范围与证据口径
@@ -178,7 +178,7 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-SYS-006-01` 主路径通过；`AC-SYS-006-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：Vitest unit + integration；isolated Chrome E2E；适用项合并原生进程证据。
-- 当前证据：**partial** — AC-SYS-006-01 partial; AC-SYS-006-02 full。Chrome 验证了真实校验包下载、平台指引、空/加载/不可用/500/403 与重试；Mac 原生包已验证。缺同候选 Windows 实际安装、升级、回退进程闭环。精确证据见验收索引。
+- 当前证据：**full** — 冻结候选 `1a8c67c2` 同 SHA 浏览器和 Windows 原生验证均通过；AC-SYS-006-01/02 full。包括校验包下载、平台指引、空/加载/不可用/500/403 与重试，以及 Windows 安装、升级和回退进程闭环。精确证据见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
 - 实现状态：`implemented`
 
 
@@ -231,10 +231,10 @@
 ## 4. 未实现与缺口
 
 - **unimplemented**：无；实现尚不等同于全部 AC 已覆盖。
-- **精确 Chrome / 原生证据**：P8 候选 `cd23708` 的标准 Chrome 检查 24/24 通过，补充 `p8-entry`、`p8-boundaries`、`p8-ops`、`p8-about`、`p8-backup-input` 通过；同候选原生验证实际重启恢复、回滚、迁移和打包产物。资格矩阵为 **23/24 full，1 partial**，唯一 partial 为 `AC-SYS-006-01`（待同候选 Windows 原生生命周期闭环）。最终冻结候选 `1a8c67c` 为其后代；详见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
+- **精确 Chrome / 原生证据**：旧候选 `cd23708` 的资格矩阵为 23/24 full，保留作历史快照。冻结候选 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c` 的浏览器及 Windows 原生安装/升级/回退闭环为 **24/24 full**；详见 [`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
 - **形式覆盖**：source `a45b590`：Vitest unit 240/240，4112/4322 行（95.14%）；integration 123/123，4113/4322 行（95.16%）；`npm run typecheck` 通过。该源包含 P8 最新生产实现和断言修正。
 - **复现入口**：`node frontend/e2e/five/build.mjs <out>/build` 后运行 `node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p8,p8-entry,p8-boundaries,p8-ops,p8-about,p8-backup-input`；原生恢复/安装启动证据见验收索引。
-- **口径**：功能实现状态为 12 implemented；AC coverage 为 23 full/1 partial。不要把 24 个脚本断言通过写成 24 条 AC 全覆盖，也不要把 UI 下载等同于 Windows 原生安装验收。
+- **口径**：功能实现状态为 12 implemented；冻结候选 AC coverage 为 24 full/0 partial。Windows 安装生命周期结论来自同 SHA 原生执行，不以 UI 下载代替。
 
 ## 5. 执行后的回写
 

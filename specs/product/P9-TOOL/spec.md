@@ -164,7 +164,7 @@
 
 - 依赖：`TOOL` 的能力必须与现有 FE/COMP/契约一致；冲突时以本 spec 的产品行为为准，并开变更包修正。
 - 风险：旧 `docs/tasks/frontend.md` 与后端能力面不一致；本 spec 不把“后端有接口”当“前端可用”。
-- 交付矩阵：7/7 PRD 实现；14/14 AC 当前独立 Chrome 检查 full。各 PRD 的六类产物链与 TEST/执行证据分开核对，详见 §8；最终跨平台冻结结果由 QA 回填。
+- 交付矩阵：7/7 PRD 实现；14/14 AC 当前独立 Chrome 检查 full。各 PRD 的六类产物链与 TEST/执行证据分开核对，详见 §8；冻结候选跨平台结果由 QA 验收索引记录。
 - 证据：测试计划 [`../../test/P9-TOOL/test-plan.md`](../../test/P9-TOOL/test-plan.md)；未执行项一律 `missing`。
 
 
@@ -198,7 +198,7 @@
 | `PRD-TOOL-006` | 本文件 §4.3 | [CHG](../../changes/CHG-LEGACY-P9-TOOL/spec.md) | [frontend.md](../../changes/CHG-LEGACY-P9-TOOL/frontend.md) | [backend.md](../../changes/CHG-LEGACY-P9-TOOL/backend.md) | [SystemConsole](../../COMP-system-console/spec.md) | [tasks.md](../../changes/CHG-LEGACY-P9-TOOL/tasks.md) | [TC-P9-006](../../test/P9-TOOL/test-plan.md#tc-p9-006) · full |
 | `PRD-TOOL-007` | 本文件 §4.4 | [CHG](../../changes/CHG-LEGACY-P9-TOOL/spec.md) | [frontend.md](../../changes/CHG-LEGACY-P9-TOOL/frontend.md) | [backend.md](../../changes/CHG-LEGACY-P9-TOOL/backend.md) | [SystemConsole](../../COMP-system-console/spec.md) | [tasks.md](../../changes/CHG-LEGACY-P9-TOOL/tasks.md) | [TC-P9-007](../../test/P9-TOOL/test-plan.md#tc-p9-007) · full |
 
-All seven rows have each applicable artifact; TEST and execution evidence are listed separately. Product implementation is 7/7; execution is 14/14 full. Final Windows results remain QA-owned and will be appended after their report is fixed.
+All seven rows have each applicable artifact; TEST and execution evidence are listed separately. Product implementation is 7/7; execution is 14/14 full. The frozen candidate's cross-platform results and raw evidence are indexed in [`ten-domain-acceptance.md`](../../test/ten-domain-acceptance.md); the only whole-site Windows failure on that candidate is the P1 dependency-start SLO.
 
 ### AC → E2E map
 
@@ -213,6 +213,6 @@ All seven rows have each applicable artifact; TEST and execution evidence are li
 | TOOL-006 | `AC-TOOL-006-01/02` | `frontend/e2e/five/p9.mjs` | full / full |
 | TOOL-007 | `AC-TOOL-007-01/02` | `frontend/e2e/five/p9.mjs` | full / full |
 
-验收基线：共享源码提交 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c`；QA 独立 Chrome 候选 `ec2a429f2d6375a556831676b1521904ec9b054f` 在其基础加同一 P9 文件后的矩阵为 14/14 full，AC-TOOL-001-02 含 8 张截图。报告为 [`p9-runtime-header-refresh.k8B0P9`](../../../../验收记录/司墨后五域-20261203/qa/p9-runtime-header-refresh.k8B0P9/browser/p9/report.json)。QA 的最终跨平台冻结结果待回填至 [`十域验收记录`](../../../docs/product/TRACEABILITY.md)。
+验收基线：冻结源码提交 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c`；P9 独立 Chrome 与 Windows 场景 14/14 full，AC-TOOL-001-02 含 8 张截图。最终跨域原件和可复现位置见 [`ten-domain-acceptance.md`](../../test/ten-domain-acceptance.md)。此前候选 `ec2a429f2d6375a556831676b1521904ec9b054f` 的报告 [`p9-runtime-header-refresh.k8B0P9`](../../../../验收记录/司墨后五域-20261203/qa/p9-runtime-header-refresh.k8B0P9/browser/p9/report.json) 保留为历史交叉验证。
 
 历史形式覆盖快照（2026-12-03，source `4e6ba48`）：Vitest unit 237/237，4060/4266 行（95.17%）；integration 121/121，4058/4266 行（95.12%）。此快照不代表当前 source 的覆盖率。

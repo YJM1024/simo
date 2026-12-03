@@ -8,7 +8,7 @@
 
 把“设置与系统”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
 
-本域覆盖 12 个 L3 功能点：implemented 12、partial 0、unimplemented 0。功能实现状态与 AC 覆盖状态分开记录；截至候选 `cd23708` 的 24 条 AC 中，23 条 full、`AC-SYS-006-01` partial（Windows 原生安装/升级/回退尚无同候选实机证据）。
+本域覆盖 12 个 L3 功能点：implemented 12、partial 0、unimplemented 0。功能实现状态与 AC 覆盖状态分开记录；冻结候选 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c` 的 24 条 AC 均 full，包括 Windows 原生安装/升级/回退 `AC-SYS-006-01`。
 
 ## 2. 非目标
 
@@ -192,7 +192,7 @@
 - 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P8-SET](../../changes/CHG-LEGACY-P8-SET/spec.md)；开发 [M1](../../../docs/m1-contract.md)；组件 [SystemConsole](../../COMP-system-console/spec.md)；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：部署文档/便携包存在；升级回滚/多平台未产品化。
-- 当前覆盖：非 Windows 原生生命周期的 UI 状态已覆盖，包括加载、可用/不可用和错误重试；AC-SYS-006-02 full。AC-SYS-006-01 仍 partial，缺同候选 Windows 原生安装、升级和回退实机闭环。
+- 当前覆盖：非 Windows 原生生命周期的 UI 状态已覆盖，包括加载、可用/不可用和错误重试；冻结候选 `1a8c67c2` 同 SHA Windows 原生安装、升级和回退已通过，AC-SYS-006-01/02 full。
 - 目标行为：系统在“设置与系统 / 运维与安装”中提供“安装·升级·便携包”的完整路径；入口可见、状态可辨、失败可恢复，空/加载/错误/权限不足不得静默或展示假数据。
 - AC：
   - `AC-SYS-006-01` 主路径：用户能完成“安装·升级·便携包”并看到一致结果；状态与关联数据不互相矛盾。判定=依据同候选自动化与人工复核结果；用例见对应 TC-P8 条目及验收索引。
@@ -227,11 +227,11 @@
 | `PRD-SYS-004` | 数据备份·迁移·回滚 | `implemented` | 同候选进程重启后核对 SQLite/工作区内容，验证回滚及导入新数据目录。AC-SYS-004-01/02 full。 |
 | `PRD-SYS-003` | 健康检查与运行时状态 | `implemented` | 健康、运行时与日志的加载/空/失败/403/重试有实际 UI 状态。AC-SYS-003-01/02 full。 |
 | `PRD-SYS-005` | 日志与审计 | `implemented` | 审计分页和持久事件可回读；空/加载/失败/403 清旧并可重试。AC-SYS-005-01/02 full。 |
-| `PRD-SYS-006` | 安装·升级·便携包 | `implemented` | 已验证真实校验包下载与平台说明；仅 Windows 原生安装/升级/回退未在该候选上实机闭环，AC-SYS-006-01 partial、AC-SYS-006-02 full。 |
+| `PRD-SYS-006` | 安装·升级·便携包 | `implemented` | 冻结候选同 SHA Windows 原生安装、升级和回退已通过；`AC-SYS-006-01/02` full。 |
 
 **未实现项（unimplemented）**：无。仍为 partial 的功能不得视为 AC 全覆盖。
 
-> 说明：`implemented` 表示功能路径已交付；AC 覆盖另按独立同候选证据统计。当前为 23/24 AC full，唯一 partial 为 Windows 原生生命周期验收 `AC-SYS-006-01`。详见测试计划与验收索引。
+> 说明：`implemented` 表示功能路径已交付；AC 覆盖另按独立同候选证据统计。冻结候选当前为 24/24 AC full；Windows 原生生命周期 `AC-SYS-006-01` 已在同 SHA 实机验证。详见测试计划与验收索引。
 
 ## 7. 依赖、风险与待确认
 
@@ -244,6 +244,6 @@
 ## 8. 2026-12-04 acceptance evidence
 
 - The repository acceptance index [`../../test/ten-domain-acceptance.md`](../../test/ten-domain-acceptance.md) is the source of record for evidence paths and cross-platform qualifications. Reproduce browser suites with `node frontend/e2e/five/build.mjs <out>/build` followed by `node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p8,p8-entry,p8-boundaries,p8-ops,p8-about,p8-backup-input`.
-- On exact P8 candidate `cd23708`, Chrome standard P8 passed 24/24; supplemental entry, fail-closed, operations, about, and backup-input suites also passed. The same-candidate native restart/restore, rollback, migration, and packaged artifact evidence raises the qualification matrix to **23/24 full, 1 partial**. The only partial is `AC-SYS-006-01`, awaiting same-candidate Windows native install/upgrade/rollback. The 2026-12-04 final source `1a8c67c` is a descendant; subsequent changes in that source line do not alter P8 product behavior.
+- On the final frozen source `1a8c67c2fab14108fa708358ed0d0d02a5739f9c`, the same-candidate browser and native lifecycle matrix is **24/24 full**. Windows native install, upgrade, and rollback passed; the earlier `cd23708` 23/24 result is retained as a historical checkpoint. The final raw reports and reproduction paths are indexed in [`ten-domain-acceptance.md`](../../test/ten-domain-acceptance.md).
 - The Linux Node 22.23.5 run for `SystemConsole.integration.test.tsx` passed 10/10, including the backup and portable-package download feedback assertions.
 - Frontend formal coverage at source `a45b590`: unit 240/240, 4112/4322 lines (95.14%); integration 123/123, 4113/4322 lines (95.16%). `npm run typecheck` passes at that source.

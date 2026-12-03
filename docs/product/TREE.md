@@ -69,21 +69,21 @@ mindmap
 
 | 域 | 名称 | 技术域码 | L2 | L3 | implemented | partial | unimplemented | 产品 spec | TEST |
 |---|---|---|---:|---:|---:|---:|---:|---|---|
-| [`P1`](#p1) | 会话与消息 | `CONV`/`SYNC` | 6 | 14 | 13 | 0 | 1 | [spec](../../specs/product/P1-CONV/spec.md) | [test](../../specs/test/P1-CONV/test-plan.md) |
+| [`P1`](#p1) | 会话与消息 | `CONV`/`SYNC` | 6 | 14 | 13 | 1 | 0 | [spec](../../specs/product/P1-CONV/spec.md) | [test](../../specs/test/P1-CONV/test-plan.md) |
 | [`P2`](#p2) | 任务与执行 | `TASK` | 3 | 6 | 4 | 2 | 0 | [spec](../../specs/product/P2-TASK/spec.md) | [test](../../specs/test/P2-TASK/test-plan.md) |
-| [`P3`](#p3) | 工作台与视图 | `WORK` | 4 | 5 | 3 | 1 | 1 | [spec](../../specs/product/P3-WORK/spec.md) | [test](../../specs/test/P3-WORK/test-plan.md) |
+| [`P3`](#p3) | 工作台与视图 | `WORK` | 4 | 5 | 3 | 2 | 0 | [spec](../../specs/product/P3-WORK/spec.md) | [test](../../specs/test/P3-WORK/test-plan.md) |
 | [`P4`](#p4) | 文件与交付物 | `FILE` | 5 | 6 | 1 | 5 | 0 | [spec](../../specs/product/P4-FILE/spec.md) | [test](../../specs/test/P4-FILE/test-plan.md) |
-| [`P5`](#p5) | 记忆 | `MEM` | 3 | 6 | 0 | 5 | 1 | [spec](../../specs/product/P5-MEM/spec.md) | [test](../../specs/test/P5-MEM/test-plan.md) |
+| [`P5`](#p5) | 记忆 | `MEM` | 3 | 6 | 1 | 5 | 0 | [spec](../../specs/product/P5-MEM/spec.md) | [test](../../specs/test/P5-MEM/test-plan.md) |
 | [`P6`](#p6) | 团队与智能体 | `TEAM` | 4 | 6 | 6 | 0 | 0 | [spec](../../specs/product/P6-TEAM/spec.md) | [test](../../specs/test/P6-TEAM/test-plan.md) |
 | [`P7`](#p7) | 调度 | `SCHED` | 4 | 5 | 5 | 0 | 0 | [spec](../../specs/product/P7-SCHED/spec.md) | [test](../../specs/test/P7-SCHED/test-plan.md) |
-| [`P8`](#p8) | 设置与系统 | `SET`/`SYS` | 5 | 12 | 1 | 8 | 3 | [spec](../../specs/product/P8-SET/spec.md) | [test](../../specs/test/P8-SET/test-plan.md) |
-| [`P9`](#p9) | 工具与能力 | `TOOL` | 4 | 7 | 0 | 4 | 3 | [spec](../../specs/product/P9-TOOL/spec.md) | [test](../../specs/test/P9-TOOL/test-plan.md) |
+| [`P8`](#p8) | 设置与系统 | `SET`/`SYS` | 5 | 12 | 12 | 0 | 0 | [spec](../../specs/product/P8-SET/spec.md) | [test](../../specs/test/P8-SET/test-plan.md) |
+| [`P9`](#p9) | 工具与能力 | `TOOL` | 4 | 7 | 7 | 0 | 0 | [spec](../../specs/product/P9-TOOL/spec.md) | [test](../../specs/test/P9-TOOL/test-plan.md) |
 | [`P10`](#p10) | 指标 | `METRIC` | 3 | 6 | 6 | 0 | 0 | [spec](../../specs/product/P10-METRIC/spec.md) | [test](../../specs/test/P10-METRIC/test-plan.md) |
-| **合计** | — | 12 个技术域码 | **41** | **73** | **25** | **35** | **13** | **10/10** | **10/10** |
+| **合计** | — | 12 个技术域码 | **41** | **73** | **58** | **15** | **0** | **10/10** | **10/10** |
 
-> 2026-12-04 P7/P10 实现状态更新：P7 为 5/0/0、P10 为 6/0/0（implemented / partial / unimplemented）；对应真浏览器 AC 分别为 10/10、12/12 full。追溯覆盖仍为 P7 0/4/1、P10 0/5/1，需完整产物链后再升级。更新后全树实现状态为 **33 / 29 / 11**，追溯覆盖仍为 **13 / 37 / 23**。P1 的 14 项中已有 13 项覆盖，新增 1 项待实现。
+> 2026-12-04 状态按当前域规格回写：P1-CONV-011 与 P3-WORK-005 为 partial，P5-MEM-006 为 implemented；P8/P9 分别为 12/0/0 与 7/0/0。TREE 的 73 项实现状态合计 **58 / 15 / 0**（implemented / partial / unimplemented）。追溯覆盖是独立轴，见 [TRACEABILITY](TRACEABILITY.md)。冻结候选 `1a8c67c2` 的 P1 跨平台验收仅有 500ms 依赖启动 SLO 待新候选复验。
 >
-> P2 的 R5 历史记录为 31 条 AC 通过。11 月 27 日的后续复核把六项分为四项已实现、两项部分实现（TASK-004、TASK-006）。[未实现清单](BACKLOG.md)已按复核移出三个旧项，加入 CONV-011 后实际登记 13 项。上表采用复核后的实现状态。[复核明细](SPEC-GAP.md#domain-task) · [R5 原始记录](../../specs/speckit/task-domain/evidence.md)
+> P2 的 R5 历史记录为 31 条 AC 通过。11 月 27 日的后续复核把六项分为四项已实现、两项部分实现（TASK-004、TASK-006）。当前 backlog 仅收录仍标为 `unimplemented` 的条目；历史清单见 [BACKLOG](BACKLOG.md)。[复核明细](SPEC-GAP.md#domain-task) · [R5 原始记录](../../specs/speckit/task-domain/evidence.md)
 
 ## 3. L2 / L3 功能点
 
@@ -92,7 +92,7 @@ mindmap
 
 范围：会话树、消息流、发送/流式、输入、时间轴、未读；并含 `SYNC` 的跨域边界。
 
-证据（2026-11-22 收口，2026-11-26 补 `CONV-009`）：33 条 AC = **33 通过 / 0 部分**（`AC-CONV-006-02` 由 CDP 合成组合态证据转 pass，物理输入法只作环境限制）。P1 覆盖 **13 covered / 0 conditional / 0 not covered / 0 gap**（验收面 13 = `CONV-001..009` + `SYNC-001..004`：`CONV-006` 已闭环（`IME-EVIDENCE-20261122.md`）；`CONV-005` 已闭环，停止按消息定向、双流只停目标（`stop_interrupt_test.go:402`），停止机制由 `stop_upstream_test.go` 按假上游证明（`STOP-UPSTREAM-EVIDENCE-20261122.md`）；`CONV-008` 已闭环，真机 304 已补；`CONV-009` 见下条）。逐项见 [STOP-UPSTREAM-EVIDENCE](../testing/STOP-UPSTREAM-EVIDENCE-20261122.md)、[IME 证据](../testing/IME-EVIDENCE-20261122.md)、[第八轮验收](../testing/ACCEPT-CONV-8-20261122.md)、[test-plan](../../specs/test/P1-CONV/test-plan.md) 与 [CONV-CLOSURE](CONV-CLOSURE.md)。
+历史快照（2026-11-22 收口，2026-11-26 补 `CONV-009`；不含后续新增的 `CONV-011`）：33 条 AC = **33 通过 / 0 部分**（`AC-CONV-006-02` 由 CDP 合成组合态证据转 pass，物理输入法只作环境限制）。P1 覆盖 **13 covered / 0 conditional / 0 not covered / 0 gap**（验收面 13 = `CONV-001..009` + `SYNC-001..004`：`CONV-006` 已闭环（`IME-EVIDENCE-20261122.md`）；`CONV-005` 已闭环，停止按消息定向、双流只停目标（`stop_interrupt_test.go:402`），停止机制由 `stop_upstream_test.go` 按假上游证明（`STOP-UPSTREAM-EVIDENCE-20261122.md`）；`CONV-008` 已闭环，真机 304 已补；`CONV-009` 见下条）。逐项见 [STOP-UPSTREAM-EVIDENCE](../testing/STOP-UPSTREAM-EVIDENCE-20261122.md)、[IME 证据](../testing/IME-EVIDENCE-20261122.md)、[第八轮验收](../testing/ACCEPT-CONV-8-20261122.md)、[test-plan](../../specs/test/P1-CONV/test-plan.md) 与 [CONV-CLOSURE](CONV-CLOSURE.md)。
 
 2026-11-26 完成 `PRD-CONV-009`（会话内任务与编排，新增 L2）：实现状态 `implemented`、覆盖 `covered`，26 条 AC 全部 pass（560 条断言），变更包 `CHG-CONV-007` 已签发，验收报告 [`ACCEPT-CONV-007-R5`](../testing/ACCEPT-CONV-007-R5-20261126.md)、复盘 [`RETRO-CHG-CHG-CONV-007`](../plan/RETRO-CHG-CHG-CONV-007.md)。形态以原型 `docs/design/task-prototype-v3-20261123.html` 九屏为准。该功能组只承担会话内任务的呈现、编排与归属，任务执行器与生命周期仍归 P2-TASK。
 
@@ -152,7 +152,7 @@ mindmap
 | PRD | L3 功能点 | P | 实现状态 | 覆盖 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|---|
 | `PRD-CONV-009` | 会话内任务与编排（新增） | P1 | `implemented` | `covered`（26 条 AC pass、560 条断言；见 [ACCEPT-CONV-007-R5](../testing/ACCEPT-CONV-007-R5-20261126.md)） | [spec](../../specs/product/P1-CONV/spec.md#prd-conv-009) | [CHG-CONV-007](../../specs/changes/CHG-CONV-007/proposal.md) | — | — | [TC-P1-CONV-009](../../specs/test/P1-CONV/test-plan.md#tc-p1-conv-009) |
-| `PRD-CONV-011` | 会话负责人根据进展自动创建或复用子会话跟进 | 待定 | `unimplemented` · [backlog](BACKLOG.md) | `gap` | [P1 产品规格](../../specs/product/P1-CONV/spec.md#prd-conv-011) | [CHG-CONV-009](../../specs/changes/CHG-CONV-009/proposal.md) | — | — | [TC-P1-CONV-063 至 068](../../specs/test/P1-CONV/test-plan.md#followup-conv-011) |
+| `PRD-CONV-011` | 会话负责人根据进展自动创建或复用子会话跟进 | 待定 | `partial` | `partial` | [P1 产品规格](../../specs/product/P1-CONV/spec.md#prd-conv-011) | [CHG-CONV-009](../../specs/changes/CHG-CONV-009/proposal.md) | — | — | [TC-P1-CONV-063 至 068](../../specs/test/P1-CONV/test-plan.md#followup-conv-011) |
 
 ### P2 · 任务与执行
 <a id="p2"></a>
@@ -208,7 +208,7 @@ mindmap
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-WORK-005` | 自定义视图 13 类块 | P1 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P3-WORK/spec.md#prd-work-005) | — | [M24](../m24-view-contract.md) | — | [TC-P3-005](../../specs/test/P3-WORK/test-plan.md#tc-p3-005) |
+| `PRD-WORK-005` | 自定义视图 13 类块 | P1 | `partial` | [spec](../../specs/product/P3-WORK/spec.md#prd-work-005) | — | [M24](../m24-view-contract.md) | — | [TC-P3-005](../../specs/test/P3-WORK/test-plan.md#tc-p3-005) |
 
 ### P4 · 文件与交付物
 <a id="p4"></a>
@@ -256,7 +256,7 @@ mindmap
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
 | `PRD-MEM-001` | 记忆条目·作用域·搜索 | P1 | `partial` | [spec](../../specs/product/P5-MEM/spec.md#prd-mem-001) | [CHG-LEGACY-P5-MEM](../../specs/changes/CHG-LEGACY-P5-MEM/spec.md) | [M3](../m3-contract.md) / [M21](../m21-memory-contract.md) | — | [TC-P5-001](../../specs/test/P5-MEM/test-plan.md#tc-p5-001) |
-| `PRD-MEM-006` | 记忆迁移与索引 | P2 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P5-MEM/spec.md#prd-mem-006) | [CHG-LEGACY-P5-MEM](../../specs/changes/CHG-LEGACY-P5-MEM/spec.md) | [M21](../m21-memory-contract.md) | — | [TC-P5-002](../../specs/test/P5-MEM/test-plan.md#tc-p5-002) |
+| `PRD-MEM-006` | 记忆迁移与索引 | P2 | `implemented` | [spec](../../specs/product/P5-MEM/spec.md#prd-mem-006) | [CHG-LEGACY-P5-MEM](../../specs/changes/CHG-LEGACY-P5-MEM/spec.md) | [M21](../m21-memory-contract.md) | — | [TC-P5-002](../../specs/test/P5-MEM/test-plan.md#tc-p5-002) |
 
 #### L2 · 实体与冲突
 
@@ -312,26 +312,26 @@ mindmap
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SCHED-001` | 定时任务 CRUD | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-001) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-001](../../specs/test/P7-SCHED/test-plan.md#tc-p7-001) |
-| `PRD-SCHED-002` | 列表与下次运行时间 | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-002) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-002](../../specs/test/P7-SCHED/test-plan.md#tc-p7-002) |
+| `PRD-SCHED-001` | 定时任务 CRUD | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-001) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) / [P7 UI contract](../../specs/changes/CHG-LEGACY-P7-SCHED/frontend.md) | N/A（页面级） | [TC-P7-001](../../specs/test/P7-SCHED/test-plan.md#tc-p7-001) |
+| `PRD-SCHED-002` | 列表与下次运行时间 | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-002) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) / [P7 UI contract](../../specs/changes/CHG-LEGACY-P7-SCHED/frontend.md) | N/A（页面级） | [TC-P7-002](../../specs/test/P7-SCHED/test-plan.md#tc-p7-002) |
 
 #### L2 · 执行与幂等
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SCHED-003` | 立即运行与幂等 | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-003) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-003](../../specs/test/P7-SCHED/test-plan.md#tc-p7-003) |
+| `PRD-SCHED-003` | 立即运行与幂等 | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-003) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) / [P7 UI contract](../../specs/changes/CHG-LEGACY-P7-SCHED/frontend.md) | N/A（页面级） | [TC-P7-003](../../specs/test/P7-SCHED/test-plan.md#tc-p7-003) |
 
 #### L2 · 规则与时区
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SCHED-004` | 重复规则与时区 | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-004) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-004](../../specs/test/P7-SCHED/test-plan.md#tc-p7-004) |
+| `PRD-SCHED-004` | 重复规则与时区 | P1 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-004) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) / [P7 UI contract](../../specs/changes/CHG-LEGACY-P7-SCHED/frontend.md) | N/A（页面级） | [TC-P7-004](../../specs/test/P7-SCHED/test-plan.md#tc-p7-004) |
 
 #### L2 · 失败与通知
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SCHED-005` | 失败·重试·通知 | P2 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-005) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) | — | [TC-P7-005](../../specs/test/P7-SCHED/test-plan.md#tc-p7-005) |
+| `PRD-SCHED-005` | 失败·重试·通知 | P2 | `implemented` | [spec](../../specs/product/P7-SCHED/spec.md#prd-sched-005) | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [M13](../m13-contract.md) / [P7 UI contract](../../specs/changes/CHG-LEGACY-P7-SCHED/frontend.md) | N/A（页面级） | [TC-P7-005](../../specs/test/P7-SCHED/test-plan.md#tc-p7-005) |
 
 ### P8 · 设置与系统
 <a id="p8"></a>
@@ -342,38 +342,38 @@ mindmap
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SET-001` | 模型与 Provider | P0 | `partial` | [spec](../../specs/product/P8-SET/spec.md#prd-set-001) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M2](../m2-contract.md) | — | [TC-P8-001](../../specs/test/P8-SET/test-plan.md#tc-p8-001) |
-| `PRD-SET-002` | 权限·沙盒·审批 | P0 | `partial` | [spec](../../specs/product/P8-SET/spec.md#prd-set-002) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M9](../m9-contract.md) | — | [TC-P8-002](../../specs/test/P8-SET/test-plan.md#tc-p8-002) |
+| `PRD-SET-001` | 模型与 Provider | P0 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-set-001) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M2](../m2-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-001](../../specs/test/P8-SET/test-plan.md#tc-p8-001) |
+| `PRD-SET-002` | 权限·沙盒·审批 | P0 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-set-002) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M9](../m9-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-002](../../specs/test/P8-SET/test-plan.md#tc-p8-002) |
 
 #### L2 · 外观与快捷键
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SET-003` | 外观·主题·语言 | P2 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P8-SET/spec.md#prd-set-003) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | — | — | [TC-P8-003](../../specs/test/P8-SET/test-plan.md#tc-p8-003) |
-| `PRD-SET-005` | 快捷键·关于·版本 | P2 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P8-SET/spec.md#prd-set-005) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | — | — | [TC-P8-004](../../specs/test/P8-SET/test-plan.md#tc-p8-004) |
+| `PRD-SET-003` | 外观·主题·语言 | P2 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-set-003) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [Settings UI](../../COMP-system-console/spec.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-003](../../specs/test/P8-SET/test-plan.md#tc-p8-003) |
+| `PRD-SET-005` | 快捷键·关于·版本 | P2 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-set-005) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [Settings UI](../../COMP-system-console/spec.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-004](../../specs/test/P8-SET/test-plan.md#tc-p8-004) |
 
 #### L2 · 数据与能力
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SET-004` | 数据目录·备份·恢复 | P1 | `partial` | [spec](../../specs/product/P8-SET/spec.md#prd-set-004) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M1](../m1-contract.md) | — | [TC-P8-005](../../specs/test/P8-SET/test-plan.md#tc-p8-005) |
-| `PRD-SET-006` | 能力管理（MCP/CLI/Skills/目录） | P2 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P8-SET/spec.md#prd-set-006) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M9](../m9-contract.md) | — | [TC-P8-006](../../specs/test/P8-SET/test-plan.md#tc-p8-006) |
+| `PRD-SET-004` | 数据目录·备份·恢复 | P1 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-set-004) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M1](../m1-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-005](../../specs/test/P8-SET/test-plan.md#tc-p8-005) |
+| `PRD-SET-006` | 能力管理（MCP/CLI/Skills/目录） | P2 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-set-006) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M9](../m9-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-006](../../specs/test/P8-SET/test-plan.md#tc-p8-006) |
 
 #### L2 · 安全与备份
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SYS-001` | 本地单用户与鉴权边界 | P0 | `partial` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-001) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M1](../m1-contract.md) | — | [TC-P8-007](../../specs/test/P8-SET/test-plan.md#tc-p8-007) |
-| `PRD-SYS-002` | 权限 fail-closed | P1 | `partial` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-002) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M9](../m9-contract.md) | — | [TC-P8-008](../../specs/test/P8-SET/test-plan.md#tc-p8-008) |
-| `PRD-SYS-004` | 数据备份·迁移·回滚 | P0 | `partial` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-004) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M1](../m1-contract.md) | — | [TC-P8-009](../../specs/test/P8-SET/test-plan.md#tc-p8-009) |
+| `PRD-SYS-001` | 本地单用户与鉴权边界 | P0 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-001) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M1](../m1-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-007](../../specs/test/P8-SET/test-plan.md#tc-p8-007) |
+| `PRD-SYS-002` | 权限 fail-closed | P1 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-002) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M9](../m9-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-008](../../specs/test/P8-SET/test-plan.md#tc-p8-008) |
+| `PRD-SYS-004` | 数据备份·迁移·回滚 | P0 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-004) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M1](../m1-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-009](../../specs/test/P8-SET/test-plan.md#tc-p8-009) |
 
 #### L2 · 运维与安装
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-SYS-003` | 健康检查与运行时状态 | P1 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-003) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M1](../m1-contract.md) | — | [TC-P8-010](../../specs/test/P8-SET/test-plan.md#tc-p8-010) |
-| `PRD-SYS-005` | 日志与审计 | P1 | `partial` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-005) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M9](../m9-contract.md) | — | [TC-P8-011](../../specs/test/P8-SET/test-plan.md#tc-p8-011) |
-| `PRD-SYS-006` | 安装·升级·便携包 | P1 | `partial` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-006) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M1](../m1-contract.md) | — | [TC-P8-012](../../specs/test/P8-SET/test-plan.md#tc-p8-012) |
+| `PRD-SYS-003` | 健康检查与运行时状态 | P1 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-003) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M1](../m1-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-010](../../specs/test/P8-SET/test-plan.md#tc-p8-010) |
+| `PRD-SYS-005` | 日志与审计 | P1 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-005) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M9](../m9-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-011](../../specs/test/P8-SET/test-plan.md#tc-p8-011) |
+| `PRD-SYS-006` | 安装·升级·便携包 | P1 | `implemented` | [spec](../../specs/product/P8-SET/spec.md#prd-sys-006) | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [M1](../m1-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P8-012](../../specs/test/P8-SET/test-plan.md#tc-p8-012) |
 
 ### P9 · 工具与能力
 <a id="p9"></a>
@@ -384,28 +384,28 @@ mindmap
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-TOOL-001` | 工具注册·执行·审计 | P0 | `partial` | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-001) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [M9](../m9-contract.md) / [M20](../m20-contract.md) | — | [TC-P9-001](../../specs/test/P9-TOOL/test-plan.md#tc-p9-001) |
-| `PRD-TOOL-002` | 权限·审批·沙盒 | P0 | `partial` | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-002) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [M9](../m9-contract.md) | — | [TC-P9-002](../../specs/test/P9-TOOL/test-plan.md#tc-p9-002) |
+| `PRD-TOOL-001` | 工具注册·执行·审计 | P0 | `implemented` | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-001) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [M9](../m9-contract.md) / [M20](../m20-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P9-001](../../specs/test/P9-TOOL/test-plan.md#tc-p9-001) |
+| `PRD-TOOL-002` | 权限·审批·沙盒 | P0 | `implemented` | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-002) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [M9](../m9-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P9-002](../../specs/test/P9-TOOL/test-plan.md#tc-p9-002) |
 
 #### L2 · Skills 与 CLI
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-TOOL-003` | Skills 发现与加载 | P1 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-003) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [M20](../m20-contract.md) | — | [TC-P9-003](../../specs/test/P9-TOOL/test-plan.md#tc-p9-003) |
-| `PRD-TOOL-005` | CLI 工具白名单 | P1 | `partial` | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-005) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [M20](../m20-contract.md) | — | [TC-P9-004](../../specs/test/P9-TOOL/test-plan.md#tc-p9-004) |
+| `PRD-TOOL-003` | Skills 发现与加载 | P1 | `implemented` | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-003) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [M20](../m20-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P9-003](../../specs/test/P9-TOOL/test-plan.md#tc-p9-003) |
+| `PRD-TOOL-005` | CLI 工具白名单 | P1 | `implemented` | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-005) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [M20](../m20-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P9-004](../../specs/test/P9-TOOL/test-plan.md#tc-p9-004) |
 
 #### L2 · 外部能力
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-TOOL-004` | MCP 接入 | P2 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-004) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | — | — | [TC-P9-005](../../specs/test/P9-TOOL/test-plan.md#tc-p9-005) |
-| `PRD-TOOL-006` | 联网搜索与抓取 | P1 | `partial` | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-006) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [M12](../m12-contract.md) | — | [TC-P9-006](../../specs/test/P9-TOOL/test-plan.md#tc-p9-006) |
+| `PRD-TOOL-004` | MCP 接入 | P2 | `implemented` | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-004) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [MCP contract](../../COMP-system-console/spec.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P9-005](../../specs/test/P9-TOOL/test-plan.md#tc-p9-005) |
+| `PRD-TOOL-006` | 联网搜索与抓取 | P1 | `implemented` | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-006) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [M12](../m12-contract.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P9-006](../../specs/test/P9-TOOL/test-plan.md#tc-p9-006) |
 
 #### L2 · 能力目录
 
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
-| `PRD-TOOL-007` | 能力目录 L0–L3 | P2 | `unimplemented` · [backlog](BACKLOG.md) | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-007) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | — | — | [TC-P9-007](../../specs/test/P9-TOOL/test-plan.md#tc-p9-007) |
+| `PRD-TOOL-007` | 能力目录 L0–L3 | P2 | `implemented` | [spec](../../specs/product/P9-TOOL/spec.md#prd-tool-007) | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [catalog contract](../../COMP-system-console/spec.md) | [SystemConsole](../../COMP-system-console/spec.md) | [TC-P9-007](../../specs/test/P9-TOOL/test-plan.md#tc-p9-007) |
 
 ### P10 · 指标
 <a id="p10"></a>
@@ -431,7 +431,7 @@ mindmap
 | PRD | L3 功能点 | P | 状态 | 产品 spec | CHANGE | 开发 | COMP | TEST |
 |---|---|---|---|---|---|---|---|---|
 | `PRD-METRIC-005` | 明细表与口径说明 | P1 | `implemented` | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-005) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [M1](../m1-contract.md) | — | [TC-P10-005](../../specs/test/P10-METRIC/test-plan.md#tc-p10-005) |
-| `PRD-METRIC-006` | 导出·对比·告警 | P2 | `implemented` | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-006) | — | — | — | [TC-P10-006](../../specs/test/P10-METRIC/test-plan.md#tc-p10-006) |
+| `PRD-METRIC-006` | 导出·对比·告警 | P2 | `implemented` | [spec](../../specs/product/P10-METRIC/spec.md#prd-metric-006) | [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md#p10-current-prd-ac) | [P10-006 前后端契约](../../specs/changes/CHG-LEGACY-P10-METRIC/frontend.md) / [backend](../../specs/changes/CHG-LEGACY-P10-METRIC/backend.md) | [FE-008 增量组件契约](../../specs/FE-008-metrics-dashboard/spec.md#p10-metric-006-addendum) | [TC-P10-006](../../specs/test/P10-METRIC/test-plan.md#tc-p10-006) |
 
 
 ## 4. 域边界

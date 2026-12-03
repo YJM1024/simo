@@ -1,7 +1,7 @@
 # P9 · 工具与能力 测试计划
 
-状态：**active（2026-12-04：P9 的 7 个 PRD / 14 条 AC 在独立 Chrome 场景 14/14 full；Windows 冻结结果待 QA 回填）** — 产品实现、AC 执行与产物追溯分别核对。
-> 产品域 spec：[`../../product/P9-TOOL/spec.md`](../../product/P9-TOOL/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)；独立验收索引：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
+状态：**active（2026-12-04：冻结候选 P9 的 7 个 PRD / 14 条 AC 同 SHA 跨平台 14/14 full）** — 产品实现、AC 执行与产物追溯分别核对。
+> 产品域 spec：[`../../product/P9-TOOL/spec.md`](../../product/P9-TOOL/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)；独立验收索引：[`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
 
 ## 1. 范围与证据口径
 
@@ -161,8 +161,8 @@
 ## 4. 未实现与缺口
 
 - **unimplemented**：无；7 个 PRD 均为 `implemented`，14 条 PRD AC 均为 `full`。
-- **精确 Chrome 证据**：提交 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c` 对应的 P9 runner 文件，由 QA 在独立候选 `ec2a429f2d6375a556831676b1521904ec9b054f`（基于 `a45b590` 并叠加同一 P9 文件）执行，14/14 full；AC-TOOL-001-02 有 8 张截图。报告：[`p9-runtime-header-refresh.k8B0P9`](../../../../验收记录/司墨后五域-20261203/qa/p9-runtime-header-refresh.k8B0P9/browser/p9/report.json)。
-- **六类产物追溯**：产品 spec、CHANGE、FE/BE 契约、适用 COMP、任务卡按每个 PRD 分列；test-plan 与独立执行证据另列，详见产品 spec §8。最终同 SHA Windows 结果由 QA 固定后补入。
+- **精确 Chrome 证据**：冻结源 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c` 的 P9 同 SHA 跨平台场景 14/14 full；AC-TOOL-001-02 有 8 张截图。最终证据路径和复跑入口见 [`ten-domain-acceptance.md`](../ten-domain-acceptance.md)。早期 QA overlay [`p9-runtime-header-refresh.k8B0P9`](../../../../验收记录/司墨后五域-20261203/qa/p9-runtime-header-refresh.k8B0P9/browser/p9/report.json) 保留为历史验证记录。
+- **六类产物追溯**：产品 spec、CHANGE、FE/BE 契约、适用 COMP、任务卡按每个 PRD 分列；test-plan 与独立执行证据另列，详见产品 spec §8。P9 为 7 covered / 0 partial / 0 gap。
 - **形式覆盖历史快照（2026-12-03，source `4e6ba48`）**：Vitest unit 237/237，4060/4266 行（95.17%）；integration 121/121，4058/4266 行（95.12%）。这是历史统计，不代表当前 source。
 - **复现入口**：`node frontend/e2e/five/build.mjs <out>/build` 后运行 `node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p9`；runner 在独立 SIMO_HOME 中使用真实本机服务与无害 MCP/Skill/CLI fixture。
 - **附加组件边界**：E3 的 375px/键盘检查未计入 14 条产品 AC；组件级要求见 [COMP-system-console R8](../../COMP-system-console/spec.md#2-需求)。
@@ -170,5 +170,5 @@
 ## 5. 执行后的回写
 
 1. 每个用例记录命令、环境、时间、结果（pass/fail/skip+原因）。
-2. 当前 Chrome 结果已写回本文件；同 SHA Windows 与最终冻结结果由 QA 固定后回填。公共 TREE/TRACEABILITY 在各域文档完成后由总协调统一更新。
+2. 冻结候选同 SHA Windows 与 Chrome 结果已由独立 QA 验证；公共 TREE/TRACEABILITY 由总协调依正式验收索引统一更新。
 3. 失败必须开缺陷/变更包；不得只改测试断言来“通过”。
