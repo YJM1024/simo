@@ -3,17 +3,18 @@ import assert from 'node:assert/strict'
 export async function run({ page, context, check, snapshot }) {
   const button = name => page.getByRole('button', { name, exact: true })
   const createIndependentSession = async () => {
-    const previousId = await page.locator('.session-row[aria-current="page"]').getAttribute('data-session-id')
+    const main = page.locator('.session-row[data-session-id="main"]')
+    await main.locator('.session-title').click()
+    await main.and(page.locator('[aria-current="page"]')).waitFor()
     const createdResponse = page.waitForResponse(response => {
       const url = new URL(response.url())
-      return url.pathname === '/api/sessions' && response.request().method() === 'POST' && response.status() === 201
+      return url.pathname === '/api/sessions' && response.request().method() === 'POST'
     })
-    await button('新建会话').first().click()
-    const response = await createdResponse
+    const [response] = await Promise.all([createdResponse, button('新建会话').first().click()])
+    assert.equal(response.status(), 201, 'main must create a fresh independent session')
     const created = await response.json()
     const id = created.session?.id
     assert.ok(typeof id === 'string' && id && id !== 'main', 'session creation must return its new session ID')
-    assert.notEqual(id, previousId, 'new session ID must differ from previously selected session')
     const row = page.locator(`.session-row[data-session-id="${id}"]`)
     await row.waitFor()
     await page.waitForFunction(expected => {
@@ -152,8 +153,15 @@ export async function run({ page, context, check, snapshot }) {
 
   await check({ id: 'AC-TEAM-006-02', scope: 'full', title: '空任务板、权限拒绝与真实取消恢复', run: async () => {
     await button('对话').click()
-    await button('新建会话').first().click()
-    await button('团队与智能体').click()
+    const {id: emptySession} = await createIndependentSession()
+    const projectionRead = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/sessions/' + emptySession + '/team' &&
+      response.request().method() === 'GET')
+    const [fresh] = await Promise.all([projectionRead, button('团队与智能体').click()])
+    assert.equal(fresh.status(), 200)
+    const initial = await fresh.json()
+    assert(!initial.team)
+    assert.equal((initial.members ?? []).length, 0)
     const empty = page.getByRole('region', { name: '团队只读投影与任务板' })
     await empty.getByText('创建团队后，此处显示已保存的成员投影。未创建时不会显示虚构任务。').waitFor()
     assert.equal(await empty.locator('.team-board-list').count(), 0)
@@ -173,6 +181,7 @@ export async function run({ page, context, check, snapshot }) {
     await page.getByRole('status').filter({ hasText: '团队已创建并保存' }).waitFor()
     await members.getByText('P6 Cancellation Team', { exact: true }).waitFor()
     const sessionId = await page.locator('.session-row[aria-current="page"]').getAttribute('data-session-id')
+    assert.equal(sessionId, emptySession, 'cancel check must stay in the team just created from the empty scope')
     const projection = await page.evaluate(async id => {
       const response = await fetch('/api/sessions/' + encodeURIComponent(id) + '/team')
       return response.json()
