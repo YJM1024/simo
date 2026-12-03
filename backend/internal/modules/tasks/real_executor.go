@@ -205,9 +205,7 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 	// before the remaining per-step and progress fanout.
 	m.notifyDependents(ctx, task.ID)
 	if steps, err := m.loadSteps(ctx, task.ID); err == nil {
-		for _, step := range steps {
-			m.emitStepEvent(ctx, task, step)
-		}
+		m.emitStepEvents(ctx, task, steps)
 	}
 	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	m.emitProgress(ctx, task)

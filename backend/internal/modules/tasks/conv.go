@@ -329,6 +329,39 @@ func (m *Module) emitStepEvent(ctx context.Context, task coretask.Task, step Con
 	m.emit(ctx, entry.Type, entry.Payload)
 }
 
+// emitStepEvents persists a completion's presentation-only step updates in one
+// event transaction. Dependency release runs first, so step fanout cannot make
+// an eligible child wait through one SQLite flush per finished step.
+func (m *Module) emitStepEvents(ctx context.Context, task coretask.Task, steps []ConvStep) {
+	if len(steps) == 0 {
+		return
+	}
+	entries := make([]eventlog.Entry, 0, len(steps))
+	for _, step := range steps {
+		entries = append(entries, taskStepEventEntry(task, step))
+	}
+	if batched, ok := m.events.(batchTaskEvents); ok {
+		persisted, err := batched.AppendWith(ctx, entries, nil)
+		if err != nil {
+			m.log.Error("写任务步骤完成事件失败", "err", err, "taskId", task.ID)
+			// A nil event slice means the transaction failed before committing.
+			// Preserve the legacy best-effort event path for transient batch
+			// failures. A non-nil slice means the DB commit succeeded (for
+			// example Flush failed), so replay owns delivery and we must not
+			// create duplicate durable events.
+			if persisted == nil {
+				for _, step := range steps {
+					m.emitStepEvent(ctx, task, step)
+				}
+			}
+		}
+		return
+	}
+	for _, step := range steps {
+		m.emitStepEvent(ctx, task, step)
+	}
+}
+
 func taskStepEventEntry(task coretask.Task, step ConvStep) eventlog.Entry {
 	return eventlog.Entry{Type: eventlog.TypeTaskStep, Payload: map[string]any{
 		"taskId": task.ID, "sessionId": task.SessionID, "stepId": step.ID,

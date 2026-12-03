@@ -3,8 +3,11 @@ package tasks_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,6 +44,19 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 		}
 		return coretask.ExecutionResult{Report: "完成", Steps: 1}, nil
 	}))
+	type eventObservation struct {
+		event      eventlog.Event
+		receivedAt time.Time
+		stage      string
+	}
+	stream, unsubscribe := s.events.Subscribe(s.ctx)
+	defer unsubscribe()
+	observedEvents := make(chan eventObservation, 512)
+	go func() {
+		for event := range stream {
+			observedEvents <- eventObservation{event: event, receivedAt: time.Now()}
+		}
+	}()
 	// Keep the ordinary three-second start delay so this exercises the same
 	// execution entry point that produced the browser's delayed startedAt.
 	s.tasks.StartDelay = 3 * time.Second
@@ -54,6 +70,131 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	}})
 	if err != nil || len(batch.Tasks) != 4 {
 		t.Fatal(batch, err)
+	}
+	parentID, joinedID := batch.Tasks[0].ID, batch.Tasks[3].ID
+	var completed coretask.Task
+	logDispatchStages := func(callbackAt time.Time) {
+		records := make(map[string]eventObservation)
+		want := map[string]bool{
+			"parent_end_receipt": false, "parent_done": false, "dependency_release": false,
+			"child_start_receipt": false, "child_running": false, "child_progress": false, "child_step": false,
+		}
+		deadline := time.NewTimer(150 * time.Millisecond)
+		defer deadline.Stop()
+		for {
+			all := true
+			for _, present := range want {
+				all = all && present
+			}
+			if all {
+				break
+			}
+			select {
+			case observed := <-observedEvents:
+				var payload struct {
+					ID           string `json:"id"`
+					TaskID       string `json:"taskId"`
+					Status       string `json:"status"`
+					Text         string `json:"text"`
+					TriggerCount int    `json:"triggerCount"`
+				}
+				if json.Unmarshal(observed.event.Payload, &payload) != nil {
+					continue
+				}
+				stage := ""
+				switch observed.event.Type {
+				case eventlog.TypeMessageCreated:
+					if payload.TaskID == parentID && strings.HasPrefix(payload.Text, "任务结束：") {
+						stage = "parent_end_receipt"
+					} else if payload.TaskID == joinedID && strings.HasPrefix(payload.Text, "任务开始：") {
+						stage = "child_start_receipt"
+					}
+				case eventlog.TypeTaskUpdated:
+					if payload.ID == parentID && payload.Status == "done" {
+						stage = "parent_done"
+					} else if payload.ID == joinedID && payload.Status == "queued" && payload.TriggerCount == 1 {
+						stage = "dependency_release"
+					} else if payload.ID == joinedID && payload.Status == "running" {
+						stage = "child_running"
+					}
+				case eventlog.TypeTaskProgress:
+					if payload.TaskID == joinedID {
+						stage = "child_progress"
+					}
+				case eventlog.TypeTaskStep:
+					if payload.TaskID == joinedID && payload.Status == "running" {
+						stage = "child_step"
+					}
+				}
+				if stage != "" {
+					observed.stage = stage
+					records[stage] = observed
+					want[stage] = true
+				}
+			case <-deadline.C:
+				goto logged
+			}
+		}
+	logged:
+		parentEnd, childStart, checkpoint := int64(0), int64(0), int64(0)
+		_ = s.db.QueryRow(s.ctx, `SELECT COALESCE(MAX(at),0) FROM messages WHERE task_id=? AND category='progress' AND text LIKE '任务结束：%'`, parentID).Scan(&parentEnd)
+		_ = s.db.QueryRow(s.ctx, `SELECT COALESCE(MAX(at),0) FROM messages WHERE task_id=? AND category='progress' AND text LIKE '任务开始：%'`, joinedID).Scan(&childStart)
+		var startedAt int64
+		var taskStatus string
+		_ = s.db.QueryRow(s.ctx, `SELECT status,started_at FROM tasks WHERE id=?`, joinedID).Scan(&taskStatus, &startedAt)
+		var attempt int
+		_ = s.db.QueryRow(s.ctx, `SELECT attempt FROM tasks WHERE id=?`, joinedID).Scan(&attempt)
+		_ = s.db.QueryRow(s.ctx, `SELECT COALESCE(MIN(created_at),0) FROM runtime_checkpoints WHERE scope='task' AND ref_id=? AND attempt=? AND reason='dispatch'`, joinedID, attempt).Scan(&checkpoint)
+		eventRows, eventErr := s.db.Query(s.ctx, `SELECT id,at,type,payload FROM events
+			WHERE json_extract(payload,'$.id') IN (?,?) OR json_extract(payload,'$.taskId') IN (?,?) ORDER BY id`,
+			parentID, joinedID, parentID, joinedID)
+		var persistedEvents []string
+		if eventErr == nil {
+			for eventRows.Next() {
+				var id, at int64
+				var kind string
+				var raw []byte
+				if eventRows.Scan(&id, &at, &kind, &raw) != nil {
+					continue
+				}
+				var payload struct {
+					ID           string `json:"id"`
+					TaskID       string `json:"taskId"`
+					Status       string `json:"status"`
+					TriggerCount int    `json:"triggerCount"`
+				}
+				_ = json.Unmarshal(raw, &payload)
+				persistedEvents = append(persistedEvents, fmt.Sprintf("%d@%d:%s(task=%s,id=%s,status=%s,trigger=%d)",
+					id, at, kind, payload.TaskID, payload.ID, payload.Status, payload.TriggerCount))
+			}
+			eventRows.Close()
+		}
+		format := func(stage string) string {
+			if observed, ok := records[stage]; ok {
+				return fmt.Sprintf("id=%d at=%d received=%s", observed.event.ID, observed.event.At, observed.receivedAt.Format(time.RFC3339Nano))
+			}
+			return "missing"
+		}
+		finishedAt := time.UnixMilli(completed.FinishedAt)
+		callbackDelay, durableDelay, postStartEvent, afterRelease := time.Duration(0), time.Duration(0), time.Duration(0), time.Duration(0)
+		if !callbackAt.IsZero() {
+			callbackDelay = callbackAt.Sub(finishedAt)
+		}
+		if startedAt > 0 {
+			durableDelay = time.Duration(startedAt-completed.FinishedAt) * time.Millisecond
+		}
+		if started, ok := records["child_running"]; ok && !callbackAt.IsZero() {
+			postStartEvent = callbackAt.Sub(started.receivedAt)
+		}
+		if released, ok := records["dependency_release"]; ok {
+			if started, found := records["child_start_receipt"]; found {
+				afterRelease = started.receivedAt.Sub(released.receivedAt)
+			}
+		}
+		t.Logf("P1_STAGE parent_finished=%d parent_end_message_at=%d child_started=%d child_start_message_at=%d checkpoint_at=%d durable_finished_to_started=%s callback_delay=%s callback_after_running_event=%s release_to_start_receipt=%s status=%s parent_end_receipt={%s} parent_done={%s} dependency_release={%s} child_start_receipt={%s} child_running={%s} child_progress={%s} child_step={%s} persisted_events=%v event_query_error=%v",
+			completed.FinishedAt, parentEnd, startedAt, childStart, checkpoint, durableDelay, callbackDelay, postStartEvent, afterRelease,
+			taskStatus, format("parent_end_receipt"), format("parent_done"), format("dependency_release"),
+			format("child_start_receipt"), format("child_running"), format("child_progress"), format("child_step"), persistedEvents, eventErr)
 	}
 	for range gates {
 		select {
@@ -78,7 +219,7 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 
 	gateReleasedAt := time.Now()
 	close(gates["前置甲"])
-	completed := s.awaitTask(batch.Tasks[0].ID, func(task coretask.Task) bool {
+	completed = s.awaitTask(batch.Tasks[0].ID, func(task coretask.Task) bool {
 		return task.Status == coretask.StatusDone && task.EndMessageID != ""
 	})
 	completedObservedAt := time.Now()
@@ -101,6 +242,7 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 		case lateCallback = <-joinedStarted:
 		case <-time.After(500 * time.Millisecond):
 		}
+		logDispatchStages(lateCallback)
 		t.Fatalf("executor entry missed 500ms after any prerequisite finished: gateReleasedAt=%s finishedAt=%d observedTaskAt=%s observedDelay=%s startedAt=%d startNoticeEventAt=%d runningEventAt=%d progressEventAt=%d checkpointAt=%d lateCallbackAt=%s lateCallbackDelay=%s steps=%+v target=%+v readErr=%v",
 			gateReleasedAt.Format(time.RFC3339Nano), completed.FinishedAt,
 			completedObservedAt.Format(time.RFC3339Nano), completedObservedAt.Sub(time.UnixMilli(completed.FinishedAt)),
@@ -110,6 +252,7 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	joined = s.awaitTask(batch.Tasks[3].ID, func(task coretask.Task) bool { return task.StartedAt > 0 })
 	delay := time.Duration(joined.StartedAt-completed.FinishedAt) * time.Millisecond
 	callbackDelay := callbackAt.Sub(time.UnixMilli(completed.FinishedAt))
+	logDispatchStages(callbackAt)
 	if joined.Attempt != 1 || joined.TriggerCount != 1 || delay < 0 || delay > 500*time.Millisecond || callbackDelay < 0 || callbackDelay > 500*time.Millisecond {
 		t.Fatalf("any release state=%+v predecessor=%+v durableDelay=%s executorCallbackAt=%s callbackDelay=%s gateReleasedAt=%s completedObservedAt=%s",
 			joined, completed, delay, callbackAt.Format(time.RFC3339Nano), callbackDelay,
@@ -166,6 +309,86 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	})
 	if finished.Attempt != 1 || finished.TriggerCount != 1 {
 		t.Fatalf("later prerequisite completions retriggered an any dependency: %+v", finished)
+	}
+	var storedStepIDs []string
+	stepRows, err := s.db.Query(s.ctx, `SELECT id FROM task_steps WHERE task_id=? AND status='done' ORDER BY seq`, parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stepRows.Next() {
+		var id string
+		if err := stepRows.Scan(&id); err != nil {
+			stepRows.Close()
+			t.Fatal(err)
+		}
+		storedStepIDs = append(storedStepIDs, id)
+	}
+	if err := stepRows.Err(); err != nil {
+		stepRows.Close()
+		t.Fatal(err)
+	}
+	stepRows.Close()
+	var persistedStepEvents []string
+	var persistedStepEventIDs []int64
+	rows, err := s.db.Query(s.ctx, `SELECT id,json_extract(payload,'$.stepId') FROM events WHERE type=? AND json_extract(payload,'$.taskId')=? AND json_extract(payload,'$.status')='done' ORDER BY id`,
+		eventlog.TypeTaskStep, parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		var eventID int64
+		if err := rows.Scan(&eventID, &id); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		persistedStepEventIDs = append(persistedStepEventIDs, eventID)
+		persistedStepEvents = append(persistedStepEvents, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatal(err)
+	}
+	rows.Close()
+	if len(storedStepIDs) == 0 || len(persistedStepEvents) != len(storedStepIDs) {
+		t.Fatalf("completed step events were lost or partially persisted: stored=%v events=%v", storedStepIDs, persistedStepEvents)
+	}
+	for i := range storedStepIDs {
+		if persistedStepEvents[i] != storedStepIDs[i] {
+			t.Fatalf("completed step event order/identity changed: stored=%v events=%v", storedStepIDs, persistedStepEvents)
+		}
+		if i > 0 && persistedStepEventIDs[i] != persistedStepEventIDs[i-1]+1 {
+			t.Fatalf("completed step events were not persisted as one ordered batch: eventIDs=%v", persistedStepEventIDs)
+		}
+	}
+	replayed, err := s.events.Replay(s.ctx, prerequisiteDoneEvent-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replayedStepIDs []string
+	for _, event := range replayed {
+		if event.Type != eventlog.TypeTaskStep {
+			continue
+		}
+		var payload struct {
+			TaskID string `json:"taskId"`
+			StepID string `json:"stepId"`
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.TaskID == parentID && payload.Status == "done" {
+			replayedStepIDs = append(replayedStepIDs, payload.StepID)
+		}
+	}
+	if len(replayedStepIDs) != len(storedStepIDs) {
+		t.Fatalf("event replay lost completed step events: stored=%v replayed=%v", storedStepIDs, replayedStepIDs)
+	}
+	for i := range storedStepIDs {
+		if replayedStepIDs[i] != storedStepIDs[i] {
+			t.Fatalf("event replay reordered completed steps: stored=%v replayed=%v", storedStepIDs, replayedStepIDs)
+		}
 	}
 	select {
 	case <-joinedStarted:

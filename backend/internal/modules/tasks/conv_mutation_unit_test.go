@@ -39,6 +39,64 @@ func TestUnitDependencyWakeDoesNotDispatchWhenAtomicEventWriteFails(t *testing.T
 	}
 }
 
+func TestUnitCompletedStepsUseOneOrderedDurableEventBatch(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded}
+	task := unitTaskRow("task-1", "done")
+	steps := []ConvStep{
+		{ID: "step-1", Seq: 1, Title: "先一步", Status: "done", Summary: "one", FinishedAt: 101},
+		{ID: "step-2", Seq: 2, Title: "后一步", Status: "done", Summary: "two", FinishedAt: 102},
+		{ID: "step-3", Seq: 3, Title: "最后一步", Status: "done", Summary: "three", FinishedAt: 103},
+	}
+	u.mock.ExpectBegin()
+	u.mock.ExpectCommit()
+	u.emitStepEvents(u.ctx, task, steps)
+
+	if len(u.recorded.items) != len(steps) {
+		t.Fatalf("batched event count=%d, want %d: %+v", len(u.recorded.items), len(steps), u.recorded.items)
+	}
+	for i, step := range steps {
+		event := u.recorded.items[i]
+		if event.kind != eventlog.TypeTaskStep || event.payload["taskId"] != task.ID ||
+			event.payload["stepId"] != step.ID || event.payload["seq"] != step.Seq ||
+			event.payload["title"] != step.Title || event.payload["status"] != "done" ||
+			event.payload["summary"] != step.Summary || event.payload["finishedAt"] != step.FinishedAt {
+			t.Fatalf("event %d lost step order or fields: %+v, step=%+v", i, event, step)
+		}
+	}
+	if err := u.mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnitCompletedStepBatchFailureFallsBackToCompleteOrderedEvents(t *testing.T) {
+	u := taskUnitFixture(t)
+	batchErr := errors.New("event transaction unavailable")
+	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded, failure: batchErr}
+	task := unitTaskRow("task-1", "done")
+	steps := []ConvStep{{ID: "step-1", Seq: 1, Status: "done"}, {ID: "step-2", Seq: 2, Status: "done"}}
+	u.emitStepEvents(u.ctx, task, steps)
+	if len(u.recorded.items) != len(steps) {
+		t.Fatalf("transient atomic failure did not recover every step event: %+v", u.recorded.items)
+	}
+	for i, step := range steps {
+		if u.recorded.items[i].kind != eventlog.TypeTaskStep || u.recorded.items[i].payload["stepId"] != step.ID {
+			t.Fatalf("fallback changed event order or identity: %+v", u.recorded.items)
+		}
+	}
+}
+
+func TestUnitCompletedStepBatchAndFallbackFailureEmitsNoPartialEvents(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = dependencyWakeEventFailure{}
+	task := unitTaskRow("task-1", "done")
+	steps := []ConvStep{{ID: "step-1", Seq: 1, Status: "done"}, {ID: "step-2", Seq: 2, Status: "done"}}
+	u.emitStepEvents(u.ctx, task, steps)
+	if len(u.recorded.items) != 0 {
+		t.Fatalf("failed batch and individual writes published partial events: %+v", u.recorded.items)
+	}
+}
+
 func TestUnitBatchedDependencyWakePersistsQueuedReleaseAndRejectsDuplicate(t *testing.T) {
 	u := taskUnitFixture(t)
 	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded}

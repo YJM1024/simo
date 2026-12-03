@@ -38,6 +38,7 @@ type taskSite struct {
 	t         *testing.T
 	mux       *http.ServeMux
 	db        *sqlite.DB
+	events    *eventlog.Logger
 	workspace string
 	tasks     *tasks.Module
 	chat      *chat.Module
@@ -112,7 +113,7 @@ func newTaskSiteWithProvider(t *testing.T, executor coretask.Executor, provider 
 			t.Error(err)
 		}
 	})
-	return &taskSite{t: t, ctx: ctx, db: db, workspace: sandbox.Workspace, tasks: tm, sessions: sm, chat: cm, mux: mux}
+	return &taskSite{t: t, ctx: ctx, db: db, events: events, workspace: sandbox.Workspace, tasks: tm, sessions: sm, chat: cm, mux: mux}
 }
 
 type taskResponse struct {
