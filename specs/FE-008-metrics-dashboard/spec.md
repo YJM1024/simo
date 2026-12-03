@@ -195,3 +195,15 @@ GET /api/metrics/dashboard?window=7d|30d&timezone=Asia/Shanghai
 ---
 
 *本文件只定义 FE-008 spec；不改代码。实现前需确认聚合接口与 G1–G8 埋点。*
+
+<a id="p10-metric-006-addendum"></a>
+## 2026-12-04 P10-METRIC-006 增量契约
+
+本节补充本轮已实现并独立验收的 MetricsDashboard 功能，不回写或改变 FE-008 首版的历史非目标声明。产品追溯入口为 [`P10-METRIC`](../product/P10-METRIC/spec.md#prd-metric-006)，当前变更包为 [`CHG-LEGACY-P10-METRIC`](../changes/CHG-LEGACY-P10-METRIC/spec.md) 的 2026-12-04 补充；本节记录已观察到的现行组件行为。
+
+- **对比**：用户可开启/关闭窗口对比；组件请求另一个窗口的真实 `/api/metrics` 聚合并展示同一指标的当前与对照值；读取失败应显示可辨状态，不伪造数值。
+- **CSV**：当前可用数据可下载为 CSV，包含选定时间窗口和时区的明细；loading/error/无数据时按钮禁用，403/错误时不得导出旧快照。
+- **告警**：用户可选择失败数、回复 p90 或 TTFT p90，设置阈值并在本地持久化；阈值为零表示关闭；满足阈值时使用可访问的 alert 提示。此功能是客户端阈值提示，不代表服务端告警投递。
+- **实现与测试**：`frontend/src/components/library.tsx` 的 `MetricsDashboard`；组件回归 `frontend/src/components/Sol90MetricsDashboard.test.tsx`；真实浏览器回归 `frontend/e2e/five/p10.mjs`（AC-METRIC-006-01/02）。独立 macOS/Windows 结果与下载物由 [`ten-domain-acceptance.md`](../test/ten-domain-acceptance.md) 索引。
+
+本节是 2026-12-04 的增量开发/组件契约登记，不声称其在 FE-008 首版阶段已被批准或执行。

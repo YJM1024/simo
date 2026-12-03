@@ -75,3 +75,13 @@ E:\dsh_home\workspaces\agent\toolchain\go\bin\go.exe test ./... -count=1 -json
 | E-AC-P10-03-01 | AC-P10-03 | 单元测试日志 | go test ./... -count=1 | docs/testing/BACKEND-EVIDENCE-20261120.md | 2026-11-20 | missing | 否 | 0 |
 
 > 本表按 AC 汇总已有证据来源与判定；逐条细节仍以本文件下列各节与 `test-plan.md` 为准。
+
+## 2026-12-04 当前独立验收补充（2026-11-20 记录保留为历史）
+
+- 被验候选 SHA：`7a8a16dadd99c0f118372377fd7d5ecc55c2fc67`；相关实现/修复提交：相关实现/修复提交：`2bc1a2b2aec471394359bbd4ed21c37e8ec69904`、`ef40a4c28ec55cca3b9900130a15d2273bc37e5e`、`10d0bc3d47093e9e1bdd02bbb1aeec43fd123d6c`。
+- 独立执行：macOS 与 Windows Chrome 158 各自 12 条三段式 AC 12/12 passed、scope full，各 15 张截图；macOS CSV 文件 `simo-metrics-7d-Asia-Shanghai.csv`，218 bytes。
+- 覆盖：真实任务质量分子/分母；真实响应/TTFT 分位数；窗口与时区；明细；导出/比较/阈值设置持久化；空、错误、403、离线和恢复；权限或读取失败时不导出陈旧数据。
+- 结果索引：[`specs/test/ten-domain-acceptance.md`](../../test/ten-domain-acceptance.md)；脚本 [`frontend/e2e/five/p10.mjs`](../../../frontend/e2e/five/p10.mjs)；AC 逐条映射 [`specs/test/P10-METRIC/test-plan.md`](../../test/P10-METRIC/test-plan.md)。
+- 限制：这是 macOS Chrome 158 的记录；不单独证明 Windows 同 SHA。域级 E1–E3 仍 partial（未穷举每子域的加载组合/超时矩阵）。历史 ledger 中 `missing` 指 2026-11-20 当时，不是本次结果。
+
+- 冻结候选跟进：QA 正在核对最终源 `1a8c67c2`。只有 QA 同 SHA 最终结果到达后，才把该候选写为当前冻结验收并填入 [`specs/test/ten-domain-acceptance.md`](../../test/ten-domain-acceptance.md)；本节 `7a8a16da` 仍标为 v11 双平台历史实证。

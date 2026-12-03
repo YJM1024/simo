@@ -21,3 +21,9 @@
 ## 后续入口
 
 若实现定时任务页面，应另开实现型 CHG，先设计列表/表单/错误态与通知交互，再做前端验收。
+
+## 2026-12-04 当前前端交付补充
+
+2026-11-20 的“无前端交付”是历史事实，当前已被 P7 UI 实现替代。实际入口由 `frontend/src/App.tsx` 路由至 `frontend/src/components/ScheduleDashboard.tsx`；交互包含列表/空态、创建、编辑、启停、立即运行、删除、错误恢复与失败回执/重试。样式位于 `frontend/src/components/components.css`。组件级行为由 `ScheduleDashboard.test.tsx` 与 `ScheduleDashboard.integration.test.tsx` 覆盖，真实端到端由 `frontend/e2e/five/p7.mjs` 覆盖。
+
+本域未发现独立 `COMP-*` 可复用组件契约；ScheduleDashboard 是页面级功能，适用交互/页面契约即本节与 `specs/product/P7-SCHED/spec.md`，COMP 栏标 N/A。当前 Chrome 截图及结果按 SHA 收录于 `specs/test/ten-domain-acceptance.md`。

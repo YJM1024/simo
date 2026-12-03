@@ -64,3 +64,18 @@ E:\dsh_home\workspaces\agent\toolchain\go\bin\go.exe test ./... -count=1 -json
 - [BACKEND-EVIDENCE-20261120](../../../docs/testing/BACKEND-EVIDENCE-20261120.md)
 - [CDP summary](../../../frontend/e2e/report/cdp/summary.md)
 - [TEST-REPORT](../../../frontend/review/TEST-REPORT.md)
+
+## 2026-12-04 当前 AC 映射与执行结果
+
+旧 AC-P10-01..04 表保留为 2026-11-20 快照；当前 12 条三段式 AC 均有独立 Chrome 检查：
+
+| 当前 AC | 域用例 | 浏览器脚本 | 结果摘要 |
+|---|---|---|---|
+| AC-METRIC-001-01/02 | TC-P10-001 | `frontend/e2e/five/p10.mjs` 同 ID | full/full：真实指标、空窗口、错误/403/离线与恢复 |
+| AC-METRIC-002-01/02 | TC-P10-002 | 同上 | full/full：真实完成/取消任务分子、分母及零样本 |
+| AC-METRIC-003-01/02 | TC-P10-003 | 同上 | full/full：真实回复与 TTFT p50/p90、错误恢复 |
+| AC-METRIC-004-01/02 | TC-P10-004 | 同上 | full/full：7/30d、时区、partialToday、窄屏/键盘 |
+| AC-METRIC-005-01/02 | TC-P10-005 | 同上 | full/full：真实明细、失败隐藏旧数据、恢复 |
+| AC-METRIC-006-01/02 | TC-P10-006 | 同上 | full/full：CSV 文件、窗口比较、阈值告警持久化、403/错误禁止旧数据导出 |
+
+独立 macOS 与 Windows Chrome 158 快照 `7a8a16dadd99c0f118372377fd7d5ecc55c2fc67`：两平台各 12/12 passed、12/12 `scope=full`，各 15 张截图；macOS 核验 CSV `simo-metrics-7d-Asia-Shanghai.csv`（218 bytes）。原始报告分别位于 QA `candidate-v11-macos.tcxYUT/browser/p10/report.json` 与 `windows-v11.l2Hk4A/e2e-report/browser/p10/report.json`；正式索引见 [十域验收记录](../../test/ten-domain-acceptance.md)。复跑：`node frontend/e2e/five/build.mjs <out>/build`；`node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p10`。域级边界 E1–E3 仍 partial，不把其未覆盖的超时组合折算为上述 AC 失败。

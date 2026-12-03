@@ -64,3 +64,19 @@ E:\dsh_home\workspaces\agent\toolchain\go\bin\go.exe test ./... -count=1 -json
 - [`evidence.md`](evidence.md)
 - [`docs/testing/BACKEND-EVIDENCE-20261120.md`](../../../docs/testing/BACKEND-EVIDENCE-20261120.md)
 - 原始日志：`backend/../.tmp/backend-fulltest-20261120.jsonl`
+
+## 2026-12-04 当前 AC 映射与执行结果
+
+历史 AC-P7-01..08 表保留为 2026-11-20 快照。当前规范 ID、用例、执行证据如下：
+
+| 当前 AC | 域测试用例 | 独立浏览器用例 | 结果/证据 |
+|---|---|---|---|
+| AC-SCHED-001-01/02 | TC-P7-001 | `frontend/e2e/five/p7.mjs` 同 ID | full/full；创建/编辑/暂停/删除及空态/错误恢复 |
+| AC-SCHED-002-01/02 | TC-P7-002 | 同上 | full/full；列表/下次运行、窄屏/键盘 |
+| AC-SCHED-003-01/02 | TC-P7-003 | 同上 | full/full；真实到期执行与不同时间戳重复触发幂等 |
+| AC-SCHED-004-01/02 | TC-P7-004 | 同上 | full/full；cron/timezone 与非法配置恢复 |
+| AC-SCHED-005-01/02 | TC-P7-005 | 同上 | full/full；失败通知/重试/重启后回执读回 |
+
+独立 macOS 与 Windows Chrome 快照 `7a8a16dadd99c0f118372377fd7d5ecc55c2fc67`：两平台各 10/10 passed、10/10 `scope=full`，各 15 张截图；无缓存 HTTP 回读确认调度终态。原始报告分别位于 QA `candidate-v11-macos.tcxYUT/browser/p7/report.json` 与 `windows-v11.l2Hk4A/e2e-report/browser/p7/report.json`，正式索引见 [十域验收记录](../../test/ten-domain-acceptance.md)。复跑：`node frontend/e2e/five/build.mjs <out>/build`；`node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p7`。
+
+独立域级边界 E1–E3 仍 partial（权限、数据库故障超时组合未覆盖），不把它们计作 PRD AC 缺失。

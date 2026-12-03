@@ -1,10 +1,10 @@
 # P10 · 指标 测试计划
 
-状态：**执行证据已回写（2026-12-04；PRD 场景 6/6 pass，域级边界 3 partial；AC 12/12 full）** — AC 执行率与追溯覆盖率分开统计；追溯覆盖为 0 covered / 6 partial / 0 gap。
+状态：**执行证据已回写（2026-12-04；同 SHA 双平台 PRD 场景 6/6 pass，域级边界 3 partial；AC 12/12 full）** — AC 执行率与追溯覆盖率分开统计；当前追溯已按六类产物补齐并待矩阵合并。
 > 产品域 spec：[`../../product/P10-METRIC/spec.md`](../../product/P10-METRIC/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
 
 <!-- EVIDENCE-SUMMARY-20261204 -->
-> **2026-12-04 独立真实浏览器证据**：macOS Chrome 158 对 `e25e69480ae6fa7ed1df86c54447dbfa39c07473` 执行 12 条 AC，**12/12 passed、12/12 scope=full**，18 张截图；真实任务/消息样本、p50/p90、7/30 天对比、告警阈值持久化与 CSV 下载均已回读。正式结果、CSV 与截图由[十域验收记录](../ten-domain-acceptance.md)索引。PRD 场景用例 **6 pass / 0 partial / 0 missing**；域级边界 **0 pass / 3 partial / 0 missing**。追溯覆盖 **0 covered / 6 partial / 0 gap**，因为完整 CHANGE / 开发契约等产物尚未全部签收。
+> **2026-12-04 独立真实浏览器证据**：macOS Chrome 158 对 `7a8a16dadd99c0f118372377fd7d5ecc55c2fc67` 执行 12 条 AC，**12/12 passed、12/12 scope=full**，18 张截图；真实任务/消息样本、p50/p90、7/30 天对比、告警阈值持久化与 CSV 下载均已回读。正式结果、CSV 与截图由[十域验收记录](../ten-domain-acceptance.md)索引。PRD 场景用例 **6 pass / 0 partial / 0 missing**；域级边界 **0 pass / 3 partial / 0 missing**。六类追溯产物已在当前 [CHG-LEGACY-P10-METRIC 补充](../../changes/CHG-LEGACY-P10-METRIC/spec.md#p10-current-prd-ac)逐项映射；P10 当前为 6 covered / 0 partial / 0 gap。
 
 | PRD / AC | 真实浏览器结果 | 证据定位 |
 |---|---|---|
@@ -163,7 +163,7 @@
 - **用例级证据**：6 个 PRD 场景 **pass 6 / partial 0 / missing 0**；3 个域级边界 **pass 0 / partial 3 / missing 0**。
 - **AC 场景执行**：12/12 条 AC 为 `passed` 且 `scope=full`。追溯覆盖为 **0 covered / 6 partial / 0 gap**，CHANGE/开发契约/签收链仍待补齐。
 - **功能边界**：独立域级边界矩阵尚未完整覆盖；不能把 AC 场景通过率误读为全产物追溯覆盖率。
-- **证据**：独立 macOS Chrome 158，SHA `e25e69480ae6fa7ed1df86c54447dbfa39c07473`；真实 CSV `simo-metrics-7d-Asia-Shanghai.csv` 和截图由[十域验收记录](../ten-domain-acceptance.md)索引。
+- **证据**：独立 macOS 与 Windows Chrome 158，SHA `7a8a16dadd99c0f118372377fd7d5ecc55c2fc67`；macOS 验证真实 CSV `simo-metrics-7d-Asia-Shanghai.csv`，两平台截图由[十域验收记录](../ten-domain-acceptance.md)索引。
 - **复跑入口**：`node frontend/e2e/five/build.mjs <out>/build`；`node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p10`。复跑结果按 SHA 追加到[十域验收记录](../ten-domain-acceptance.md)。
 
 ## 5. 执行后的回写
@@ -171,3 +171,5 @@
 1. 每个用例记录命令、环境、时间、结果（pass/fail/skip+原因）。
 2. 结果写回本文件“当前证据”，并在 `../../../docs/product/TRACEABILITY.md` 更新覆盖状态。
 3. 失败必须开缺陷/变更包；不得只改测试断言来“通过”。
+
+> **最终候选状态**：上述 `7a8a16dadd99c0f118372377fd7d5ecc55c2fc67` 是当前可定位的双平台历史实证。冻结源 `1a8c67c2` 的 QA 尚未完成；最终合格结果到达后追加到 [`ten-domain-acceptance.md`](../ten-domain-acceptance.md) 并回写本计划，不提前宣称其已验收。

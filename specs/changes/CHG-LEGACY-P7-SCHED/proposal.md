@@ -72,3 +72,11 @@ P7 定时任务后端已具备 CRUD、列表、next-run 计算、once/interval/d
 
 - [spec.md](spec.md) · [backend.md](backend.md) · [frontend.md](frontend.md) · [tasks.md](tasks.md) · [test-plan.md](test-plan.md) · [evidence.md](evidence.md)
 - 产品 spec：[`specs/product/P7-SCHED/spec.md`](../../product/P7-SCHED/spec.md)
+
+## 2026-12-04 当前交付补充（历史归档内容不变）
+
+本附录对照当前 P7 域 spec、测试计划和独立 Chrome 验收，纠正旧提案中“无 UI / 全 missing / SCHED-005 unimplemented”的历史状态；不修改或重述 2026-11-20 当时的执行结果。当前代码交付由 `2bc1a2b2aec471394359bbd4ed21c37e8ec69904`、`468cc86f842439456bfaae6ba742737dd7d4e5b5`、`e25e69480ae6fa7ed1df86c54447dbfa39c07473` 可定位；独立双平台验收快照为 `7a8a16dadd99c0f118372377fd7d5ecc55c2fc67`。
+
+当前 P7 域级计划 [specs/test/P7-SCHED/test-plan.md](../../test/P7-SCHED/test-plan.md) 逐项列出 5 个 PRD、10 条三段式 AC、Chrome 截图和复跑入口；[十域验收记录](../../test/ten-domain-acceptance.md) 为正式执行索引。组件库专用 COMP 契约不适用（ScheduleDashboard 是域页面而非可复用组件）；页面/交互契约现补录于 `frontend.md`。
+
+最终冻结候选 `1a8c67c2` 的独立 QA 正在执行；其最终同 SHA 结果和正式证据锚点待填入 `specs/test/ten-domain-acceptance.md`，不得把上述 v11 双平台历史证据误称为冻结候选验收。

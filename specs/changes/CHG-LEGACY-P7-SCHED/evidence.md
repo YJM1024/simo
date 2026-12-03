@@ -71,3 +71,13 @@ E:\dsh_home\workspaces\agent\toolchain\go\bin\go.exe test ./... -count=1 -json
 | E-AC-P7-07-01 | AC-P7-07 | 单元测试日志 | go test ./... -count=1 | docs/testing/BACKEND-EVIDENCE-20261120.md | 2026-11-20 | missing | 否 | 0 |
 
 > 本表按 AC 汇总已有证据来源与判定；逐条细节仍以本文件下列各节与 `test-plan.md` 为准。
+
+## 2026-12-04 当前独立验收补充（历史执行记录保留）
+
+- 被验候选 SHA：`7a8a16dadd99c0f118372377fd7d5ecc55c2fc67`（包含已交付调度 UI/后端与恢复修正）。
+- 独立执行：macOS 与 Windows Chrome 158，各自 P7 的 10 条 AC 均 10/10 passed、scope full，各 15 张截图；真实调度状态用无缓存 HTTP 回读。
+- 覆盖：创建/编辑/暂停/删除、空态、接口错误恢复、列表时区和下次运行、到期执行与幂等、cron/时区验证、失败持久通知、用户重试、进程重启后成功回执读取。
+- 报告/截图：正式结果索引 [`specs/test/ten-domain-acceptance.md`](../../test/ten-domain-acceptance.md)，场景实现 [`frontend/e2e/five/p7.mjs`](../../../frontend/e2e/five/p7.mjs)，逐项映射 [`specs/test/P7-SCHED/test-plan.md`](../../test/P7-SCHED/test-plan.md)。
+- 限制：该证据只证明列出的 10 条 AC；三条域级 E 边界仍 partial，不能宣称 DST 全矩阵、多实例并发或 DB 故障超时已验。旧证据 ledger 中 `missing` 是 2026-11-20 的历史值，未覆盖本轮 Chrome。
+
+- 冻结候选跟进：QA 正在核对最终源 `1a8c67c2`。只有 QA 同 SHA 最终结果到达后，才把该候选写为当前冻结验收并填入 [`specs/test/ten-domain-acceptance.md`](../../test/ten-domain-acceptance.md)；本节 `7a8a16da` 仍标为 v11 双平台历史实证。

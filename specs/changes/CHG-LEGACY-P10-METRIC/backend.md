@@ -45,3 +45,9 @@
 - 指标口径与后端聚合无契约测试
 - 未执行逐路由 HTTP 契约矩阵（400/403/404/409/500）。
 - 未做并发、迁移回滚、崩溃恢复与长时间运行测试。
+
+## 2026-12-04 当前后端契约与测试映射补充
+
+实现代码：`backend/internal/modules/chat/metrics.go`、`metrics_turn.go`、`stats.go`，由 `module.go` 注册 `/api/metrics` 和兼容 `/api/metrics/dashboard`。指标从真实 session/task/turn 数据聚合；range/timezone 参数及非法值由 metrics handler 校验。质量和延迟样本的验证映射见 `backend/internal/modules/chat/i95_chat_metrics_migrations_integration_test.go`、`session_slot_metrics_unit_test.go` 与 `workbench_views_test.go`。
+
+METRIC-006 没有新的后端导出路由：CSV 由前端从已读指标结果导出；对比通过读取另一 range 的 `/api/metrics`；告警项/阈值在前端持久化，不把前端设置误记为服务端告警系统。错误、403、离线与不导出陈旧数据的行为由 `frontend/e2e/five/p10.mjs` 真浏览器场景覆盖。以上为当前行为契约补录，不虚构历史后端任务或审批。
