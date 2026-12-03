@@ -115,3 +115,20 @@ it('发送模式的广播构造失败时仍接受 storage 更新并保存本地�
   expect(button).toHaveAttribute('aria-pressed', 'false')
   expect(localStorage.getItem(modeKey)).toBe('enter')
 })
+
+it.each([{ ctrlKey: true }, { metaKey: true }])('Ctrl/⌘+Shift+M 聚焦消息输入框（%j）', modifiers => {
+  render(<Composer {...composerProps()} />)
+  fireEvent.keyDown(window, { key: 'm', shiftKey: true, ...modifiers })
+  expect(screen.getByRole('textbox', { name: '消息输入框' })).toHaveFocus()
+})
+
+it('Escape stops a live response, but does not stop while a dialog is open', () => {
+  const props = { ...composerProps(), streaming: true }
+  const view = render(<Composer {...props} />)
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(props.onStop).toHaveBeenCalledOnce()
+  props.onStop.mockClear()
+  view.rerender(<div><div role="dialog"><Composer {...props} /></div></div>)
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(props.onStop).not.toHaveBeenCalled()
+})

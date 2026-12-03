@@ -332,3 +332,12 @@ it('keeps the active model visible after a failed save, then stages the accepted
   expect(input).toHaveValue('integration-model-next')
   expect(calls.filter(call=>call==='PUT /api/settings/model')).toHaveLength(2)
 })
+
+it('opens capability management from the data and capabilities settings section', async () => {
+  const onOpenTools = vi.fn()
+  render(<SettingsAndSystem onOpenTools={onOpenTools} />)
+  await screen.findByText('mock / integration-model')
+  fireEvent.click(screen.getByRole('button', { name: '数据与能力' }))
+  fireEvent.click(screen.getByRole('button', { name: '打开工具与能力' }))
+  expect(onOpenTools).toHaveBeenCalledOnce()
+})

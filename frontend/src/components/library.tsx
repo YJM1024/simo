@@ -1069,6 +1069,29 @@ export function Composer({ session, disabled, streaming, onSend, onStop, sendErr
   const [localError, setLocalError] = useState('')
   const [attachments, setAttachments] = useState<UploadedAttachment[]>([])
   const [uploading, setUploading] = useState(false)
+  const onStopRef = useRef(onStop)
+  onStopRef.current = onStop
+  useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false
+      return target.isContentEditable || Boolean(target.closest('input, textarea, select, [contenteditable="true"]'))
+    }
+    const onGlobalKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing || document.querySelector('[role="dialog"]')) return
+      if (event.key.toLowerCase() === 'm' && event.shiftKey && (event.metaKey || event.ctrlKey) && !event.altKey) {
+        if (disabled || isEditableTarget(event.target)) return
+        event.preventDefault()
+        textareaRef.current?.focus()
+        return
+      }
+      if (event.key === 'Escape' && streaming && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        event.preventDefault()
+        onStopRef.current()
+      }
+    }
+    window.addEventListener('keydown', onGlobalKeyDown)
+    return () => window.removeEventListener('keydown', onGlobalKeyDown)
+  }, [disabled, streaming])
   // 失败消息的「重试」只把上一条用户消息填回输入框：后端没有回复级重试接口，
   // 直接重发 /api/chat 会多落一条用户消息（chat/loop.go startTurn 每次新建），所以交给用户确认后发送。
   useEffect(() => {

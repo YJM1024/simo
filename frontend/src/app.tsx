@@ -1985,7 +1985,7 @@ export default function App(): React.ReactNode {
         ) : page === 'schedules' ? (
           <section className="page-workbench" aria-label="调度"><div className="page"><div className="page-inner"><ScheduleDashboard sessionId={activeId || MAIN_SESSION_ID} onOpenSession={id => { switchSession(id); setPage('chat') }} /></div></div></section>
         ) : page === 'settings' ? (
-          <SettingsAndSystem />
+          <SettingsAndSystem onOpenTools={() => setPage('tools')} />
         ) : page === 'tools' ? (
           <ToolsCapabilities />
         ) : (

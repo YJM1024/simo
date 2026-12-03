@@ -93,6 +93,17 @@ it('shows real capabilities, keeps unavailable items disabled, and toggles throu
   await waitFor(()=>expect(api.request).toHaveBeenCalledWith('/api/capabilities/web_search',expect.objectContaining({method:'PUT',body:'{"enabled":false}'})))
 })
 
+it('clears the previous search when refreshing the capability registry', async () => {
+  render(<ToolsCapabilities />)
+  await screen.findByText('联网搜索')
+  fireEvent.change(screen.getByLabelText('搜索能力'), { target: { value: 'web_search' } })
+  fireEvent.click(screen.getByRole('button', { name: '搜索' }))
+  await waitFor(() => expect(api.request).toHaveBeenCalledWith('/api/capabilities?q=web_search'))
+  fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
+  await screen.findByRole('status')
+  expect(screen.getByLabelText('搜索能力')).toHaveValue('')
+})
+
 it('runs a capability with JSON arguments and displays the returned result', async () => {
   render(<ToolsCapabilities />)
   fireEvent.click(await screen.findByRole('button',{name:'运行'}))

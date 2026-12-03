@@ -143,7 +143,7 @@ function humanBytes(bytes: number) {
     return `${bytes} B`; return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 /** Operator-facing settings and runtime console. All operational state is read from the local API. */
-export function SettingsAndSystem(): React.ReactNode {
+export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } = {}): React.ReactNode {
   const [section, setSection] = useState<SettingSection>('模型与权限');
   const [model, setModel] = useState<Model | null>(null);
   const [mode, setMode] = useState('mock');
@@ -587,6 +587,12 @@ export function SettingsAndSystem(): React.ReactNode {
       </div>}
       {section === '数据与能力' && <div className="system-grid">
         <article className="system-card system-card-wide">
+          <span className="eyebrow">CAPABILITY MANAGEMENT</span>
+          <h2>{text('工具与能力', 'Tools & capabilities')}</h2>
+          <p className="muted">{text('查看并管理已注册的工具、Skills、MCP 服务与联网能力。', 'Review and manage registered tools, Skills, MCP servers, and web access.')}</p>
+          <button className="btn primary" type="button" onClick={onOpenTools}>{text('打开工具与能力', 'Open tools & capabilities')}</button>
+        </article>
+        <article className="system-card system-card-wide">
           <div className="system-card-title">
             <div>
               <span className="eyebrow">NATIVE BACKUPS</span>
@@ -851,7 +857,7 @@ export function ToolsCapabilities(): React.ReactNode {
     }
   }
   async function refresh() {
-    setError(''); setBusy('refresh'); try {
+    setError(''); setBusy('refresh'); setSearchInput(''); setSearchTerm(''); try {
       const r = await request<{
         capabilities?: Capability[];
         categories?: CatalogCategory[];
