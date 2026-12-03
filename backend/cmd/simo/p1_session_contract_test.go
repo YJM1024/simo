@@ -185,6 +185,43 @@ func p1Until(t *testing.T, conn *websocket.Conn, match func(p1WireFrame) bool) [
 	}
 }
 
+func (s *p1SessionServer) awaitMaterializedSession(t *testing.T, conn *websocket.Conn, sessionID string) {
+	t.Helper()
+	started := time.Now()
+	progress := started
+	absolute := started.Add(30 * time.Second)
+	var last p1WireFrame
+	var received int
+	for {
+		deadline := progress.Add(8 * time.Second)
+		if absolute.Before(deadline) {
+			deadline = absolute
+		}
+		ctx, cancel := context.WithDeadline(t.Context(), deadline)
+		var frame p1WireFrame
+		err := wsjson.Read(ctx, conn, &frame)
+		cancel()
+		if err != nil {
+			diagnose, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			var persistedID, persistedStatus string
+			lookupErr := s.app.db.QueryRow(diagnose, `SELECT id,status FROM messages WHERE session_id=? AND role='agent'
+				ORDER BY at DESC,id DESC LIMIT 1`, sessionID).Scan(&persistedID, &persistedStatus)
+			t.Fatalf("session %s did not stream its terminal state after %s and %d frames: %v; last=%+v; persisted reply=%q status=%q (%v)",
+				sessionID, time.Since(started), received, err, last, persistedID, persistedStatus, lookupErr)
+		}
+		if frame.Data.SessionID != sessionID || frame.ID <= last.ID {
+			continue
+		}
+		received++
+		last, progress = frame, time.Now()
+		if frame.Type == "status" && frame.Data.State == "idle" {
+			t.Logf("materialized session %s reached idle after %s and %d scoped frames", sessionID, time.Since(started), received)
+			return
+		}
+	}
+}
+
 func TestIntegrationP1SessionMaterializePersistReadAndArchive(t *testing.T) {
 	t.Setenv("SIMO_HOME", t.TempDir())
 	s := startP1SessionServer(t, llm.NewMock())
@@ -201,7 +238,7 @@ func TestIntegrationP1SessionMaterializePersistReadAndArchive(t *testing.T) {
 	s.request(t, "GET", listPath, nil, 304, headers.Get("ETag"))
 	stream := s.connect(t, "0")
 	reply := s.send(t, child, "你好，蓝鲸在这里", "tab-1")
-	p1Until(t, stream, func(f p1WireFrame) bool { return f.Type == "status" && f.Data.State == "idle" })
+	s.awaitMaterializedSession(t, stream, child)
 	list, unreadHeaders := s.request(t, "GET", listPath, nil, 200, headers.Get("ETag"))
 	if len(list.Sessions) != 1 || list.Sessions[0].ID != child || list.Sessions[0].ParentID != "main" || list.Sessions[0].MessageCount != 2 || !list.Sessions[0].HasUnread {
 		t.Fatalf("materialized unread child = %+v", list.Sessions)
