@@ -18,7 +18,7 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 		at    time.Time
 	}
 	rootStarted := make(chan startedTask, len(gates))
-	joinedStarted := make(chan struct{}, 2)
+	joinedStarted := make(chan time.Time, 2)
 	s := newTaskSite(t, executionFunc(func(ctx context.Context, req coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
 		if gate, ok := gates[req.Task.Title]; ok {
 			rootStarted <- startedTask{title: req.Task.Title, at: time.Now()}
@@ -28,7 +28,7 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 				return coretask.ExecutionResult{}, ctx.Err()
 			}
 		} else {
-			joinedStarted <- struct{}{}
+			joinedStarted <- time.Now()
 		}
 		return coretask.ExecutionResult{Report: "完成", Steps: 1}, nil
 	}))
@@ -67,19 +67,28 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	default:
 	}
 
+	gateReleasedAt := time.Now()
 	close(gates["前置甲"])
 	completed := s.awaitTask(batch.Tasks[0].ID, func(task coretask.Task) bool {
 		return task.Status == coretask.StatusDone && task.EndMessageID != ""
 	})
+	completedObservedAt := time.Now()
+	var callbackAt time.Time
 	select {
-	case <-joinedStarted:
+	case callbackAt = <-joinedStarted:
 	case <-time.After(500 * time.Millisecond):
-		t.Fatal("first completed any prerequisite did not start the downstream within 500ms")
+		stalled, readErr := s.tasks.Get(s.ctx, batch.Tasks[3].ID)
+		t.Fatalf("first completed any prerequisite did not start downstream within 500ms: gateReleasedAt=%s completedFinishedAt=%s completedObservedAt=%s releaseToObserved=%s target=%+v readErr=%v",
+			gateReleasedAt.Format(time.RFC3339Nano), time.UnixMilli(completed.FinishedAt).Format(time.RFC3339Nano),
+			completedObservedAt.Format(time.RFC3339Nano), completedObservedAt.Sub(gateReleasedAt), stalled, readErr)
 	}
 	joined = s.awaitTask(batch.Tasks[3].ID, func(task coretask.Task) bool { return task.StartedAt > 0 })
 	delay := time.Duration(joined.StartedAt-completed.FinishedAt) * time.Millisecond
-	if joined.Attempt != 1 || joined.TriggerCount != 1 || delay < 0 || delay > 500*time.Millisecond {
-		t.Fatalf("any release state=%+v predecessor=%+v delay=%s", joined, completed, delay)
+	callbackDelay := callbackAt.Sub(time.UnixMilli(completed.FinishedAt))
+	if joined.Attempt != 1 || joined.TriggerCount != 1 || delay < 0 || delay > 500*time.Millisecond || callbackDelay < 0 || callbackDelay > 500*time.Millisecond {
+		t.Fatalf("any release state=%+v predecessor=%+v durableDelay=%s executorCallbackAt=%s callbackDelay=%s gateReleasedAt=%s completedObservedAt=%s",
+			joined, completed, delay, callbackAt.Format(time.RFC3339Nano), callbackDelay,
+			gateReleasedAt.Format(time.RFC3339Nano), completedObservedAt.Format(time.RFC3339Nano))
 	}
 	for _, key := range []string{"前置乙", "前置丙"} {
 		close(gates[key])
