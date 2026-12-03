@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"simo/internal/core/eventlog"
 	"simo/internal/core/store"
@@ -79,6 +82,28 @@ func TestIntegrationP8ConfirmationAndCancellationCanRecoverFromBlockedPendingSto
 		count(CASE WHEN json_extract(payload,'$.action')='backup.cancel' THEN 1 END)
 		FROM events WHERE type='system.backup.staged'`).Scan(&staged, &cancelled); err != nil || staged != 1 || cancelled != 1 {
 		t.Fatalf("failed and repeated confirmation changed audit count: %d staged, %d cancelled (%v)", staged, cancelled, err)
+	}
+}
+
+func TestIntegrationP8RuntimeLogKeepsLongRedactedMessagesReadable(t *testing.T) {
+	f := openSystemFixture(t, t.TempDir(), false)
+	const endpoint = "/api/system/logs"
+	if empty := f.call(t, http.MethodGet, endpoint, nil, 200); !strings.Contains(empty.Body.String(), `"entries":[]`) {
+		t.Fatalf("an inactive collector did not return an empty page: %s", empty.Body)
+	}
+
+	const secret = "fixture-credential"
+	registry := NewRuntimeLogs(secret)
+	f.service.SetRuntimeLogs(registry)
+	logger := registry.Attach(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	logger.Warn(secret + strings.Repeat("账", 400))
+	page := decodeSystem[struct {
+		Entries []runtimeLogEntry `json:"entries"`
+	}](t, f.call(t, http.MethodGet, endpoint, nil, 200))
+	if len(page.Entries) != 1 || !strings.HasPrefix(page.Entries[0].Message, "[redacted]") ||
+		strings.Contains(page.Entries[0].Message, secret) || !utf8.ValidString(page.Entries[0].Message) ||
+		utf8.RuneCountInString(page.Entries[0].Message) != 300 {
+		t.Fatalf("the bounded runtime page leaked a secret or damaged Unicode text: %+v", page)
 	}
 }
 
@@ -260,6 +285,61 @@ func TestIntegrationP8AuditFailsCleanlyAndRecoversWhenAStoredEventIsUnreadable(t
 	}
 }
 
+func TestIntegrationP8AuditCanRepairAnUnreadableRecoveryReceiptWithoutDuplicatingIt(t *testing.T) {
+	home := t.TempDir()
+	fixture := openSystemFixture(t, home, false)
+	const backups = "/api/system/backups"
+	writeSystemData(t, fixture, "saved ledger")
+	backup := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, backups, nil, 201)).Backup
+	writeSystemData(t, fixture, "updated ledger")
+	fixture.call(t, http.MethodPost, backups+"/"+backup.ID+"/restore", []byte(`{"confirm":true}`), 202)
+	if err := fixture.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := openSystemFixture(t, home, true)
+	assertSystemData(t, restarted, "saved ledger")
+	path := filepath.Join(backupDir(restarted.cfg), "last-result.json")
+	committed := mustRead(t, path)
+	audit := eventlog.New(store.New(restarted.db))
+	count := func() {
+		t.Helper()
+		var receipts int
+		if err := restarted.db.QueryRow(t.Context(), `SELECT COUNT(*) FROM events
+			WHERE type=? AND json_extract(payload,'$.action')='backup.restore'`, eventlog.TypeBackupApplied).Scan(&receipts); err != nil || receipts != 1 {
+			t.Fatalf("expected one durable restore audit, got %d (%v)", receipts, err)
+		}
+	}
+	count()
+
+	if err := os.WriteFile(path, []byte(`{"id":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	restarted.call(t, http.MethodGet, backups, nil, 500)
+	if err := NewRecovery(restarted.cfg).Record(t.Context(), audit); err == nil {
+		t.Fatal("a truncated receipt was replayed as a valid audit record")
+	}
+	count()
+	if err := writeLocalJSON(path, recoveryResult{ID: backup.ID, Kind: "restore", Success: true, Attempt: "invalid-restoration-id"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewRecovery(restarted.cfg).Record(t.Context(), audit); err != nil {
+		t.Fatalf("an unrecognized receipt attempt prevented reading existing audit: %v", err)
+	}
+	count()
+	if err := os.WriteFile(path, committed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewRecovery(restarted.cfg).Record(t.Context(), audit); err != nil {
+		t.Fatal(err)
+	}
+	count()
+	result := decodeSystem[systemBackupResponse](t, restarted.call(t, http.MethodGet, backups, nil, 200))
+	if result.Pending != nil || result.LastResult == nil || !result.LastResult.Success || result.LastResult.ID != backup.ID {
+		t.Fatalf("repair did not restore the public recovery outcome: %+v", result)
+	}
+	assertSystemData(t, restarted, "saved ledger")
+}
+
 func TestIntegrationP8ExportCancelsDuringPackagingAndKeepsExistingDownloads(t *testing.T) {
 	fixture := openSystemFixture(t, t.TempDir(), false)
 	writeSystemData(t, fixture, "ordinary application data")
@@ -336,6 +416,19 @@ func TestIntegrationP8BackupPublicationRecoversFromPrivateStorageInterruptions(t
 	}
 	if reply := fixture.call(t, http.MethodPost, route, nil, 500); !strings.Contains(reply.Body.String(), "生成 SQLite 快照失败") {
 		t.Fatalf("unavailable snapshot storage was not reported: %s", reply.Body)
+	}
+	assertInventory()
+
+	fixture.service.backupSnapshot = func(ctx context.Context, target string, consume func() error) error {
+		return snapshot(ctx, target, func() error {
+			if err := os.Mkdir(filepath.Join(filepath.Dir(target), "backup.zip"), 0700); err != nil {
+				return err
+			}
+			return consume()
+		})
+	}
+	if reply := fixture.call(t, http.MethodPost, route, nil, 500); !strings.Contains(reply.Body.String(), "backup_failed") {
+		t.Fatalf("an occupied private archive path did not block publication: %s", reply.Body)
 	}
 	assertInventory()
 

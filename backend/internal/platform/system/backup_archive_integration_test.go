@@ -189,6 +189,35 @@ func TestIntegrationP8ImportRejectsBrokenEntriesWithoutRemovingTheOriginalArchiv
 	}
 }
 
+func TestIntegrationP8ImportRejectsUnportableNamesBeforePublishing(t *testing.T) {
+	fixture := openSystemFixture(t, t.TempDir(), false)
+	const route = "/api/system/backups"
+	writeSystemData(t, fixture, "unchanged data")
+	backup := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route, nil, 201)).Backup
+	download := route + "/" + backup.ID + "/download"
+	archive := fixture.call(t, http.MethodGet, download, nil, 200).Body.Bytes()
+
+	database := filepath.Join(t.TempDir(), "fixture.db")
+	if err := fixture.db.Snapshot(t.Context(), database, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	image := mustRead(t, database)
+	for _, path := range []string{"private/notes.txt", "workspace/trailing./report.txt", "workspace/control\u0007.txt"} {
+		rejected := fixture.call(t, http.MethodPost, route+"/import", p8ArchiveWithNames(t, image, path), 400)
+		if !strings.Contains(rejected.Body.String(), "invalid_backup") {
+			t.Fatalf("unportable archive path %q was rejected for an unexpected reason: %s", path, rejected.Body)
+		}
+	}
+	inventory := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodGet, route, nil, 200))
+	if len(inventory.Backups) != 1 || inventory.Backups[0].ID != backup.ID || inventory.Pending != nil {
+		t.Fatalf("invalid archives altered the public inventory: %+v", inventory)
+	}
+	if actual := fixture.call(t, http.MethodGet, download, nil, 200).Body.Bytes(); !bytes.Equal(archive, actual) {
+		t.Fatal("invalid inputs changed the retained archive")
+	}
+	assertSystemData(t, fixture, "unchanged data")
+}
+
 func p8ArchiveWithNames(t *testing.T, database []byte, names ...string) []byte {
 	t.Helper()
 	var buffer bytes.Buffer
