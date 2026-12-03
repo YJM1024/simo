@@ -30,6 +30,14 @@ func TestIntegrationP9InterruptedTLSMCPResultDoesNotRepeatAnApprovedCall(t *test
 	}
 	var calls, sessions, unrelatedLookups atomic.Int64
 	var relocated atomic.Bool
+	var probeInput atomic.Int32
+	const (
+		normalProbe = iota
+		invalidReply
+		incompleteEvent
+		oversizedEvent
+		excessiveNotifications
+	)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host || r.TLS == nil || r.URL.Path != "/mcp" || r.Method != http.MethodPost || r.Header.Get("X-API-Key") != secret {
 			http.Error(w, "incorrect fixture origin", http.StatusBadRequest)
@@ -56,6 +64,29 @@ func TestIntegrationP9InterruptedTLSMCPResultDoesNotRepeatAnApprovedCall(t *test
 		w.Header().Set("Content-Type", "application/json")
 		switch request.Method {
 		case "initialize":
+			switch probeInput.Load() {
+			case invalidReply:
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "event: ping\n\nevent: message\ndata: not valid JSON-RPC\n\n")
+				return
+			case incompleteEvent:
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "event: message\ndata: {")
+				return
+			case oversizedEvent:
+				w.Header().Set("Content-Type", "text/event-stream")
+				for range 2 {
+					_, _ = fmt.Fprintf(w, "data: %s\n", strings.Repeat("x", mcpMaxMessage/2))
+				}
+				_, _ = fmt.Fprint(w, "\n")
+				return
+			case excessiveNotifications:
+				w.Header().Set("Content-Type", "text/event-stream")
+				for range 64 {
+					_, _ = fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\n")
+				}
+				return
+			}
 			w.Header().Set("Mcp-Session-Id", fmt.Sprintf("fixture-%d", sessions.Add(1)))
 			result = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{"tools": map[string]any{}},
 				"serverInfo": map[string]any{"version": "1.0.0"}}
@@ -140,5 +171,32 @@ func TestIntegrationP9InterruptedTLSMCPResultDoesNotRepeatAnApprovedCall(t *test
 	relocated.Store(false)
 	if repaired := check(); repaired["available"] != true || repaired["toolCount"] != float64(1) || calls.Load() != 2 {
 		t.Fatalf("operator retries did not recover metadata without repeating the tool: %+v", repaired)
+	}
+	assertProbeUnavailable := func(want string) {
+		t.Helper()
+		failed := check()
+		if reason := fmt.Sprint(failed["reason"]); failed["available"] != false || !strings.Contains(reason, want) ||
+			strings.Contains(reason, secret) {
+			t.Fatalf("MCP diagnostics did not report %q safely: %+v", want, failed)
+		}
+	}
+	t.Setenv("MCP_P9_TLS_KEY", "")
+	assertProbeUnavailable("凭据不可用")
+	t.Setenv("MCP_P9_TLS_KEY", secret)
+	for _, scenario := range []struct {
+		mode   int32
+		reason string
+	}{
+		{invalidReply, "不是有效 JSON-RPC"},
+		{incompleteEvent, "消息已中断"},
+		{oversizedEvent, "消息超过大小上限"},
+		{excessiveNotifications, "超过回复前允许的消息数"},
+	} {
+		probeInput.Store(scenario.mode)
+		assertProbeUnavailable(scenario.reason)
+	}
+	probeInput.Store(normalProbe)
+	if repaired := check(); repaired["available"] != true || repaired["toolCount"] != float64(1) || calls.Load() != 2 {
+		t.Fatalf("credential and stream repairs did not recover catalog without repeating tools: %+v", repaired)
 	}
 }

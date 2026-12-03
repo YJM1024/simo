@@ -1,6 +1,7 @@
 package system
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"net/http"
@@ -155,5 +156,93 @@ func TestIntegrationP8ExportCancelsDuringPackagingAndKeepsExistingDownloads(t *t
 	retry := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route, nil, 201)).Backup
 	if !retry.Available || retry.ID == prior.ID {
 		t.Fatalf("cancelled backup left the storage lock or archive stuck: %+v", retry)
+	}
+}
+
+func TestIntegrationP8BackupPublicationRecoversFromPrivateStorageInterruptions(t *testing.T) {
+	fixture := openSystemFixture(t, t.TempDir(), false)
+	const route = "/api/system/backups"
+	writeSystemData(t, fixture, "active project data")
+	known := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route, nil, 201)).Backup
+	download := route + "/" + known.ID + "/download"
+	original := fixture.call(t, http.MethodGet, download, nil, 200).Body.Bytes()
+	parked := t.TempDir()
+	verify := fixture.service.verifyArchive
+	snapshot := fixture.service.backupSnapshot
+	assertInventory := func() {
+		t.Helper()
+		state := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodGet, route, nil, 200))
+		if len(state.Backups) != 1 || state.Backups[0].ID != known.ID || !state.Backups[0].Available || state.Pending != nil {
+			t.Fatalf("a failed operation changed the backup inventory: %+v", state)
+		}
+		files, err := os.ReadDir(backupDir(fixture.cfg))
+		if err != nil || len(files) != 1 || files[0].Name() != known.ID+".zip" {
+			t.Fatalf("a failed operation left private storage exposed: %v (%v)", files, err)
+		}
+		if saved := fixture.call(t, http.MethodGet, download, nil, 200).Body.Bytes(); !bytes.Equal(saved, original) {
+			t.Fatal("an unsuccessful backup operation damaged the existing portable file")
+		}
+		assertSystemData(t, fixture, "active project data")
+	}
+	fixture.service.backupSnapshot = func(ctx context.Context, target string, consume func() error) error {
+		if err := os.Mkdir(target, 0700); err != nil {
+			return err
+		}
+		return snapshot(ctx, target, consume)
+	}
+	if reply := fixture.call(t, http.MethodPost, route, nil, 500); !strings.Contains(reply.Body.String(), "生成 SQLite 快照失败") {
+		t.Fatalf("unavailable snapshot storage was not reported: %s", reply.Body)
+	}
+	assertInventory()
+
+	fixture.service.backupSnapshot = func(ctx context.Context, target string, consume func() error) error {
+		return snapshot(ctx, target, func() error {
+			if err := consume(); err != nil {
+				return err
+			}
+			return os.Rename(filepath.Join(filepath.Dir(target), "backup.zip"), filepath.Join(parked, "unpublished-export.zip"))
+		})
+	}
+	if reply := fixture.call(t, http.MethodPost, route, nil, 500); !strings.Contains(reply.Body.String(), "backup_failed") {
+		t.Fatalf("unavailable final export did not report publication failure: %s", reply.Body)
+	}
+	assertInventory()
+	fixture.service.backupSnapshot = snapshot
+
+	for _, obstruction := range []string{"workspace", "simo.db"} {
+		fixture.service.verifyArchive = func(ctx context.Context, archive, scratch string) (string, error) {
+			if err := os.MkdirAll(scratch, 0700); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(filepath.Join(scratch, obstruction), []byte("inaccessible extraction path"), 0600); err != nil {
+				return "", err
+			}
+			return verify(ctx, archive, scratch)
+		}
+		if reply := fixture.call(t, http.MethodPost, route+"/import", original, 400); !strings.Contains(reply.Body.String(), "invalid_backup") {
+			t.Fatalf("archive extraction continued using an obstructed %q: %s", obstruction, reply.Body)
+		}
+		assertInventory()
+	}
+	fixture.service.verifyArchive = func(ctx context.Context, archive, scratch string) (string, error) {
+		identity, err := verify(ctx, archive, scratch)
+		if err != nil {
+			return "", err
+		}
+		return identity, os.Rename(archive, filepath.Join(parked, "unpublished-import.zip"))
+	}
+	if reply := fixture.call(t, http.MethodPost, route+"/import", original, 500); !strings.Contains(reply.Body.String(), "导入备份失败") {
+		t.Fatalf("verified import was reported as available without publication: %s", reply.Body)
+	}
+	assertInventory()
+	fixture.service.verifyArchive = verify
+
+	extra := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route, nil, 201)).Backup
+	imported := decodeSystem[systemBackupResponse](t, fixture.call(t, http.MethodPost, route+"/import", original, 201)).Backup
+	if !extra.Available || !imported.Available || extra.ID == known.ID || imported.ID == known.ID || extra.ID == imported.ID {
+		t.Fatalf("ordinary retries after storage repair did not produce independent archives: %+v / %+v", extra, imported)
+	}
+	if restored := fixture.call(t, http.MethodGet, route+"/"+imported.ID+"/download", nil, 200).Body.Bytes(); !bytes.Equal(restored, original) {
+		t.Fatal("retry did not publish the exact verified input")
 	}
 }

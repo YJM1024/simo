@@ -24,6 +24,19 @@ func TestIntegrationSystemPortableDownloadRecoversAfterTemporaryStorageIsUnavail
 	if !info.Available {
 		t.Fatalf("installed binary must be available before changing temporary storage: %+v", info)
 	}
+	func() {
+		release := Version
+		defer func() { Version = release }()
+		Version = "invalid release tag"
+		blocked := decodeSystem[struct{ Package packageInfo }](t, fixture.call(t, "GET", route, nil, 200)).Package
+		if blocked.Available || blocked.DownloadURL != "" || blocked.Filename != "" || blocked.Reason == "" {
+			t.Fatalf("missing release provenance was presented as a usable download: %+v", blocked)
+		}
+		failure := fixture.call(t, "GET", info.DownloadURL, nil, http.StatusServiceUnavailable)
+		if failure.Header().Get("Content-Disposition") != "" || !strings.Contains(failure.Body.String(), "package_unavailable") {
+			t.Fatalf("an invalid installed release appeared downloadable: %s %+v", failure.Body, failure.Header())
+		}
+	}()
 	parent := t.TempDir()
 	scratch := filepath.Join(parent, "portable-download-scratch")
 	if runtime.GOOS == "windows" {
