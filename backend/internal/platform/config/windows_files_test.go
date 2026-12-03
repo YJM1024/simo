@@ -130,6 +130,10 @@ func TestIntegrationWindowsSettingsPublishCompleteReplacement(t *testing.T) {
 }
 
 func TestIntegrationWindowsHomeMigrationPublishesACompleteSnapshotAndRetainsLegacyFiles(t *testing.T) {
+	// HomeDir must derive the destination from the supplied user home and run
+	// the legacy import. An inherited SIMO_HOME overrides that path and would
+	// make this test pass without exercising startup migration at all.
+	t.Setenv("SIMO_HOME", "")
 	base := t.TempDir()
 	legacy := filepath.Join(base, legacyHomeDirName)
 	database := filepath.Join(legacy, legacyDBName)
