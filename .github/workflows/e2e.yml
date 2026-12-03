@@ -71,7 +71,7 @@ jobs:
       - name: Install native document readers
         if: matrix.acceptance == 'chrome'
         shell: pwsh
-        run: python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx
+        run: python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx pypdf
 
       # The separate CI workflow verifies Go and mock evals for the same revision.
       - name: Build browser acceptance artifact
@@ -103,6 +103,7 @@ jobs:
           $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
           if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required' }
           $env:CHROME_BIN = $env:SIMO_CHROME
+          $env:SIMO_EXPECT_SCOPED_OWNER = '1'
           node frontend/e2e/five/isolated.mjs .tmp/simo-browser-acceptance/build.json .tmp/simo-browser-acceptance/browser 39291 all
 
       - name: Upload report

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as wait } from 'node:timers/promises'
 
 const states=['pending','blocked','queued','running','done','failed','cancelled','interrupted']
 
@@ -93,6 +94,59 @@ export async function run({page,baseURL,check,snapshot}) {
       assert.equal(await tasks.count(),8)
       await snapshot('八种任务状态均显示独立文案')
       return {session,labels:Object.fromEntries(states.map((state,index)=>[state,labels[index]]))}
+    }})
+    await check({id:'AC-TASK-002-03',title:'普通执行器把真实任务从 10% 推进到 40%，浏览器不刷新而准确显示',scope:'full',run:async()=>{
+      const created=await page.request.post(baseURL+'/api/sessions',{data:{title:'进度延迟验收',parentId:'main',draft:false}})
+      assert.equal(created.status(),201)
+      const session=(await created.json()).session.id
+      await page.reload()
+      await rows.and(page.locator('[data-session-id="'+session+'"]')).locator('.session-title').click()
+      const inspector=page.locator('aside.inspector[data-session="'+session+'"]')
+      await inspector.waitFor()
+      const scheduled=await page.request.post(baseURL+'/api/sessions/'+session+'/tasks',{data:{tasks:[{
+        title:'二十二步复核进度',steps:Array.from({length:22},(_,index)=>'核对编号 '+(index+1)),
+      }]}})
+      assert.equal(scheduled.status(),201)
+      const {tasks:createdTasks}=await scheduled.json()
+      assert.equal(createdTasks.length,1)
+      const id=createdTasks[0].id
+      const target='/api/tasks/'+id+'?sessionId='+session
+      const sampleInterface=(async()=>{
+        const deadline=Date.now()+14000
+        while(Date.now()<deadline){
+          const {task}=await read(target)
+          if(task.status==='running' && task.progress===40) return Date.now()
+          await wait(30)
+        }
+        return null
+      })()
+      await inspector.locator('button[data-tab="tasks"]:not([aria-disabled="true"])').click()
+      const card=inspector.locator('button.task-card[data-task-id="'+id+'"]')
+      await card.waitFor()
+      await inspector.evaluate((element,id)=>{
+        const times={}
+        const sample=()=>{
+          const value=element.querySelector(`button.task-card[data-task-id="${id}"] [data-task-progress]`)?.getAttribute('data-task-progress')
+          if(value && !Object.hasOwn(times,value)) times[value]=Date.now()
+        }
+        sample()
+        new MutationObserver(sample).observe(element,{childList:true,attributes:true,subtree:true})
+        window.qaTaskProgressSamples=times
+      },id)
+      const api40At=await sampleInterface
+      assert(api40At,'没有从正式任务接口读到正在运行的 40%')
+      const progressEvents=archive.prepare(`SELECT id,at,json_extract(payload,'$.progress') AS progress FROM events
+        WHERE type='task.progress' AND json_extract(payload,'$.taskId')=? ORDER BY id`).all(id)
+      const ten=progressEvents.find(event=>event.progress===10)
+      const forty=progressEvents.find(event=>event.progress===40)
+      assert(ten && forty && ten.id<forty.id,'持久执行事件中必须依次出现实际 10% 和 40%')
+      await page.waitForFunction(()=>Boolean(window.qaTaskProgressSamples?.['40']),null,{timeout:5000})
+      const inChrome=await page.evaluate(()=>window.qaTaskProgressSamples)
+      const lagMs=Math.max(0,inChrome['40']-api40At)
+      assert(lagMs<=5000)
+      await card.locator('[data-task-progress="40"]').waitFor()
+      await snapshot('真实任务的无刷新四成进度')
+      return {session,id,apiProgress:40,api40At,progressEvents:[ten,forty],chromeSamples:inChrome,lagMs}
     }})
   } finally { archive.close() }
 }

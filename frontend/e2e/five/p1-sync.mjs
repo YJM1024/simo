@@ -189,19 +189,65 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       return { entered: 'newline', pressedAfterReload: await mode(page).getAttribute('aria-pressed') }
     } })
 
-    await check({ id: 'AC-SYNC-003-02', title: '另一标签修改发送方式后，本页偏好同步、未发草稿保留', scope: 'partial', run: async () => {
+    await check({ id: 'AC-SYNC-003-02', title: '真实双标签只广播一次发送偏好，通道不可用时仍同步、持久且保留草稿', scope: 'full', run: async () => {
       await select(page, first)
       await active(peer, first).waitFor()
       const draft = marker('留在本页的草稿')
       await composer(page).fill(draft)
       const pressed = await mode(page).getAttribute('aria-pressed')
       await peer.locator('.composer button[aria-pressed="' + pressed + '"]').waitFor()
+      await peer.evaluate(()=>{
+        const send=BroadcastChannel.prototype.postMessage
+        window.qaPreferencesBroadcast=[]
+        BroadcastChannel.prototype.postMessage=function update(payload) {
+          if(this.name==='simo.composer.sendMode.v1') window.qaPreferencesBroadcast.push({payload,at:Date.now()})
+          return send.call(this,payload)
+        }
+      })
       await setMode(peer, pressed !== 'true')
       await page.locator('.composer button[aria-pressed="' + (pressed === 'true' ? 'false' : 'true') + '"]').waitFor({ timeout: 500 })
       assert.equal(await composer(page).inputValue(), draft)
+      const arrived=Date.now()
+      const broadcast=await peer.evaluate(()=>window.qaPreferencesBroadcast)
+      assert.equal(broadcast.length,1)
+      assert.equal(broadcast[0].payload,pressed==='true'?'enter':'shift-enter')
+      const deliveryMs=arrived-broadcast[0].at
+      assert(deliveryMs>=0 && deliveryMs<=500)
       await snapshot('发送偏好同步且草稿仍在')
       await composer(page).fill('')
-      return { draft, mode: await mode(page).getAttribute('aria-pressed') }
+      const fallback=await context.browser().newContext({locale:'zh-CN',viewport:{width:1600,height:1000}})
+      const errors=[]
+      try {
+        await fallback.addInitScript(()=>{
+          window.qaBlockedChannelAttempts=0
+          window.BroadcastChannel=new Proxy(window.BroadcastChannel,{
+            construct(target,args,newTarget){
+              if(args[0]==='simo.composer.sendMode.v1') {
+                window.qaBlockedChannelAttempts++
+                throw new Error('isolated preference channel unavailable')
+              }
+              return Reflect.construct(target,args,newTarget)
+            }
+          })
+        })
+        const fallbackA=await fallback.newPage()
+        const fallbackB=await fallback.newPage()
+        for(const tab of [fallbackA,fallbackB]) {
+          tab.on('pageerror',error=>errors.push(error.message))
+          await tab.goto(baseURL)
+          await tab.locator('.composer button[aria-pressed="false"]').waitFor()
+        }
+        await setMode(fallbackA,true)
+        await fallbackB.locator('.composer button[aria-pressed="true"]').waitFor({timeout:500})
+        const unavailable=await fallbackA.evaluate(()=>({failed:window.qaBlockedChannelAttempts,stored:localStorage.getItem('simo.composer.sendMode')}))
+        assert(unavailable.failed>=2)
+        assert.equal(unavailable.stored,'shift-enter')
+        await fallbackB.reload()
+        await fallbackB.locator('.composer button[aria-pressed="true"]').waitFor()
+        assert.deepEqual(errors,[])
+        await snapshot('偏好通道不可用时由真实存储事件同步且刷新保留',fallbackB)
+        return {draft, broadcastCount:broadcast.length, deliveryMs, fallback:unavailable, uncaughtErrors:errors.length}
+      } finally { await fallback.close() }
     } })
 
     await check({ id: 'AC-CONV-006-01', title: '两种发送偏好的八组按键、请求数和刷新持久化', scope: 'full', run: async () => {

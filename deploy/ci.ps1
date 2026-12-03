@@ -85,13 +85,19 @@ function Invoke-Go([string[]]$goArgs, [string]$logFile, [switch]$LiveTestProgres
     try {
       $tool = if (Test-Path $goPs1) { $goPs1 } elseif (Test-Path $goBin) { $goBin } else { 'go' }
       if ($LiveTestProgress) {
-        & $tool @goArgs 2>&1 | ForEach-Object { [string]$_ } | Tee-Object -FilePath $logFile | ForEach-Object {
-          if ($_ -match '"Action":"(start|pass|fail|skip)","Package":"([^"]+)"(?:,"Elapsed":([0-9.]+))?\}$') {
-            Write-Host ("[ci] go test {0}: {1} {2}" -f $Matches[1], $Matches[2], $Matches[3])
-          } elseif ($_ -match '--- FAIL:|panic: test timed out') {
-            Write-Host $_
+        $log = [System.IO.StreamWriter]::new($logFile, $false, [System.Text.UTF8Encoding]::new($false))
+        $log.AutoFlush = $true
+        try {
+          & $tool @goArgs 2>&1 | ForEach-Object {
+            $line = [string]$_
+            $log.WriteLine($line)
+            if ($line -match '"Action":"(start|pass|fail|skip)","Package":"([^"]+)"(?:,"Elapsed":([0-9.]+))?\}$') {
+              Write-Host ("[ci] go test {0}: {1} {2}" -f $Matches[1], $Matches[2], $Matches[3])
+            } elseif ($line -match '--- FAIL:|panic: test timed out') {
+              Write-Host $line
+            }
           }
-        }
+        } finally { $log.Dispose() }
       } else {
         $out = & $tool @goArgs 2>&1 | Out-String
       }

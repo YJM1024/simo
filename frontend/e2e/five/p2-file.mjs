@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
 import path from 'node:path'
+import {setTimeout as wait} from 'node:timers/promises'
 import {propose} from './model-fixture.mjs'
 
 export async function run({page,baseURL,check,snapshot,out}) {
-  await check({id:'AC-TASK-003-03',scope:'partial',title:'使用本地模型响应，普通用户确认任务与写入后看到一个结束回执、同名公开文件，并下载真实内容',run:async()=>{
+  await check({id:'AC-TASK-003-03',scope:'full',title:'任务真实交付文件，结束后 30 秒内开始、结束回执原样且未重复',run:async()=>{
     const {id,plan}=await propose(page,'请按三步完成验收台账：1. 汇总输入 2. 核对三项记录 3. 写文件 验收台账.md，供我核对下载。')
     await plan.getByRole('button',{name:'确认执行'}).click()
     const card=page.locator('.msg-task-card').filter({has:page.getByRole('button',{name:'确认',exact:true})})
@@ -27,6 +28,13 @@ export async function run({page,baseURL,check,snapshot,out}) {
     assert.equal(taskDetail.task.status,'done')
     assert.equal(taskDetail.task.reportMessageId,await start.getAttribute('data-message-id'))
     assert.equal(taskDetail.task.endMessageId,await end.getAttribute('data-message-id'))
+    const receiptIds=async()=>{
+      const result=await page.request.get(baseURL+'/api/sessions/'+id+'/messages?scope=all')
+      assert.equal(result.status(),200)
+      return (await result.json()).messages.filter(item=>item.taskId===task).map(item=>item.id)
+    }
+    const initialReceiptIds=await receiptIds()
+    const sampledAt=Date.now()
     const before=await messages.evaluateAll(rows=>rows.map(row=>row.dataset.messageId))
     await snapshot('成功结束的回执列出公开文件名')
     await page.locator('.insp-rail button[data-tab="tasks"]').click()
@@ -52,8 +60,12 @@ export async function run({page,baseURL,check,snapshot,out}) {
     assert.match(bytes.toString('utf8'),/三项记录已经核对/)
     await page.getByRole('button',{name:'刷新会话'}).click()
     await end.waitFor()
+    await wait(Math.max(0,sampledAt+30000-Date.now()))
+    const laterReceiptIds=await receiptIds()
+    assert.deepEqual(laterReceiptIds,initialReceiptIds)
     assert.deepEqual(await messages.evaluateAll(rows=>rows.map(item=>item.dataset.messageId)),before)
-    await snapshot('同名台账可下载且刷新后回执没有重复')
-    return {session:id,task,filename:dl.suggestedFilename(),sha256:createHash('sha256').update(bytes).digest('hex'),messageIds:before}
+    await snapshot('同名台账可下载且终态 30 秒后回执没有重复')
+    return {session:id,task,filename:dl.suggestedFilename(),sha256:createHash('sha256').update(bytes).digest('hex'),
+      sampledAt,sampledAgainAt:Date.now(),initialReceiptIds,laterReceiptIds}
   }})
 }

@@ -21,7 +21,7 @@ async function install(baseURL) {
   const dbPath=realpathSync(path.join(home,'simo.db'))
   assert.equal(path.dirname(dbPath),home)
   const sessions={}
-  for (const label of ['详情','空角标','十个','十一个','混合筛选','三个分组','八节点','二十一节点']) {
+  for (const label of ['详情','空角标','十个','十一个','混合筛选','三个分组','六四分组','八节点','二十一节点']) {
     const title='状态样例-'+label+'-'+randomUUID().slice(0,8)
     const res=await fetch(new URL('/api/sessions',baseURL),{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({title,parentId:'main',draft:false})})
@@ -81,6 +81,9 @@ async function install(baseURL) {
       const state=status==='queued'?'pending':status
       return {id:task(sessions['三个分组'],i,title,status),title,state}
     })
+    for (const [status,size] of [['done',6],['running',4]]) {
+      for(const index of sequence(size)) task(sessions['六四分组'],index,'核对 '+status+' '+index,status)
+    }
     const graph=[]
     for(const [i,state] of ['done','done','done','done','running','pending','failed','pending'].entries()) {
       graph.push(task(sessions['八节点'],i,'复核节点 '+(i+1),state,'plan',[],i===7?[graph[6]]:[]))
@@ -260,6 +263,58 @@ export async function run({page,baseURL,check,snapshot}) {
     await snapshot('任务页的三个执行状态分组与真实投影一致')
     await pane.getByRole('button',{name:'返回任务列表'}).click()
     return {session,source:res.url(),taskLimit:3,observed}
+  }})
+  await check({id:'AC-CONV-008-05',scope:'full',method,title:'六项和四项任务都在一秒内展开，补取 500 保持此前三条且可原位重试',run:async()=>{
+    const session=f.sessions['六四分组'].id
+    await selectTasks('六四分组')
+    await pane.getByRole('button',{name:'按执行状态分组',exact:true}).click()
+    const groups=pane.getByRole('region',{name:'按执行状态分组'})
+    const group=name=>groups.locator('.exec-group').filter({has:page.getByText(name,{exact:true})})
+    const six=group('已完成'), four=group('进行中')
+    const titles=group=>group.locator('.task-row .exec-title').allInnerTexts()
+    await six.locator('.exec-count').getByText('3/6',{exact:true}).waitFor()
+    const saved=await titles(six)
+    assert.equal(saved.length,3)
+    assert.equal((await titles(four)).length,3)
+    const path='/api/sessions/'+session+'/spec-projection'
+    const matches=url=>url.pathname===path && url.searchParams.get('taskLimit')==='50'
+    let hit=0
+    const injected=route=>{
+      hit++
+      return hit===1?route.fulfill({status:500,json:{error:'隔离测试：首次补取返回 500'}}):route.continue()
+    }
+    await page.route(matches,injected)
+    let sixMs
+    try {
+      const failed=page.waitForResponse(response=>matches(new URL(response.url())) && response.status()===500)
+      await six.locator('.exec-head').click()
+      await failed
+      await six.getByRole('alert').waitFor()
+      assert.equal(await six.getByRole('alert').count(),1)
+      assert.deepEqual(await titles(six),saved)
+      assert.equal(await six.locator('.exec-count').innerText(),'3/6')
+      assert.equal(await four.locator('.exec-count').innerText(),'3/4')
+      await snapshot('首次补取500仍保留三条且错误只在当前组')
+      const retried=page.waitForResponse(response=>matches(new URL(response.url())) && response.status()===200)
+      const sixStart=Date.now()
+      await six.getByRole('button',{name:'重试'}).click()
+      await retried
+      await six.locator('.exec-count').getByText('6/6',{exact:true}).waitFor({timeout:1000})
+      sixMs=Date.now()-sixStart
+      assert(sixMs<=1000)
+    } finally { await page.unroute(matches,injected) }
+    const fourStart=Date.now()
+    await four.locator('.exec-head').click()
+    await four.locator('.exec-count').getByText('4/4',{exact:true}).waitFor({timeout:1000})
+    const fourMs=Date.now()-fourStart
+    assert(fourMs<=1000)
+    assert.equal((await titles(six)).length,6)
+    assert.equal((await titles(four)).length,4)
+    assert.equal(await six.getByRole('alert').count(),0)
+    assert.equal(hit,2)
+    await snapshot('重试后六条可读、另一组展开为四条')
+    await pane.getByRole('button',{name:'返回任务列表'}).click()
+    return {session,sixMs,fourMs,requests:hit,failedResponse:500,restoredCounts:[6,4]}
   }})
   async function openGraph(label,n) {
     await select(label)
