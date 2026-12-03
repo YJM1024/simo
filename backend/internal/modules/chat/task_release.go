@@ -103,6 +103,22 @@ func (m *Module) DecideTaskApproval(ctx context.Context, tx *sql.Tx, task coreta
 	return err == nil, err
 }
 
+// CanResumeToolConfirmation recognizes a durable checkpoint with a known
+// outbox state. An operation claimed before an interruption stays unresolved.
+func (m *Module) CanResumeToolConfirmation(ctx context.Context, task coretask.Task) (bool, error) {
+	var resumable bool
+	err := m.store.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM approvals WHERE task_id=? AND session_id=? AND task_attempt=?
+			AND decided_by IN ('user','action') AND status='approved' AND dispatch_state IN ('ready','done')
+		) AND NOT EXISTS(
+			SELECT 1 FROM approvals WHERE task_id=? AND session_id=? AND task_attempt=?
+			AND (status='pending' OR dispatch_state='executing')
+		) AND EXISTS(
+			SELECT 1 FROM runtime_checkpoints WHERE scope='task_execution' AND ref_id=? AND attempt=?
+		)`, task.ID, task.SessionID, task.Attempt, task.ID, task.SessionID, task.Attempt, task.ID, task.Attempt).Scan(&resumable)
+	return resumable, err
+}
+
 func (m *Module) resumeTaskTools(ctx context.Context, task coretask.Task, onAction func(string, string)) ([]llm.Message, error) {
 	if m.store == nil {
 		return nil, nil

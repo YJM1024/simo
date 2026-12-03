@@ -159,7 +159,7 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 		m.emitProgress(ctx, task)
 		if task.WorkflowID != "" {
 			m.publishWorkflowTaskReport(ctx, task, coretask.StatusBlocked, task.Summary, result.Report)
-			_, _ = m.PauseWorkflow(ctx, task.WorkflowID)
+			m.pauseWorkflowForToolConfirmation(ctx, task)
 		}
 		return
 	}

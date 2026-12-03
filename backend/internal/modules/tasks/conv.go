@@ -1819,6 +1819,22 @@ func (m *Module) ConfirmConv(ctx context.Context, taskID string, input Confirmat
 }
 
 func (m *Module) confirmConv(ctx context.Context, taskID string, input ConfirmationInput, allowToolDecision bool) (coretask.Task, string, error) {
+	return m.confirmTask(ctx, taskID, input, allowToolDecision, nil)
+}
+
+func (m *Module) ResolveToolConfirmation(ctx context.Context, resolution coretask.ToolConfirmation) error {
+	if resolution.Record == nil {
+		return coretask.ErrToolConfirmationChanged
+	}
+	input := ConfirmationInput{Decision: "cancel"}
+	if resolution.Approved {
+		input.Decision = "confirm"
+	}
+	_, _, err := m.confirmTask(ctx, resolution.TaskID, input, true, &resolution)
+	return err
+}
+
+func (m *Module) confirmTask(ctx context.Context, taskID string, input ConfirmationInput, allowToolDecision bool, resolution *coretask.ToolConfirmation) (coretask.Task, string, error) {
 	if input.Decision != "confirm" && input.Decision != "cancel" {
 		return coretask.Task{}, "", newConvError(400, "invalid_argument", "decision 只能是 confirm 或 cancel")
 	}
@@ -1827,10 +1843,17 @@ func (m *Module) confirmConv(ctx context.Context, taskID string, input Confirmat
 	}
 	task, err := m.getTask(ctx, taskID)
 	if err == ErrNotFound {
+		if resolution != nil {
+			return coretask.Task{}, "", coretask.ErrToolConfirmationChanged
+		}
 		return coretask.Task{}, "", errTaskNotFound()
 	}
 	if err != nil {
 		return coretask.Task{}, "", err
+	}
+	if resolution != nil && (task.SessionID != resolution.SessionID || task.Attempt != resolution.Attempt ||
+		task.Status != coretask.StatusRunning || task.WaitingReason != WaitingConfirmation) {
+		return coretask.Task{}, "", coretask.ErrToolConfirmationChanged
 	}
 	if task.WaitingReason != WaitingConfirmation {
 		return coretask.Task{}, "", errStateConflict(task.Status)
@@ -1865,12 +1888,15 @@ func (m *Module) confirmConv(ctx context.Context, taskID string, input Confirmat
 		task.WaitingSince = 0
 		task.FinishedAt = now
 		task.UpdatedAt = now
-		if err := m.commitTaskConfirmation(ctx, &task, steps, false, allowToolDecision); err != nil {
+		if err := m.commitTaskConfirmation(ctx, &task, steps, false, allowToolDecision, resolution); err != nil {
 			return coretask.Task{}, "", err
 		}
 		_ = m.mirrorSteps(ctx, task.ID)
 		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "waitingReason"}))
 		m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(ctx, task, nil))
+		if task.WorkflowID != "" {
+			m.onWorkflowTaskFinished(task)
+		}
 		return task, currentStepID, nil
 	}
 	// confirm：清等待，继续执行。trigger_count 只记依赖放行与资源恢复，
@@ -1878,10 +1904,15 @@ func (m *Module) confirmConv(ctx context.Context, taskID string, input Confirmat
 	task.WaitingReason = ""
 	task.WaitingSince = 0
 	task.UpdatedAt = now
-	if task.Status != coretask.StatusRunning {
+	if resolution != nil {
+		// Persist work queued so startup can dispatch this same attempt if the
+		// service stops between recording the decision and launching its worker.
+		task.Status = coretask.StatusQueued
+		task.Outcome = ""
+	} else if task.Status != coretask.StatusRunning {
 		task.Status = coretask.StatusRunning
 	}
-	if err := m.commitTaskConfirmation(ctx, &task, nil, true, allowToolDecision); err != nil {
+	if err := m.commitTaskConfirmation(ctx, &task, nil, true, allowToolDecision, resolution); err != nil {
 		return coretask.Task{}, "", err
 	}
 	for _, step := range steps {
@@ -1890,28 +1921,58 @@ func (m *Module) confirmConv(ctx context.Context, taskID string, input Confirmat
 		}
 	}
 	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "waitingReason"}))
+	if resolution != nil {
+		m.startAttempt(task.ID, task.Attempt)
+		if task.WorkflowID != "" {
+			m.startReadyTasks(task.WorkflowID)
+		}
+		return task, currentStepID, nil
+	}
 	m.mu.Lock()
 	active := m.active[task.ID]
 	m.mu.Unlock()
 	if active == nil || m.executor != nil {
 		m.startAttempt(task.ID, task.Attempt)
 	}
+	if task.WorkflowID != "" {
+		m.startReadyTasks(task.WorkflowID)
+	}
 	return task, currentStepID, nil
 }
 
 // Persist the user's choice and the one pending tool decision in the same writer transaction.
-func (m *Module) commitTaskConfirmation(ctx context.Context, task *coretask.Task, steps []ConvStep, confirm, allowToolDecision bool) error {
+func (m *Module) commitTaskConfirmation(ctx context.Context, task *coretask.Task, steps []ConvStep, confirm, allowToolDecision bool, resolution *coretask.ToolConfirmation) error {
 	var notice string
+	var resumed bool
 	err := m.store.Write(ctx, func(tx *sql.Tx) error {
 		var waiting, status string
 		var attempt int
-		if err := tx.QueryRowContext(ctx, "SELECT waiting_reason, status, attempt FROM tasks WHERE id=?", task.ID).Scan(&waiting, &status, &attempt); err != nil {
+		query := "SELECT waiting_reason, status, attempt FROM tasks WHERE id=?"
+		args := []any{task.ID}
+		if resolution != nil {
+			query += " AND session_id=?"
+			args = append(args, resolution.SessionID)
+		}
+		if err := tx.QueryRowContext(ctx, query, args...).Scan(&waiting, &status, &attempt); err != nil {
+			if err == sql.ErrNoRows && resolution != nil {
+				return coretask.ErrToolConfirmationChanged
+			}
 			return err
 		}
 		if waiting != WaitingConfirmation || attempt != task.Attempt {
+			if resolution != nil {
+				return coretask.ErrToolConfirmationChanged
+			}
 			return errStateConflict(status)
 		}
-		if approvals, ok := m.executor.(taskApprovalReleaser); ok {
+		if resolution != nil {
+			if status != coretask.StatusRunning {
+				return coretask.ErrToolConfirmationChanged
+			}
+			if err := resolution.Record(tx); err != nil {
+				return err
+			}
+		} else if approvals, ok := m.executor.(taskApprovalReleaser); ok {
 			settled, err := approvals.DecideTaskApproval(ctx, tx, *task, confirm, allowToolDecision)
 			if err != nil {
 				return err
@@ -1931,6 +1992,20 @@ func (m *Module) commitTaskConfirmation(ctx context.Context, task *coretask.Task
 		if err := saveTaskConvTx(ctx, tx, *task); err != nil {
 			return err
 		}
+		if task.WorkflowID != "" {
+			result, err := tx.ExecContext(ctx, `UPDATE workflows SET status='running', summary='', updated_at=?
+				WHERE id=? AND status='paused' AND summary=? AND NOT EXISTS(
+					SELECT 1 FROM tasks WHERE workflow_id=? AND waiting_reason IN ('confirmation','resource'))`,
+				task.UpdatedAt, task.WorkflowID, workflowToolConfirmationSummary, task.WorkflowID)
+			if err != nil {
+				return err
+			}
+			rows, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			resumed = rows == 1
+		}
 		if !confirm {
 			var err error
 			notice, err = finishTaskNoticeTx(ctx, tx, task)
@@ -1940,6 +2015,11 @@ func (m *Module) commitTaskConfirmation(ctx context.Context, task *coretask.Task
 	})
 	if err == nil {
 		m.publishTaskCompletion(ctx, *task, notice)
+		if resumed {
+			if workflow, err := m.GetWorkflow(ctx, task.WorkflowID); err == nil {
+				m.emitWorkflow(workflow, eventlog.TypeWorkflowUpdated)
+			}
+		}
 	}
 	return err
 }

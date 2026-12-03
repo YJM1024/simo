@@ -236,9 +236,23 @@ func (m *Module) recoverInterrupted() {
 		if task.Status == coretask.StatusQueued {
 			continue
 		}
-		// Real provider/tool effects cannot be reconstructed from a dispatch checkpoint.
 		unknownEffects := m.hasUnknownTaskEffect(task)
-		if !unknownEffects && m.executor == nil && m.hasTaskCheckpoint(task) {
+		ctx := context.Background()
+		recoverable := false
+		if !unknownEffects {
+			if m.executor == nil {
+				recoverable = m.hasTaskCheckpoint(task)
+			} else if approvals, ok := m.executor.(interface {
+				CanResumeToolConfirmation(context.Context, coretask.Task) (bool, error)
+			}); ok {
+				var err error
+				recoverable, err = approvals.CanResumeToolConfirmation(ctx, task)
+				if err != nil {
+					m.log.Warn("无法确认审批续跑状态", "taskId", task.ID, "err", err)
+				}
+			}
+		}
+		if recoverable {
 			task.Status = coretask.StatusQueued
 			task.Outcome = ""
 			task.Summary = "服务重启，已从中断点继续"
@@ -278,7 +292,6 @@ func (m *Module) recoverInterrupted() {
 			}
 		}
 		task.UpdatedAt = time.Now().UnixMilli()
-		ctx := context.Background()
 		// The detail page reads the normalized steps, whereas older clients read
 		// the task row. Publish both together when the attempt loses its executor.
 		if err := m.store.Write(ctx, func(tx *sql.Tx) error {

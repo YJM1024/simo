@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"simo/internal/core/eventlog"
+	coretask "simo/internal/core/task"
 	"simo/internal/platform/clock"
 	"simo/internal/platform/httpserver"
 )
@@ -239,8 +240,13 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 		return Approval{}, &actionError{Code: "APPROVAL_ONCE_REQUIRED", Status: http.StatusBadRequest, Message: "此能力必须逐次批准"}
 	}
 	status, state, result := "approved", "executing", ""
-	if decision == "deny" {
+	boundTask := approval.taskID != ""
+	switch {
+	case decision == "deny":
 		status, state, result = "denied", "done", "denied by user"
+	case boundTask:
+		// The task worker claims this exact result through its existing outbox.
+		state = "ready"
 	}
 	args := map[string]any{}
 	if err := json.Unmarshal([]byte(approval.Args), &args); err != nil && decision != "deny" {
@@ -252,18 +258,15 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 		}
 	}
 	now := clock.NowUnixMilli()
-	err = m.store.Write(ctx, func(tx *sql.Tx) error {
-		if approval.taskID != "" {
-			var current int
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND session_id=? AND attempt=? AND status='running' AND waiting_reason='confirmation')`, approval.taskID, approval.SessionID, approval.taskAttempt).Scan(&current); err != nil {
-				return err
-			}
-			if current != 1 {
-				return &actionError{Code: "APPROVAL_NOT_PENDING", Message: "该任务已结束或已进入另一次尝试", Status: http.StatusConflict}
-			}
+	record := func(tx *sql.Tx) error {
+		query := `UPDATE approvals SET status=?,result=?,decision=?,decided_at=?,decided_by=?,dispatch_state=?
+			WHERE id=? AND status='pending' AND (expires_at=0 OR expires_at>?)`
+		values := []any{status, result, decision, now, actor, state, id, now}
+		if boundTask {
+			query += " AND task_id=? AND session_id=? AND task_attempt=?"
+			values = append(values, approval.taskID, approval.SessionID, approval.taskAttempt)
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE approvals SET status=?,result=?,decision=?,decided_at=?,decided_by=?,dispatch_state=?
-			WHERE id=? AND status='pending' AND (expires_at=0 OR expires_at>?)`, status, result, decision, now, actor, state, id, now)
+		res, err := tx.ExecContext(ctx, query, values...)
 		if err != nil {
 			return err
 		}
@@ -279,11 +282,26 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 			return addSessionGrantTx(ctx, tx, approval.SessionID, tool, approvalGrantKey(tool, args))
 		}
 		return nil
-	})
+	}
+	if boundTask {
+		confirmation, ok := m.taskSvc.(coretask.ToolConfirmationService)
+		if !ok {
+			return Approval{}, &actionError{Code: "APPROVAL_NOT_PENDING", Message: "该任务的审批状态不可用", Status: http.StatusConflict}
+		}
+		err = confirmation.ResolveToolConfirmation(ctx, coretask.ToolConfirmation{
+			TaskID: approval.taskID, SessionID: approval.SessionID, Attempt: approval.taskAttempt,
+			Approved: decision != "deny", Record: record,
+		})
+		if errors.Is(err, coretask.ErrToolConfirmationChanged) {
+			return Approval{}, &actionError{Code: "APPROVAL_NOT_PENDING", Message: err.Error(), Status: http.StatusConflict}
+		}
+	} else {
+		err = m.store.Write(ctx, record)
+	}
 	if err != nil {
 		return Approval{}, err
 	}
-	if decision != "deny" {
+	if !boundTask && decision != "deny" {
 		result = m.executeApprovedTool(approval.Tool, args, approval.Sandbox, approval.SessionID, approval.deliveryTaskID)
 		if err := m.finishApproval(ctx, id, result); err != nil {
 			return Approval{}, err
@@ -291,6 +309,8 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 	}
 	approval.Status, approval.Decision, approval.Result, approval.DecidedAt, approval.DecidedBy = status, decision, result, now, actor
 	m.auditEvent(ctx, eventlog.TypeApprovalResolved, map[string]any{"id": approval.ID, "sessionId": approval.SessionID, "tool": approval.Tool, "decision": decision, "status": status, "effectiveSandbox": approval.Sandbox, "approvedSandbox": approval.Sandbox, "requestedSandbox": stringArg(args, "sandbox_permissions")})
-	m.appendApprovalReport(ctx, approval, status, result)
+	if !boundTask {
+		m.appendApprovalReport(ctx, approval, status, result)
+	}
 	return approval, nil
 }

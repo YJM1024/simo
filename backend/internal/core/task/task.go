@@ -2,7 +2,11 @@
 // tasks 模块实现它；两个业务模块互不 import（契约 §9）。
 package task
 
-import "context"
+import (
+	"context"
+	"database/sql"
+	"errors"
+)
 
 // 任务状态。
 const (
@@ -167,6 +171,21 @@ type Service interface {
 	Create(ctx context.Context, input NewTask) (Task, error)
 	List(ctx context.Context, sessionID string) ([]Task, error)
 	Get(ctx context.Context, id string) (Task, error)
+}
+
+var ErrToolConfirmationChanged = errors.New("任务审批已失效或该执行尝试已变化")
+
+// ToolConfirmation records an approval decision together with its owning
+// task transition. Record runs in the task writer transaction.
+type ToolConfirmation struct {
+	TaskID, SessionID string
+	Attempt           int
+	Approved          bool
+	Record            func(*sql.Tx) error
+}
+
+type ToolConfirmationService interface {
+	ResolveToolConfirmation(context.Context, ToolConfirmation) error
 }
 
 // ExecutionRequest 是真实任务执行器输入（M10.1）。
