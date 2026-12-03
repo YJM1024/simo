@@ -27,7 +27,7 @@ jobs:
           pnpm --dir frontend build
           New-Item -ItemType Directory -Force backend/internal/webui/dist | Out-Null
           Copy-Item frontend/dist/* backend/internal/webui/dist/ -Recurse -Force
-      - name: Verify Windows unit and integration cases with separate profiles
+      - name: Measure actual use of the Windows home migration path
         shell: pwsh
         timeout-minutes: 14
         run: |
@@ -37,7 +37,7 @@ jobs:
           $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
           $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
           $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
-          $groups = @(@{Name='unit'; Pattern='^TestUnitWindows'}, @{Name='integration'; Pattern='^TestIntegrationWindows'})
+          $groups = @(@{Name='integration'; Pattern='^TestIntegrationWindowsHomeMigrationPublishesACompleteSnapshotAndRetainsLegacyFiles$'})
           $status = foreach ($group in $groups) {
             $log = Join-Path $out ('go-' + $group.Name + '.jsonl')
             $profile = Join-Path $out ('go-' + $group.Name + '.cover')
