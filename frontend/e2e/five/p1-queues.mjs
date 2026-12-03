@@ -71,9 +71,22 @@ export async function run({page,baseURL,check,snapshot}) {
   await check({id:'AC-CONV-009-14',scope:'full',title:'独立释放真实前置执行流，记录 all、any、each 的任务开始时间和累计次数',run:async()=>{
     const model=new URL(process.env.SIMO_BASE_URL)
     const observations=[]
+    let watchedTask
+    let terminalFrame
+    page.on('websocket',socket=>socket.on('framereceived',({payload})=>{
+      try{
+        const frame=JSON.parse(String(payload))
+        if(!terminalFrame && watchedTask && frame.type==='task.updated' &&
+            frame.data?.id===watchedTask && frame.data.status==='done') terminalFrame=frame
+      }catch{}
+    }))
     for(const mode of ['all','any','each']){
       const session=await create('依赖启动语义 '+mode)
       await pick(session,true)
+      if(mode==='any'){
+        const tab=page.locator('aside.inspector[data-session="'+session+'"] button[data-tab="tasks"]')
+        if(await tab.getAttribute('aria-current')!=='page') await tab.click()
+      }
       const keys=[1,2,3].map(number=>mode+'-'+number)
       const {tasks:created}=await body('POST',tasks(session),201,{mode:'plan',tasks:[
         ...keys.map(key=>({key,title:'前置任务 QA-PREREQ-'+key})),
@@ -81,6 +94,21 @@ export async function run({page,baseURL,check,snapshot}) {
       ]})
       assert.equal(created.length,4)
       const joined=created.at(-1)
+      let cardObserver
+      const joinedCard=page.locator('button.task-card[data-task-id="'+joined.id+'"]')
+      if(mode==='any'){
+        watchedTask=joined.id
+        cardObserver=await page.evaluateHandle(id=>{
+          const terminalCounts=new Set()
+          const observer=new MutationObserver(()=>{
+            const card=document.querySelector('button.task-card[data-task-id="'+id+'"][data-status="done"]')
+            if(card) terminalCounts.add(card.querySelector('.task-card-steps')?.textContent??null)
+          })
+          observer.observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true})
+          return {observer,terminalCounts}
+        },joined.id)
+        await joinedCard.waitFor()
+      }
       const loaded=async()=> (await detail(session,joined.id)).task
       await poll(async()=>{
         const response=await fetch(new URL('/acceptance/streams',model),{signal:AbortSignal.timeout(2000)})
@@ -117,13 +145,30 @@ export async function run({page,baseURL,check,snapshot}) {
       const terminal=await loaded()
       assert.equal(terminal.triggerCount,mode==='each'?3:1)
       assert.equal(terminal.attempt,mode==='each'?4:1)
+      let terminalCard
+      if(cardObserver){
+        const frame=await poll(()=>terminalFrame,Date.now()+3000,'缺少实际 WebSocket 任务终态帧')
+        const wireSteps=frame.data.steps.map(step=>step.status)
+        assert.deepEqual(wireSteps,['done','done','done'])
+        const expected='已完成 3/3 步'
+        await joinedCard.locator('.task-card-steps').waitFor()
+        await poll(()=>cardObserver.evaluate(({terminalCounts})=>terminalCounts.size),Date.now()+3000,'任务卡未显示实际终态')
+        const visibleCounts=await cardObserver.evaluate(({observer,terminalCounts})=>{
+          observer.disconnect()
+          return [...terminalCounts]
+        })
+        await cardObserver.dispose()
+        assert.deepEqual(visibleCounts,[expected],'任务卡出现了与终态不一致的步骤数')
+        terminalCard={eventId:frame.id,wireSteps,visibleCounts}
+        watchedTask=undefined
+      }
       const button=page.getByRole('button',{name:'任务图',exact:true})
       await button.click()
       const graph=page.getByRole('dialog',{name:'任务图'})
       await graph.locator('.task-graph-node').filter({hasText:'依赖合并 '+mode}).waitFor()
       await snapshot('三个前置实际结束后的任务依赖图 '+mode)
       await graph.getByRole('button',{name:'关闭任务图'}).click()
-      observations.push({mode,session,joined:joined.id,finished,attempts})
+      observations.push({mode,session,joined:joined.id,finished,attempts,...(terminalCard?{terminalCard}:{})})
     }
     const any=observations.find(item=>item.mode==='any').attempts[0]
     if(any.delay>500) {
