@@ -163,6 +163,26 @@ func TestUnitSol30CLIPositionalArgumentsFollowActionAndOptionBoundary(t *testing
 	}
 }
 
+func TestUnitCLIActionUsesTheRegisteredSpellingBeforeLegacyAliases(t *testing.T) {
+	const file = "/api/actions/file.session-list"
+	const chatDashed = "/api/actions/chat.send-card"
+	const chatCanonical = "/api/actions/chat.send_card"
+	result := sol30CLIExchange{method: http.MethodPost, path: file, status: 200, response: `{"ok":true}`}
+	code, output, _ := sol30RunCLI(t, []string{"file", "session-list", "--id", "owner", "--json"}, sol30Describe(file, `{}`), result)
+	if code != 0 || !strings.Contains(output, `"ok":true`) {
+		t.Fatalf("registered spelling failed: exit=%d, output=%q", code, output)
+	}
+	args := []string{"chat", "send-card", "--session", "owner", "--dry-run", "--json"}
+	code, output, _ = sol30RunCLI(t, args,
+		sol30CLIExchange{method: http.MethodGet, path: chatDashed, status: 404}, sol30Describe(chatCanonical, `{}`))
+	if code != 0 || !strings.Contains(output, `"action":"chat.send_card"`) {
+		t.Fatalf("legacy alias failed: exit=%d, output=%q", code, output)
+	}
+	code, output, _ = sol30RunCLI(t, args,
+		sol30CLIExchange{method: http.MethodGet, path: chatDashed, status: 403, response: `{"ok":false}`})
+	sol30CLIError(t, code, output, 2, "UNKNOWN_ACTION", "chat.send-card")
+}
+
 func TestUnitSol30CLIRejectsInvalidArgumentsBeforeExecution(t *testing.T) {
 	for _, tc := range []struct {
 		name, message string

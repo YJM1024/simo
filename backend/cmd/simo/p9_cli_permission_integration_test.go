@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -104,4 +105,31 @@ func TestIntegrationP9CLIUsesTheOperatorPermissionContract(t *testing.T) {
 	if live := i95Decode[policy](t, i95HTTP(t, site, http.MethodGet, permission, nil, 200)); live != want {
 		t.Fatalf("another process disturbed the active owner's policy: %+v", live)
 	}
+	owner := i95Decode[struct{ Session struct{ ID string } }](t, i95HTTP(t, site, http.MethodPost, "/api/sessions",
+		map[string]any{"parentId": "main", "title": "Private filesystem review", "draft": false}, 201)).Session.ID
+	if owner == "" || owner == "main" {
+		t.Fatalf("invalid file owner session %q", owner)
+	}
+	files := p4Site{app: site.app, t: t}
+	const filename = "owner-quarterly-note.md"
+	if uploaded := files.upload(owner, p4Upload{name: filename, data: []byte("Owner's receipt")}); uploaded.Code != http.StatusOK {
+		t.Fatalf("file fixture did not upload to its actual owner: %d %s", uploaded.Code, uploaded.Body)
+	}
+	result := run("file", "session-list", "--session", owner, "--json")
+	result.require(t, 0, filename)
+	denied := run("file", "session-list", "--session", "main", "--id", owner, "--json")
+	denied.require(t, 4, "VIEW_CROSS_SESSION_DENIED")
+	if strings.Contains(denied.stdout+denied.stderr, filename) {
+		t.Fatalf("denied file listing exposed the owner file: %s", denied.stdout)
+	}
+	card := filepath.Join(t.TempDir(), "review-card.json")
+	if err := os.WriteFile(card, []byte(`{"fallbackText":"Review","schema":{"schemaVersion":1,"title":"Review",
+		"layout":{"kind":"rows"},"blocks":[{"id":"summary","type":"text","props":{"text":"Review the note"}}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"send_card", "send-card"} {
+		run("chat", action, "--session", owner, "--body", card, "--dry-run", "--json").require(t, 0, "chat.send_card")
+	}
+	run("agent", "set_owner", "--session", owner, "--agent", "builder", "--json").require(t, 0, "builder")
+	run("schedule", "run_now", "--id", "review-schedule", "--dry-run", "--json").require(t, 0, "schedule.run-now")
 }

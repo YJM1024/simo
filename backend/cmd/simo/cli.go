@@ -111,14 +111,6 @@ func runCLI(args []string) int {
 		actionName = positional[1]
 		positionalStart = 2
 	}
-	actionName = strings.ReplaceAll(actionName, "-", "_")
-	switch actionName {
-	case "set_owner":
-		actionName = "set-owner"
-	case "run_now":
-		actionName = "run-now"
-	}
-	fullName := namespace + "." + actionName
 	if _, ok := argsMap["sessionId"]; ok {
 		if _, hasID := argsMap["id"]; !hasID {
 			argsMap["id"] = argsMap["sessionId"]
@@ -155,12 +147,21 @@ func runCLI(args []string) int {
 			argsMap[key] = value
 		}
 	}
-	def, err := cliDescribe(baseURL, fullName)
+	requestedName := namespace + "." + actionName
+	fullName := requestedName
+	def, missing, err := cliDescribe(baseURL, fullName)
+	if missing {
+		legacyName := namespace + "." + legacyCLIActionName(actionName)
+		if legacyName != fullName {
+			fullName = legacyName
+			def, _, err = cliDescribe(baseURL, fullName)
+		}
+	}
 	if err != nil {
 		return cliError(1, "ACTION_TRANSPORT", err.Error())
 	}
 	if def == nil {
-		return cliError(2, "UNKNOWN_ACTION", "未知动作: "+fullName)
+		return cliError(2, "UNKNOWN_ACTION", "未知动作: "+requestedName)
 	}
 	if code := cliValidateArgs(def, argsMap); code != 0 {
 		return code
@@ -266,21 +267,32 @@ func cliActions(baseURL string, args []string, jsonOut bool) int {
 	}
 }
 
-func cliDescribe(baseURL, name string) (map[string]any, error) {
+func legacyCLIActionName(name string) string {
+	switch normalized := strings.ReplaceAll(name, "-", "_"); normalized {
+	case "set_owner":
+		return "set-owner"
+	case "run_now":
+		return "run-now"
+	default:
+		return normalized
+	}
+}
+
+func cliDescribe(baseURL, name string) (map[string]any, bool, error) {
 	raw, status, err := cliGet(baseURL, "/api/actions/"+name)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if status == 404 {
-		return nil, nil
+	if status == http.StatusNotFound {
+		return nil, true, nil
 	}
 	var payload struct {
 		Action map[string]any `json:"action"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return payload.Action, nil
+	return payload.Action, false, nil
 }
 
 func cliGet(baseURL, path string) ([]byte, int, error) {
