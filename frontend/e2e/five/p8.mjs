@@ -18,6 +18,27 @@ export async function run({page,context,check,snapshot}) {
       await page.reload({waitUntil:'domcontentloaded'})
       assert.equal(await page.evaluate(()=>document.documentElement.lang),'zh-CN')
       assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),'light')
+      await page.evaluate(()=>localStorage.removeItem('simo.preferences'))
+      await page.reload({waitUntil:'domcontentloaded'})
+      assert.equal(await page.evaluate(()=>document.documentElement.lang),'zh-CN')
+      assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),'light')
+      await snapshot('P8首次启动无偏好时使用明确默认值')
+      let releaseInfo
+      const infoGate=new Promise(resolve=>{releaseInfo=resolve})
+      const infoURL=url=>url.pathname==='/api/system/info'
+      const holdInfo=async route=>{await infoGate;await route.continue()}
+      await page.route(infoURL,holdInfo)
+      const infoRequest=page.waitForRequest(request=>request.method()==='GET'&&new URL(request.url()).pathname==='/api/system/info')
+      await nav.click()
+      await infoRequest
+      await tab('外观与快捷键').click()
+      await page.getByText('正在读取设置与运行状态…',{exact:true}).waitFor()
+      await snapshot('P8初次系统信息读取在途时有明确加载反馈')
+      const infoResponse=page.waitForResponse(response=>response.request().method()==='GET'&&new URL(response.url()).pathname==='/api/system/info')
+      releaseInfo()
+      await infoResponse
+      await page.unroute(infoURL,holdInfo)
+      await page.getByText('正在读取设置与运行状态…',{exact:true}).waitFor({state:'hidden'})
       await visit('外观与快捷键')
       const theme=page.getByLabel('主题')
       await theme.selectOption('system')
