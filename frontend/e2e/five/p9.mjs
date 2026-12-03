@@ -38,8 +38,141 @@ export async function run({page,context,check,snapshot}) {
     await snapshot('P9同一注册能力审批执行和持久审计关联')
     return {entries,name:'Acceptance echo',capabilityId,serverStatePersisted:true,approvalId:pending.approvalId,approvalTool:approvalState.tool,receiptId:receipt.approval.id,receiptStatus:receipt.approval.status,approvedResult:resolved.result,auditEventId:linked.id,auditType:linked.type,auditTool:linked.tool,auditSessionId:linked.sessionId,auditDecision:linked.result,nativeEvidence:'TestIntegrationP9RealMCPStdioDiscoveryPermissionsAndApprovedExecution; TestIntegrationP9CatalogDiscoversSkillsRespectsScopeAndPersistsEnablement'}
   }})
-  await check({id:'AC-TOOL-001-02',scope:'partial',title:'工具目录加载失败可见并可重新读取',run:async()=>{
-    await open();await context.setOffline(true);try{await page.getByRole('button',{name:'刷新',exact:true}).click();await page.locator('.system-alert[role="alert"]').waitFor();await snapshot('P9能力目录离线错误')}finally{await context.setOffline(false)}await page.getByRole('button',{name:'刷新',exact:true}).click();await page.getByRole('heading',{name:'能力清单'}).waitFor();await snapshot('P9能力目录恢复')
+  await check({id:'AC-TOOL-001-02',scope:'full',title:'工具运行时空、加载、服务错误及权限不足均可见，重试和返回不产生重复副作用',run:async()=>{
+    await open()
+    const toolbar=page.locator('.capability-toolbar')
+    const registry=page.locator('.system-card-wide').filter({has:page.getByRole('heading',{name:'能力清单'})})
+    const catalogPath='/api/capabilities'
+    const isCatalog=url=>url.pathname===catalogPath
+    const getApprovals=async()=>page.evaluate(async()=>fetch('/api/approvals?sessionId=main',{cache:'no-store'}).then(r=>r.json()).then(r=>r.approvals??[]))
+    const getPolicy=async()=>page.evaluate(async()=>fetch('/api/permissions?sessionId=main',{cache:'no-store'}).then(r=>r.json()))
+
+    const missing='acceptance-no-such-capability-'+Date.now()
+    await toolbar.getByLabel('搜索能力').fill(missing)
+    const emptyResponse=page.waitForResponse(response=>isCatalog(new URL(response.url()))&&response.request().method()==='GET'&&response.status()===200)
+    await Promise.all([emptyResponse,toolbar.getByRole('button',{name:'搜索',exact:true}).click()])
+    await registry.getByText('服务端没有返回此类型的能力。',{exact:true}).waitFor()
+    const emptyBody=await emptyResponse.then(response=>response.json())
+    assert.equal((emptyBody.capabilities??[]).length,0,'an unmatched ID must be returned as genuinely empty by the catalog API')
+    assert.equal(await registry.locator('.capability-row').count(),0,'empty results must not retain stale tool rows')
+    const emptyApprovals=await getApprovals()
+    await snapshot('P9搜索真实空能力目录且无旧条目')
+
+    const restoredCatalog=page.waitForResponse(response=>isCatalog(new URL(response.url()))&&response.request().method()==='GET'&&!new URL(response.url()).search&&response.status()===200)
+    await Promise.all([restoredCatalog,toolbar.getByRole('button',{name:'清除搜索',exact:true}).click()])
+    await registry.locator('.capability-row').first().waitFor()
+    let releaseLoad
+    const held=new Promise(resolve=>{releaseLoad=resolve})
+    const holdCatalog=async route=>{await held;await route.continue()}
+    await page.route(isCatalog,holdCatalog)
+    const loadingResponse=page.waitForResponse(response=>isCatalog(new URL(response.url()))&&response.request().method()==='GET'&&response.status()===200)
+    try {
+      await page.getByRole('button',{name:'刷新',exact:true}).click()
+      await registry.getByText('正在读取本机能力清单…',{exact:true}).waitFor()
+      assert.equal(await registry.locator('.capability-row').count(),0,'while loading, stale rows must be cleared')
+      assert.equal(await registry.getByText('服务端没有返回此类型的能力。',{exact:true}).count(),0,'loading must not be presented as an empty result')
+      await snapshot('P9目录请求在途时显示加载状态')
+    } finally {
+      releaseLoad()
+      try { await loadingResponse } finally { await page.unroute(isCatalog,holdCatalog) }
+      await registry.getByText('正在读取本机能力清单…',{exact:true}).waitFor({state:'hidden'})
+    }
+
+    const failedReads=[]
+    for(const status of [500,403]) {
+      const failCatalog=route=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({error:status===403?'permission_denied':'temporary_failure'})})
+      await page.route(isCatalog,failCatalog)
+      try {
+        const failed=page.waitForResponse(response=>isCatalog(new URL(response.url()))&&response.request().method()==='GET'&&response.status()===status)
+        await Promise.all([failed,page.getByRole('button',{name:'刷新',exact:true}).click()])
+        const alert=page.locator('.system-alert[role="alert"]')
+        await alert.getByRole('button',{name:'重试',exact:true}).waitFor()
+        await registry.getByText('能力目录读取失败；重试以读取服务端状态。',{exact:true}).waitFor()
+        assert.equal(await registry.locator('.capability-row').count(),0,'failed refresh must not leave stale or fabricated rows')
+        const afterFailure=await getApprovals()
+        assert.deepEqual(afterFailure.map(item=>[item.id,item.status]),emptyApprovals.map(item=>[item.id,item.status]),'catalog read errors must not create, mutate, or duplicate approvals')
+        failedReads.push({status,visibleError:true,rows:0,approvalCount:afterFailure.length})
+        await snapshot(`P9能力目录读取 ${status} 时显示失败而不残留数据`)
+      } finally { await page.unroute(isCatalog,failCatalog) }
+      const recovered=page.waitForResponse(response=>isCatalog(new URL(response.url()))&&response.request().method()==='GET'&&response.status()===200)
+      await Promise.all([recovered,page.locator('.system-alert[role="alert"]').getByRole('button',{name:'重试',exact:true}).click()])
+      await registry.getByText('能力目录读取失败；重试以读取服务端状态。',{exact:true}).waitFor({state:'hidden'})
+      const realRows=await registry.locator('.capability-row').count()
+      const ids=await registry.locator('.capability-id').allTextContents()
+      assert.equal(new Set(ids).size,ids.length,'a real retry must not duplicate registry IDs')
+      assert.ok(realRows>0,'retry must restore actual server capabilities')
+      await snapshot(`P9目录 ${status} 失败后点击重试并恢复真实数据`)
+    }
+
+    const capabilityId='mcp.acceptance-echo.echo'
+    let echo=await findCapability(capabilityId)
+    const beforeDeny=await getApprovals()
+    const priorIds=new Set(beforeDeny.map(item=>item.id))
+    const auditBefore=await page.evaluate(async()=>fetch('/api/system/audit?limit=100',{cache:'no-store'}).then(r=>r.json()))
+    const priorAllowEvents=(auditBefore.events??[]).filter(event=>event.type==='approval.resolved'&&event.tool===capabilityId&&event.sessionId==='main'&&event.result==='allow_once').length
+    const settings=page.getByRole('button',{name:'设置与系统',exact:true})
+    await settings.click()
+    await page.getByRole('button',{name:'模型与权限',exact:true}).click()
+    const approvalPolicy=page.getByLabel('操作审批')
+    await approvalPolicy.selectOption('never')
+    await page.getByRole('status').filter({hasText:'权限策略已保存'}).waitFor()
+    assert.equal((await getPolicy()).approval,'never','the denial must use a persisted server-side policy')
+    await nav.click()
+    await page.getByRole('heading',{name:'能力清单'}).waitFor()
+    echo=await findCapability(capabilityId)
+    const deniedMarker='tool-boundary-denied-'+Date.now()
+    await echo.getByRole('button',{name:'运行'}).click()
+    const deniedDialog=page.getByRole('dialog')
+    await deniedDialog.getByLabel('参数（JSON 对象）').fill(JSON.stringify({message:deniedMarker}))
+    const deniedResponsePromise=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/api/capabilities/'+capabilityId+'/run')
+    await deniedDialog.getByRole('button',{name:'提交执行'}).click()
+    const deniedResponse=await deniedResponsePromise
+    assert.equal(deniedResponse.status(),403,'the real API must reject execution under the persisted never-approve policy')
+    await page.locator('.system-alert[role="alert"]').waitFor()
+    const deniedApprovals=await getApprovals()
+    assert.equal(deniedApprovals.filter(item=>item.tool===capabilityId&&!priorIds.has(item.id)).length,0,'a denied run must not create an approval')
+    await snapshot('P9服务端权限拒绝真实能力执行且没有审批副作用')
+    await deniedDialog.getByRole('button',{name:'取消'}).click()
+
+    await settings.click()
+    await page.getByRole('button',{name:'模型与权限',exact:true}).click()
+    await page.getByLabel('操作审批').selectOption('ask')
+    await page.getByRole('status').filter({hasText:'权限策略已保存'}).waitFor()
+    assert.equal((await getPolicy()).approval,'ask','restore the initial approval policy before retry')
+    await nav.click()
+    await page.getByRole('heading',{name:'能力清单'}).waitFor()
+    echo=await findCapability(capabilityId)
+    const acceptedMarker='tool-boundary-approved-'+Date.now()
+    await echo.getByRole('button',{name:'运行'}).click()
+    const runDialog=page.getByRole('dialog')
+    await runDialog.getByLabel('参数（JSON 对象）').fill(JSON.stringify({message:acceptedMarker}))
+    const runResponsePromise=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/api/capabilities/'+capabilityId+'/run')
+    await runDialog.getByRole('button',{name:'提交执行'}).click()
+    const runResponse=await runResponsePromise
+    assert.equal(runResponse.status(),202)
+    const queued=await runResponse.json()
+    assert.ok(queued.approvalId,'the recovered run must return its real approval ID')
+    const approvalRow=page.locator('.approval-card').filter({hasText:acceptedMarker})
+    await approvalRow.waitFor()
+    const created=await getApprovals()
+    assert.equal(created.filter(item=>item.id===queued.approvalId&&item.tool===capabilityId&&item.status==='pending').length,1,'retry should create exactly one real pending approval')
+    const resolvedPromise=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/api/approvals/'+queued.approvalId)
+    await approvalRow.getByRole('button',{name:'仅本次允许',exact:true}).click()
+    const resolved=await resolvedPromise
+    assert.equal(resolved.status(),200)
+    const result=await resolved.json()
+    assert.equal(result.status,'approved')
+    assert.match(result.result,new RegExp('echo:'+acceptedMarker))
+    const receipt=await page.evaluate(async id=>fetch('/api/approvals/'+encodeURIComponent(id)+'?sessionId=main',{cache:'no-store'}).then(r=>r.json()),queued.approvalId)
+    assert.equal(receipt.approval?.status,'approved')
+    assert.equal(receipt.approval?.tool,capabilityId)
+    assert.match(receipt.approval?.result,new RegExp('echo:'+acceptedMarker))
+    const audit=await page.evaluate(async()=>fetch('/api/system/audit?limit=100',{cache:'no-store'}).then(r=>r.json()))
+    const approvedEvents=(audit.events??[]).filter(event=>event.type==='approval.resolved'&&event.tool===capabilityId&&event.sessionId==='main'&&event.result==='allow_once')
+    assert.equal(approvedEvents.length,priorAllowEvents+1,'the retried execution must add exactly one durable approval audit')
+    assert.equal((await getApprovals()).filter(item=>item.id===queued.approvalId).length,1,'the final receipt must remain a single durable row')
+    await snapshot('P9权限恢复后重试一次且持久回执与审计均唯一')
+    return {empty:{query:missing,rows:0},loading:{visible:true,staleRows:0},failedReads,denied:{status:deniedResponse.status(),newApprovals:0,policy:'never'},retry:{status:runResponse.status(),approvalId:queued.approvalId,receiptStatus:receipt.approval.status,receiptTool:receipt.approval.tool,result:result.result,approvalRows:1,auditEvents:approvedEvents.length},policyRestored:'ask'}
   }})
   await check({id:'AC-TOOL-002-01',scope:'full',title:'权限与待审批面板按当前会话显示服务端状态',run:async()=>{
     await open();await page.getByRole('heading',{name:/待审批/}).waitFor();await page.getByRole('button',{name:'刷新能力目录'}).click();await page.waitForFunction(()=>!document.querySelector('.capability-grid')?.innerText.includes('正在读取本机能力清单…'))
