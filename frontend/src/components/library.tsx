@@ -1853,10 +1853,11 @@ export interface MetricsDashboardData {
   tables?: Record<string, Array<Record<string, unknown>>>
 }
 
-export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, onWindowChange, onRetry }: {
+export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, errorMessage, onWindowChange, onRetry }: {
   state?: 'ready' | 'loading' | 'empty' | 'error' | 'partial'
   windowKind?: '7d' | '30d'
   data?: MetricsDashboardData
+  errorMessage?: string
   onWindowChange?: (value: '7d' | '30d') => void
   onRetry?: () => void
 }): React.ReactNode {
@@ -1901,7 +1902,7 @@ export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, onW
       <div className="metrics-head"><div><h3 className="insp-label">指标仪表盘</h3><p className="insp-text">{data ? `${data.range} · ${data.timezone} · ${new Date(data.from).toLocaleDateString('zh-CN')} → ${new Date(data.to).toLocaleString('zh-CN')}${data.partialToday ? ' · 今日未完整' : ''}` : '7/30 天窗口 · 只读聚合'}</p></div><div className="metrics-head-actions"><div className="metrics-window" role="group" aria-label="指标窗口"><button type="button" className={windowKind === '7d' ? 'active' : ''} onClick={() => onWindowChange?.('7d')}>7天</button><button type="button" className={windowKind === '30d' ? 'active' : ''} onClick={() => onWindowChange?.('30d')}>30天</button></div><button type="button" className="btn sm" onClick={() => setCompareEnabled(value => !value)} aria-pressed={compareEnabled}>{compareEnabled ? '关闭对比' : '对比周期'}</button><button type="button" className="btn sm" onClick={exportRows} disabled={!data}>导出 CSV</button><button type="button" className="btn sm" onClick={onRetry} disabled={!onRetry}>刷新指标</button></div></div>
       {alertLimit > 0 && alertValue != null && alertValue >= alertLimit && <p className="metrics-alert" role="alert">{alertLabel}达到告警阈值：{alertValue} / {alertLimit}</p>}
       {state === 'loading' && <LoadingState label="指标加载中…" />}
-      {state === 'error' && <ErrorState title="指标加载失败" onRetry={onRetry} />}
+      {state === 'error' && <ErrorState title="指标暂不可用" description={errorMessage ?? '无法读取指标，请重试。'} onRetry={onRetry} />}
       {state === 'empty' && <EmptyState title="窗口内暂无指标" description="有 turn/消息/任务后这里会显示聚合数据。" />}
       {data?.availability && Object.values(data.availability).some((value) => value === 'missing') && <p className="insp-text">待埋点：{Object.entries(data.availability).filter(([, value]) => value === 'missing').map(([key]) => ({ replySpeed: '回复耗时', ttft: '首字延迟', taskReopen: '任务重开', taskAttempts: '任务尝试', taskCompletion: '任务完成', topics: '话题', sessions: '会话', taskQuality: '任务质量', tokens: 'Token' } as Record<string,string>)[key] ?? key).join('、')}</p>}
       {data?.availability && Object.values(data.availability).some((value) => value === 'partial') && <p className="insp-text">部分数据：{Object.entries(data.availability).filter(([, value]) => value === 'partial').map(([key]) => ({ replySpeed: '回复耗时', ttft: '首字延迟', taskReopen: '任务重开', taskAttempts: '任务尝试', taskCompletion: '任务完成', sessions: '会话' } as Record<string,string>)[key] ?? key).join('、')}</p>}

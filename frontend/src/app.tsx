@@ -58,6 +58,12 @@ const MAIN_SESSION_ID = 'main'
 
 const TASK_PROGRESS_POLL_MS = 4000
 
+function metricsLoadErrorMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 403) return '当前账号没有查看指标的权限。'
+  if (error instanceof ApiError && error.status === 0) return '网络连接失败，请检查连接后重试。'
+  return '指标服务暂不可用，请稍后重试。'
+}
+
 /**
  * 本标签上次的 active 会话，存 localStorage 供跨标签共享同一份：
  * 刷新后恢复它，而不是重置回主会话；挂载恢复不广播，避免把其它标签的 active 拉走。
@@ -1350,7 +1356,7 @@ export default function App(): React.ReactNode {
     setMetricsError('')
     void getMetrics(metricsRange)
       .then((data) => { if (!cancelled) setMetrics(data) })
-      .catch((err: unknown) => { if (!cancelled) setMetricsError(err instanceof Error ? err.message : '指标加载失败') })
+      .catch((err: unknown) => { if (!cancelled) setMetricsError(metricsLoadErrorMessage(err)) })
       .finally(() => { if (!cancelled) setMetricsLoading(false) })
     return () => { cancelled = true }
   }, [page, metricsRange, metricsRefresh])
@@ -1977,6 +1983,7 @@ export default function App(): React.ReactNode {
                 state={metricsLoading ? 'loading' : metricsError ? 'error' : metrics && (metrics.totals.turns > 0 || metrics.totals.messages > 0 || metrics.totals.tasks > 0) ? 'ready' : 'empty'}
                 windowKind={metricsRange}
                 data={metrics ?? undefined}
+                errorMessage={metricsError || undefined}
                 onWindowChange={(value) => setMetricsRange(value)}
                 onRetry={() => setMetricsRefresh(n=>n+1)}
               />
