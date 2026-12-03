@@ -3,6 +3,7 @@ import {createHash, randomUUID} from 'node:crypto'
 import {readFile, readdir, realpath, rename, stat} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
 import {propose} from './model-fixture.mjs'
 
 const reportName = '季度报告.md'
@@ -342,6 +343,40 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
     return {status:response.status(),body:await response.json()}
   }
   try {
+    // The real task executor records its own report as an internal artifact.
+    // Read its identity from the isolated test database without altering it.
+    const archive = new DatabaseSync(path.join(home,'simo.db'),{readOnly:true})
+    let internal
+    try {
+      internal=archive.prepare(`SELECT id, workspace_rel_path AS file FROM task_artifacts
+        WHERE task_id=? AND delivery_kind='internal' ORDER BY created_at,id LIMIT 1`).get(task)
+    } finally {
+      archive.close()
+    }
+    const contentRoute='/api/artifacts/'+encodeURIComponent(internal?.id || 'missing-internal-artifact')+'/content'
+    await check({id:'AC-FILE-005-04',title:'真实任务内用报告默认拒读，在文件来源中可读并与磁盘内容一致',method:'浏览器读取实际生成的原生文件',scope:'full',run:async()=>{
+      assert(internal?.file,'The actual task must have created an internal report')
+      const raw=await realpath(path.join(workspace,internal.file))
+      assertChild(workspace,raw)
+      const plain=await readPublicJSON(contentRoute)
+      assert.equal(plain.status,404)
+      assert.equal(plain.body.error.message,'产物路径非法或不可作为用户交付物')
+      await snapshot('内用报告不走默认交付物入口',apiTab)
+      const files=await apiTab.goto(new URL(contentRoute+'?source=files',baseURL).href)
+      assert.equal(files.status(),200)
+      const actual=await files.body()
+      assert.deepEqual(actual,await readFile(raw))
+      await snapshot('获准文件来源读取实际内用报告',apiTab)
+      return {id:internal.id,defaultStatus:plain.status,filesStatus:files.status(),bytes:actual.length,sha256:checksum(actual)}
+    }})
+    await check({id:'AC-FILE-004-06',title:'未识别的来源仍遵从默认交付物可见范围',method:'浏览器读取实际生成的原生文件',scope:'full',run:async()=>{
+      assert(internal?.file,'The actual task must have created an internal report')
+      const denied=await readPublicJSON(contentRoute+'?source=other')
+      assert.equal(denied.status,404)
+      assert.equal(denied.body.error.message,'产物路径非法或不可作为用户交付物')
+      await snapshot('未知来源仍拒绝内用报告',apiTab)
+      return {id:internal.id,status:denied.status,error:denied.body.error}
+    }})
     await check({id:'AC-FILE-001-05',title:'页面下拉只提供三种来源；另在浏览器打开公开列表，查证未支持的 docx 返回 400',method:'页面选项与独立公开HTTP',scope:'partial',run:async()=>{
       assert.deepEqual(await filter.locator('option').evaluateAll(nodes=>nodes.map(n=>n.value)),['','artifact','upload','workspace'])
       const {status,body} = await readPublicJSON(filesURL+'?kind=docx')
@@ -357,7 +392,7 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
       await snapshot('公开列表缺失会话响应',apiTab)
       return {status,error:body.error,notObserved:'普通会话选择器不能选择一个不存在的会话。'}
     }})
-    await check({id:'AC-FILE-003-05',title:'公开分页的四个无效参数分别返回约定代码，工作台实际发出的分页参数合法',method:'页面请求与独立公开HTTP',scope:'partial',run:async()=>{
+    await check({id:'AC-FILE-003-05',title:'公开分页的四个无效参数分别返回约定代码，工作台实际发出的分页参数合法',method:'页面请求与独立公开HTTP',scope:'full',run:async()=>{
       const results = []
       for (const [param,code] of [['limit=0','invalid_limit'],['limit=101','invalid_limit'],['offset=-1','invalid_offset'],['foo=1','invalid_argument']]) {
         const {status,body} = await readPublicJSON('/api/deliverables?'+param)

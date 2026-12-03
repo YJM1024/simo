@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import path from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
 
-export async function run({page, check, snapshot}) {
+export async function run({page, baseURL, check, snapshot}) {
   const rail = page.locator('aside.inspector')
   const timeline = page.locator('.conversation-scroll')
   const row = id => page.locator('.session-row[data-session-id="' + id + '"]')
@@ -10,7 +12,7 @@ export async function run({page, check, snapshot}) {
   const c2 = '请按三步完成月报：1. 收集反馈 2. 比较各项数据 3. 汇总本月情况。'
   const c3 = '请多轮迭代完成下月项目计划：1. 整理计划要求 2. 复核各项关键目标 3. 交付工作安排。'
   const c4 = '请跨部门并行完成交付：1. 核对业务 2. 整理预算 3. 调研市场 4. 审核文件 5. 拆解风险 6. 明确进度 7. 评估质量 8. 给出报告。'
-  const test = (id, title, verify) => check({id: 'AC-TASK-' + id, title, scope: 'partial', run: verify})
+  const test = (id, title, verify, scope='partial') => check({id: 'AC-TASK-' + id, title, scope, run: verify})
   async function select(id) {
     await row(id).locator('.session-title').click()
     await page.locator('aside.inspector[data-session="' + id + '"]').waitFor()
@@ -33,34 +35,57 @@ export async function run({page, check, snapshot}) {
     }
     await page.locator('aside.inspector[data-tab="' + key + '"][data-collapsed="false"]').waitFor()
   }
-  async function emptyScope() {
+  async function emptyScope(session) {
     await tab('overview')
     const emptyTasks = rail.getByRole('button', {name:'任务，0 个进行中'})
     await emptyTasks.waitFor()
     assert.equal(await emptyTasks.getAttribute('title'), '本会话还没有任务')
     await rail.locator('.insp-block[data-block="tasks"]').waitFor()
     assert.equal(await rail.locator('.insp-children-toggle').count(), 0)
-    await rail.getByText('任务 0 · 交付物 0', {exact:true}).waitFor()
+    const path = '/api/sessions/' + encodeURIComponent(session) + '/files'
+    const response = await page.request.get(baseURL + path)
+    assert.equal(response.status(), 200, '必须从会话文件面核对零交付物')
+    const files = await response.json()
+    assert.equal(files.total, 0)
+    assert.deepEqual(files.files, [])
+    const tasksResponse=await page.request.get(baseURL+'/api/tasks?sessionId='+encodeURIComponent(session))
+    assert.equal(tasksResponse.status(),200)
+    assert.deepEqual((await tasksResponse.json()).tasks,[])
+    await tab('deliverables')
+    await rail.getByRole('tab', {name:'文件', exact:true}).click()
+    await rail.getByText('暂无文件', {exact:true}).waitFor()
+    await tab('overview')
   }
   async function reject(tier, text) {
     const session = await create()
     await send(text)
     const pending = plan(tier, 'pending')
     await pending.waitFor()
-    await emptyScope()
+    await emptyScope(session)
     await snapshot(tier + '等待确认且会话为空')
     await pending.getByRole('button', {name: '拒绝', exact:true}).click()
     const refused = plan(tier, 'rejected')
     await refused.waitFor()
     assert.equal(await refused.getByRole('button').count(), 0)
-    await emptyScope()
+    await emptyScope(session)
     assert.equal(await timeline.locator('.msg-task-card').count(), 0)
+    const archive=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+    let confirmed,children
+    try {
+      confirmed=archive.prepare(`SELECT COUNT(*) AS count FROM events
+        WHERE type='task_confirmed' AND json_extract(payload,'$.session_id')=?`).get(session).count
+      children=archive.prepare('SELECT COUNT(*) AS count FROM sessions WHERE parent_id=?').get(session).count
+    } finally {
+      archive.close()
+    }
+    assert.equal(confirmed,0)
+    assert.equal(children,0)
     await snapshot(tier + '已拒绝且会话仍为空')
-    return {session, tier}
+    return {session,tier,confirmed,children,tasks:0,files:0}
   }
 
   await test('004-02', 'C3 拒绝后方案已关闭，任务、子会话和交付物仍为空', () => reject('C3', c3))
-  await test('004-03', 'C4 拒绝前后检查确认卡、任务列表、子会话入口和文件数', () => reject('C4', c4))
+  await test('004-03', 'C4 拒绝前后检查真实确认卡、任务、出件和持久化事件', () => reject('C4', c4),'full')
 
   let parent, child, childTask
   await test('003-02', '直接子会话的开始汇报与任务卡同屏可读且唯一', async () => {

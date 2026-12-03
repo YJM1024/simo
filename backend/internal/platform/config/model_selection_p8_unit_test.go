@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestP8UnitModelSelectionValidationRoundTripAndAtomicPermissions(t *testing.T) {
+func TestUnitP8ModelSelectionValidationRoundTripAndAtomicPermissions(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		value ModelSelection
@@ -55,7 +55,7 @@ func TestP8UnitModelSelectionValidationRoundTripAndAtomicPermissions(t *testing.
 	}
 }
 
-func TestP8UnitLoadModelSelectionKeepsDefaultsAndRejectsCorruptFiles(t *testing.T) {
+func TestUnitP8LoadModelSelectionKeepsDefaultsAndRejectsCorruptFiles(t *testing.T) {
 	home := t.TempDir()
 	cfg := Config{Home: home, ModelMode: ModelMock, LLM: LLMConfig{Model: "default"}}
 	if err := loadModelSelection(&cfg); err != nil {
@@ -87,7 +87,7 @@ func TestP8UnitLoadModelSelectionKeepsDefaultsAndRejectsCorruptFiles(t *testing.
 	}
 }
 
-func TestP8UnitAtomicWriteFailureLeavesOldFileAndCleansTemporaryFile(t *testing.T) {
+func TestUnitP8AtomicWriteFailureLeavesOldFileAndCleansTemporaryFile(t *testing.T) {
 	home := t.TempDir()
 	target := filepath.Join(home, "occupied")
 	if err := os.Mkdir(target, 0o700); err != nil {

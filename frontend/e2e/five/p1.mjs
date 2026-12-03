@@ -325,7 +325,7 @@ export async function run({ page, check, snapshot }) {
     await parentAndStatus(subject)
     const countBefore=await page.locator('.session-row[data-depth="2"]').count()
     const marker='MX-'+stamp
-    await send('新凭证 '+marker+' 已到，请交给“'+branch+'”子会话继续核查同一差额。我授权复用已有分支。')
+    await send(branch+' 收到新凭证 '+marker+'。请复用已有子会话跟进。')
     const continued=tasksBlock.locator('[data-followup-id]').filter({hasText:marker}).first()
     await continued.waitFor({timeout:30000})
     await continued.getByRole('button',{name:'跟进任务'}).click()

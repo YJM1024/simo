@@ -15,7 +15,7 @@ import (
 	"simo/internal/platform/sqlite"
 )
 
-func TestP8UnitBackupMetadataAndLayoutRejectInvalidInputs(t *testing.T) {
+func TestUnitP8BackupMetadataAndLayoutRejectInvalidInputs(t *testing.T) {
 	home := t.TempDir()
 	cfg := config.Config{Home: home, DBPath: filepath.Join(home, "simo.db"), WorkspaceDir: filepath.Join(home, "workspace"), ArtifactsDir: filepath.Join(home, "artifacts")}
 	if err := checkBackupLayout(cfg); err != nil {
@@ -38,7 +38,7 @@ func TestP8UnitBackupMetadataAndLayoutRejectInvalidInputs(t *testing.T) {
 	}
 }
 
-func TestP8UnitArchiveWriterRejectsMissingAndNonRegularSources(t *testing.T) {
+func TestUnitP8ArchiveWriterRejectsMissingAndNonRegularSources(t *testing.T) {
 	home := t.TempDir()
 	missing := filepath.Join(home, "missing.db")
 	if _, err := writeBackup(context.Background(), filepath.Join(home, "missing.zip"), missing, nil); err == nil {
@@ -68,7 +68,7 @@ func TestP8UnitArchiveWriterRejectsMissingAndNonRegularSources(t *testing.T) {
 	}
 }
 
-func TestP8UnitReadLocalJSONDistinguishesMissingMalformedAndValid(t *testing.T) {
+func TestUnitP8ReadLocalJSONDistinguishesMissingMalformedAndValid(t *testing.T) {
 	missing, err := readLocalJSON[recoveryJournal](filepath.Join(t.TempDir(), "missing.json"))
 	if err != nil || missing != nil {
 		t.Fatalf("missing JSON = %+v, %v", missing, err)
@@ -90,7 +90,7 @@ func TestP8UnitReadLocalJSONDistinguishesMissingMalformedAndValid(t *testing.T) 
 	}
 }
 
-func TestP8UnitRecoveryRejectsMalformedAndMismatchedJournal(t *testing.T) {
+func TestUnitP8RecoveryRejectsMalformedAndMismatchedJournal(t *testing.T) {
 	home := t.TempDir()
 	cfg := config.Config{Home: home, DBPath: filepath.Join(home, "simo.db"), WorkspaceDir: filepath.Join(home, "workspace"), ArtifactsDir: filepath.Join(home, "artifacts")}
 	if err := os.MkdirAll(backupDir(cfg), 0o700); err != nil {
@@ -113,7 +113,7 @@ func TestP8UnitRecoveryRejectsMalformedAndMismatchedJournal(t *testing.T) {
 	}
 }
 
-func TestP8UnitPortableManifestEncodingRejectsCanceledContext(t *testing.T) {
+func TestUnitP8PortableManifestEncodingRejectsCanceledContext(t *testing.T) {
 	var output bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -130,7 +130,7 @@ func TestP8UnitPortableManifestEncodingRejectsCanceledContext(t *testing.T) {
 	}
 }
 
-func TestP8UnitRecoveryMissingDirectoryAndMalformedPendingAreSafe(t *testing.T) {
+func TestUnitP8RecoveryMissingDirectoryAndMalformedPendingAreSafe(t *testing.T) {
 	home := t.TempDir()
 	cfg := config.Config{Home: home, DBPath: filepath.Join(home, "simo.db"), WorkspaceDir: filepath.Join(home, "workspace"), ArtifactsDir: filepath.Join(home, "artifacts")}
 	recovery := NewRecovery(cfg)
@@ -155,9 +155,57 @@ func TestP8UnitRecoveryMissingDirectoryAndMalformedPendingAreSafe(t *testing.T) 
 	if err := recovery.Prepare(context.Background(), cfg.DBPath); err == nil {
 		t.Fatal("malformed staged request accepted")
 	}
+	if err := os.Remove(filepath.Join(backupDir(cfg), "pending.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLocalJSON(filepath.Join(backupDir(cfg), "pending.json"), pendingBackup{ID: "manual-aaaaaaaaaaaaaaaaaaaaaaaa", Kind: "unexpected", DB: cfg.DBPath}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.Prepare(context.Background(), cfg.DBPath); err == nil {
+		t.Fatal("unsupported recovery operation accepted")
+	}
+	if err := writeLocalJSON(filepath.Join(backupDir(cfg), "pending.json"), pendingBackup{ID: "manual-aaaaaaaaaaaaaaaaaaaaaaaa", Kind: "restore", DB: cfg.DBPath}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.Prepare(context.Background(), cfg.DBPath); err != nil {
+		t.Fatalf("missing archive must be recorded as failed recovery: %v", err)
+	}
+	var result recoveryResult
+	if err := json.Unmarshal(mustRead(t, filepath.Join(backupDir(cfg), "last-result.json")), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Success || result.ID != "manual-aaaaaaaaaaaaaaaaaaaaaaaa" || !strings.Contains(result.Error, "no such file") {
+		t.Fatalf("missing archive result=%+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(backupDir(cfg), "pending.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed pending request not cleared: %v", err)
+	}
 }
 
-func TestP8UnitRecoveryPrepareRollbackKeepsPreRestoreData(t *testing.T) {
+func TestUnitP8RecoveryCommitKeepsJournalWhenAtomicCommitWriteFails(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "backups")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "recovery.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRecovery(config.Config{Home: home})
+	r.active = &activeRecovery{dir: dir, items: nil, journal: &recoveryJournal{Pending: pendingBackup{ID: "manual-aaaaaaaaaaaaaaaaaaaaaaaa", Kind: "restore"}, Token: "manual-bbbbbbbbbbbbbbbbbbbbbbbb"}}
+	if err := r.Commit(); err == nil {
+		t.Fatal("atomic journal replacement onto a directory unexpectedly succeeded")
+	}
+	if r.active == nil {
+		t.Fatal("failed commit forgot the active recovery transaction")
+	}
+	info, err := os.Stat(filepath.Join(dir, "recovery.json"))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("commit failure damaged prior journal path: %v %v", info, err)
+	}
+}
+
+func TestIntegrationP8RecoveryPrepareRollbackKeepsPreRestoreData(t *testing.T) {
 	home := t.TempDir()
 	f := openSystemFixture(t, home, false)
 	writeSystemData(t, f, "before-restore")
@@ -178,7 +226,7 @@ func TestP8UnitRecoveryPrepareRollbackKeepsPreRestoreData(t *testing.T) {
 	if err := f.db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	pending := pendingBackup{ID: backup.ID, Kind: "manual", DB: f.cfg.DBPath}
+	pending := pendingBackup{ID: backup.ID, Kind: "restore", DB: f.cfg.DBPath}
 	if err := writeLocalJSON(filepath.Join(dir, "pending.json"), pending); err != nil {
 		t.Fatal(err)
 	}

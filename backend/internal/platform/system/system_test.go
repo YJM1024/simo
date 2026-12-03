@@ -709,3 +709,123 @@ func TestIntegrationSystemCannotScheduleTwoDifferentRecoveryRequests(t *testing.
 	f.call(t, "DELETE", "/api/system/backups/pending", nil, 200)
 	f.call(t, "POST", "/api/system/backups/"+second.ID+"/restore", confirm, 202)
 }
+
+type failedImportReader struct{}
+
+func (failedImportReader) Read([]byte) (int, error) {
+	return 0, io.ErrUnexpectedEOF
+}
+
+func TestIntegrationSystemAbortedImportAndUnsafeDatabaseLayoutLeaveCurrentData(t *testing.T) {
+	fixture := openSystemFixture(t, t.TempDir(), false)
+	writeSystemData(t, fixture, "protected current")
+	base := "/api/system/backups"
+	request := httptest.NewRequest("POST", "http://127.0.0.1:8787"+base+"/import", failedImportReader{})
+	request.RemoteAddr = "127.0.0.1:3100"
+	response := httptest.NewRecorder()
+	fixture.mux.ServeHTTP(response, request)
+	if response.Code != 500 {
+		t.Fatalf("aborted import was reported as available: %d %s", response.Code, response.Body)
+	}
+	created := decodeSystem[systemBackupResponse](t, fixture.call(t, "POST", base, nil, 201)).Backup
+	fixture.service.cfg.DBPath = filepath.Join(fixture.cfg.WorkspaceDir, "nested.db")
+	fixture.call(t, "POST", base, nil, 500)
+	fixture.call(t, "POST", base+"/"+created.ID+"/restore", []byte(`{"confirm":true}`), 409)
+	set := decodeSystem[systemBackupResponse](t, fixture.call(t, "GET", base, nil, 200))
+	if len(set.Backups) != 1 || set.Pending != nil {
+		t.Fatalf("failed maintenance mutated shared settings: %+v", set)
+	}
+	assertSystemData(t, fixture, "protected current")
+}
+
+func TestIntegrationSystemLeasedRecoveryRejectsForeignAndInvalidJournalState(t *testing.T) {
+	for _, row := range []struct {
+		label string
+		issue string
+		write func(string, config.Config) error
+	}{
+		{"malformed pending state", "invalid character", func(dir string, _ config.Config) error {
+			return os.WriteFile(filepath.Join(dir, "pending.json"), []byte("broken"), 0o600)
+		}},
+		{"different database", "属于其他数据库", func(dir string, cfg config.Config) error {
+			return writeLocalJSON(filepath.Join(dir, "pending.json"), pendingBackup{ID: operationID("manual"), Kind: "restore", DB: cfg.DBPath + ".other"})
+		}},
+		{"invalid intent", "类型无效", func(dir string, cfg config.Config) error {
+			return writeLocalJSON(filepath.Join(dir, "pending.json"), pendingBackup{ID: operationID("manual"), Kind: "unknown", DB: cfg.DBPath})
+		}},
+		{"malformed journal", "invalid character", func(dir string, _ config.Config) error {
+			return os.WriteFile(filepath.Join(dir, "recovery.json"), []byte("broken"), 0o600)
+		}},
+		{"unknown transaction", "恢复日志与当前数据目录不匹配", func(dir string, cfg config.Config) error {
+			return writeLocalJSON(filepath.Join(dir, "recovery.json"), recoveryJournal{
+				Pending: pendingBackup{ID: operationID("manual"), Kind: "restore", DB: cfg.DBPath}, Token: "invalid",
+			})
+		}},
+	} {
+		t.Run(row.label, func(t *testing.T) {
+			f := openSystemFixture(t, t.TempDir(), false)
+			writeSystemData(t, f, "do not overwrite")
+			dir, err := ensureBackupDir(f.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := row.write(dir, f.cfg); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			_, err = sqlite.OpenAfterLock(f.cfg.DBPath, func(path string) error {
+				return NewRecovery(f.cfg).Apply(t.Context(), path)
+			})
+			if err == nil || !strings.Contains(err.Error(), row.issue) {
+				t.Fatalf("invalid state was silently accepted: %v", err)
+			}
+			// An operator can inspect the original data after clearing invalid state.
+			original := openSystemFixture(t, f.cfg.Home, false)
+			assertSystemData(t, original, "do not overwrite")
+		})
+	}
+}
+
+func TestIntegrationSystemOperatorAuthenticationWorksThroughRealHTTP(t *testing.T) {
+	fixture := openSystemFixture(t, t.TempDir(), false)
+	server := httptest.NewServer(httpserver.ProtectOperator(fixture.mux, "integration-operator-key"))
+	defer server.Close()
+	client := server.Client()
+	send := func(host, origin, user, password, bearer, fetchSite string, code int) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+"/api/system/info", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Host = host
+		request.Header.Set("Origin", origin)
+		request.Header.Set("Sec-Fetch-Site", fetchSite)
+		if user != "" {
+			request.SetBasicAuth(user, password)
+		}
+		if bearer != "" {
+			request.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		result, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer result.Body.Close()
+		data, err := io.ReadAll(result.Body)
+		if err != nil || result.StatusCode != code || bytes.Contains(data, []byte("integration-operator-key")) {
+			t.Fatalf("operator boundary: status=%d, response=%s, err=%v", result.StatusCode, data, err)
+		}
+		if code == 401 && !strings.Contains(result.Header.Get("WWW-Authenticate"), "Basic realm") {
+			t.Fatal("server did not emit the native operator authentication prompt")
+		}
+	}
+	send("remote.fixture.test", "", "", "", "", "", 401)
+	send("remote.fixture.test", "", "simo", "wrong", "", "", 401)
+	send("remote.fixture.test", "", "simo", "integration-operator-key", "", "", 200)
+	send("remote.fixture.test", "", "", "", "integration-operator-key", "", 200)
+	send("remote.fixture.test", "https://untrusted.fixture.test", "simo", "integration-operator-key", "", "", 403)
+	send("localhost", "", "", "", "", "cross-site", 403)
+	send("localhost", "http://localhost", "", "", "", "same-origin", 200)
+}

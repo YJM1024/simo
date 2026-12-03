@@ -180,11 +180,26 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       return { draft, mode: await mode(page).getAttribute('aria-pressed') }
     } })
 
-    await check({ id: 'AC-CONV-006-01', title: '两种偏好分别验证 Enter、Shift/Ctrl/Command+Enter 的实际发送或换行', scope: 'partial', run: async () => {
+    await check({ id: 'AC-CONV-006-01', title: '两种发送偏好的八组按键、请求数和刷新持久化', scope: 'full', run: async () => {
       await select(page, first)
+      await page.evaluate(() => {
+        const probe=[]
+        Object.defineProperty(window,'composerKeyRequests',{value:probe,configurable:true})
+        document.addEventListener('keydown',event=>{
+          if (event.key==='Enter' && event.target?.closest('.composer')) probe.push({kind:'key',ms:performance.now()})
+        },true)
+        const fetch=window.fetch
+        window.fetch=(resource,init)=>{
+          const url=new URL(resource instanceof Request ? resource.url : resource,location.href)
+          if(url.pathname==='/api/chat' && (init?.method || resource?.method)==='POST') probe.push({kind:'request',ms:performance.now()})
+          return fetch.call(window,resource,init)
+        }
+      })
       const outcomes = []
       for (const shiftMode of [false, true]) {
         await setMode(page, shiftMode)
+        assert.equal(await mode(page).getAttribute('aria-pressed'),String(shiftMode))
+        assert.equal(await page.evaluate(()=>localStorage.getItem('simo.composer.sendMode')),shiftMode?'shift-enter':'enter')
         for (const key of ['Enter', 'Shift+Enter', 'Control+Enter', 'Meta+Enter']) {
           const text = marker((shiftMode ? '乙' : '甲') + '方问候 ' + key)
           const sends = key === (shiftMode ? 'Shift+Enter' : 'Enter') || ['Control+Enter', 'Meta+Enter'].includes(key)
@@ -201,8 +216,23 @@ export async function run({ page, context, baseURL, check, snapshot }) {
           outcomes.push({ shiftMode, key, sends })
         }
       }
-      await snapshot('两种偏好的快捷键')
-      return { outcomes }
+      const events=await page.evaluate(()=>window.composerKeyRequests)
+      const keyEvents=events.flatMap((event,index)=>event.kind==='key'?[index]:[])
+      assert.equal(keyEvents.length,outcomes.length)
+      for (const [index,outcome] of outcomes.entries()) {
+        const start=keyEvents[index]
+        const requests=events.slice(start+1,keyEvents[index+1]).filter(event=>event.kind==='request')
+        assert.equal(requests.length,outcome.sends?1:0,outcome.key)
+        if (requests.length) {
+          outcome.requestMs=requests[0].ms-events[start].ms
+          assert(outcome.requestMs<=100,outcome.key+' did not dispatch within 100 ms')
+        }
+      }
+      await page.reload()
+      await page.locator('.composer button[aria-pressed="true"]').waitFor()
+      assert.equal(await page.evaluate(()=>localStorage.getItem('simo.composer.sendMode')),'shift-enter')
+      await snapshot('两种快捷键验证后刷新保持发送偏好')
+      return { outcomes, storedAfterReload:'shift-enter' }
     } })
 
     await check({ id: 'AC-CONV-006-02', title: '中文组合输入时 Enter 不发消息，离线发送保留原文、联网可重发', scope: 'partial', run: async () => {
