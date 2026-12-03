@@ -40,6 +40,21 @@ $startPs1 = Join-Path $cur.appDir 'start.ps1'
 $backupPs1 = Join-Path $PSScriptRoot 'backup.ps1'
 $restorePs1 = Join-Path $PSScriptRoot 'restore.ps1'
 
+function Stop-Installed([string]$launcher) {
+  if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { Fail "installed launcher is missing: $launcher" }
+  & powershell -NoProfile -ExecutionPolicy Bypass -File $launcher -Stop -DataDir $DataDir
+  if ($LASTEXITCODE -ne 0) { Fail "could not stop the recorded instance (exit $LASTEXITCODE)" }
+}
+
+function Publish-CurrentVersion($versionRecord) {
+  $staging = $currentPath + '.' + [guid]::NewGuid().ToString('N')
+  $candidate = $staging + '.candidate'
+  $replaced = $staging + '.replaced'
+  $versionRecord | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $candidate -Encoding UTF8
+  [System.IO.File]::Replace($candidate, $currentPath, $replaced)
+  Remove-Item -LiteralPath $replaced -ErrorAction SilentlyContinue
+}
+
 # ---------------------------------------------------------------- rollback mode
 if ($Rollback) {
   if (-not (Test-Path $previousPath)) { Fail "no previous.json found (nothing to roll back to)" }
@@ -48,11 +63,11 @@ if ($Rollback) {
   if (-not $prevBackup -or -not (Test-Path $prevBackup)) {
     Fail ("no data backup recorded/found for rollback (" + $prevBackup + "). Refusing to switch version: the newer schema would be unreadable to the old binary. Restore a backup manually with deploy\restore.ps1 first.")
   }
-  if (Test-Path $startPs1) { & powershell -NoProfile -ExecutionPolicy Bypass -File $startPs1 -Stop -DataDir $DataDir }
+  Stop-Installed $startPs1
   Info "restoring data backup: $prevBackup"
   & powershell -NoProfile -ExecutionPolicy Bypass -File $restorePs1 -Backup $prevBackup -DataDir $DataDir -Force
   if ($LASTEXITCODE -ne 0) { Fail "restore failed; version NOT switched (still $($cur.version))" }
-  $prev | ConvertTo-Json -Depth 4 | Set-Content -Path $currentPath -Encoding UTF8
+  Publish-CurrentVersion $prev
   Info ("rolled back to version " + $prev.version)
   exit 0
 }
@@ -87,7 +102,7 @@ if (-not $manifest.exeSha256 -or ((Get-FileHash -Path $exeStage -Algorithm SHA25
 Info "target version: $newVersion (current: $($cur.version))"
 
 # ---------------------------------------------------------------- stop + backup
-if (Test-Path $startPs1) { & powershell -NoProfile -ExecutionPolicy Bypass -File $startPs1 -Stop -DataDir $DataDir }
+Stop-Installed $startPs1
 
 $backupZip = ''
 if (-not $SkipBackup -and (Test-Path $backupPs1)) {
@@ -133,7 +148,7 @@ if (Test-Path $newStart) {
   $startArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$newStart,'-DataDir',$DataDir,'-Listen',("127.0.0.1:" + $Port),'-Background')
   & powershell @startArgs
   $smokeOk = ($LASTEXITCODE -eq 0)
-  & powershell -NoProfile -ExecutionPolicy Bypass -File $newStart -Stop -DataDir $DataDir
+  Stop-Installed $newStart
 } else {
   Info "start.ps1 missing after install; smoke test failed"
 }
@@ -154,9 +169,7 @@ if (-not $smokeOk) {
 }
 
 $prevRecord | ConvertTo-Json -Depth 4 | Set-Content -Path $previousPath -Encoding UTF8
-$currentCandidate = $currentPath + '.candidate'
-$record | ConvertTo-Json -Depth 4 | Set-Content -Path $currentCandidate -Encoding UTF8
-[System.IO.File]::Replace($currentCandidate, $currentPath, $null)
+Publish-CurrentVersion $record
 Info ("upgraded " + $cur.version + " -> " + $newVersion)
 if ($backupZip) { Info ("data backup: " + $backupZip + "  (rollback: deploy\upgrade.ps1 -Rollback -InstallDir `"" + $InstallDir + "`")") }
 Info ("start: " + (Join-Path $InstallDir 'start.cmd'))

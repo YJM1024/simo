@@ -101,21 +101,31 @@ if ($Stop) {
     Write-Host "[start] recorded process $($state.pid) is not running; state file kept at $statePath"
     exit 0
   }
-  $procPath = ''
-  try { $procPath = [System.IO.Path]::GetFullPath($proc.Path) } catch { $procPath = '' }
-  $recordedExe = [System.IO.Path]::GetFullPath([string]$state.exe)
-  if ($procPath -and $recordedExe -and ($procPath -ne $recordedExe)) {
-    Write-Host "[start] refusing to stop pid $($state.pid): exe path mismatch"
-    Write-Host "        recorded: $recordedExe"
-    Write-Host "        actual:   $procPath"
+  try {
+    $procPath = [System.IO.Path]::GetFullPath($proc.Path)
+    $recordedExe = [System.IO.Path]::GetFullPath([string]$state.exe)
+    $actualStart = $proc.StartTime.ToUniversalTime()
+    if ($state.processStartedTicks) {
+      $sameStart = [string]$actualStart.Ticks -eq [string]$state.processStartedTicks
+    } else {
+      # Old state files recorded when the launcher wrote the record after spawn.
+      $recordedAt = ([datetimeoffset]$state.startedAt).UtcDateTime
+      $lagSeconds = ($recordedAt - $actualStart).TotalSeconds
+      $sameStart = $lagSeconds -ge 0 -and $lagSeconds -le 15
+    }
+  } catch {
+    Write-Host "[start] cannot verify pid $($state.pid): $($_.Exception.Message)"
+    exit 4
+  }
+  if ($procPath -ne $recordedExe -or -not $sameStart) {
+    Write-Host "[start] refusing to stop pid $($state.pid): executable or process start time mismatch"
     exit 4
   }
   Write-Host "[start] stopping pid $($state.pid) ..."
-  Stop-Process -Id ([int]$state.pid) -Force
-  $deadline = (Get-Date).AddSeconds(15)
-  while ((Get-Date) -lt $deadline) {
-    if (-not (Get-Process -Id ([int]$state.pid) -ErrorAction SilentlyContinue)) { break }
-    Start-Sleep -Milliseconds 200
+  if (-not $proc.HasExited) { Stop-Process -InputObject $proc -Force }
+  if (-not $proc.WaitForExit(15000)) {
+    Write-Host "[start] pid $($state.pid) is still running after 15 seconds."
+    exit 1
   }
   Write-Host "[start] stopped."
   exit 0
@@ -206,9 +216,12 @@ Write-Host "        logs:  $LogDir"
 $proc = Start-Process -FilePath $exePath -ArgumentList $argList -WorkingDirectory $DataDir `
   -RedirectStandardOutput $outLog -RedirectStandardError $errLog -WindowStyle Hidden -PassThru
 
+$processStartedTicks = ''
+try { $processStartedTicks = [string]$proc.StartTime.ToUniversalTime().Ticks } catch { }
 $state = [ordered]@{
   pid = $proc.Id; exe = $exePath; listen = $Listen; dataDir = $DataDir; model = $Model
-  startedAt = (Get-Date).ToString('o'); stdoutLog = $outLog; stderrLog = $errLog
+  startedAt = (Get-Date).ToString('o'); processStartedTicks = $processStartedTicks
+  stdoutLog = $outLog; stderrLog = $errLog
 } | ConvertTo-Json -Depth 3
 Set-Content -Path $statePath -Value $state -Encoding UTF8
 

@@ -286,7 +286,10 @@ func TestIntegrationOfflinePythonApprovalsUseNativeProcessAndOutputStorage(t *te
 
 func TestIntegrationOfflinePowerShellApprovalReportsNativeExitOrMissingRuntime(t *testing.T) {
 	site := i95OpenSite(t, i95IsolatedConfig(t))
-	_, lookupErr := exec.LookPath("powershell.exe")
+	_, lookupErr := exec.LookPath("pwsh")
+	if lookupErr != nil {
+		_, lookupErr = exec.LookPath("powershell.exe")
+	}
 	run := func(prompt string) string {
 		t.Helper()
 		i95SendOfflineTurn(t, site, prompt)

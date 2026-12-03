@@ -65,16 +65,29 @@ $stageDb = Join-Path $stage 'simo.db'
 if ($havePython) {
   $pyScript = Join-Path $stage '_sqlite_backup.py'
   $pyCode = @'
-import sqlite3, sys
-src = sqlite3.connect(sys.argv[1])
-dst = sqlite3.connect(sys.argv[2])
-src.backup(dst)
-dst.close(); src.close()
+import contextlib, pathlib, sqlite3, sys, time
+
+last_progress = time.monotonic()
+
+def check_progress(status, remaining, total):
+    global last_progress
+    now = time.monotonic()
+    if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        if now - last_progress >= 30:
+            raise TimeoutError("SQLite remained locked for 30 seconds while creating the backup")
+    else:
+        last_progress = now
+
+source = pathlib.Path(sys.argv[1]).resolve().as_uri() + "?mode=ro"
+with contextlib.closing(sqlite3.connect(source, uri=True)) as src:
+    with contextlib.closing(sqlite3.connect(sys.argv[2])) as dst:
+        src.backup(dst, pages=256, progress=check_progress)
 '@
   Set-Content -Path $pyScript -Value $pyCode -Encoding ASCII
   Info "creating consistent SQLite snapshot ..."
   & $Python $pyScript $db $stageDb
   if ($LASTEXITCODE -ne 0) { Fail "python sqlite3 backup failed (exit $LASTEXITCODE)" }
+  Remove-Item -LiteralPath $pyScript
 } else {
   Info "server is stopped; copying db + WAL files ..."
   Copy-Item -Path $db -Destination $stageDb -Force
@@ -101,7 +114,7 @@ $createdAt = (Get-Date).ToString('o')
 $dbHash = (Get-FileHash -Path $stageDb -Algorithm SHA256).Hash.ToLowerInvariant()
 $files = @()
 foreach ($f in (Get-ChildItem -Path $stage -File -Recurse | Sort-Object FullName)) {
-  $rel = $f.FullName.Substring($stage.Length).TrimStart('\').Replace('\', '/')
+  $rel = $f.FullName.Substring($stage.Length).Replace('\', '/').TrimStart('/')
   $files += [ordered]@{ path = $rel; bytes = $f.Length; sha256 = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 }
 $manifest = [ordered]@{
@@ -110,7 +123,7 @@ $manifest = [ordered]@{
 } | ConvertTo-Json -Depth 5
 Set-Content -Path (Join-Path $stage 'manifest.json') -Value $manifest -Encoding UTF8
 
-$safeName = ($DataDir.TrimEnd('\') -split '\\')[-1]
+$safeName = ($DataDir.Replace('\', '/').TrimEnd('/') -split '/')[-1]
 if ($Name) { $safeName = $safeName + '-' + ($Name -replace '[^0-9A-Za-z._-]', '_') }
 $baseName = 'simo-backup-' + $safeName + '-' + (Get-Date).ToString('yyyyMMdd-HHmmss')
 $zip = Join-Path $OutDir ($baseName + '.zip')
