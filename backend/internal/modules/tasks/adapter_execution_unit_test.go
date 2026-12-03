@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"testing"
@@ -21,6 +22,10 @@ type failingUnitTaskEvents struct{}
 
 func (failingUnitTaskEvents) Append(context.Context, string, any) (eventlog.Event, error) {
 	return eventlog.Event{}, errors.New("event store unavailable")
+}
+
+func (failingUnitTaskEvents) AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error) {
+	return nil, errors.New("event store unavailable")
 }
 
 func (p *taskExecutorProbe) ExecuteTask(_ context.Context, req coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
