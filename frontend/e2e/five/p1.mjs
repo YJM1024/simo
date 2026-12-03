@@ -26,22 +26,47 @@ export async function run({ page, baseURL, check, snapshot }) {
     await row(id).click()
     await page.locator('.session-row.is-active[data-session-id="' + id + '"]').waitFor()
   }
+  // Readiness guards bracket the actual action; scenario-specific timing limits stay at their specified duration.
+  const readinessMs=40000
   async function createChild() {
-    await root()
-    await page.getByRole('button', { name:'新建会话', exact:true }).first().click()
-    await page.locator('.session-row.is-active:not([data-session-id="main"])').waitFor()
-    return selected().getAttribute('data-session-id')
+    await pick('main')
+    const awaiting=page.waitForResponse(r=>r.request().method()==='POST' &&
+      new URL(r.url()).pathname==='/api/sessions',{timeout:readinessMs})
+    const [response]=await Promise.all([awaiting,page.getByRole('button', { name:'新建会话', exact:true }).first().click()])
+    assert.equal(response.status(),201)
+    const {session:{id}}=await response.json()
+    await lookup(id).and(page.locator('.is-active')).waitFor()
+    await inspector.and(page.locator('[data-session="'+id+'"]')).waitFor()
+    return id
   }
   async function send(text) {
+    const session=await selected().getAttribute('data-session-id')
+    const awaiting=page.waitForResponse(r=>{
+      const request=r.request()
+      if(request.method()!=='POST' || new URL(r.url()).pathname!=='/api/chat') return false
+      const body=request.postDataJSON()
+      return body.sessionId===session && body.text===text
+    },{timeout:readinessMs})
     await composer.fill(text)
-    await page.getByRole('button', { name:'发送', exact:true }).click()
-    await page.locator('.conversation-scroll .from-user').getByText(text, { exact:true }).waitFor({ timeout:15000 })
+    const sentAt=performance.now()
+    const [response]=await Promise.all([awaiting,page.getByRole('button', {name:'发送',exact:true}).click()])
+    const acceptedMs=Math.round(performance.now()-sentAt)
+    assert.equal(response.status(),202)
+    const {messageId}=await response.json()
+    assert(messageId)
+    const bubble=page.locator('.conversation-scroll .from-user[data-session-id="'+session+'"][data-message-id="'+messageId+'"]')
+    await bubble.getByText(text,{exact:true}).waitFor({timeout:readinessMs})
+    return {session,messageId,acceptedMs}
   }
   async function sendAndWaitForReply(text) {
     const replies=page.locator('.conversation-scroll .msg.from-agent:not(.msg-progress)')
-    const before=await replies.count()
-    await send(text)
-    await replies.nth(before).waitFor({timeout:30000})
+    const before=await replies.evaluateAll(nodes=>nodes.map(node=>node.dataset.messageId))
+    const sent=await send(text)
+    const reply=await page.waitForFunction(({ before, session })=>[...document.querySelectorAll('.conversation-scroll .msg.from-agent:not(.msg-progress)')]
+      .find(item=>item.dataset.sessionId===session && !before.includes(item.dataset.messageId) &&
+        !item.querySelector('.stream-caret,.badge.danger') && item.querySelector('.msg-text')?.textContent.trim())
+      ?.dataset.messageId || false,{before,session:sent.session},{timeout:readinessMs})
+    return {...sent,replyId:await reply.jsonValue()}
   }
   async function parentAndStatus(id) {
     await pick(id)
@@ -59,18 +84,23 @@ export async function run({ page, baseURL, check, snapshot }) {
     assert.equal(await page.locator('.conversation-scroll [data-timeline-message]').count(),0)
     assert.equal(await composer.inputValue(),'')
     await snapshot('空子会话查阅上级后仍无本地消息')
-    await send(greeting)
-    firstUser = await page.locator('.conversation-scroll .from-user').filter({hasText:greeting}).getAttribute('data-message-id')
-    await page.locator('.conversation-scroll .from-agent').first().waitFor({timeout:20000})
+    const initial=await sendAndWaitForReply(greeting)
+    firstUser=initial.messageId
     await page.getByRole('button',{name:'刷新会话'}).click()
     await page.locator('.session-row[data-depth="1"][data-session-id="'+subject+'"]').waitFor()
     await snapshot('工作会话首条消息')
     await root()
     await page.locator('.session-row[aria-current="page"][data-session-id="main"]').waitFor({timeout:500})
     assert.equal(await page.locator('[data-message-id="'+firstUser+'"]').count(),0)
+    const response=page.waitForResponse(r=>{
+      const request=new URL(r.url())
+      return request.pathname==='/api/messages' && request.searchParams.get('sessionId')===subject && r.ok()
+    },{timeout:readinessMs})
     await pick(subject)
-    await page.locator('[data-message-id="'+firstUser+'"]').waitFor()
-    return {subject,firstUser}
+    const read=await (await response).json()
+    assert(read.messages.some(message=>message.id===firstUser && message.text===greeting))
+    await page.locator('[data-message-id="'+firstUser+'"][data-session-id="'+subject+'"]').waitFor({timeout:readinessMs})
+    return {subject,firstUser,initialReply:initial.replyId,chatAcceptedMs:initial.acceptedMs}
   })
 
   await test('002-01','工作会话重命名、归档后输入禁用、恢复后可再次输入，刷新保留名称','partial',async () => {
@@ -184,21 +214,28 @@ export async function run({ page, baseURL, check, snapshot }) {
     await parentAndStatus(subject)
     const total=tasksBlock.locator('.insp-block-head span')
     assert.equal((await total.innerText()).trim(),'0')
-    await send('请按以下三步核对采购清单。1. 整理三月账目 2. 对比预算和支出 3. 汇总差额及原因。')
+    const proposed=await send('请按以下三步核对采购清单。1. 整理三月账目 2. 对比预算和支出 3. 汇总差额及原因。')
     const plan=page.locator('.msg-plan-card[data-status="pending"]').last()
-    await plan.waitFor({timeout:20000})
+    await plan.waitFor({timeout:readinessMs})
     assert.match(await plan.innerText(),/0 个子会话/)
     await snapshot('方案确认前')
-    await plan.getByRole('button',{name:'确认执行'}).click()
-    await page.locator('.msg-plan-card[data-status="confirmed"]').last().getByText(/已生成 1 个任务，关联 0 个子会话/).waitFor()
-    await taskRows().first().waitFor({timeout:5000})
+    const confirmed=page.locator('.msg-plan-card[data-status="confirmed"]').last().getByText(/已生成 1 个任务，关联 0 个子会话/)
+    const counter=tasksBlock.locator('.insp-block-head span').getByText('1',{exact:true})
+    const triggered=performance.now()
+    await Promise.all([
+      plan.getByRole('button',{name:'确认执行'}).click(),
+      confirmed.waitFor({timeout:5000}),
+      taskRows().first().waitFor({timeout:5000}),
+      counter.waitFor({timeout:5000})
+    ])
+    const shownMs=Math.round(performance.now()-triggered)
+    assert(shownMs<=5000,'confirmed task/card/counter must be visible within 5 seconds')
     assert.equal(await taskRows().count(),1)
     workId=await taskRows().first().getAttribute('data-task-id')
     assert.ok(workId)
-    await tasksBlock.locator('.insp-block-head span').getByText('1',{exact:true}).waitFor({timeout:5000})
     assert.equal(await tasksBlock.getByText('本会话还没有任务。',{exact:true}).count(),0)
     await snapshot('已确认且任务出现')
-    return {subject,workId}
+    return {subject,workId,shownMs,proposalAcceptedMs:proposed.acceptedMs}
   })
 
   await test('009-07','任务详情仅有一个关闭入口，保持只读','full',async () => {
@@ -267,16 +304,16 @@ export async function run({ page, baseURL, check, snapshot }) {
     await parentAndStatus(subject)
     const directChildren=()=>tasksBlock.evaluate(block=>Number(block.querySelector('[data-child-sessions]')?.getAttribute('data-child-sessions') || 0))
     const before=await directChildren()
-    await sendAndWaitForReply('补充说明：汇总报告采用人民币元。')
-    await page.getByRole('button',{name:'停止',exact:true}).waitFor({state:'hidden',timeout:30000})
+    const supplement=await sendAndWaitForReply('补充说明：汇总报告采用人民币元。')
+    await page.getByRole('button',{name:'停止',exact:true}).waitFor({state:'hidden',timeout:readinessMs})
     assert.equal(await directChildren(),before)
     assert.equal(await tasksBlock.locator('[data-followup-id]').count(),0)
     const finding='发现独立事项：'+branch+'。两份正式记录相差2万元。我授权你创建或复用子会话跟进，请保留原记录。'
-    await send(finding)
-    const sourceMessageId=await messages.and(page.locator('.from-user')).filter({hasText:finding}).getAttribute('data-message-id')
+    const published=await send(finding)
+    const sourceMessageId=published.messageId
     assert(sourceMessageId)
     const relation=tasksBlock.locator('[data-followup-id]').filter({hasText:branch}).first()
-    await relation.waitFor({timeout:30000})
+    await relation.waitFor({timeout:readinessMs})
     await relation.getByRole('button',{name:'跟进任务'}).click()
     const detail=page.getByLabel('任务详情',{exact:true})
     await detail.locator('.task-detail-title').waitFor({timeout:15000})
@@ -295,7 +332,7 @@ export async function run({ page, baseURL, check, snapshot }) {
     assert.equal(await anchored.locator('.msg-text').innerText(),finding)
     assert.equal(await directChildren(),before+1)
     await snapshot('直属分支回到独立事项的确切原文')
-    return {source:subject,sourceMessageId,target:followTarget,task:followTask,childrenBeforeSupplement:before,childrenAfterSupplement:before,childrenAfterFinding:before+1}
+    return {source:subject,sourceMessageId,target:followTarget,task:followTask,childrenBeforeSupplement:before,childrenAfterSupplement:before,childrenAfterFinding:before+1,supplementReply:supplement.replyId,supplementAcceptedMs:supplement.acceptedMs,findingAcceptedMs:published.acceptedMs}
   })
 
   await test('007-01','按层加载上级历史，去重且不改变消息来源，切回本级后清除借阅历史','partial',async () => {
