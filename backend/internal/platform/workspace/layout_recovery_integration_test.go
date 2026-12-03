@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -56,5 +57,53 @@ func TestIntegrationWorkspaceRejectsInvalidRecoveredPathsWithoutLosingExistingOu
 	}
 	if restored, err := policy.TaskArtifactDir(validSession, taskID, "output"); err != nil || restored != relative {
 		t.Fatalf("a corrected record no longer resolves to the original artifact: %q (%v)", restored, err)
+	}
+}
+
+func TestIntegrationWorkspaceRecordedFileStaysReadableAfterRejectedStorageOperations(t *testing.T) {
+	home := t.TempDir()
+	root, err := OpenStorageDir(home, filepath.Join("deliveries", "confirmed"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	const name, contents = "original-receipt.txt", "delivery receipt stays readable"
+	if err := root.WriteFile(name, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if outside, err := OpenStorageDir(home, filepath.Join("..", "different-storage"), true); outside != nil || !errors.Is(err, ErrEscape) {
+		if outside != nil {
+			_ = outside.Close()
+		}
+		t.Fatalf("a storage directory outside the owning root was exposed: %v (%v)", outside, err)
+	}
+	if invalid, err := OpenStorageDir(home, "invalid\x00storage", true); invalid != nil || err == nil {
+		if invalid != nil {
+			_ = invalid.Close()
+		}
+		t.Fatalf("an invalid directory name was treated as a writable storage location: %v (%v)", invalid, err)
+	}
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{".", ErrEscape},
+		{filepath.Join("..", "other.txt"), ErrEscape},
+		{"missing-receipt.txt", os.ErrNotExist},
+	} {
+		if f, err := OpenRegularFile(root, tc.name, root.Name()); f != nil || !errors.Is(err, tc.want) {
+			if f != nil {
+				_ = f.Close()
+			}
+			t.Fatalf("an invalid or missing recorded handle was accepted for %q: %v (%v)", tc.name, f, err)
+		}
+	}
+	f, err := OpenRegularFile(root, name, root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if actual, err := io.ReadAll(f); err != nil || string(actual) != contents {
+		t.Fatalf("rejected storage operations changed the retained file: %q (%v)", actual, err)
 	}
 }
