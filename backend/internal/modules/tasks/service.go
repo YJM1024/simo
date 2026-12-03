@@ -726,7 +726,6 @@ func (m *Module) runAttemptWithDelay(ctx context.Context, id string, attempt int
 	}
 	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	m.emitProgress(ctx, task)
-	m.notifyDependents(ctx, task.ID)
 	m.retriggerEach(ctx, task)
 	if task.WorkflowID != "" {
 		m.reportWorkflowTask(task, coretask.StatusDone, task.Summary)

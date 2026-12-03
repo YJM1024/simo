@@ -2,6 +2,7 @@ package tasks_test
 
 import (
 	"context"
+	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
 	"testing"
 	"time"
@@ -90,6 +91,24 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 			joined, completed, delay, callbackAt.Format(time.RFC3339Nano), callbackDelay,
 			gateReleasedAt.Format(time.RFC3339Nano), completedObservedAt.Format(time.RFC3339Nano))
 	}
+	var prerequisiteDoneEvent, dependentReleaseEvent, dependentRunningEvent int64
+	if err := s.db.QueryRow(s.ctx, `SELECT MIN(id) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.status')='done'`,
+		eventlog.TypeTaskUpdated, batch.Tasks[0].ID).Scan(&prerequisiteDoneEvent); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(s.ctx, `SELECT MIN(id) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.triggerCount')=1`,
+		eventlog.TypeTaskUpdated, batch.Tasks[3].ID).Scan(&dependentReleaseEvent); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(s.ctx, `SELECT MIN(id) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.status')='running'`,
+		eventlog.TypeTaskUpdated, batch.Tasks[3].ID).Scan(&dependentRunningEvent); err != nil {
+		t.Fatal(err)
+	}
+	if prerequisiteDoneEvent == 0 || dependentReleaseEvent == 0 || dependentRunningEvent == 0 ||
+		prerequisiteDoneEvent >= dependentReleaseEvent || dependentReleaseEvent >= dependentRunningEvent {
+		t.Fatalf("event replay ordering lost prerequisite completion before dependent release/start: done=%d release=%d running=%d",
+			prerequisiteDoneEvent, dependentReleaseEvent, dependentRunningEvent)
+	}
 	for _, key := range []string{"前置乙", "前置丙"} {
 		close(gates[key])
 	}
@@ -166,7 +185,9 @@ func TestIntegrationEachDependencyRetriggersOnceWithBothCompletionReceipts(t *te
 	case <-time.After(5 * time.Second):
 		t.Fatal("second source completed during work but did not cause follow-up")
 	}
-	done := s.awaitTask(follow.ID, func(t coretask.Task) bool { return t.Status == "done" && t.Attempt == follow.Attempt+2 && t.EndMessageID != "" })
+	done := s.awaitTask(follow.ID, func(t coretask.Task) bool {
+		return t.Status == "done" && t.Attempt == follow.Attempt+2 && t.EndMessageID != ""
+	})
 	if done.TriggerCount != 2 || done.ReportMessageID == active.ReportMessageID || done.Progress != 100 {
 		t.Fatal(done)
 	}

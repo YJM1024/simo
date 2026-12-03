@@ -199,7 +199,6 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 	}
 	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
 	m.emitProgress(ctx, task)
-	m.notifyDependents(ctx, task.ID)
 	m.retriggerEach(ctx, task)
 	if task.WorkflowID != "" {
 		m.publishWorkflowTaskReport(ctx, task, coretask.StatusDone, task.Summary, result.Report)
@@ -300,6 +299,12 @@ func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq
 	}
 	if err == nil && saved {
 		m.publishTaskCompletion(commitCtx, *task, notice)
+		// Publish the durable completion receipt before releasing dependent work
+		// so event replay always observes the prerequisite's terminal state first.
+		// The remaining step/progress fanout runs after this latency-sensitive path.
+		if task.Status == coretask.StatusDone {
+			m.notifyDependents(commitCtx, task.ID)
+		}
 		return true
 	}
 	return false
