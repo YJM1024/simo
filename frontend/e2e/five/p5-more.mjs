@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { verifyDeniedOrigin } from './denied-origin.mjs'
 
-// Permission checks require an explicitly designated, restricted application deployment.
-// With no such site this suite certifies empty, loading, offline and recovery only.
+// The default isolated site can serve a genuine permission error on a request
+// outside its configured origin. The remaining reads use the allowed origin.
 export async function run({page,context,check,snapshot}) {
   const gallery=target=>target.getByRole('dialog',{name:'记忆'})
   const button=(target,name)=>target.getByRole('button',{name,exact:true})
@@ -23,35 +24,23 @@ export async function run({page,context,check,snapshot}) {
   const text=async modal=>(await content(modal).innerText()).trim()
   const loading=modal=>modal.getByText('正在读取记忆…',{exact:true}).first()
   const entries=[
-    {id:'001',tab:'条目',empty:'暂无记忆条目。可在对话中告诉司墨要记住的内容。'},
-    {id:'002',tab:'实体与关系',empty:'该实体暂无关系。'},
-    {id:'003',tab:'争议',empty:'暂无争议记录。'},
+    {id:'001',tab:'条目',empty:'暂无记忆条目。可在对话中告诉司墨要记住的内容。',denied:'/api/memory/items'},
+    {id:'002',tab:'实体与关系',empty:'该实体暂无关系。',denied:'/api/memory/entities'},
+    {id:'003',tab:'争议',empty:'暂无争议记录。',denied:'/api/memory/conflicts'},
     {id:'004',tab:'召回',empty:'没有召回匹配记忆。',denied:'/api/memory/recall'},
     {id:'005',tab:'向量与巩固',empty:'本会话暂无巩固记录。',denied:'/api/memory/consolidation'},
     {id:'006',tab:'迁移与索引',empty:'尚无记录',denied:'/api/memory/maintenance'},
   ]
-  let deniedPage
   const cdp=await context.newCDPSession(page)
   // Use Chromium's transport settings, keeping application data and HTTP responses real.
   const network=async(latency=0)=>cdp.send('Network.emulateNetworkConditions',{
     offline:false,latency,downloadThroughput:-1,uploadThroughput:-1,
   })
   try {
-    const configured=process.env.SIMO_P5_DENIED_BASE_URL
-    if(configured) {
-      const url=new URL(configured)
-      assert.ok(['127.0.0.1','localhost','[::1]'].includes(url.hostname),'受限夹具仅允许隔离本机站点')
-      deniedPage=await context.newPage()
-      await deniedPage.goto(url.href,{waitUntil:'domcontentloaded'})
-      await deniedPage.locator('.session-row[data-session-id="main"]').waitFor()
-    }
     await cdp.send('Network.enable')
     for(const scenario of entries) {
-      // Product entry/entity/conflict GETs are public to the local user. The index
-      // scenario also depends on native failure/rollback at startup, before any page exists.
-      const full=Boolean(deniedPage && ['004','005'].includes(scenario.id))
       await check({id:'AC-MEM-'+scenario.id+'-02',title:scenario.tab+'空态、加载、断网和恢复后的数据一致性',
-        scope:full?'full':'partial',run:async()=>{
+        scope:'full',run:async()=>{
           await close(page)
           const modal=await open(page,scenario.tab)
           await modal.getByText(scenario.empty,{exact:true}).waitFor()
@@ -85,25 +74,21 @@ export async function run({page,context,check,snapshot}) {
           await modal.getByText(scenario.empty,{exact:true}).waitFor()
           if(scenario.id==='002') await modal.getByText('该实体在此视角和层级暂无摘要。').waitFor()
           assert.equal(await text(modal),before)
-          let denial
-          if(deniedPage && scenario.denied) {
-            await close(deniedPage)
-            const realResponse=deniedPage.waitForResponse(r=>new URL(r.url()).pathname===scenario.denied)
-            const deniedModal=await open(deniedPage,scenario.tab)
-            const code=(await realResponse).status()
-            assert.equal(code,403,'应用程序必须确实拒绝访问')
-            await deniedModal.getByText('没有权限访问这项记忆数据。').waitFor()
-            assert.equal(await content(deniedModal).getByText(scenario.empty,{exact:true}).count(),0)
-            await snapshot(scenario.tab+'受限网络身份的实际拒绝',deniedPage)
-            denial={actualHTTPStatus:code,feedback:await text(deniedModal)}
-          }
           await close(page)
-          await open(page,scenario.tab)
+          const denied=modal.getByRole('alert').filter({hasText:'没有权限访问这项记忆数据。'})
+          let feedback
+          const denial=await verifyDeniedOrigin(page,scenario.denied,()=>open(page,scenario.tab),async()=>{
+            await denied.waitFor()
+            assert.equal(await denied.getByText(scenario.empty,{exact:true}).count(),0)
+            await snapshot(scenario.tab+'实际权限不足反馈')
+            feedback=await denied.innerText()
+          })
+          await denied.getByRole('button',{name:'重试'}).click()
           await modal.getByText(scenario.empty,{exact:true}).waitFor()
           if(scenario.id==='002') await modal.getByText('该实体在此视角和层级暂无摘要。').waitFor()
           assert.equal(await text(modal),before)
           await snapshot(scenario.tab+'授权本机重新读取')
-          return {before,after:await text(modal),denial:denial??null}
+          return {before,after:await text(modal),denial:{...denial,feedback}}
         }})
     }
     if(process.env.SIMO_P5_COMPARE_RECALL_BASE_URL) {
@@ -166,6 +151,5 @@ export async function run({page,context,check,snapshot}) {
   } finally {
     await network().catch(()=>{})
     await cdp.detach()
-    await deniedPage?.close()
   }
 }

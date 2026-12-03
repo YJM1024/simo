@@ -100,7 +100,7 @@ for (const [index,suite] of suites.entries()) {
     if (build[key]) env[key]=build[key]
   }
   if (suite==='p5-ranking') Object.assign(env,{SIMO_RECALL_R2:'0',SIMO_RECALL_VECTOR:'0'})
-  const provider=['p1-progress','p1-content','p2-file','p4-more'].includes(suite)?await startFixture(suite):null
+  const provider=['p1-progress','p1-content','p1-stop','p2-file','p4-more'].includes(suite)?await startFixture(suite):null
   if (provider) Object.assign(env,{SIMO_BASE_URL:provider.url,SIMO_API_KEY:'fixture-only',SIMO_MODEL:'real',SIMO_LLM:'real',SIMO_LLM_MODEL:'local-fixture',
     SIMO_TEST_MODEL:'scripted-loopback',SIMO_PROVIDER:'deepseek',DEEPSEEK_BASE_URL:provider.url,DEEPSEEK_API_KEY:'fixture-only'})
   if (suite==='p2-budget') env.SIMO_TASK_MAX_STEPS='1'

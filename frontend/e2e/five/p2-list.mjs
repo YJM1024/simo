@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 // All observations are taken from visible controls and DOM item identities.
-export async function run({page,context,check,snapshot}) {
+export async function run({page,context,baseURL,check,snapshot}) {
   const pane=page.locator('aside.inspector')
   const rows=page.locator('.session-row')
   const cardRows=pane.locator('button.task-card')
@@ -124,11 +124,38 @@ export async function run({page,context,check,snapshot}) {
     assert.equal(await pane.getByText(title,{exact:true}).count(),0)
     assert.equal(await page.getByRole('dialog',{name:'任务详情'}).count(),0)
     await snapshot('切换会话后的空列表')
+    const foreignDetail='/api/sessions/'+second+'/tasks/'+task
+    const headers={Accept:'application/vnd.simo.task-detail+json, application/json;q=0.5'}
+    const checked=[]
+    for(const route of ['/api/tasks/'+task+'?sessionId='+second,foreignDetail]) {
+      const response=await page.request.get(baseURL+route,{headers})
+      assert.equal(response.status(),404)
+      const result=await response.json()
+      assert.equal(result.error.message,'任务不存在')
+      assert.equal(result.error.code,'task_not_found')
+      checked.push({route,status:response.status(),error:result.error})
+    }
     await select(first)
     await tab('tasks')
-    await cardRows.and(page.locator('[data-task-id="'+task+'"]')).waitFor()
-    return {first,second,task,cardsInSecond:0}
-  })
+    const original=cardRows.and(page.locator('[data-task-id="'+task+'"]'))
+    await original.waitFor()
+    const url=address=>address.pathname==='/api/sessions/'+first+'/tasks/'+task
+    async function missing(route) {
+      const backend=await route.fetch({url:baseURL+foreignDetail,headers:{...route.request().headers(),...headers}})
+      assert.equal(backend.status(),404)
+      await route.fulfill({response:backend})
+    }
+    await page.route(url,missing)
+    try {
+      await original.click()
+      const dialog=page.getByRole('dialog',{name:'任务详情'})
+      await dialog.getByText('任务不存在',{exact:true}).waitFor()
+      assert.equal(await dialog.getByText(title,{exact:true}).count(),0)
+      await snapshot('打开已不可读的任务只显示真实404反馈')
+      await dialog.getByRole('button',{name:'关闭任务详情'}).click()
+    } finally { await page.unroute(url,missing) }
+    return {first,second,task,cardsInSecond:0,checked}
+  },'full')
   await test('001-05','真实浏览器断网，错误态不残留旧任务，点重试后恢复本会话原来的计数',async()=>{
     assert(second && task)
     await select(second)
@@ -191,6 +218,7 @@ export async function run({page,context,check,snapshot}) {
       assert(list,'实际页面没有发出这个会话的任务列表读取')
       assert.equal(list.status,200)
       assert(list.start<=observedAt && list.end>observedAt && list.end-list.start>=2000)
+      await snapshot('同一次在途的真实任务列表响应已渲染')
       return {session:first,task,list:list.url.pathname,status:list.status,started:list.start,visibleLoadingAt:observedAt,
         headersAt:list.end,delayMs:list.end-list.start,loadingShot:slowObservation.interim}
     }})

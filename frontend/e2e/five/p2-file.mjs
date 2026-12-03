@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
+import path from 'node:path'
 import {propose} from './model-fixture.mjs'
 
-export async function run({page,check,snapshot}) {
+export async function run({page,baseURL,check,snapshot,out}) {
   await check({id:'AC-TASK-003-03',scope:'partial',title:'使用本地模型响应，普通用户确认任务与写入后看到一个结束回执、同名公开文件，并下载真实内容',run:async()=>{
     const {id,plan}=await propose(page,'请按三步完成验收台账：1. 汇总输入 2. 核对三项记录 3. 写文件 验收台账.md，供我核对下载。')
     await plan.getByRole('button',{name:'确认执行'}).click()
@@ -17,6 +19,14 @@ export async function run({page,check,snapshot}) {
     assert.equal(await end.count(),1)
     assert.match(await end.innerText(),/结论/)
     assert.match(await end.innerText(),/产物[：:]\s*验收台账\.md/)
+    const start=messages.filter({hasText:'任务开始'})
+    assert.equal(await start.count(),1)
+    const detailResponse=await page.request.get(baseURL+'/api/sessions/'+id+'/tasks/'+task)
+    assert.equal(detailResponse.status(),200)
+    const taskDetail=await detailResponse.json()
+    assert.equal(taskDetail.task.status,'done')
+    assert.equal(taskDetail.task.reportMessageId,await start.getAttribute('data-message-id'))
+    assert.equal(taskDetail.task.endMessageId,await end.getAttribute('data-message-id'))
     const before=await messages.evaluateAll(rows=>rows.map(row=>row.dataset.messageId))
     await snapshot('成功结束的回执列出公开文件名')
     await page.locator('.insp-rail button[data-tab="tasks"]').click()
@@ -36,10 +46,14 @@ export async function run({page,check,snapshot}) {
     await row.getByRole('link',{name:/下载/}).click()
     const dl=await df
     assert.equal(dl.suggestedFilename(),'验收台账.md')
-    assert.match(await readFile(await dl.path(),'utf8'),/三项记录已经核对/)
-    await new Promise(resolve=>setTimeout(resolve,30000))
+    const durablePath=path.join(out,dl.suggestedFilename())
+    await dl.saveAs(durablePath)
+    const bytes=await readFile(durablePath)
+    assert.match(bytes.toString('utf8'),/三项记录已经核对/)
+    await page.getByRole('button',{name:'刷新会话'}).click()
+    await end.waitFor()
     assert.deepEqual(await messages.evaluateAll(rows=>rows.map(item=>item.dataset.messageId)),before)
-    await snapshot('同名台账可下载且三十秒内回执没有重复')
-    return {session:id,task,filename:dl.suggestedFilename(),messageIds:before,observationMs:30000}
+    await snapshot('同名台账可下载且刷新后回执没有重复')
+    return {session:id,task,filename:dl.suggestedFilename(),sha256:createHash('sha256').update(bytes).digest('hex'),messageIds:before}
   }})
 }

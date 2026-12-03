@@ -1,20 +1,19 @@
 name: e2e
 
-# Frontend end-to-end tests (Playwright + system Chrome).
-# Isolated stack: empty SIMO_HOME, port 19201, mock model; never touches live 8787.
+# Product acceptance uses system Chrome and a separate local SIMO_HOME per suite.
 on:
   push:
     branches: [main, master]
     paths:
       - 'frontend/**'
       - 'backend/**'
-      - 'deploy/ci.ps1'
+      - 'deploy/**'
       - '.github/workflows/e2e.yml'
   pull_request:
     paths:
       - 'frontend/**'
       - 'backend/**'
-      - 'deploy/ci.ps1'
+      - 'deploy/**'
       - '.github/workflows/e2e.yml'
   workflow_dispatch:
 
@@ -28,12 +27,19 @@ env:
 
 jobs:
   e2e:
-    name: windows / playwright + system chrome
+    name: windows / ${{ matrix.acceptance }}
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        acceptance: [chrome, portable]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The existing upgrade suite loads a SHA-verified historical data fixture.
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -47,11 +53,9 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Setup pnpm
-        shell: pwsh
-        run: |
-          corepack enable
-          corepack prepare pnpm@latest --activate
-          pnpm --version
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -59,51 +63,51 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install E2E dependencies
+        if: matrix.acceptance == 'chrome'
         working-directory: frontend\e2e
         shell: pwsh
         run: pnpm install --frozen-lockfile --ignore-scripts --node-linker=hoisted
 
-      # Builds frontend (embedded into backend) + simo.exe at .tmp\ci-<GUID>\simo.exe.
-      # Evals/package/docker are skipped: this job only needs a runnable binary.
-      - name: Build web + backend
+      - name: Install native document readers
+        if: matrix.acceptance == 'chrome'
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File deploy\ci.ps1 -SkipEvals -SkipPackage -SkipDocker
+        run: python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx
 
-      - name: Locate built exe
-        id: exe
+      # The separate CI workflow verifies Go and mock evals for the same revision.
+      - name: Build browser acceptance artifact
+        id: build
+        shell: pwsh
+        run: node frontend/e2e/five/build.mjs .tmp/simo-browser-acceptance
+
+      - name: Verify the native portable install, upgrade and rollback
+        if: matrix.acceptance == 'portable'
+        timeout-minutes: 15
+        shell: pwsh
+        run: ./frontend/e2e/five/windows-portable.ps1 -OutDir .tmp/simo-browser-acceptance
+
+      - name: Run all ten domains in system Chrome
+        if: matrix.acceptance == 'chrome'
         shell: pwsh
         run: |
-          $exe = Get-ChildItem .tmp\ci-*\simo.exe | Sort-Object LastWriteTime | Select-Object -Last 1
-          if (-not $exe) { throw 'simo.exe not found under .tmp\ci-*' }
-          "path=$($exe.FullName)" >> $env:GITHUB_OUTPUT
-          Write-Host "E2E_BACKEND_EXE=$($exe.FullName)"
-
-      - name: Run Playwright E2E
-        working-directory: frontend
-        shell: pwsh
-        env:
-          E2E_BACKEND_EXE: ${{ steps.exe.outputs.path }}
-          # windows-latest has Chrome at this path; override here if the image changes.
-          E2E_CHROME: C:\Program Files\Google\Chrome\Application\chrome.exe
-        run: pnpm test:e2e
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $env:CHROME_BIN = $env:SIMO_CHROME
+          node frontend/e2e/five/isolated.mjs .tmp/simo-browser-acceptance/build.json .tmp/simo-browser-acceptance/browser 39291 all
 
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-report
+          name: ${{ matrix.acceptance == 'chrome' && 'e2e-report' || 'portable-acceptance' }}
           path: |
-            frontend/e2e/report/html
-            frontend/e2e/report/results.json
-            frontend/e2e/report/test-results
+            .tmp/simo-browser-acceptance/build.json
+            .tmp/simo-browser-acceptance/browser/
+            .tmp/simo-browser-acceptance/native/portable*.log
+            .tmp/simo-browser-acceptance/native/portable*.json
+            .tmp/simo-browser-acceptance/native/packages/*.sha256
+            .tmp/simo-browser-acceptance/native/packages/*-windows-amd64.zip
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Upload stack logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-stack-logs
-          path: .tmp/e2e-run-*/api.log
-          if-no-files-found: warn
-          retention-days: 7
+          include-hidden-files: true

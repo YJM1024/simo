@@ -6,7 +6,26 @@ export async function startFixture(scenario) {
   const call=(id,name,args)=>({tool_calls:[{index:0,id,type:'function',function:{name,arguments:JSON.stringify(args)}}]})
   const file=scenario==='p4-more'?'季度报告.md':'验收台账.md'
   const grant='我授权你在子会话独立跟进此预算差额。'
+  const streams=new Map()
+  const frame=(payload,finish=null)=>'data: '+JSON.stringify({id:'local-fixture',object:'chat.completion.chunk',
+    model:'local-fixture',choices:[{index:0,delta:payload,finish_reason:finish}]})+'\n\n'
   const server=http.createServer(async(req,res)=>{
+    if(scenario==='p1-stop' && req.method==='GET' && req.url==='/acceptance/streams') {
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(
+        Object.fromEntries([...streams].map(([key,stream])=>[key,{openedAt:stream.openedAt,disconnectedAt:stream.disconnectedAt,released:stream.released}]))))
+      return
+    }
+    if(scenario==='p1-stop' && req.method==='POST' && req.url==='/acceptance/release-survivor') {
+      const stream=streams.get('SURVIVOR')
+      if(!stream || stream.disconnectedAt || stream.released) {
+        res.writeHead(409).end()
+        return
+      }
+      stream.released=true
+      stream.response.end(frame({content:'并行查看继续完成。'})+frame({},'stop')+'data: [DONE]\n\n')
+      res.writeHead(204).end()
+      return
+    }
     if (req.method!=='POST' || req.url!=='/v1/chat/completions') {
       res.writeHead(404).end()
       return
@@ -20,8 +39,20 @@ export async function startFixture(scenario) {
       const {messages}=JSON.parse(raw)
       const system=messages[0]?.content || ''
       const lastTool=messages.filter(message=>message.role==='tool').at(-1)
+      const held=scenario==='p1-stop' && /QA-STOP-(TARGET|SURVIVOR)/.exec(String(messages.at(-1)?.content??''))
       let delta
       if(system.startsWith('判断用户消息')) delta={content:'{}'}
+      else if(held) {
+        const id=held[1]
+        if(streams.has(id)) throw new Error('Duplicate held stream '+id)
+        res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'})
+        const now=()=>performance.timeOrigin+performance.now()
+        const stream={response:res,openedAt:now(),disconnectedAt:null,released:false}
+        streams.set(id,stream)
+        res.on('close',()=>{ if(!stream.released) stream.disconnectedAt=now() })
+        res.write(frame({role:'assistant'})+frame({content:'@@CATEGORY: consultation\n已开始本次流式查看。'}))
+        return
+      }
       else if(scenario==='p1-content' && messages.at(-1)?.role==='user' && messages.at(-1).content.includes('请发一张回执表单')) {
         delta=call('request_delivery_receipt','actions_invoke',{name:'chat.send_card',args:{
           fallbackText:'请填写回执上的签收人。',schema:{
@@ -40,8 +71,6 @@ export async function startFixture(scenario) {
       else delta=call('one_progress_finding','follow_up',{issueKey:'预算差额',title:'预算差额核验',
         summary:'执行当前预算核对时发现一处差额，需要独立核验凭证。',grantQuote:grant})
       res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'})
-      const frame=(payload,finish=null)=>'data: '+JSON.stringify({id:'local-fixture',object:'chat.completion.chunk',
-        model:'local-fixture',choices:[{index:0,delta:payload,finish_reason:finish}]})+'\n\n'
       res.end(frame({role:'assistant'})+frame(delta)+frame({},delta.tool_calls?'tool_calls':'stop')+'data: [DONE]\n\n')
     } catch {
       if(!res.headersSent) res.writeHead(400)
@@ -50,7 +79,10 @@ export async function startFixture(scenario) {
   })
   await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
   return {url:'http://127.0.0.1:'+server.address().port+'/v1',
-    close:()=>new Promise(resolve=>server.close(resolve))}
+    close:()=>new Promise(resolve=>{
+      server.close(resolve)
+      server.closeAllConnections()
+    })}
 }
 
 export async function propose(page,request) {

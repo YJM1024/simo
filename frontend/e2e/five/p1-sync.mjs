@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 const composer = tab => tab.getByRole('textbox', { name: '消息输入框' })
 const mode = tab => tab.getByRole('button', { name: /^切换发送方式/ })
@@ -53,6 +55,14 @@ async function setMode(tab, useShift) {
 export async function run({ page, context, baseURL, check, snapshot }) {
   const stamp = Date.now().toString(36)
   const marker = label => label + ' ' + stamp
+  const firstUnreadFrame=new Map()
+  page.on('websocket',socket=>socket.on('framereceived',event=>{
+    let frame
+    try { frame=JSON.parse(String(event.payload)) } catch { return }
+    if(frame.type==='session_unread' && typeof frame.data?.sessionId==='string' && !firstUnreadFrame.has(frame.data.sessionId)) {
+      firstUnreadFrame.set(frame.data.sessionId,Date.now())
+    }
+  }))
   const first = await newSession(page, marker('午后问候'))
   const second = await newSession(page, marker('傍晚问候'))
   const peer = await context.newPage()
@@ -65,7 +75,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
   peer.setDefaultTimeout(5000)
   other.setDefaultTimeout(5000)
 
-  async function unreadCycle(label, crossTab) {
+  async function unreadCycle(label, crossTab, verify) {
     // A separate source session starts the work. Neither the sender nor either observing tab has visited B.
     // Watching a reply finish after leaving B is insufficient: its assistant row may already be read.
     await select(other, second)
@@ -88,12 +98,14 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     assert.equal(added.length, 1)
     const background = added[0]
     await unread(page, background).waitFor({ timeout: 5000 })
+    assert.equal(await unread(page,background).count(),1)
     for (const tab of [page, peer]) assert.equal(await active(tab, first).count(), 1)
     assert.equal(await active(other, second).count(), 1)
     assert.equal(await unread(page, first).count(), 0, 'The unrelated foreground session should stay read')
     await snapshot('后台工作会话出现未读-' + label)
     const reader = crossTab ? peer : page
     await row(reader, background).waitFor()
+    const readWrite = verify==='cursor' ? reader.waitForResponse(response=>response.request().method()==='POST' && new URL(response.url()).pathname==='/api/sessions/'+background+'/read') : null
     const at = Date.now()
     await select(reader, background)
     await active(page, background).waitFor({ timeout: 500 })
@@ -103,10 +115,22 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       .filter({ hasText: /任务开始|任务结束/ }).first()
     await workMessage.waitFor()
     const observed = (await workMessage.innerText()).slice(0, 170)
+    let cursor
+    if(readWrite) {
+      assert.equal((await readWrite).status(),200)
+      const id=await workMessage.getAttribute('data-message-id')
+      const archive=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+      try {
+        cursor=archive.prepare(`SELECT c.last_read_at AS readAt,m.at AS messageAt,c.last_read_message_id AS lastID
+          FROM session_read_cursors c JOIN messages m ON m.session_id=c.session_id WHERE c.session_id=? AND m.id=?`).get(background,id)
+      } finally { archive.close() }
+      assert(cursor?.lastID && cursor.readAt>=cursor.messageAt)
+    }
     await page.reload()
     await row(page, background).waitFor()
     assert.equal(await unread(page, background).count(), 0, 'The new child should remain read after reload')
-    return { message: label, foreground: first, source: second, background, readMs, observed }
+    await snapshot('刷新后未读点仍已清除-'+label)
+    return { message: label, foreground: first, source: second, background, readMs, observed, cursor }
   }
 
   try {
@@ -180,11 +204,26 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       return { draft, mode: await mode(page).getAttribute('aria-pressed') }
     } })
 
-    await check({ id: 'AC-CONV-006-01', title: '两种偏好分别验证 Enter、Shift/Ctrl/Command+Enter 的实际发送或换行', scope: 'partial', run: async () => {
+    await check({ id: 'AC-CONV-006-01', title: '两种发送偏好的八组按键、请求数和刷新持久化', scope: 'full', run: async () => {
       await select(page, first)
+      await page.evaluate(() => {
+        const probe=[]
+        Object.defineProperty(window,'composerKeyRequests',{value:probe,configurable:true})
+        document.addEventListener('keydown',event=>{
+          if (event.key==='Enter' && event.target?.closest('.composer')) probe.push({kind:'key',ms:performance.now()})
+        },true)
+        const fetch=window.fetch
+        window.fetch=(resource,init)=>{
+          const url=new URL(resource instanceof Request ? resource.url : resource,location.href)
+          if(url.pathname==='/api/chat' && (init?.method || resource?.method)==='POST') probe.push({kind:'request',ms:performance.now()})
+          return fetch.call(window,resource,init)
+        }
+      })
       const outcomes = []
       for (const shiftMode of [false, true]) {
         await setMode(page, shiftMode)
+        assert.equal(await mode(page).getAttribute('aria-pressed'),String(shiftMode))
+        assert.equal(await page.evaluate(()=>localStorage.getItem('simo.composer.sendMode')),shiftMode?'shift-enter':'enter')
         for (const key of ['Enter', 'Shift+Enter', 'Control+Enter', 'Meta+Enter']) {
           const text = marker((shiftMode ? '乙' : '甲') + '方问候 ' + key)
           const sends = key === (shiftMode ? 'Shift+Enter' : 'Enter') || ['Control+Enter', 'Meta+Enter'].includes(key)
@@ -201,8 +240,23 @@ export async function run({ page, context, baseURL, check, snapshot }) {
           outcomes.push({ shiftMode, key, sends })
         }
       }
-      await snapshot('两种偏好的快捷键')
-      return { outcomes }
+      const events=await page.evaluate(()=>window.composerKeyRequests)
+      const keyEvents=events.flatMap((event,index)=>event.kind==='key'?[index]:[])
+      assert.equal(keyEvents.length,outcomes.length)
+      for (const [index,outcome] of outcomes.entries()) {
+        const start=keyEvents[index]
+        const requests=events.slice(start+1,keyEvents[index+1]).filter(event=>event.kind==='request')
+        assert.equal(requests.length,outcome.sends?1:0,outcome.key)
+        if (requests.length) {
+          outcome.requestMs=requests[0].ms-events[start].ms
+          assert(outcome.requestMs<=100,outcome.key+' did not dispatch within 100 ms')
+        }
+      }
+      await page.reload()
+      await page.locator('.composer button[aria-pressed="true"]').waitFor()
+      assert.equal(await page.evaluate(()=>localStorage.getItem('simo.composer.sendMode')),'shift-enter')
+      await snapshot('两种快捷键验证后刷新保持发送偏好')
+      return { outcomes, storedAfterReload:'shift-enter' }
     } })
 
     await check({ id: 'AC-CONV-006-02', title: '中文组合输入时 Enter 不发消息，离线发送保留原文、联网可重发', scope: 'partial', run: async () => {
@@ -249,6 +303,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       await page.getByRole('button', { name: '停止', exact: true }).waitFor({ state: 'hidden' })
       assert.equal(await composer(page).inputValue(), '')
       await composer(page).fill(marker('可以继续输入'))
+      await page.getByRole('button', { name: '发送', exact: true }).and(page.locator('button:enabled')).waitFor()
       assert(await page.getByRole('button', { name: '发送', exact: true }).isEnabled())
       await snapshot('停止后可继续输入')
       await composer(page).fill('')
@@ -278,9 +333,45 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       return { recoveredMessage: gap, copies: await userMessage(page, gap).count() }
     } })
 
-    await check({ id: 'AC-SYNC-004-01', title: '后台会话收到消息后显示未读，点进后清除，刷新仍为已读', scope: 'partial', run: () => unreadCycle(marker('后台未读消息一'), false) })
+    await check({ id: 'AC-SYNC-004-01', title: '后台会话的实际 WebSocket 帧触发未读，进入后清除且刷新仍已读', scope: 'full', run: async()=>{
+      for (const tab of [page,peer,other]) await select(tab,first)
+      await unread(page,second).waitFor({state:'hidden'})
+      await page.evaluate(id=>{
+        window.observedUnreadAt=undefined
+        const watch=new MutationObserver(()=>{
+          if (document.querySelector('.session-row[data-session-id="'+id+'"] .session-unread')) {
+            window.observedUnreadAt=Date.now()
+            watch.disconnect()
+          }
+        })
+        watch.observe(document.body,{childList:true,subtree:true,attributes:true})
+      },second)
+      firstUnreadFrame.delete(second)
+      // A legitimate chat request leaves every visible participant in the foreground session.
+      const response=await page.request.post(baseURL+'/api/chat',{data:{sessionId:second,text:marker('后台会话收到问候')}})
+      assert(response.ok())
+      await unread(page,second).waitFor({timeout:5000})
+      assert.equal(await unread(page,second).count(),1)
+      assert.equal(await unread(page,first).count(),0)
+      const markedAt=await page.evaluate(()=>window.observedUnreadAt)
+      const frameAt=firstUnreadFrame.get(second)
+      assert(Number.isFinite(markedAt)&&Number.isFinite(frameAt),'Recorded unread marker and its live WebSocket frame must both exist')
+      const markedMs=markedAt-frameAt
+      assert(markedMs>=0&&markedMs<=500,'Unread marker appeared '+markedMs+' ms after the live frame')
+      await snapshot('后台会话实际收到未读帧')
+      const start=Date.now()
+      await select(page,second)
+      await unread(page,second).waitFor({state:'hidden',timeout:500})
+      const clearMs=Date.now()-start
+      assert(clearMs<=500)
+      await page.reload()
+      await row(page,second).waitFor()
+      assert.equal(await unread(page,second).count(),0)
+      await snapshot('进入和刷新均保持同一会话已读')
+      return {second,first,markedMs,clearMs}
+    } })
     await check({ id: 'AC-SYNC-004-02', title: '另一标签阅读后，本页未读点同步清除，刷新仍清除', scope: 'partial', run: () => unreadCycle(marker('后台未读消息二'), true) })
-    await check({ id: 'AC-SYNC-004-03', title: '所有浏览器停留在别处，后台工作子会话有新消息，进入后可观察读游标变化', scope: 'partial', run: () => unreadCycle(marker('后台未读消息三'), false) })
+    await check({ id: 'AC-SYNC-004-03', title: '点击后台未读会话后核对真实读游标前进到消息时间，刷新不反弹', scope: 'full', run: () => unreadCycle(marker('后台未读消息三'), false, 'cursor') })
 
     await check({ id: 'AC-CONV-007-01', title: '从实际派生的会话加载上级历史，另一标签同步显示同一条来源消息且没有重复', scope: 'partial', run: async () => {
       await select(page, first)
