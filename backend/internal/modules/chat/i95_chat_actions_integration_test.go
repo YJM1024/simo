@@ -199,6 +199,35 @@ func TestIntegrationI95ActionCatalogueAndSessionChangesThroughDedicatedReaders(t
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.action')='session.rename'", 1, eventlog.TypeActionExecuted)
 }
 
+func TestIntegrationWorkflowActionPreservesItsTypedPlan(t *testing.T) {
+	m, mux := generationSite(t)
+	owner := i95ChatSession(t, mux, "main", "Typed workflow owner")
+	start := "/api/actions/workflow.start"
+	open := func(plan any) string {
+		t.Helper()
+		request := map[string]any{"sessionId": owner, "title": "Typed workflow", "plan": plan}
+		response := fiveHTTP(t, mux, "POST", start, request, 409)
+		return stringArg(sol30ErrorCode(t, response, "APPROVAL_REQUIRED"), "approvalId")
+	}
+	approve := func(id string) map[string]any {
+		t.Helper()
+		return i95ChatObjectAction(t, mux, "permission.approve", map[string]any{"id": id, "sessionId": owner, "decision": "allow_once"})
+	}
+	invalid := open(`{"title":`)
+	failed := approve(invalid)
+	if failed["approvalId"] != invalid || !strings.Contains(stringArg(failed, "result"), "无法解析工作流计划") {
+		t.Fatalf("invalid plan produced the wrong approval result: %v", failed)
+	}
+	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM workflows WHERE session_id=?", 0, owner)
+	id := open(map[string]any{"title": "Nested title", "tasks": []map[string]string{{"title": "Typed input task"}}})
+	result := approve(id)
+	if result["approvalId"] != id {
+		t.Fatalf("typed plan did not keep its approval identity: %v", result)
+	}
+	assertDeliveryCount(t, m, "SELECT count(*) FROM workflows w JOIN tasks t ON t.workflow_id=w.id WHERE w.session_id=? AND w.title=? AND t.title=?",
+		1, owner, "Typed workflow", "Typed input task")
+}
+
 func TestIntegrationI95ActionPermissionWorkflowAndTaskLifecycle(t *testing.T) {
 	m, mux := generationSite(t)
 	owner := i95ChatSession(t, mux, "main", "Workflow owner")

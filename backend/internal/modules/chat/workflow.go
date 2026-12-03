@@ -9,6 +9,52 @@ import (
 	coretask "simo/internal/core/task"
 )
 
+func workflowActionInput(sessionID string, args map[string]any) (coretask.NewWorkflow, error) {
+	var raw []byte
+	switch value := args["plan"].(type) {
+	case nil:
+	case string:
+		// Earlier action callers could supply descriptive text with a separate title.
+		trimmed := strings.TrimSpace(value)
+		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			raw = []byte(value)
+		}
+	case map[string]any:
+		var err error
+		raw, err = json.Marshal(value)
+		if err != nil {
+			return coretask.NewWorkflow{}, err
+		}
+	default:
+		return coretask.NewWorkflow{}, fmt.Errorf("plan 必须是 JSON 对象或文本")
+	}
+	var plan struct {
+		Title string
+		Tasks []coretask.NewWorkflowTask
+	}
+	if len(raw) != 0 {
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			return coretask.NewWorkflow{}, fmt.Errorf("无法解析工作流计划: %w", err)
+		}
+	}
+	title := strings.TrimSpace(stringArg(args, "title"))
+	if title == "" {
+		title = strings.TrimSpace(plan.Title)
+	}
+	if title == "" {
+		title = "动作启动的工作流"
+	}
+	if plan.Tasks == nil {
+		plan.Tasks = []coretask.NewWorkflowTask{{Key: "main", Title: title}}
+	}
+	for i := range plan.Tasks {
+		if strings.TrimSpace(plan.Tasks[i].Key) == "" {
+			plan.Tasks[i].Key = fmt.Sprintf("task-%d", i+1)
+		}
+	}
+	return coretask.NewWorkflow{SessionID: sessionID, Title: title, PlanJSON: string(raw), Tasks: plan.Tasks}, nil
+}
+
 func isWorkflowIntent(text string) bool {
 	lower := strings.ToLower(text)
 	if strings.Contains(lower, "mock:workflow") || strings.Contains(lower, "mock:stall") ||

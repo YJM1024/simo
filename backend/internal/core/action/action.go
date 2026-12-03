@@ -81,7 +81,7 @@ func build() []Definition {
 		def("workflow.pause", "POST /api/workflows/{id}/pause", "R2", "暂停工作流", false, "id"),
 		def("workflow.resume", "POST /api/workflows/{id}/resume", "R2", "恢复工作流", false, "id"),
 		def("workflow.cancel", "POST /api/workflows/{id}/cancel", "R2", "取消工作流", false, "id"),
-		def("workflow.start", "POST /api/actions/{name}", "R3", "启动一个新工作流", false, "plan"),
+		def("workflow.start", "POST /api/actions/{name}", "R3", "启动一个新工作流，plan 使用包含 title 和 tasks 的 JSON 格式", false, "plan"),
 		def("workflow.runtime", "GET /api/workflows/{id}/runtime", "R0", "读取工作流运行时状态", true, "id"),
 		def("schedule.list", "GET /api/schedules", "R0", "列出定时任务", true, ""),
 		def("schedule.get", "GET /api/schedules/{id}", "R0", "读取定时任务", true, "id"),

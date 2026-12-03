@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	coretask "simo/internal/core/task"
 )
 
 func TestIntegrationP9CLIUsesTheOperatorPermissionContract(t *testing.T) {
@@ -109,6 +112,54 @@ func TestIntegrationP9CLIUsesTheOperatorPermissionContract(t *testing.T) {
 		map[string]any{"parentId": "main", "title": "Private filesystem review", "draft": false}, 201)).Session.ID
 	if owner == "" || owner == "main" {
 		t.Fatalf("invalid file owner session %q", owner)
+	}
+	run("permission", "set", "--session", owner, "--sandbox", "workspace-write", "--approval", "ask", "--json").require(t, 0, "permission.set")
+	const plan = `{"title":"Approved ledger workflow","sessionId":"main","tasks":[
+		{"key":"inspect","title":"Inspect local ledger","payload":"Review the approved sample"},
+		{"key":"summarize","title":"Summarize ledger findings","dependsOn":["inspect"]}]}`
+	workflowList := "/api/workflows?sessionId=" + owner
+	queue := run("workflow", "start", "--session", owner, "--plan", plan, "--json")
+	queue.require(t, 3, "APPROVAL_REQUIRED")
+	var receipt struct{ Error struct{ ApprovalID string } }
+	if err := json.Unmarshal([]byte(queue.stdout), &receipt); err != nil || receipt.Error.ApprovalID == "" {
+		t.Fatalf("CLI did not return the original approval identity: %s (%v)", queue.stdout, err)
+	}
+	approvalID := receipt.Error.ApprovalID
+	approvalURL := "/api/approvals/" + approvalID + "?sessionId=" + owner
+	original := i95Decode[struct {
+		Approval struct{ ID, Status, Args string }
+	}](t, i95HTTP(t, site, "GET", approvalURL, nil, 200)).Approval
+	args := i95Decode[struct{ SessionID, Plan string }](t, []byte(original.Args))
+	if original.ID != approvalID || original.Status != "pending" || args.SessionID != owner || args.Plan != plan {
+		t.Fatalf("approval did not retain the caller's exact plan and session: %+v", original)
+	}
+	listWorkflows := func(path string) []coretask.Workflow {
+		t.Helper()
+		return i95Decode[struct{ Workflows []coretask.Workflow }](t, i95HTTP(t, site, "GET", path, nil, 200)).Workflows
+	}
+	if list := listWorkflows(workflowList); len(list) != 0 {
+		t.Fatalf("the workflow executed before the user's decision: %+v", list)
+	}
+	decision := run("permission", "approve", "--id", approvalID, "--session", owner, "--json")
+	decision.require(t, 0, "allow_once")
+	resultWorkflow := i95Decode[struct {
+		Data struct{ ApprovalID, Result string }
+	}](t, []byte(decision.stdout)).Data
+	workflow := i95Decode[coretask.Workflow](t, []byte(resultWorkflow.Result))
+	list := listWorkflows(workflowList)
+	if resultWorkflow.ApprovalID != approvalID || workflow.ID == "" || len(list) != 1 || list[0].ID != workflow.ID ||
+		workflow.SessionID != owner || workflow.Title != "Approved ledger workflow" || workflow.PlanJSON != plan ||
+		len(workflow.Tasks) != 2 || len(list[0].Tasks) != 2 {
+		t.Fatalf("approval did not create the selected workflow once: receipt=%+v, workflow=%+v, durable=%+v", resultWorkflow, workflow, list)
+	}
+	first, second := workflow.Tasks[0], workflow.Tasks[1]
+	if first.Title != "Inspect local ledger" || first.Payload != "Review the approved sample" ||
+		second.Title != "Summarize ledger findings" || !slices.Equal(second.DependsOn, []string{first.ID}) ||
+		!slices.Equal(list[0].Tasks[1].DependsOn, second.DependsOn) {
+		t.Fatalf("workflow receipt and persisted steps lost the approved plan: first=%+v second=%+v", first, second)
+	}
+	if list := listWorkflows("/api/workflows?sessionId=main"); len(list) != 0 {
+		t.Fatalf("plan JSON changed the operator-selected workflow session: %+v", list)
 	}
 	files := p4Site{app: site.app, t: t}
 	const filename = "owner-quarterly-note.md"

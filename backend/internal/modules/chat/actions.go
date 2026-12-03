@@ -427,14 +427,11 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 		if svc == nil {
 			return nil, &actionError{Code: "ACTION_UNSUPPORTED", Message: "工作流不可用", Status: http.StatusNotImplemented}
 		}
-		title := stringArg(args, "title")
-		if title == "" {
-			title = "动作启动的工作流"
+		input, err := workflowActionInput(sessionID, args)
+		if err != nil {
+			return nil, &actionError{Code: "INVALID_ACTION_ARGS", Message: err.Error(), Status: http.StatusBadRequest}
 		}
-		return svc.CreateWorkflow(ctx, coretask.NewWorkflow{
-			SessionID: sessionID, Title: title,
-			Tasks: []coretask.NewWorkflowTask{{Key: "main", Title: title}},
-		})
+		return svc.CreateWorkflow(ctx, input)
 	case "workflow.list":
 		if svc, ok := m.workflowService(), true; ok && svc != nil {
 			return svc.ListWorkflows(ctx, sessionID)
