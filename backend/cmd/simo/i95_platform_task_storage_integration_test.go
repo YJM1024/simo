@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +20,12 @@ import (
 )
 
 func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testing.T) {
+	waitLimit := 8 * time.Second
+	if runtime.GOOS == "windows" {
+		// Hosted Windows runners can spend longer in durable SQLite startup
+		// or claim writes under concurrent I/O. Keep the same bounded barrier.
+		waitLimit = 45 * time.Second
+	}
 	for _, fault := range []string{"blocked report directory", "blocked task directory", "metadata insert", "end receipt identity", "end notice"} {
 		t.Run(fault, func(t *testing.T) {
 			started, finish := make(chan struct{}), make(chan struct{})
@@ -35,11 +43,40 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 				i95ModelEvents(w, `{"choices":[{"delta":{"content":"已核准 C-42 对账结果"}}]}`, "[DONE]")
 			}))
 			i95WorkflowService(t, site).StartDelay = 0
+			requested := time.Now()
 			item := i95StartTask(t, site, "读取已核准对账记录")
 			select {
 			case <-started:
-			case <-time.After(8 * time.Second):
-				t.Fatal("worker did not open actual model stream")
+				t.Logf("native model handshake after %s for %s (calls=%d)", time.Since(requested), item.ID, calls.Load())
+			case <-time.After(waitLimit):
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				var status, waiting, failure string
+				var attempt int
+				err := site.db.QueryRow(ctx, "SELECT status,attempt,waiting_reason,fail_reason FROM tasks WHERE id=?", item.ID).
+					Scan(&status, &attempt, &waiting, &failure)
+				t.Fatalf("no native model handshake after %s: task=%s status=%q attempt=%d waiting=%q failure=%q modelCalls=%d lookup=%v",
+					time.Since(requested), item.ID, status, attempt, waiting, failure, calls.Load(), err)
+			}
+			path := "/api/sessions/main/tasks/" + item.ID
+			awaitReport := func(transition string, since time.Time, ready func(coretask.Task) bool) coretask.Task {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), waitLimit)
+				defer cancel()
+				var last coretask.Task
+				defer func() {
+					t.Logf("%s after %s: task=%s status=%q attempt=%d waiting=%q failure=%q endMessageId=%q modelCalls=%d",
+						transition, time.Since(since), item.ID, last.Status, last.Attempt, last.WaitingReason, last.FailReason, last.EndMessageID, calls.Load())
+				}()
+				i95AwaitWithin(t, transition, waitLimit, func() bool {
+					code, body, err := i95HTTPCall(ctx, site, http.MethodGet, path, nil)
+					if err != nil || code != http.StatusOK {
+						t.Fatalf("reading task during %s returned %d (%v): %s", transition, code, err, body)
+					}
+					last = i95Decode[struct{ Task coretask.Task }](t, body).Task
+					return ready(last)
+				})
+				return last
 			}
 			dir := i95TaskArtifactArea(t, site, []string{"main"}, item.ID, "_internal")
 			original := ""
@@ -68,8 +105,9 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 					t.Fatal(err)
 				}
 			}
+			released := time.Now()
 			close(finish)
-			failed := i95ReadTask(t, site, item.ID, func(task coretask.Task) bool {
+			failed := awaitReport("durable publication failure", released, func(task coretask.Task) bool {
 				return task.Status == coretask.StatusFailed && task.EndMessageID != ""
 			})
 			if failed.Attempt != 1 || !strings.Contains(failed.FailReason, "保存任务报告失败") || calls.Load() != 1 {
@@ -106,9 +144,21 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 			if err := os.WriteFile(orphan, []byte("未登记的上次写入"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			path := "/api/sessions/main/tasks/" + item.ID
-			i95HTTP(t, site, "POST", path+"/retry", nil, 200)
-			done := i95ReadTask(t, site, item.ID, func(task coretask.Task) bool { return task.Status == coretask.StatusDone && task.EndMessageID != "" })
+			retriedAt := time.Now()
+			retryCtx, cancelRetry := context.WithTimeout(t.Context(), waitLimit)
+			code, body, err := i95HTTPCall(retryCtx, site, http.MethodPost, path+"/retry", nil)
+			cancelRetry()
+			if err != nil || code != http.StatusOK {
+				t.Fatalf("retry failed after %s on %s: HTTP %d (%v): %s", time.Since(retriedAt), item.ID, code, err, body)
+			}
+			retried := i95Decode[struct{ Task coretask.Task }](t, body).Task
+			t.Logf("accepted retry after %s: task=%s status=%q attempt=%d", time.Since(retriedAt), retried.ID, retried.Status, retried.Attempt)
+			if retried.ID != item.ID || retried.Attempt != 2 || retried.Status != coretask.StatusQueued {
+				t.Fatalf("retry did not admit the next attempt for the same task: %+v", retried)
+			}
+			done := awaitReport("durable retry completion", retriedAt, func(task coretask.Task) bool {
+				return task.Status == coretask.StatusDone && task.EndMessageID != ""
+			})
 			if done.Attempt != 2 || done.EndMessageID == failed.EndMessageID || calls.Load() != 2 {
 				t.Fatalf("repaired report did not commit in a new attempt: %+v / %d", done, calls.Load())
 			}
