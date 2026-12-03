@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	coretask "simo/internal/core/task"
 	"simo/internal/modules/tasks"
 	"simo/internal/platform/config"
+	platformlog "simo/internal/platform/log"
 	"simo/internal/platform/sqlite"
 )
 
@@ -32,12 +34,17 @@ func i95ExecSQL(t *testing.T, db *sqlite.DB, statement string, values ...any) {
 
 func i95TaskModelSite(t *testing.T, model http.Handler) i95LiveSite {
 	t.Helper()
+	return i95TaskModelSiteWithLogger(t, model, platformlog.Discard())
+}
+
+func i95TaskModelSiteWithLogger(t *testing.T, model http.Handler, logger *slog.Logger) i95LiveSite {
+	t.Helper()
 	server := httptest.NewServer(model)
 	t.Cleanup(server.Close)
 	cfg := i95IsolatedConfig(t)
 	cfg.ModelMode = config.ModelReal
 	cfg.LLM.APIKey, cfg.LLM.BaseURL, cfg.LLM.Model = "local-task-fixture", server.URL+"/v1", "offline-report"
-	return i95OpenSite(t, cfg)
+	return i95OpenSiteWithLogger(t, cfg, logger)
 }
 
 func i95StartTask(t *testing.T, site i95LiveSite, title string) coretask.Task {
@@ -780,17 +787,27 @@ func i95WorkflowHTTP(t *testing.T, site i95LiveSite, id string) coretask.Workflo
 }
 
 func TestIntegrationRecoveredWorkflowQuarantinesUnknownEffectsWithoutReplayingNativeWork(t *testing.T) {
+	began := time.Now()
 	var calls atomic.Int32
+	var enteredAt, flushedAt atomic.Int64
 	started := make(chan struct{})
-	first := i95TaskModelSite(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var initialLog i95LogCapture
+	fixtureDone := t.Context().Done()
+	first := i95TaskModelSiteWithLogger(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) != 1 {
 			http.Error(w, "unexpected replay", http.StatusServiceUnavailable)
 			return
 		}
+		enteredAt.Store(int64(time.Since(began)))
 		i95ModelEvents(w, `{"choices":[{"delta":{"reasoning_content":"对照待签字的订单"}}]}`)
+		flushedAt.Store(int64(time.Since(began)))
 		close(started)
-		<-r.Context().Done()
-	}))
+		select {
+		case <-r.Context().Done():
+		case <-fixtureDone:
+		}
+	}), slog.New(slog.NewTextHandler(&initialLog, nil)))
+	creationStarted := time.Now()
 	workflow, err := i95WorkflowService(t, first).CreateWorkflow(t.Context(), coretask.NewWorkflow{
 		SessionID: "main", Title: "核对待签字订单", Tasks: []coretask.NewWorkflowTask{
 			{Key: "source", Title: "源材料校对"},
@@ -800,11 +817,20 @@ func TestIntegrationRecoveredWorkflowQuarantinesUnknownEffectsWithoutReplayingNa
 	if err != nil || len(workflow.Tasks) != 2 {
 		t.Fatalf("workflow admission = %+v / %v", workflow, err)
 	}
+	admittedAt := time.Since(began)
+	t.Logf("workflow admitted: workflow=%s source=%s dependent=%s elapsed=%s", workflow.ID,
+		workflow.Tasks[0].ID, workflow.Tasks[1].ID, time.Since(creationStarted))
 	select {
 	case <-started:
 	case <-time.After(8 * time.Second):
-		t.Fatal("source did not reach real model dispatch")
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		status, view, readErr := i95HTTPCall(ctx, first, http.MethodGet, "/api/workflows/"+workflow.ID, nil)
+		t.Fatalf("source did not reach real model dispatch: requests=%d entered=%s flushed=%s initial_admission=%s workflow_http=%d read_error=%v body=%s\nstartup logs:\n%s",
+			calls.Load(), time.Duration(enteredAt.Load()), time.Duration(flushedAt.Load()), admittedAt, status, readErr, view, initialLog.snapshot())
 	}
+	t.Logf("real source model request: requests=%d entered=%s flushed=%s admitted=%s", calls.Load(),
+		time.Duration(enteredAt.Load()), time.Duration(flushedAt.Load()), admittedAt)
 	source := i95WorkflowHTTP(t, first, workflow.ID).Tasks[0]
 	if source.Status != coretask.StatusRunning || source.ReportMessageID == "" {
 		t.Fatalf("source has no pre-restart commitment: %+v", source)
