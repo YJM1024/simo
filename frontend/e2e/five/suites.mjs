@@ -7,7 +7,7 @@ export const standardSuites={
 }
 
 export const additionalSuites={
-  p1:['p1-persistence','p1-batch','p1-task-states','p1-resilience','p1-navigation','p1-counts','p1-progress','p1-search','p1-content','p1-tasks-ui','p1-stop','p1-wire'],
+  p1:['p1-persistence','p1-batch','p1-task-states','p1-resilience','p1-navigation','p1-counts','p1-ancestor','p1-progress','p1-search','p1-content','p1-tasks-ui','p1-stop','p1-wire','p1-queues'],
   p2:['p2-cancel-window','p2-budget','p2-file','p2-list','p2-lifecycle','p2-states','p2-recovery'],
   p3:['p3-more'],p4:['p4-more','p4-paths'],p5:['p5-more','p5-upgrade'],
 }

@@ -113,7 +113,9 @@ for (const [index,suite] of suites.entries()) {
   }
   if (suite==='p5-ranking') Object.assign(env,{SIMO_RECALL_R2:'0',SIMO_RECALL_VECTOR:'0'})
   const modelFixture=suite==='p2-recovery-restart'?'p2-recovery':suite
-  const provider=['p1-progress','p1-content','p1-stop','p1-wire','p2-file','p2-recovery','p4-more','p8','p9'].includes(modelFixture)?await startFixture(modelFixture):null
+  const productURL='http://'+address
+  const provider=['p1-progress','p1-content','p1-stop','p1-wire','p1-queues','p2-file','p2-recovery','p4-more','p8','p9'].includes(modelFixture)
+    ?await startFixture(modelFixture,suite==='p1-stop'?productURL:undefined):null
   if (provider && suite!=='p8') Object.assign(env,{SIMO_BASE_URL:provider.url,SIMO_API_KEY:'fixture-only',SIMO_MODEL:'real',SIMO_LLM:'real',SIMO_LLM_MODEL:'local-fixture',
     SIMO_TEST_MODEL:'scripted-loopback',SIMO_PROVIDER:'deepseek',DEEPSEEK_BASE_URL:provider.url,DEEPSEEK_API_KEY:'fixture-only'})
   if (suite==='p8') fs.writeFileSync(path.join(home,'config.local.json'),JSON.stringify({llm:'real',provider:'deepseek',baseURL:provider.url,apiKey:'fixture-only',model:'local-fixture'}),{mode:0o600})
@@ -157,7 +159,7 @@ for (const [index,suite] of suites.entries()) {
     }
     const moduleName=restart?initialSuite:suite==='p5-ranking'?'p5-more':suite.startsWith('p5-r')?'p5':suite
     const child=spawn(process.execPath,[runner,'--domains',domain,'--suite',moduleName,
-      '--base','http://'+address,'--out',dir,'--build',path.resolve(buildFile)],{env,stdio:'inherit'})
+      '--base',provider?.browserURL??productURL,'--out',dir,'--build',path.resolve(buildFile)],{env,stdio:'inherit'})
     const [code]=await once(child,'exit')
     summary.exit=code
     const report=JSON.parse(fs.readFileSync(path.join(dir,'report.json'),'utf8'))

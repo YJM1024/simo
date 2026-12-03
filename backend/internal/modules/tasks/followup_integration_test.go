@@ -230,10 +230,51 @@ func TestIntegrationFollowupsProgressAndRollback(t *testing.T) {
 	if err != nil || dup.ID != f.ID {
 		t.Fatalf("%+v %v", dup, err)
 	}
-	r.EventID = "new-event"
-	if _, err = s.tasks.ProposeFollowup(s.ctx, r); err == nil {
+	late := r
+	late.EventID = "new-event"
+	if _, err = s.tasks.ProposeFollowup(s.ctx, late); err == nil {
 		t.Fatal("new event accepted on terminal task")
 	}
+	if err := s.tasks.Stop(s.ctx); err != nil {
+		t.Fatal(err)
+	}
+	database := s.db.Path()
+	if err := s.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := sqlite.Open(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	workers := tasks.New(store.New(reopened), eventlog.New(store.New(reopened)), nil, nil)
+	const parallel = 8
+	var group sync.WaitGroup
+	proposals := make([]coretask.Followup, parallel)
+	replayErrors := make([]error, parallel)
+	for index := range proposals {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			proposals[index], replayErrors[index] = workers.ProposeFollowup(s.ctx, r)
+		}()
+	}
+	group.Wait()
+	for index, proposal := range proposals {
+		if replayErrors[index] != nil || proposal != f {
+			t.Fatalf("progress replay %d after reopening SQLite changed the durable relation: %+v / %v", index, proposal, replayErrors[index])
+		}
+	}
+	var children, work, inputs int
+	err = reopened.QueryRow(s.ctx, `SELECT
+		(SELECT count(*) FROM sessions WHERE parent_id=?),
+		(SELECT count(*) FROM tasks WHERE session_id=?),
+		(SELECT count(*) FROM session_followup_inputs WHERE followup_id=?)`, parent, f.ChildSessionID, f.ID).
+		Scan(&children, &work, &inputs)
+	if err != nil || children != 1 || work != 1 || inputs != 1 {
+		t.Fatalf("replayed progress produced duplicate durable side effects: children=%d tasks=%d inputs=%d / %v", children, work, inputs, err)
+	}
+	t.Logf("eight concurrent progress replays after database reopen reused relation=%s child=%s task=%s exactly once", f.ID, f.ChildSessionID, f.TaskID)
 }
 
 func TestIntegrationFollowupsUpgradeLegacyTaskDatabase(t *testing.T) {

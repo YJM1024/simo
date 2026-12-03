@@ -1,18 +1,31 @@
 // Local scripted replies for the executable's normal model transport. No external model or credentials.
 import http from 'node:http'
+import {watchBrowserStops} from './stop-clock.mjs'
 
-export async function startFixture(scenario) {
+export async function startFixture(scenario,browserTarget) {
   const summary='已核对三个输入项目，结论已存入公开台账。'
   const call=(id,name,args)=>({tool_calls:[{index:0,id,type:'function',function:{name,arguments:JSON.stringify(args)}}]})
   const file=scenario==='p4-more'?'季度报告.md':'验收台账.md'
   const grant='我授权你在子会话独立跟进此预算差额。'
   const streams=new Map()
+  const clock=()=>performance.timeOrigin+performance.now()
+  const stops=[]
   let observedFollowup
+  let followupReceipts=[]
+  let childExecutions=0
   const frame=(payload,finish=null)=>'data: '+JSON.stringify({id:'local-fixture',object:'chat.completion.chunk',
     model:'local-fixture',choices:[{index:0,delta:payload,finish_reason:finish}]})+'\n\n'
   const server=http.createServer(async(req,res)=>{
     if(scenario==='p1-progress' && req.method==='GET' && req.url==='/acceptance/followup-context') {
       res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(observedFollowup??null))
+      return
+    }
+    if(scenario==='p1-progress' && req.method==='GET' && req.url==='/acceptance/followup-replays') {
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({followupReceipts,childExecutions}))
+      return
+    }
+    if(scenario==='p1-stop' && req.method==='GET' && req.url==='/acceptance/stops') {
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(stops))
       return
     }
     if(scenario==='p1-stop' && req.method==='GET' && req.url==='/acceptance/streams') {
@@ -45,16 +58,17 @@ export async function startFixture(scenario) {
       const system=messages[0]?.content || ''
       const lastTool=messages.filter(message=>message.role==='tool').at(-1)
       const held=['p1-stop','p1-wire'].includes(scenario) && /QA-STOP-(TARGET|SURVIVOR)/.exec(String(messages.at(-1)?.content??''))
+      const prerequisite=scenario==='p1-queues' && system.includes('任务执行器') &&
+        /QA-PREREQ-([a-z0-9-]+)/.exec(messages.find(message=>message.role==='user')?.content??'')
       let delta
       if(system.startsWith('判断用户消息')) delta={content:'{}'}
-      else if(held || scenario==='p2-recovery' && system.includes('任务执行器')) {
-        const id=held?.[1] || 'RECOVERY-TASK-'+streams.size
+      else if(held || prerequisite || scenario==='p2-recovery' && system.includes('任务执行器')) {
+        const id=held?.[1] || prerequisite?.[1] || 'RECOVERY-TASK-'+streams.size
         if(streams.has(id)) throw new Error('Duplicate held stream '+id)
         res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'})
-        const now=()=>performance.timeOrigin+performance.now()
-        const stream={response:res,openedAt:now(),disconnectedAt:null,released:false}
+        const stream={response:res,openedAt:clock(),disconnectedAt:null,released:false}
         streams.set(id,stream)
-        res.on('close',()=>{ if(!stream.released) stream.disconnectedAt=now() })
+        res.on('close',()=>{ if(!stream.released) stream.disconnectedAt=clock() })
         res.write(frame({role:'assistant'})+frame({content:'@@CATEGORY: consultation\n已开始本次流式查看。'}))
         return
       }
@@ -68,11 +82,13 @@ export async function startFixture(scenario) {
         }})
       }
       else if(!system.includes('任务执行器')) delta={content:'已收到工作请求。'}
+      else if(scenario==='p1-queues') delta={content:'已归并本次明确提供的验收输入。'}
       else if(['p2-file','p4-more'].includes(scenario)) delta=lastTool?.content?.includes('OK:')
         ? {content:summary}
         : call('one_authorized_file','write',{file_path:file,content:'# '+file.slice(0,-3)+'\n三项记录已经核对。'})
       else if(system.includes('本次授权的输入为当前跟进任务')) {
         if(scenario==='p1-progress') {
+          childExecutions++
           const prompt=messages.map(message=>String(message.content??'')).join('\n')
           observedFollowup={scopeInstruction:system.includes('额外的数据与操作需单独获得授权'),
             hasApprovedEvidence:prompt.includes('执行当前预算核对时发现一处差额，需要独立核验凭证。'),
@@ -81,9 +97,20 @@ export async function startFixture(scenario) {
         }
         delta={content:'凭证独立核查已完成。'}
       }
-      else if(lastTool) delta={content:'原任务继续并已核对其余记录。'}
-      else delta=call('one_progress_finding','follow_up',{issueKey:'预算差额',title:'预算差额核验',
-        summary:'执行当前预算核对时发现一处差额，需要独立核验凭证。',grantQuote:grant})
+      else if(lastTool) {
+        if(scenario==='p1-progress') followupReceipts=messages.filter(message=>message.role==='tool')
+          .map(message=>({toolCallId:message.tool_call_id,content:message.content}))
+        delta={content:'原任务继续并已核对其余记录。'}
+      }
+      else {
+        const finding={issueKey:'预算差额',title:'预算差额核验',
+          summary:'执行当前预算核对时发现一处差额，需要独立核验凭证。',grantQuote:grant}
+        delta=call('one_progress_finding','follow_up',finding)
+        if(scenario==='p1-progress') {
+          const [repeat]=call('same_progress_finding','follow_up',finding).tool_calls
+          delta.tool_calls.push({...repeat,index:1})
+        }
+      }
       res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'})
       res.end(frame({role:'assistant'})+frame(delta)+frame({},delta.tool_calls?'tool_calls':'stop')+'data: [DONE]\n\n')
     } catch {
@@ -92,11 +119,13 @@ export async function startFixture(scenario) {
     }
   })
   await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+  const browser=browserTarget?await watchBrowserStops(browserTarget,clock,entry=>stops.push(entry)):null
   return {url:'http://127.0.0.1:'+server.address().port+'/v1',
-    close:()=>new Promise(resolve=>{
+    browserURL:browser?.url,
+    close:()=>Promise.all([browser?.close(),new Promise(resolve=>{
       server.close(resolve)
       server.closeAllConnections()
-    })}
+    })])}
 }
 
 export async function propose(page,request) {

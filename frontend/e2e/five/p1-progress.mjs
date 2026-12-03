@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import path from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
 import {propose} from './model-fixture.mjs'
 
 export async function run({page,baseURL,check,snapshot}) {
@@ -98,5 +100,40 @@ export async function run({page,baseURL,check,snapshot}) {
     await result.getByText(/凭证独立核查已完成/).waitFor()
     await snapshot('原生子负责人按授权线索交付，来源关系可查')
     return {ownerAgentId,sourceInputId,sourceSession,parentTask,branch,childTask,receiptIDs:receipts.map(message=>message.id),deniedOutsideScope:denied.status()}
+  }})
+  await check({id:'AC-CONV-011-03',scope:'partial',title:'同一步执行真实收到两次完全相同的跟进报告，回执一致且只有一份子任务和结果',run:async()=>{
+    assert(handoff)
+    const {sourceSession,parentTask,branch,childTask,relation}=handoff
+    const fixture=new URL('/acceptance/followup-replays',process.env.SIMO_BASE_URL)
+    const response=await page.request.get(fixture.href)
+    assert.equal(response.status(),200)
+    const {followupReceipts,childExecutions}=await response.json()
+    assert.deepEqual(followupReceipts.map(item=>item.toolCallId),['one_progress_finding','same_progress_finding'])
+    assert.equal(followupReceipts[0].content,followupReceipts[1].content)
+    assert.doesNotMatch(followupReceipts[0].content,/^Error:/)
+    assert.equal(childExecutions,1)
+    const store=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+    let links, result
+    try {
+      links=store.prepare('SELECT id,event_key,child_session_id,task_id FROM session_followups WHERE source_task_id=?').all(parentTask)
+      assert.equal(links.length,1)
+      assert.equal(links[0].id,relation)
+      assert.equal(links[0].child_session_id,branch)
+      assert.equal(links[0].task_id,childTask)
+      const {childCount}=store.prepare('SELECT count(*) AS childCount FROM sessions WHERE parent_id=?').get(sourceSession)
+      assert.equal(childCount,1)
+      const {taskCount}=store.prepare('SELECT count(*) AS taskCount FROM tasks WHERE session_id=?').get(branch)
+      assert.equal(taskCount,1)
+      result=store.prepare("SELECT id FROM messages WHERE session_id=? AND task_id=? AND text LIKE '任务结束%'").all(branch,childTask)
+      assert.equal(result.length,1)
+    } finally { store.close() }
+    await page.reload()
+    await page.locator('.session-row[data-session-id="'+branch+'"] .session-title').click()
+    const visible=page.locator('.conversation-scroll article.msg[data-message-id="'+result[0].id+'"]')
+    await visible.waitFor()
+    assert.equal(await visible.count(),1)
+    await snapshot('同一跟进进度事件重报后只保留原子任务和回执')
+    return {relation,sourceSession,parentTask,childSession:branch,childTask,eventKey:links[0].event_key,
+      childExecutions,endMessageId:result[0].id,toolCallIds:followupReceipts.map(item=>item.toolCallId)}
   }})
 }
