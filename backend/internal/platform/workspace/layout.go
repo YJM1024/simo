@@ -68,6 +68,9 @@ func (p *Policy) TaskArtifactDir(sessionPath []string, taskID, area string) (str
 	if err != nil {
 		return "", err
 	}
+	if !filepath.IsLocal(relative) {
+		return "", ErrEscape
+	}
 	if _, err := checkedPath(filepath.Join(p.Artifacts, relative)); err != nil {
 		return "", err
 	}

@@ -61,7 +61,7 @@ func TestIntegrationI95ProjectionTurnApprovalTransactionRemainsRetryableAfterTas
 	if receipt["status"] != "approved" || receipt["decision"] != "allow_once" || receipt["decidedBy"] != "task_confirmation" {
 		t.Fatalf("user cannot recover the original approval receipt: %v", receipt)
 	}
-	published := fiveHTTP(t, mux, "GET", base+"/files?kind=workspace", nil, 200)["files"].([]any)
+	published := fiveHTTP(t, mux, "GET", base+"/files?kind=artifact", nil, 200)["files"].([]any)
 	if len(published) != 1 || published[0].(map[string]any)["name"] != output ||
 		generationHTTP(t, mux, published[0].(map[string]any)["downloadUrl"].(string)).Body.String() != contents {
 		t.Fatalf("confirmation duplicated or lost its output: %v", published)

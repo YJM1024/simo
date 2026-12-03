@@ -63,7 +63,7 @@ func TestIntegrationI95ProjectionTurnApprovalReadFailurePreservesPriorPublicatio
 			}
 			verifyFiles := func() {
 				t.Helper()
-				items := fiveHTTP(t, mux, "GET", base+"/files?kind=workspace", nil, 200)["files"].([]any)
+				items := fiveHTTP(t, mux, "GET", base+"/files?kind=artifact", nil, 200)["files"].([]any)
 				if len(items) != 1 || items[0].(map[string]any)["name"] != firstFile ||
 					generationHTTP(t, mux, items[0].(map[string]any)["downloadUrl"].(string)).Body.String() != "first credited receipt" {
 					t.Fatalf("the prior approved output was lost or duplicated: %v", items)
