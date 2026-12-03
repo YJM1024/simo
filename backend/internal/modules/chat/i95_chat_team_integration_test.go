@@ -198,6 +198,57 @@ func TestIntegrationI95TeamDeliveryRechecksTargetAndClaimAtAdmission(t *testing.
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM turns WHERE session_id=?", 1, target)
 }
 
+func TestIntegrationI95TeamRosterReadFailsClosedAndRecoversAfterSQLiteRepair(t *testing.T) {
+	m, mux := generationSite(t)
+	lead := i95ChatSession(t, mux, "main", "Review team status")
+	created := i95ChatObjectAction(t, mux, "team.create", map[string]any{
+		"sessionId": lead, "name": "Quarterly review",
+		"members": []any{map[string]any{"role": "reviewer", "name": "Evidence reviewer"}},
+	})
+	teamID := stringArg(sol30Object(t, created["team"]), "id")
+	member := sol30Object(t, i95ChatItems(t, created["members"], 1)[0])
+	memberID := stringArg(member, "id")
+	if teamID == "" || memberID == "" {
+		t.Fatalf("team create did not persist its roster: %v", created)
+	}
+
+	// The roster endpoint must not expose a cached/partial member list while its
+	// SQLite source is unavailable, and should recover after storage is restored.
+	i95ChatExec(t, m, "ALTER TABLE team_members RENAME TO unavailable_team_members")
+	failed := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 500)
+	if failed["ok"] != false || failed["code"] != "internal" {
+		t.Fatalf("unavailable roster returned the wrong error: %v", failed)
+	}
+	if _, leaked := failed["members"]; leaked {
+		t.Fatalf("unreadable roster returned partial members: %v", failed)
+	}
+	i95ChatExec(t, m, "ALTER TABLE unavailable_team_members RENAME TO team_members")
+	read := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 200)
+	if read["total"] != float64(1) || stringArg(sol30Object(t, i95ChatItems(t, read["members"], 1)[0]), "id") != memberID {
+		t.Fatalf("restored roster did not return its committed member: %v", read)
+	}
+
+	// A row that cannot be decoded as its stored timestamp is also rejected as
+	// one failed projection; repairing the value restores the same member.
+	createdAt, ok := member["createdAt"].(float64)
+	if !ok {
+		t.Fatalf("fixture member has no durable creation time: %v", member)
+	}
+	i95ChatExec(t, m, "UPDATE team_members SET created_at='unreadable' WHERE id=?", memberID)
+	failed = fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 500)
+	if failed["ok"] != false || failed["code"] != "internal" {
+		t.Fatalf("undecodable roster returned the wrong error: %v", failed)
+	}
+	if _, leaked := failed["members"]; leaked {
+		t.Fatalf("undecodable roster row returned partial members: %v", failed)
+	}
+	i95ChatExec(t, m, "UPDATE team_members SET created_at=? WHERE id=?", int64(createdAt), memberID)
+	read = fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 200)
+	if read["total"] != float64(1) || stringArg(sol30Object(t, i95ChatItems(t, read["members"], 1)[0]), "id") != memberID {
+		t.Fatalf("repaired roster did not return its committed member: %v", read)
+	}
+}
+
 func TestIntegrationI95TeamTemplateInheritanceAndOwnerRoundTrip(t *testing.T) {
 	m, mux := generationSite(t)
 	lead := i95ChatSession(t, mux, "main", "Quality review lead")

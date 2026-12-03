@@ -166,7 +166,10 @@ func TestIntegrationP6TeamRosterMembersIsolationTriggersAndBoardReload(t *testin
 	i95ChatExec(t, m, "ALTER TABLE team_messages RENAME TO p6_team_messages_unavailable")
 	fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId="+lead, nil, http.StatusInternalServerError)
 	i95ChatExec(t, m, "ALTER TABLE p6_team_messages_unavailable RENAME TO team_messages")
-	fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId=main", nil, http.StatusForbidden)
+	denied := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId=main", nil, http.StatusForbidden)
+	if denied["messages"] != nil || denied["total"] != nil {
+		t.Fatalf("outsider received a partial internal-message projection: %v", denied)
+	}
 	fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId=missing-session", nil, http.StatusForbidden)
 	fiveHTTP(t, mux, "GET", "/api/teams/missing-team/messages?sessionId="+lead, nil, http.StatusForbidden)
 	fiveHTTP(t, mux, "POST", "/api/actions/team.messages", map[string]any{"id": teamID, "sessionId": "main"}, http.StatusForbidden)
@@ -184,6 +187,12 @@ func TestIntegrationP6TeamRosterMembersIsolationTriggersAndBoardReload(t *testin
 		t.Fatalf("revoked member write either leaked an error or changed internal messages: count=%d err=%v", messageCount, err)
 	}
 	i95ChatExec(t, m, "UPDATE team_members SET status='active' WHERE team_id=? AND session_id=?", teamID, from)
+	memberThread := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId="+from, nil, http.StatusOK)
+	memberMessages := i95ChatItems(t, memberThread["messages"], 1)
+	message := sol30Object(t, memberMessages[0])
+	if memberThread["total"] != float64(1) || stringArg(sol30Object(t, message["payload"]), "content") != "P6 private review" {
+		t.Fatalf("restored active member did not regain the committed team message: %v", memberThread)
+	}
 	i95ChatExec(t, m, "UPDATE sessions SET archived=1 WHERE id=?", to)
 	fiveHTTP(t, mux, http.MethodPost, "/api/actions/team.trigger.fire", map[string]any{
 		"sessionId": lead, "id": trigger["id"], "artifactId": "p6-archived-target", "summary": "must not deliver",
