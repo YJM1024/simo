@@ -559,9 +559,9 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 	case "team.trigger.fire":
 		return m.fireTeamTrigger(ctx, stringArg(args, "id"), stringArg(args, "artifactId"), stringArg(args, "summary"))
 	case "team.deliverables":
-		return m.teamDeliverables(ctx, stringArg(args, "id")), nil
+		return m.teamDeliverables(ctx, stringArg(args, "id"))
 	case "team.triggers":
-		return m.teamTriggers(ctx, stringArg(args, "id")), nil
+		return m.teamTriggers(ctx, stringArg(args, "id"))
 	case "team.message.send":
 		fromSessionID := stringArg(args, "fromSessionId")
 		// MCP/session tools execute with a server-established session context.

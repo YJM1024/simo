@@ -39,24 +39,29 @@ func (m *Module) teamForSession(ctx context.Context, sessionID string) (map[stri
 	if err != nil {
 		return nil, nil, err
 	}
-	members := m.teamMembers(ctx, teamID)
+	members, err := m.teamMembers(ctx, teamID)
+	if err != nil {
+		return nil, nil, err
+	}
 	return map[string]any{"id": teamID, "name": name, "leadSessionId": lead,
 		"status": statusValue, "createdAt": createdAt, "updatedAt": updatedAt}, members, nil
 }
 
-func (m *Module) teamMembers(ctx context.Context, teamID string) []map[string]any {
+func (m *Module) teamMembers(ctx context.Context, teamID string) ([]map[string]any, error) {
 	rows, err := m.store.Query(ctx, `SELECT m.id,m.session_id,m.role_key,m.role_type,m.agent_id,m.status,m.created_at,
 		COALESCE(s.title,'') FROM team_members m LEFT JOIN sessions s ON s.id=m.session_id
 		WHERE m.team_id=? ORDER BY m.created_at ASC`, teamID)
 	if err != nil {
-		return []map[string]any{}
+		return nil, err
 	}
 	defer rows.Close()
 	out := make([]map[string]any, 0, 8)
 	for rows.Next() {
 		var id, sessionID, roleKey, roleType, agentID, statusValue, title string
 		var createdAt int64
-		if rows.Scan(&id, &sessionID, &roleKey, &roleType, &agentID, &statusValue, &createdAt, &title) == nil {
+		if err := rows.Scan(&id, &sessionID, &roleKey, &roleType, &agentID, &statusValue, &createdAt, &title); err != nil {
+			return nil, err
+		} else {
 			name := title
 			if strings.TrimSpace(name) == "" {
 				if agent, ok := coreagent.Find(strings.TrimPrefix(agentID, "agent:")); ok {
@@ -68,7 +73,7 @@ func (m *Module) teamMembers(ctx context.Context, teamID string) []map[string]an
 				"createdAt": createdAt})
 		}
 	}
-	return out
+	return out, rows.Err()
 }
 
 func (m *Module) handleSessionTeam(w http.ResponseWriter, r *http.Request) {
@@ -92,22 +97,39 @@ func (m *Module) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteErrorCode(w, http.StatusNotFound, "team_not_found", "团队不存在")
 		return
 	}
-	members := m.teamMembers(r.Context(), teamID)
+	members, err := m.teamMembers(r.Context(), teamID)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队成员失败")
+		return
+	}
 	var template any
 	if templateID != "" {
 		template, _ = m.templateView(r.Context(), templateID)
+	}
+	deliverables, err := m.teamDeliverables(r.Context(), teamID)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队交付物失败")
+		return
+	}
+	triggers, err := m.teamTriggers(r.Context(), teamID)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队触发器失败")
+		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "team": map[string]any{
 		"id": teamID, "name": name, "leadSessionId": lead, "status": statusValue,
 		"templateId": templateID, "templateVersion": templateVersion,
 		"createdAt": createdAt, "updatedAt": updatedAt}, "template": template, "members": members,
-		"deliverables": m.teamDeliverables(r.Context(), teamID),
-		"triggers":     m.teamTriggers(r.Context(), teamID)})
+		"deliverables": deliverables, "triggers": triggers})
 }
 
 func (m *Module) handleTeamMembers(w http.ResponseWriter, r *http.Request) {
 	teamID := strings.TrimSpace(r.PathValue("id"))
-	members := m.teamMembers(r.Context(), teamID)
+	members, err := m.teamMembers(r.Context(), teamID)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队成员失败")
+		return
+	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "total": len(members)})
 }
 
@@ -213,8 +235,11 @@ func (m *Module) createTeam(ctx context.Context, leadSessionID, name string, mem
 		m.emitInternal(ctx, "team.member.added", map[string]any{"teamId": teamID, "sessionId": child.ID, "agentId": agentID})
 	}
 	m.emitInternal(ctx, "team.created", map[string]any{"teamId": teamID, "leadSessionId": leadSessionID, "sessionId": leadSessionID})
-	return map[string]any{"id": teamID, "name": name, "leadSessionId": leadSessionID, "status": "active", "createdAt": now, "updatedAt": now},
-		m.teamMembers(ctx, teamID), nil
+	teamMembers, err := m.teamMembers(ctx, teamID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return map[string]any{"id": teamID, "name": name, "leadSessionId": leadSessionID, "status": "active", "createdAt": now, "updatedAt": now}, teamMembers, nil
 }
 
 func (m *Module) dispatchTeamTasks(ctx context.Context, callerSessionID, teamID, mutationID, goal string, rawAssignments []map[string]any) (any, error) {
@@ -552,7 +577,11 @@ func (m *Module) createTeamFromTemplate(ctx context.Context, leadSessionID, temp
 		m.emitInternal(ctx, "team.member.added", map[string]any{"teamId": teamID, "sessionId": child.ID,
 			"agentId": agentID, "roleType": roleType})
 	}
-	return team, m.teamMembers(ctx, teamID), nil
+	teamMembers, err := m.teamMembers(ctx, teamID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return team, teamMembers, nil
 }
 
 func (m *Module) setTeamOwner(ctx context.Context, teamID, sessionID, agentID string) error {
@@ -774,54 +803,66 @@ func replayTeamTrigger(id string) map[string]any {
 }
 
 func (m *Module) handleTeamDeliverables(w http.ResponseWriter, r *http.Request) {
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true,
-		"deliverables": m.teamDeliverables(r.Context(), strings.TrimSpace(r.PathValue("id")))})
+	deliverables, err := m.teamDeliverables(r.Context(), strings.TrimSpace(r.PathValue("id")))
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队交付物失败")
+		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deliverables": deliverables})
 }
 
 func (m *Module) handleTeamTriggers(w http.ResponseWriter, r *http.Request) {
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true,
-		"triggers": m.teamTriggers(r.Context(), strings.TrimSpace(r.PathValue("id")))})
+	triggers, err := m.teamTriggers(r.Context(), strings.TrimSpace(r.PathValue("id")))
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队触发器失败")
+		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "triggers": triggers})
 }
 
-func (m *Module) teamDeliverables(ctx context.Context, teamID string) []map[string]any {
+func (m *Module) teamDeliverables(ctx context.Context, teamID string) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, 8)
 	rows, err := m.store.Query(ctx, `SELECT id,from_member_id,to_member_id,kind,artifact_id,ref_path,summary,status,created_at
 		FROM team_deliverables WHERE team_id=? ORDER BY created_at DESC LIMIT 100`, teamID)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, from, to, kind, artifactID, refPath, summary, statusValue string
 		var createdAt int64
-		if rows.Scan(&id, &from, &to, &kind, &artifactID, &refPath, &summary, &statusValue, &createdAt) == nil {
+		if err := rows.Scan(&id, &from, &to, &kind, &artifactID, &refPath, &summary, &statusValue, &createdAt); err != nil {
+			return nil, err
+		} else {
 			out = append(out, map[string]any{"id": id, "fromMemberId": from, "toMemberId": to,
 				"kind": kind, "artifactId": artifactID, "refPath": refPath, "summary": summary,
 				"status": statusValue, "createdAt": createdAt})
 		}
 	}
-	return out
+	return out, rows.Err()
 }
 
-func (m *Module) teamTriggers(ctx context.Context, teamID string) []map[string]any {
+func (m *Module) teamTriggers(ctx context.Context, teamID string) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, 8)
 	rows, err := m.store.Query(ctx, `SELECT id,from_member_id,to_member_id,on_event,status,retry_count,max_retries,idempotency_key,created_at
 		FROM team_triggers WHERE team_id=? ORDER BY created_at DESC LIMIT 100`, teamID)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, from, to, onEvent, statusValue, idempotencyKey string
 		var retryCount, maxRetries int
 		var createdAt int64
-		if rows.Scan(&id, &from, &to, &onEvent, &statusValue, &retryCount, &maxRetries, &idempotencyKey, &createdAt) == nil {
+		if err := rows.Scan(&id, &from, &to, &onEvent, &statusValue, &retryCount, &maxRetries, &idempotencyKey, &createdAt); err != nil {
+			return nil, err
+		} else {
 			out = append(out, map[string]any{"id": id, "fromMemberId": from, "toMemberId": to,
 				"onEvent": onEvent, "status": statusValue, "retryCount": retryCount,
 				"maxRetries": maxRetries, "idempotencyKey": idempotencyKey, "createdAt": createdAt})
 		}
 	}
-	return out
+	return out, rows.Err()
 }
 
 var _ coresession.Session

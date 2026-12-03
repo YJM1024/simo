@@ -45,14 +45,36 @@ func TestUnitP6TeamMembersUseSessionTitleThenCanonicalAgentName(t *testing.T) {
 		AddRow("m1", "child-1", "reviewer", "generic", "agent:reviewer", "active", 1, "  ").
 		AddRow("m2", "child-2", "engineer", "generic", "agent:unknown", "active", 2, "Engineer").
 		AddRow("m3", "child-3", "other", "generic", "agent:unknown", "active", 3, ""))
-	members := f.m.teamMembers(t.Context(), "team-1")
+	members, err := f.m.teamMembers(t.Context(), "team-1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(members) != 3 || members[0]["name"] != "审校" || members[1]["name"] != "Engineer" || members[2]["name"] != "" {
 		t.Fatalf("member title fallback = %+v", members)
 	}
 	f.sql.ExpectQuery("FROM team_members m LEFT JOIN sessions").WithArgs("broken").WillReturnError(errors.New("query unavailable"))
-	if got := f.m.teamMembers(t.Context(), "broken"); len(got) != 0 {
-		t.Fatalf("failed member listing exposed partial data: %+v", got)
+	if got, err := f.m.teamMembers(t.Context(), "broken"); err == nil || got != nil {
+		t.Fatalf("failed member listing should preserve the storage error, got=%+v err=%v", got, err)
 	}
+}
+
+func TestUnitP6TeamReadHelpersPreserveStorageFailures(t *testing.T) {
+	t.Run("deliverables", func(t *testing.T) {
+		f := unitLoop(t)
+		cause := errors.New("deliverables unavailable")
+		f.sql.ExpectQuery("FROM team_deliverables WHERE team_id").WithArgs("team-1").WillReturnError(cause)
+		if rows, err := f.m.teamDeliverables(t.Context(), "team-1"); !errors.Is(err, cause) || rows != nil {
+			t.Fatalf("deliverable query error was hidden: rows=%v err=%v", rows, err)
+		}
+	})
+	t.Run("triggers", func(t *testing.T) {
+		f := unitLoop(t)
+		cause := errors.New("triggers unavailable")
+		f.sql.ExpectQuery("FROM team_triggers WHERE team_id").WithArgs("team-1").WillReturnError(cause)
+		if rows, err := f.m.teamTriggers(t.Context(), "team-1"); !errors.Is(err, cause) || rows != nil {
+			t.Fatalf("trigger query error was hidden: rows=%v err=%v", rows, err)
+		}
+	})
 }
 
 type p6CaptureTeamBatch struct {

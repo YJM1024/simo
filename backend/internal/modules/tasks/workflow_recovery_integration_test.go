@@ -473,3 +473,105 @@ func TestIntegrationWorkflowAutomaticRetryFailureKeepsOriginalAttempt(t *testing
 	default:
 	}
 }
+
+func TestIntegrationWorkflowFailureReleasesExecutionSlotForIndependentWork(t *testing.T) {
+	t.Setenv("SIMO_MAX_CONCURRENCY", "1")
+	t.Setenv("SIMO_WORKFLOW_CONCURRENCY", "1")
+	started := make(chan coretask.ExecutionRequest, 8)
+	s := newTaskSite(t, executionFunc(func(_ context.Context, request coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
+		started <- request
+		if request.Task.Title == "Failing member" {
+			return coretask.ExecutionResult{}, errors.New("member executor failed")
+		}
+		return coretask.ExecutionResult{Summary: "独立成员已完成", Report: "独立任务完成。", Steps: 1}, nil
+	}))
+	wf, err := s.tasks.CreateWorkflow(s.ctx, coretask.NewWorkflow{
+		SessionID: s.child("失败后释放执行槽"),
+		Tasks: []coretask.NewWorkflowTask{
+			{Key: "failure", Title: "Failing member"},
+			{Key: "independent", Title: "Independent member"},
+		},
+	})
+	if err != nil || len(wf.Tasks) != 2 {
+		t.Fatalf("create independent workflow members: %+v err=%v", wf, err)
+	}
+	waitAttempt := func(wantTask string, wantAttempt int) coretask.ExecutionRequest {
+		t.Helper()
+		select {
+		case request := <-started:
+			if request.Task.ID != wantTask || request.Task.Attempt != wantAttempt {
+				t.Fatalf("execution slot order: got task=%s attempt=%d, want task=%s attempt=%d", request.Task.ID, request.Task.Attempt, wantTask, wantAttempt)
+			}
+			return request
+		case <-time.After(15 * time.Second):
+			t.Fatalf("timed out waiting for task %s attempt %d; failed work did not release the execution slot", wantTask, wantAttempt)
+			return coretask.ExecutionRequest{}
+		}
+	}
+	waitAttempt(wf.Tasks[0].ID, 1)
+	waitAttempt(wf.Tasks[0].ID, 2)
+	waitAttempt(wf.Tasks[0].ID, 3)
+	waitAttempt(wf.Tasks[1].ID, 1)
+	failed := s.awaitTask(wf.Tasks[0].ID, func(task coretask.Task) bool { return task.Status == coretask.StatusFailed })
+	done := s.awaitTask(wf.Tasks[1].ID, func(task coretask.Task) bool { return task.Status == coretask.StatusDone })
+	if failed.Attempt != 3 || failed.FailReason == "" || done.Progress != 100 {
+		t.Fatalf("terminal workflow task states: failed=%+v done=%+v", failed, done)
+	}
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+	var workflow coretask.Workflow
+	for {
+		workflow, err = s.tasks.GetWorkflow(s.ctx, wf.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if workflow.Status == "failed" {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatalf("workflow did not close after the failed and independent tasks became terminal: %+v", workflow)
+		}
+	}
+	if len(workflow.Tasks) != 2 {
+		t.Fatalf("workflow lost tasks after releasing the execution slot: %+v", workflow)
+	}
+	if err := s.tasks.Stop(s.ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIntegrationWorkflowCreationRejectsMissingScopeAndOversizedBatches(t *testing.T) {
+	s := newTaskSite(t, executionFunc(func(context.Context, coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
+		return coretask.ExecutionResult{Summary: "unused"}, nil
+	}))
+	tooMany := make([]coretask.NewWorkflowTask, 13) // The public workflow limit is twelve tasks.
+	for index := range tooMany {
+		tooMany[index] = coretask.NewWorkflowTask{Key: fmt.Sprintf("member-%02d", index), Title: "Member work"}
+	}
+	cases := []struct {
+		name  string
+		input coretask.NewWorkflow
+	}{
+		{name: "missing coordinator", input: coretask.NewWorkflow{Tasks: []coretask.NewWorkflowTask{{Key: "one", Title: "One"}}}},
+		{name: "empty batch", input: coretask.NewWorkflow{SessionID: s.child("empty-workflow"), Tasks: []coretask.NewWorkflowTask{}}},
+		{name: "oversized batch", input: coretask.NewWorkflow{SessionID: s.child("oversized-workflow"), Tasks: tooMany}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if _, err := s.tasks.CreateWorkflow(s.ctx, testCase.input); err == nil {
+				t.Fatal("invalid workflow was accepted")
+			}
+		})
+	}
+	var persisted int
+	if err := s.db.QueryRow(s.ctx, "SELECT COUNT(*) FROM workflows").Scan(&persisted); err != nil || persisted != 0 {
+		t.Fatalf("rejected workflow request persisted a partial record: count=%d err=%v", persisted, err)
+	}
+	if err := s.tasks.Stop(s.ctx); err != nil {
+		t.Fatal(err)
+	}
+}

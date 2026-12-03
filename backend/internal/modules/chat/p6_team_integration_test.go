@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"simo/internal/core/eventlog"
 	"simo/internal/core/module"
@@ -47,6 +48,13 @@ func p6ShortTeamSite(t *testing.T) (*Module, *http.ServeMux, *tasksModule.Module
 	st := store.New(db)
 	events := eventlog.New(st)
 	tasks := tasksModule.New(st, events, slog.Default(), sandbox)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := tasks.Stop(ctx); err != nil {
+			t.Errorf("wait for team task executors before closing the test database: %v", err)
+		}
+	})
 	ss := sessions.New(st, slog.Default(), sessions.Options{Workspace: sandbox, Tasks: tasks})
 	tasks.SetSessions(ss)
 	chatModule := New(st, events, nil, tasks, nil, sandbox, nil, Options{Sessions: ss})
@@ -96,6 +104,25 @@ func TestIntegrationP6TeamRosterMembersIsolationTriggersAndBoardReload(t *testin
 	if stringArg(sol30Object(t, projection["team"]), "id") != teamID || len(i95ChatItems(t, projection["members"], 2)) != 2 {
 		t.Fatalf("persisted team projection does not match creation: %v", projection)
 	}
+	// Every projection distinguishes a real empty list from a storage failure.
+	// Exercise the actual HTTP readers with unavailable backing tables so a
+	// partial response cannot be mistaken for a team with no members or work.
+	i95ChatExec(t, m, "ALTER TABLE team_members RENAME TO p6_members_unavailable")
+	fiveHTTP(t, mux, http.MethodGet, "/api/teams/"+teamID+"/members", nil, http.StatusInternalServerError)
+	fiveHTTP(t, mux, http.MethodGet, "/api/teams/"+teamID, nil, http.StatusInternalServerError)
+	fiveHTTP(t, mux, http.MethodGet, "/api/sessions/"+lead+"/team", nil, http.StatusInternalServerError)
+	fiveHTTP(t, mux, http.MethodPost, "/api/actions/team.get", map[string]any{"sessionId": lead}, http.StatusInternalServerError)
+	i95ChatExec(t, m, "ALTER TABLE p6_members_unavailable RENAME TO team_members")
+	i95ChatExec(t, m, "ALTER TABLE team_deliverables RENAME TO p6_deliverables_unavailable")
+	fiveHTTP(t, mux, http.MethodGet, "/api/teams/"+teamID, nil, http.StatusInternalServerError)
+	fiveHTTP(t, mux, http.MethodGet, "/api/teams/"+teamID+"/deliverables", nil, http.StatusInternalServerError)
+	fiveHTTP(t, mux, http.MethodPost, "/api/actions/team.deliverables", map[string]any{"sessionId": lead, "id": teamID}, http.StatusInternalServerError)
+	i95ChatExec(t, m, "ALTER TABLE p6_deliverables_unavailable RENAME TO team_deliverables")
+	i95ChatExec(t, m, "ALTER TABLE team_triggers RENAME TO p6_triggers_unavailable")
+	fiveHTTP(t, mux, http.MethodGet, "/api/teams/"+teamID, nil, http.StatusInternalServerError)
+	fiveHTTP(t, mux, http.MethodGet, "/api/teams/"+teamID+"/triggers", nil, http.StatusInternalServerError)
+	fiveHTTP(t, mux, http.MethodPost, "/api/actions/team.triggers", map[string]any{"sessionId": lead, "id": teamID}, http.StatusInternalServerError)
+	i95ChatExec(t, m, "ALTER TABLE p6_triggers_unavailable RENAME TO team_triggers")
 	from := stringArg(members["researcher"], "sessionId")
 	to := stringArg(members["builder"], "sessionId")
 	sent := i95ChatObjectAction(t, mux, "team.message.send", map[string]any{
@@ -133,20 +160,145 @@ func TestIntegrationP6TeamRosterMembersIsolationTriggersAndBoardReload(t *testin
 	if len(i95ChatItems(t, thread["messages"], 1)) != 1 {
 		t.Fatalf("team lead could not read internal messages: %v", thread)
 	}
+	i95ChatExec(t, m, "ALTER TABLE teams RENAME TO p6_teams_unavailable")
+	fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId="+lead, nil, http.StatusInternalServerError)
+	i95ChatExec(t, m, "ALTER TABLE p6_teams_unavailable RENAME TO teams")
+	i95ChatExec(t, m, "ALTER TABLE team_messages RENAME TO p6_team_messages_unavailable")
+	fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId="+lead, nil, http.StatusInternalServerError)
+	i95ChatExec(t, m, "ALTER TABLE p6_team_messages_unavailable RENAME TO team_messages")
 	fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId=main", nil, http.StatusForbidden)
 	fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId=missing-session", nil, http.StatusForbidden)
 	fiveHTTP(t, mux, "GET", "/api/teams/missing-team/messages?sessionId="+lead, nil, http.StatusForbidden)
 	fiveHTTP(t, mux, "POST", "/api/actions/team.messages", map[string]any{"id": teamID, "sessionId": "main"}, http.StatusForbidden)
 	i95ChatExec(t, m, "UPDATE team_members SET status='inactive' WHERE team_id=? AND session_id=?", teamID, from)
 	fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId="+from, nil, http.StatusForbidden)
+	fiveHTTP(t, mux, http.MethodPost, "/api/actions/team.trigger.fire", map[string]any{
+		"sessionId": lead, "id": trigger["id"], "artifactId": "p6-revoked-source", "summary": "must not deliver",
+	}, http.StatusForbidden)
+	fiveHTTP(t, mux, http.MethodPost, "/api/actions/team.message.send", map[string]any{
+		"sessionId": from, "teamId": teamID, "fromSessionId": from, "toSessionId": to,
+		"content": "revoked member cannot send", "idempotencyKey": "p6-revoked-member",
+	}, http.StatusForbidden)
+	var messageCount int
+	if err := m.store.QueryRow(t.Context(), "SELECT COUNT(*) FROM team_messages WHERE team_id=?", teamID).Scan(&messageCount); err != nil || messageCount != 1 {
+		t.Fatalf("revoked member write either leaked an error or changed internal messages: count=%d err=%v", messageCount, err)
+	}
 	i95ChatExec(t, m, "UPDATE team_members SET status='active' WHERE team_id=? AND session_id=?", teamID, from)
+	i95ChatExec(t, m, "UPDATE sessions SET archived=1 WHERE id=?", to)
+	fiveHTTP(t, mux, http.MethodPost, "/api/actions/team.trigger.fire", map[string]any{
+		"sessionId": lead, "id": trigger["id"], "artifactId": "p6-archived-target", "summary": "must not deliver",
+	}, http.StatusConflict)
+	var triggerStatus string
+	if err := m.store.QueryRow(t.Context(), "SELECT status FROM team_triggers WHERE id=?", trigger["id"]).Scan(&triggerStatus); err != nil || triggerStatus != "failed" {
+		t.Fatalf("archived-target trigger state=%q err=%v, want failed", triggerStatus, err)
+	}
+	var deliverableCount, targetMessageCount int
+	if err := m.store.QueryRow(t.Context(), "SELECT COUNT(*) FROM team_deliverables WHERE team_id=?", teamID).Scan(&deliverableCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.store.QueryRow(t.Context(), "SELECT COUNT(*) FROM messages WHERE session_id=?", to).Scan(&targetMessageCount); err != nil || deliverableCount != 0 || targetMessageCount != 0 {
+		t.Fatalf("archived member received a trigger side effect: deliverables=%d messages=%d err=%v", deliverableCount, targetMessageCount, err)
+	}
+	i95ChatExec(t, m, "UPDATE sessions SET archived=0 WHERE id=?", to)
 	triggers := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/triggers", nil, http.StatusOK)
 	if len(i95ChatItems(t, triggers["triggers"], 1)) != 1 {
 		t.Fatalf("trigger read projection diverged from saved action: %v", triggers)
 	}
+	exhausted := i95ChatObjectAction(t, mux, "team.trigger.create", map[string]any{
+		"sessionId": lead, "teamId": teamID, "fromMemberId": members["researcher"]["id"],
+		"toSessionId": to, "content": "Retry-boundary review", "idempotencyKey": "p6-trigger-exhausted",
+	})
+	i95ChatExec(t, m, "UPDATE team_triggers SET retry_count=max_retries WHERE id=?", exhausted["id"])
+	fiveHTTP(t, mux, http.MethodPost, "/api/actions/team.trigger.fire", map[string]any{
+		"sessionId": lead, "id": exhausted["id"], "artifactId": "p6-exhausted-artifact", "summary": "must stay undelivered",
+	}, http.StatusConflict)
+	var exhaustedDeliverables int
+	if err := m.store.QueryRow(t.Context(), "SELECT COUNT(*) FROM team_deliverables WHERE team_id=? AND artifact_id='p6-exhausted-artifact'", teamID).Scan(&exhaustedDeliverables); err != nil || exhaustedDeliverables != 0 {
+		t.Fatalf("exhausted trigger created a delivery: count=%d err=%v", exhaustedDeliverables, err)
+	}
 	board := fiveHTTP(t, mux, "GET", "/api/team?sessionId="+lead, nil, http.StatusOK)
 	if len(i95ChatItems(t, board["members"], 2)) != 2 {
 		t.Fatalf("team board did not expose the two persisted child sessions: %v", board)
+	}
+}
+
+func TestIntegrationP6TeamDefaultsAndOptionalDeliveryServiceBoundaries(t *testing.T) {
+	m, mux, _ := p6ShortTeamSite(t)
+	defaultTeam, defaultMembers, err := m.createTeam(t.Context(), " ", " ", nil)
+	if err != nil || defaultTeam["leadSessionId"] != "main" || defaultTeam["name"] != "团队" || len(defaultMembers) != 0 {
+		t.Fatalf("empty team request should use the persisted main session and default name: team=%v members=%v err=%v", defaultTeam, defaultMembers, err)
+	}
+	if _, _, err := m.createTeam(t.Context(), "missing-p6-lead", "Invalid", nil); err == nil {
+		t.Fatal("team creation accepted a nonexistent coordinator session")
+	}
+	fiveHTTP(t, mux, http.MethodGet, "/api/teams/"+stringArg(defaultTeam, "id")+"/messages", nil, http.StatusForbidden)
+	draftService, ok := m.sessions.(interface {
+		CreateDraft(context.Context, string, string) (sessions.Session, error)
+		IsDraft(context.Context, string) bool
+	})
+	if !ok {
+		t.Fatal("session service does not expose its real lazy-draft lifecycle")
+	}
+	draft, err := draftService.CreateDraft(t.Context(), "main", "P6 draft team coordinator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	draftTeam, _, err := m.createTeam(t.Context(), draft.ID, "Draft-owned team", nil)
+	if err != nil || draftService.IsDraft(t.Context(), draft.ID) {
+		t.Fatalf("team creation did not materialize its lazy coordinator session: team=%v isDraft=%v err=%v", draftTeam, draftService.IsDraft(t.Context(), draft.ID), err)
+	}
+	if err := m.store.QueryRow(t.Context(), "SELECT id FROM sessions WHERE id=?", draft.ID).Scan(new(string)); err != nil {
+		t.Fatalf("materialized coordinator session was not persisted: %v", err)
+	}
+	archivedDraft, err := draftService.CreateDraft(t.Context(), "main", "P6 archived-parent draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i95ChatExec(t, m, "UPDATE sessions SET archived=1 WHERE id='main'")
+	_, _, materializeErr := m.createTeam(t.Context(), archivedDraft.ID, "Must not persist", nil)
+	i95ChatExec(t, m, "UPDATE sessions SET archived=0 WHERE id='main'")
+	if materializeErr == nil || !draftService.IsDraft(t.Context(), archivedDraft.ID) {
+		t.Fatalf("a draft under an archived parent was accepted or discarded: isDraft=%v err=%v", draftService.IsDraft(t.Context(), archivedDraft.ID), materializeErr)
+	}
+
+	lead := i95ChatSession(t, mux, "main", "P6 optional delivery lead")
+	created := i95ChatObjectAction(t, mux, "team.create", map[string]any{
+		"sessionId": lead, "name": "Optional delivery", "members": []any{
+			map[string]any{"name": "Researcher", "roleKey": "researcher", "agentId": "researcher"},
+			map[string]any{"name": "Builder", "roleKey": "builder", "agentId": "builder"},
+		},
+	})
+	teamID := stringArg(sol30Object(t, created["team"]), "id")
+	members := i95ChatTeamMembersByRole(t, created["members"], 2)
+	_, err = m.executeAction(t.Context(), lead, "team.tasks.dispatch", map[string]any{"teamId": "", "goal": "missing team", "clientMutationId": "missing-team", "assignments": []any{}})
+	if err == nil {
+		t.Fatal("team task dispatch accepted an omitted required team and member scope")
+	}
+	previousTaskService := m.taskSvc
+	m.taskSvc = nil
+	_, err = m.executeAction(t.Context(), lead, "team.tasks.dispatch", map[string]any{
+		"teamId": teamID, "goal": "unsupported service", "clientMutationId": "unsupported-service",
+		"assignments": []any{
+			map[string]any{"memberId": members["researcher"]["id"]},
+			map[string]any{"memberId": members["builder"]["id"]},
+		},
+	})
+	m.taskSvc = previousTaskService
+	var actionErr *actionError
+	if !errors.As(err, &actionErr) || actionErr.Status != http.StatusNotImplemented {
+		t.Fatalf("missing team batch capability status=%v err=%v, want not implemented", actionErr, err)
+	}
+	previousEvents := m.events
+	m.events = nil
+	sent, err := m.sendTeamMessage(t.Context(), teamID, stringArg(members["researcher"], "sessionId"),
+		stringArg(members["builder"], "sessionId"), "delivery without event stream", "p6-no-event-stream")
+	m.events = previousEvents
+	if err != nil || sent["status"] != "delivered" {
+		t.Fatalf("team delivery without the optional event log failed: result=%v err=%v", sent, err)
+	}
+	readback := fiveHTTP(t, mux, http.MethodGet, "/api/teams/"+teamID+"/messages?sessionId="+lead, nil, http.StatusOK)
+	if len(i95ChatItems(t, readback["messages"], 1)) != 1 {
+		t.Fatalf("optional event-log delivery was not durable: %v", readback)
 	}
 }
 
@@ -226,6 +378,47 @@ func TestIntegrationP6TeamTasksExecuteInParallelPersistProgressAndCancelByMember
 			"goal": "独立核验材料并给出有来源的结论", "assignments": assignments,
 		})
 	}
+	i95ChatExec(t, m, `CREATE TRIGGER p6_team_task_insert_fault BEFORE INSERT ON tasks
+		WHEN NEW.kind='team' BEGIN SELECT RAISE(FAIL,'injected team task persistence failure'); END`)
+	fiveHTTP(t, mux, http.MethodPost, "/api/actions/team.tasks.dispatch", map[string]any{
+		"sessionId": lead, "teamId": teamID, "clientMutationId": "p6-parallel-main",
+		"goal": "独立核验材料并给出有来源的结论", "assignments": assignments,
+	}, http.StatusInternalServerError)
+	var batchCount, teamTaskCount, coordinatorReceiptCount int
+	for query, dest := range map[string]*int{
+		"SELECT COUNT(*) FROM task_batches WHERE session_id=? AND client_mutation_id=?": &batchCount,
+		"SELECT COUNT(*) FROM tasks WHERE kind='team' AND session_id IN (?,?)":          &teamTaskCount,
+		"SELECT COUNT(*) FROM messages WHERE category='task' AND session_id=?":          &coordinatorReceiptCount,
+	} {
+		var err error
+		switch query {
+		case "SELECT COUNT(*) FROM task_batches WHERE session_id=? AND client_mutation_id=?":
+			err = m.store.QueryRow(t.Context(), query, lead, "p6-parallel-main").Scan(dest)
+		case "SELECT COUNT(*) FROM tasks WHERE kind='team' AND session_id IN (?,?)":
+			err = m.store.QueryRow(t.Context(), query, members["researcher"]["sessionId"], members["builder"]["sessionId"]).Scan(dest)
+		default:
+			err = m.store.QueryRow(t.Context(), query, lead).Scan(dest)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if batchCount != 0 || teamTaskCount != 0 || coordinatorReceiptCount != 0 {
+		t.Fatalf("failed dispatch left a partial batch: receipt=%d tasks=%d coordinatorMessages=%d", batchCount, teamTaskCount, coordinatorReceiptCount)
+	}
+	i95ChatExec(t, m, "ALTER TABLE teams RENAME TO p6_dispatch_teams_unavailable")
+	fiveHTTP(t, mux, http.MethodPost, "/api/actions/team.tasks.dispatch", map[string]any{
+		"sessionId": lead, "teamId": teamID, "clientMutationId": "p6-team-read-failure",
+		"goal": "独立核验材料并给出有来源的结论", "assignments": assignments,
+	}, http.StatusInternalServerError)
+	i95ChatExec(t, m, "ALTER TABLE p6_dispatch_teams_unavailable RENAME TO teams")
+	i95ChatExec(t, m, "ALTER TABLE team_members RENAME TO p6_dispatch_members_unavailable")
+	fiveHTTP(t, mux, http.MethodPost, "/api/actions/team.tasks.dispatch", map[string]any{
+		"sessionId": lead, "teamId": teamID, "clientMutationId": "p6-member-read-failure",
+		"goal": "独立核验材料并给出有来源的结论", "assignments": assignments,
+	}, http.StatusInternalServerError)
+	i95ChatExec(t, m, "ALTER TABLE p6_dispatch_members_unavailable RENAME TO team_members")
+	i95ChatExec(t, m, "DROP TRIGGER p6_team_task_insert_fault")
 	first := dispatch("p6-parallel-main")
 	if stringArg(first, "batchId") == "" || first["idempotent"] == true || len(i95ChatItems(t, first["tasks"], 2)) != 2 {
 		t.Fatalf("team tasks were not created as one durable batch: %v", first)
