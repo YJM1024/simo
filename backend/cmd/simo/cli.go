@@ -27,7 +27,7 @@ func runCLI(args []string) int {
 		baseURL = "http://127.0.0.1:8787"
 	}
 	jsonOut, pretty, yes, dryRun := false, false, false, false
-	bodyFile := ""
+	bodyFile, explicitFile := "", ""
 	var positional []string
 	var argsMap = map[string]any{}
 	for i := 0; i < len(args); i++ {
@@ -73,6 +73,9 @@ func runCLI(args []string) int {
 				}
 				i++
 				value = args[i]
+			}
+			if key == "file" {
+				explicitFile = value
 			}
 			argsMap[flagArgKey(key)] = value
 		default:
@@ -134,17 +137,33 @@ func runCLI(args []string) int {
 			}
 		}
 	}
+	fileFlag := "--body"
+	viewSchemaFile := explicitFile != "" && namespace == "ui" && legacyCLIActionName(actionName) == "set_view"
+	if viewSchemaFile {
+		if bodyFile != "" {
+			return cliUsageError("--file 与 --body 不能同时提供视图参数")
+		}
+		bodyFile, fileFlag = explicitFile, "--file"
+		delete(argsMap, "path")
+	}
 	if bodyFile != "" {
 		raw, err := os.ReadFile(bodyFile)
 		if err != nil {
-			return cliError(1, "ACTION_TRANSPORT", "读取 --body 失败: "+err.Error())
+			return cliError(1, "ACTION_TRANSPORT", "读取 "+fileFlag+" 失败: "+err.Error())
 		}
-		bodyMap := map[string]any{}
-		if err := json.Unmarshal(raw, &bodyMap); err != nil {
+		var bodyMap map[string]any
+		if err := json.Unmarshal(raw, &bodyMap); err != nil || viewSchemaFile && bodyMap == nil {
 			return cliError(2, "ACTION_INVALID_ARGS", "body 不是合法 JSON")
 		}
-		for key, value := range bodyMap {
-			argsMap[key] = value
+		if viewSchemaFile {
+			argsMap["schema"] = bodyMap
+			if _, provided := argsMap["reason"]; !provided {
+				argsMap["reason"] = "从 CLI 导入视图文件"
+			}
+		} else {
+			for key, value := range bodyMap {
+				argsMap[key] = value
+			}
 		}
 	}
 	requestedName := namespace + "." + actionName
