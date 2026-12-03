@@ -1,0 +1,84 @@
+name: qa-windows-storage
+
+on:
+  push:
+    branches: [codex/simo-last-five-windows-storage]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: Windows concurrent conversation storage trace
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Build native source checkpoint
+        run: node frontend/e2e/five/build.mjs .tmp/timing-evidence
+      - name: Capture concurrent conversation storage latency and blocked stacks
+        shell: pwsh
+        working-directory: backend
+        timeout-minutes: 8
+        run: |
+          $out = Join-Path $env:GITHUB_WORKSPACE '.tmp/timing-evidence'
+          Get-CimInstance Win32_ComputerSystem |
+            Select-Object NumberOfLogicalProcessors,TotalPhysicalMemory |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'runner-capacity.json')
+          go test ./cmd/simo -run '^TestIntegrationI95ProjectionConcurrentConversationStorage$' -count=3 -timeout=6m -json |
+            Tee-Object -FilePath (Join-Path $out 'conversation-storage-windows.jsonl')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve native timings and provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-storage
+          path: |
+            .tmp/timing-evidence/build.json
+            .tmp/timing-evidence/runner-capacity.json
+            .tmp/timing-evidence/*.jsonl
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 14
+
+  linux:
+    name: Linux Node 22 focused frontend integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Exercise real integration component events
+        working-directory: frontend
+        run: |
+          mkdir -p ../.tmp/timing-evidence
+          node --version > ../.tmp/timing-evidence/node-version.txt
+          pnpm exec vitest run src/components/SystemConsole.integration.test.tsx --reporter=json --outputFile=../.tmp/timing-evidence/linux-node22-tests.json
+      - name: Preserve focused frontend report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-node22-settings
+          path: .tmp/timing-evidence/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 14
