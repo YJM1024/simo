@@ -1852,9 +1852,9 @@ func (m *Module) stopTaskWithOutcomePrepared(
 		m.lastProgress[task.ID] = task.Progress
 		m.progressMu.Unlock()
 	}
-	if task.WorkflowID != "" {
-		m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
-	}
+	// Cancellation frees a global dispatch slot for standalone as well as
+	// workflow-owned tasks, so wake the scheduler even when WorkflowID is empty.
+	m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
 	return task, true, nil
 }
 
