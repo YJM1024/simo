@@ -1,0 +1,113 @@
+name: Exact 2801e51 source system Chrome and portable
+
+on:
+  push:
+    branches: [codex/simo-last-five-4725c46-cross-platform]
+
+concurrency:
+  group: e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: '1.27.x'
+  NODE_VERSION: '24'
+
+jobs:
+  e2e:
+    name: windows / ${{ matrix.acceptance }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        acceptance: [chrome, portable]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: '4725c46acd744ce10464f0fc150fd7980cc47c82'
+          # The existing upgrade suite loads a SHA-verified historical data fixture.
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: backend/go.sum
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        shell: pwsh
+        run: pnpm install --frozen-lockfile
+
+      - name: Install E2E dependencies
+        if: matrix.acceptance == 'chrome'
+        working-directory: frontend\e2e
+        shell: pwsh
+        run: pnpm install --frozen-lockfile --ignore-scripts --node-linker=hoisted
+
+      - name: Install native document readers
+        if: matrix.acceptance == 'chrome'
+        shell: pwsh
+        run: python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx pypdf
+
+      # The separate CI workflow verifies Go and mock evals for the same revision.
+      - name: Build browser acceptance artifact
+        id: build
+        shell: pwsh
+        run: node frontend/e2e/five/build.mjs .tmp/simo-browser-acceptance
+
+      - name: Verify the exited Windows SQLite owner with a retained process handle
+        if: matrix.acceptance == 'portable'
+        working-directory: backend
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          go test ./internal/platform/sqlite -run '^TestIntegrationWindowsSQLiteReclaimsTerminatedOwnerWithAnOpenProcessHandle$' -count=1 -json | Tee-Object -FilePath ../.tmp/simo-browser-acceptance/windows-sqlite.jsonl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify the native portable install, upgrade and rollback
+        if: always() && matrix.acceptance == 'portable' && steps.build.outcome == 'success'
+        timeout-minutes: 15
+        shell: pwsh
+        run: ./frontend/e2e/five/windows-portable.ps1 -OutDir .tmp/simo-browser-acceptance
+
+      - name: Run all ten domains in system Chrome
+        timeout-minutes: 36
+        if: matrix.acceptance == 'chrome'
+        shell: pwsh
+        run: |
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $env:CHROME_BIN = $env:SIMO_CHROME
+          $env:SIMO_EXPECT_SCOPED_OWNER = '1'
+          node frontend/e2e/five/isolated.mjs .tmp/simo-browser-acceptance/build.json .tmp/simo-browser-acceptance/browser 39291 all
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.acceptance == 'chrome' && 'e2e-report' || 'portable-acceptance' }}
+          path: |
+            .tmp/simo-browser-acceptance/build.json
+            .tmp/simo-browser-acceptance/windows-sqlite.jsonl
+            .tmp/simo-browser-acceptance/browser/
+            .tmp/simo-browser-acceptance/native/portable*.log
+            .tmp/simo-browser-acceptance/native/portable*.json
+            .tmp/simo-browser-acceptance/native/packages/*.sha256
+            .tmp/simo-browser-acceptance/native/packages/*-windows-amd64.zip
+          if-no-files-found: warn
+          retention-days: 14
+          include-hidden-files: true
