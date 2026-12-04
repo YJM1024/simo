@@ -157,7 +157,7 @@ func TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts(t *testing.
 	}
 	verifyDatabase := func(id, title string) {
 		t.Helper()
-		dsn := (&url.URL{Scheme: "file", Path: dbPath, RawQuery: "mode=ro"}).String()
+		dsn := windowsReadOnlySQLiteURI(dbPath)
 		database, err := sql.Open("sqlite", dsn)
 		if err != nil {
 			t.Fatal(err)
@@ -211,6 +211,14 @@ func TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts(t *testing.
 	if _, err := os.Stat(dbPath + ".lock"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("second normal console shutdown left the native DB lock: %v", err)
 	}
+}
+
+func windowsReadOnlySQLiteURI(path string) string {
+	portable := filepath.ToSlash(path)
+	if len(portable) >= 2 && portable[1] == ':' && portable[0] != '/' {
+		portable = "/" + portable
+	}
+	return (&url.URL{Scheme: "file", Path: portable, RawQuery: "mode=ro"}).String()
 }
 
 func windowsNativeMainEnvironment(home, addr string) []string {
