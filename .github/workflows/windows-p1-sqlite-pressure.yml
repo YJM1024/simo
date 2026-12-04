@@ -1,0 +1,100 @@
+name: Measure original Windows conversation task burst and SQLite contention
+on:
+  push:
+    branches: [codex/simo-last-five-38664e5-sqlite-pressure]
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '38664e50594ae4cfdeb33c94317f83c9ca575510'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install the locked browser runner and build the original product
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend/e2e install --frozen-lockfile --ignore-scripts --node-linker=hoisted
+          node frontend/e2e/five/build.mjs .tmp/p1-burst/build
+      - name: Repeat the original interaction with real Chrome and sample host load
+        shell: pwsh
+        run: |
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path -LiteralPath $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $env:CHROME_BIN = $env:SIMO_CHROME
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_SQLITE_DIAGNOSTICS = '1'
+          $folder = Join-Path $PWD '.tmp/p1-burst'
+          Get-FileHash -Algorithm SHA256 frontend/e2e/five/p1-tasks-ui.mjs | ConvertTo-Json | Set-Content (Join-Path $folder 'original-script.json')
+          $system = [pscustomobject]@{
+            os = [System.Environment]::OSVersion.VersionString
+            processors = [System.Environment]::ProcessorCount
+            architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            runId = $env:GITHUB_RUN_ID
+          }
+          $system | ConvertTo-Json | Set-Content (Join-Path $folder 'host.json')
+          $sampling = Start-Job -ArgumentList (Join-Path $folder 'host-samples.jsonl') -ScriptBlock {
+            param($output)
+            while ($true) {
+              $processes = @(Get-Process -Name 'simo','chrome','node','pwsh' -ErrorAction SilentlyContinue |
+                Select-Object Id,ProcessName,CPU,WorkingSet64,ThreadCount,HandleCount)
+              [pscustomobject]@{ utc = [DateTimeOffset]::UtcNow.ToString('o'); processes = $processes } |
+                ConvertTo-Json -Compress -Depth 4 | Add-Content -LiteralPath $output
+              Start-Sleep -Milliseconds 250
+            }
+          }
+          $statuses = @()
+          try {
+            foreach ($iteration in 1,2) {
+              $output = Join-Path $folder "browser-$iteration"
+              $env:SIMO_SQLITE_DIAGNOSTIC_DIR = $output
+              node frontend/e2e/five/isolated.mjs .tmp/p1-burst/build/build.json $output (42800+10*$iteration) p1-tasks-ui
+              $browserStatus = $LASTEXITCODE
+              @'
+          import fs from 'node:fs'
+          import path from 'node:path'
+          import {DatabaseSync} from 'node:sqlite'
+          const output=process.argv[2]
+          const report=JSON.parse(fs.readFileSync(path.join(output,'summary.json'),'utf8'))
+          const [suite]=report.suites
+          if (suite.suite!=='p1-tasks-ui' || !path.basename(suite.home).startsWith('simo-five-p1-tasks-ui-')) throw new Error('Unexpected artifact scope')
+          const db=new DatabaseSync(path.join(suite.home,'simo.db'),{readOnly:true})
+          try {
+            db.exec('PRAGMA busy_timeout=3000')
+            const tasks=db.prepare('SELECT id,session_id,title,status,progress,attempt,started_at,finished_at,report_message_id,end_message_id FROM tasks ORDER BY created_at,id').all()
+            const receipts=db.prepare("SELECT id,session_id,task_id,role,category,status,at FROM messages WHERE category='progress' AND task_id<>'' ORDER BY at,id").all()
+            const events=db.prepare("SELECT id,at,type,COALESCE(json_extract(payload,'$.taskId'),json_extract(payload,'$.id'),'') task_id,COALESCE(json_extract(payload,'$.status'),'') status FROM events WHERE type IN ('task.updated','task.progress','task.step','message.created','message.done') ORDER BY id").all()
+            fs.writeFileSync(path.join(output,'sqlite-post-run.json'),JSON.stringify({takenAt:new Date().toISOString(),pid:suite.pid,tasks,receipts,events},null,2)+'\n')
+          } finally { db.close() }
+          '@ | Set-Content -LiteralPath (Join-Path $folder 'sqlite-readback.mjs')
+              node (Join-Path $folder 'sqlite-readback.mjs') $output
+              $snapshotStatus = $LASTEXITCODE
+              $statuses += [pscustomobject]@{iteration=$iteration; exitCode=$browserStatus; sqliteExit=$snapshotStatus; finished=[DateTimeOffset]::UtcNow.ToString('o')}
+            }
+          } finally {
+            Stop-Job $sampling
+            Receive-Job $sampling 2>&1 | Out-File (Join-Path $folder 'host-sampler.log')
+            Remove-Job $sampling
+            $statuses | ConvertTo-Json | Set-Content (Join-Path $folder 'browser-status.json')
+          }
+          if ($statuses.Count -ne 2 -or @($statuses | Where-Object { $_.exitCode -ne 0 -or $_.sqliteExit -ne 0 }).Count) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-p1-burst-sqlite-observation
+          path: |
+            .tmp/p1-burst/*.json
+            .tmp/p1-burst/*.jsonl
+            .tmp/p1-burst/*.log
+            .tmp/p1-burst/browser-*/
+            .tmp/p1-burst/build/build.json
