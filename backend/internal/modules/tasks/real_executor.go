@@ -309,38 +309,50 @@ func (m *Module) saveExecutionWithQueueWake(ctx context.Context, task *coretask.
 	saved := false
 	var notice string
 	var finishArtifact func(bool)
-	commitCtx := context.WithoutCancel(ctx)
 	atomicCompletionEvents := false
 	var err error
+	var preparedEvents preparedTaskEvents
 	if final && report != nil {
-		if events, ok := m.events.(preparedTaskEvents); ok {
+		preparedEvents, _ = m.events.(preparedTaskEvents)
+		if preparedEvents != nil {
 			atomicCompletionEvents = true
-			var committedEvents []eventlog.Event
-			committedEvents, err = events.AppendPrepared(commitCtx, func(tx *sql.Tx) ([]eventlog.Entry, error) {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				var owned bool
-				notice, finishArtifact, owned, err = m.persistExecutionTx(commitCtx, tx, task, stepSeq, report, final)
-				if err != nil {
-					return nil, err
-				}
-				if !owned {
-					return nil, errTaskExecutionOwnershipLost
-				}
-				return taskCompletionEntries(m, commitCtx, *task, notice), nil
-			})
-			saved = len(committedEvents) == 2
-			if finishArtifact != nil {
-				finishArtifact(saved)
+			// Completion payload construction runs inside AppendPrepared's writer
+			// transaction. Resolve the display executor before entering that
+			// transaction so legacy tasks with an empty executor ID do not query
+			// the sessions store while SQLite's single connection is held.
+			if selection, ok := ctx.Value(taskExecutorSelectionKey{}).(taskExecutorSelection); !ok || selection.taskID != task.ID {
+				executor, executorErr := m.resolveTaskExecutor(ctx, *task)
+				ctx = context.WithValue(ctx, taskExecutorSelectionKey{}, taskExecutorSelection{task.ID, executor, executorErr})
 			}
-			if err != nil && saved {
-				// AppendPrepared returns event rows when the transaction committed
-				// but its post-commit Flush failed. State and receipt are durable;
-				// Replay owns event delivery, so do not retry or execute the model.
-				m.log.Error("完成状态已持久化，但事件 Flush 失败", "taskId", task.ID, "err", err)
-				err = nil
+		}
+	}
+	commitCtx := context.WithoutCancel(ctx)
+	if preparedEvents != nil {
+		var committedEvents []eventlog.Event
+		committedEvents, err = preparedEvents.AppendPrepared(commitCtx, func(tx *sql.Tx) ([]eventlog.Entry, error) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
+			var owned bool
+			notice, finishArtifact, owned, err = m.persistExecutionTx(commitCtx, tx, task, stepSeq, report, final)
+			if err != nil {
+				return nil, err
+			}
+			if !owned {
+				return nil, errTaskExecutionOwnershipLost
+			}
+			return taskCompletionEntries(m, commitCtx, *task, notice), nil
+		})
+		saved = len(committedEvents) == 2
+		if finishArtifact != nil {
+			finishArtifact(saved)
+		}
+		if err != nil && saved {
+			// AppendPrepared returns event rows when the transaction committed
+			// but its post-commit Flush failed. State and receipt are durable;
+			// Replay owns event delivery, so do not retry or execute the model.
+			m.log.Error("完成状态已持久化，但事件 Flush 失败", "taskId", task.ID, "err", err)
+			err = nil
 		}
 	}
 	if !atomicCompletionEvents {
