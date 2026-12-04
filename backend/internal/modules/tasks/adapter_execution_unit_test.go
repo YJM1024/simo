@@ -125,13 +125,13 @@ func TestUnitRealExecutorUsesRemainingBudgetAndCommitsOnlyOwningAttempt(t *testi
 					u.expectTerminalNotice(task, state)
 				}
 				u.mock.ExpectCommit()
-				if state == "done" || state == "failed" {
-					u.mock.ExpectQuery("SELECT id FROM workflows").WithArgs("").WillReturnRows(unitRows("id"))
-				}
 				if state == "done" {
 					u.mock.ExpectQuery("SELECT task_id FROM task_deps").WithArgs(task.ID).WillReturnRows(unitRows("id"))
+					u.mock.ExpectQuery("SELECT id FROM workflows").WithArgs("").WillReturnRows(unitRows("id"))
 					u.expectSteps(task.ID, []driver.Value{"read", task.ID, 1, "读取", "done", "", "", 12, 33})
 					u.mock.ExpectQuery("FROM task_deps d JOIN tasks").WithArgs(task.ID).WillReturnRows(unitRows("id mode state"))
+				} else if state == "failed" {
+					u.mock.ExpectQuery("SELECT id FROM workflows").WithArgs("").WillReturnRows(unitRows("id"))
 				}
 			}
 			u.runAttempt(u.ctx, task.ID, 2)
