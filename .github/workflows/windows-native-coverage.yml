@@ -1,0 +1,71 @@
+name: windows full Go coverage acceptance
+
+on:
+  push:
+    branches: [codex/simo-last-five-windows-dispatch-cancel-2062037]
+
+jobs:
+  native-cases:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install web assets required for instrumented Go
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx Pillow pypdf
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend build
+          New-Item -ItemType Directory -Force backend/internal/webui/dist | Out-Null
+          Copy-Item frontend/dist/* backend/internal/webui/dist/ -Recurse -Force
+      - name: Verify Windows unit and integration cases with separate profiles
+        shell: pwsh
+        timeout-minutes: 47
+        run: |
+          $out = Join-Path $PWD '.tmp/windows-native-coverage'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          git rev-parse HEAD | Set-Content (Join-Path $out 'source-sha.txt')
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required for native media tests' }
+          [ordered]@{
+            sha = (git rev-parse HEAD)
+            os = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
+            architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            go = (go version)
+            python = (python --version)
+            powershell = $env:SIMO_PWSH
+            chrome = (Get-Item $env:SIMO_CHROME).VersionInfo.ProductVersion
+            packageJobs = 2
+          } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'runtime.json')
+          $groups = @(@{Name='unit'; Pattern='^TestUnit'}, @{Name='integration'; Pattern='^TestIntegration'})
+          $status = foreach ($group in $groups) {
+            $log = Join-Path $out ('go-' + $group.Name + '.jsonl')
+            $profile = Join-Path $out ('go-' + $group.Name + '.cover')
+            $savedPreference = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              go test -C backend -count=1 -p=2 -timeout=20m -json -covermode=atomic '-coverpkg=./cmd/simo,./internal/...' "-coverprofile=$profile" -run $group.Pattern ./... > $log
+              $code = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $savedPreference }
+            [PSCustomObject]@{ Layer = $group.Name; Pattern = $group.Pattern; ExitCode = $code }
+          }
+          $status | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'layer-exits.json')
+          if ($status.Where({$_.ExitCode -ne 0}).Count) { exit 1 }
+      - name: Upload original scoped coverage and test events
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-coverage
+          path: .tmp/windows-native-coverage/
