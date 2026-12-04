@@ -765,6 +765,23 @@ func TestIntegrationP9OperatorRegisteredCLILimitsArgumentsAndRequiresPerCallAppr
 	arguments["label"], arguments["count"] = "approved", -1
 	p9Request(t, mux, "POST", nodeID+"/run", run, 400)
 	arguments["count"] = 2
+	arguments["file"] = "   "
+	if invalid := p9Request(t, mux, "POST", nodeID+"/run", run, 400); invalid["code"] != "bad_arguments" {
+		t.Fatalf("blank workspace path did not report an argument error: %v", invalid)
+	}
+	arguments["file"] = filename
+	workspaceRoot := site.chat.sandbox.Workspace
+	displaced := workspaceRoot + "-displaced"
+	if err := os.Rename(workspaceRoot, displaced); err != nil {
+		t.Fatal(err)
+	}
+	if unavailable := p9Request(t, mux, "POST", nodeID+"/run", run, 400); unavailable["code"] != "bad_arguments" {
+		t.Fatalf("disconnected workspace left an actionable request: %v", unavailable)
+	}
+	assertDeliveryCount(t, site.chat, "SELECT COUNT(*) FROM approvals WHERE session_id=? AND tool=?", 0, site.work, "cli_local_inspect_note")
+	if err := os.Rename(displaced, workspaceRoot); err != nil {
+		t.Fatal(err)
+	}
 	pending := p9Request(t, mux, "POST", nodeID+"/run", run, 202)
 	approval := "/api/approvals/" + pending["approvalId"].(string)
 	p9Request(t, mux, "POST", approval, map[string]any{"decision": "allow_session"}, 400)
@@ -772,6 +789,7 @@ func TestIntegrationP9OperatorRegisteredCLILimitsArgumentsAndRequiresPerCallAppr
 	if !strings.Contains(fmt.Sprint(result["result"]), "approved 2 actual local text") {
 		t.Fatalf("approved registered CLI didn't execute the actual file read: %v", result)
 	}
+	assertDeliveryCount(t, site.chat, "SELECT COUNT(*) FROM approvals WHERE session_id=? AND tool=? AND status='approved'", 1, site.work, "cli_local_inspect_note")
 }
 
 func TestIntegrationP9RegisteredCLIChild(t *testing.T) {
