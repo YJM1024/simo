@@ -1,0 +1,40 @@
+name: native backup storage read and create rights
+
+on:
+  push:
+    branches: [codex/simo-last-five-windows-backup-acl]
+
+jobs:
+  native-acl:
+    runs-on: windows-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - name: Verify Windows directory rights and recovery twice
+        shell: pwsh
+        run: |
+          $out = Join-Path $PWD '.tmp/backup-acl'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          git rev-parse HEAD | Set-Content "$out/source-sha.txt"
+          $groups = @(
+            @{ Name = 'integration'; Test = 'TestIntegrationP8ReadsTheOriginalArchiveAndRetriesRestoreAfterBackupStorageBecomesReadOnly' },
+            @{ Name = 'unit'; Test = 'TestUnitP8BackupLayoutRejectsUnresolvableConfiguredPaths' }
+          )
+          $failed = $false
+          foreach($group in $groups) {
+            $log = Join-Path $out ($group.Name + '.jsonl')
+            go test -C backend -count=2 -timeout=8m -json -covermode=atomic '-coverpkg=./internal/platform/system' "-coverprofile=$out/$($group.Name).cover" -run ('^' + $group.Test + '$') ./internal/platform/system > $log
+            $code = $LASTEXITCODE
+            $proof = @(Get-Content $log | ConvertFrom-Json | Where-Object { $_.Test -eq $group.Test -and $_.Action -eq 'pass' })
+            if ($code -ne 0 -or $proof.Count -ne 2) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-backup-acl
+          path: .tmp/backup-acl/
