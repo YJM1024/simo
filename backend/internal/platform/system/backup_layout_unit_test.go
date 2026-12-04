@@ -139,8 +139,12 @@ func TestUnitP8BackupLayoutRejectsUnresolvableConfiguredPaths(t *testing.T) {
 			invalid := cfg
 			scenario.change(&invalid)
 			roots, err := backupLayout(invalid)
-			if err == nil || roots != nil {
+			var filesystemErr *os.PathError
+			if err == nil || roots != nil || !errors.As(err, &filesystemErr) {
 				t.Fatalf("an unresolvable configured path produced usable maintenance roots: %q (%v)", roots, err)
+			}
+			if err.Error() != "无法检查备份数据目录，请检查目录设置和访问权限" {
+				t.Fatalf("unresolvable storage exposed a host path instead of the public diagnostic: %v", err)
 			}
 		})
 	}

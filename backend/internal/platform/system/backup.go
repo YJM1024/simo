@@ -76,27 +76,43 @@ func checkBackupLayout(cfg config.Config) error {
 	return err
 }
 
+type backupStorageError struct {
+	message string
+	cause   error
+}
+
+func (err *backupStorageError) Error() string { return err.message }
+func (err *backupStorageError) Unwrap() error { return err.cause }
+
+func backupLayoutPath(path string) (string, error) {
+	resolved, err := resolvedBackupPath(path)
+	if err != nil {
+		return "", &backupStorageError{message: "无法检查备份数据目录，请检查目录设置和访问权限", cause: err}
+	}
+	return resolved, nil
+}
+
 func backupLayout(cfg config.Config) ([]string, error) {
-	database, err := resolvedBackupPath(cfg.DBPath)
+	database, err := backupLayoutPath(cfg.DBPath)
 	if err != nil {
 		return nil, err
 	}
-	databaseDir, err := resolvedBackupPath(filepath.Dir(cfg.DBPath))
+	databaseDir, err := backupLayoutPath(filepath.Dir(cfg.DBPath))
 	if err != nil {
 		return nil, err
 	}
 	lease := filepath.Join(databaseDir, filepath.Base(cfg.DBPath)+".lock")
-	home, err := resolvedBackupPath(cfg.Home)
+	home, err := backupLayoutPath(cfg.Home)
 	if err != nil {
 		return nil, err
 	}
-	storage, err := resolvedBackupPath(backupDir(cfg))
+	storage, err := backupLayoutPath(backupDir(cfg))
 	if err != nil {
 		return nil, err
 	}
 	roots := make([]string, 0, len(backupRoots(cfg)))
 	for _, root := range backupRoots(cfg) {
-		dir, err := resolvedBackupPath(root.path)
+		dir, err := backupLayoutPath(root.path)
 		if err != nil {
 			return nil, err
 		}
@@ -224,7 +240,7 @@ func makeBackup(ctx context.Context, cfg config.Config, directory, kind string, 
 	}
 	temp, err := os.MkdirTemp(directory, ".build-")
 	if err != nil {
-		return backupSummary{}, err
+		return backupSummary{}, &backupStorageError{message: "无法准备备份暂存目录，请检查备份目录和访问权限", cause: err}
 	}
 	defer os.RemoveAll(temp)
 	id := operationID(kind)

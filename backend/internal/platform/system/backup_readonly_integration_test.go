@@ -37,18 +37,34 @@ func TestIntegrationP8ReadsTheOriginalArchiveAndRetriesRestoreAfterBackupStorage
 			t.Fatal("the original archive was changed by read-only storage or recovery")
 		}
 	}
+	if runtime.GOOS == "windows" {
+		// A generic write denial also denies synchronization. An ordinary
+		// directory handle can fail to open even though the ZIP remains readable.
+		restoreAccess := denyI95BackupStorage(t, backupStorage, "(W)")
+		assertDownload(fixture)
+		if _, err := resolvedBackupPath(backupStorage); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("broader denial did not prevent layout resolution: %v", err)
+		}
+		blocked := fixture.call(t, http.MethodPost, restore, []byte(confirm), http.StatusConflict)
+		detail := decodeSystem[struct{ Code, Error string }](t, blocked)
+		if detail.Code != "backup_layout_incompatible" || detail.Error != "无法检查备份数据目录，请检查目录设置和访问权限" {
+			t.Fatalf("unreadable layout did not return the public diagnostic: %+v", detail)
+		}
+		restoreAccess()
+	}
 	makeWritable := makeI95BackupStorageReadOnly(t, backupStorage)
 	for _, blocked := range []struct {
 		path   string
 		body   []byte
 		detail string
 	}{
-		{route, nil, "backup_failed"},
+		{route, nil, "无法准备备份暂存目录"},
 		{route + "/import", bytesBefore, "无法准备备份导入目录"},
 		{restore, []byte(confirm), "无法准备校验目录"},
 	} {
 		result := fixture.call(t, http.MethodPost, blocked.path, blocked.body, http.StatusInternalServerError)
-		if !strings.Contains(result.Body.String(), blocked.detail) {
+		detail := decodeSystem[struct{ Error string }](t, result).Error
+		if !strings.Contains(detail, blocked.detail) || strings.Contains(strings.ToLower(detail), strings.ToLower(home)) {
 			t.Fatalf("read-only storage did not explain the failed %s request: %s", blocked.path, result.Body)
 		}
 	}
@@ -105,6 +121,23 @@ func TestIntegrationP8ReadsTheOriginalArchiveAndRetriesRestoreAfterBackupStorage
 
 func makeI95BackupStorageReadOnly(t *testing.T, dir string) func() {
 	t.Helper()
+	// WD and AD deny adding files and directories without interfering with
+	// the read and synchronization access used to identify the storage root.
+	restore := denyI95BackupStorage(t, dir, "(WD,AD)")
+	if _, err := resolvedBackupPath(dir); err != nil {
+		t.Fatalf("read-only backup storage did not allow layout verification: %v", err)
+	}
+	if probe, err := os.MkdirTemp(dir, ".write-probe-"); !errors.Is(err, os.ErrPermission) {
+		if err == nil {
+			_ = os.Remove(probe)
+		}
+		t.Fatalf("test backup directory did not actually reject new entries: %v", err)
+	}
+	return restore
+}
+
+func denyI95BackupStorage(t *testing.T, dir, windowsMask string) func() {
+	t.Helper()
 	var undo func()
 	if runtime.GOOS == "windows" {
 		user := os.Getenv("USERNAME")
@@ -117,7 +150,7 @@ func makeI95BackupStorageReadOnly(t *testing.T, dir string) func() {
 				t.Fatalf("change isolated backup storage ACL: %v (%s)", err, output)
 			}
 		}
-		change("/deny", user+":(W)")
+		change("/deny", user+":"+windowsMask)
 		undo = func() {
 			// Cleanup can run after the test context has been cancelled.
 			if output, err := exec.Command("icacls.exe", dir, "/remove:d", user).CombinedOutput(); err != nil {
@@ -136,11 +169,5 @@ func makeI95BackupStorageReadOnly(t *testing.T, dir string) func() {
 	}
 	restore := sync.OnceFunc(undo)
 	t.Cleanup(restore)
-	if probe, err := os.MkdirTemp(dir, ".write-probe-"); !errors.Is(err, os.ErrPermission) {
-		if err == nil {
-			_ = os.Remove(probe)
-		}
-		t.Fatalf("test backup directory did not actually reject new entries: %v", err)
-	}
 	return restore
 }
