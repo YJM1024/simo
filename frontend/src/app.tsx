@@ -59,8 +59,14 @@ const MAIN_SESSION_ID = 'main'
 
 const TASK_PROGRESS_POLL_MS = 4000
 
+type RightForegroundRead = {
+  first: boolean
+  status: 'pending' | 'ready' | 'failed'
+  refreshAfterSuccess: boolean
+}
+
 function newRightReads() {
-  return { sequence: 0, latest: new Map<RightTaskGroup | undefined, number>(), snapshotSequence: 0, taskLimit: 3 }
+  return { sequence: 0, latest: new Map<RightTaskGroup | undefined, number>(), snapshotSequence: 0, taskLimit: 3, foreground: null as RightForegroundRead | null }
 }
 
 function metricsLoadErrorMessage(error: unknown): string {
@@ -614,9 +620,16 @@ export default function App(): React.ReactNode {
     }
   }, [])
 
-  const loadRight = useCallback(async (sessionId: string, silent = false, group?: RightTaskGroup): Promise<void> => {
+  const loadRight = useCallback(async function readProjection(sessionId: string, silent = false, group?: RightTaskGroup): Promise<void> {
     if (!sessionId || activeIdRef.current !== sessionId) return
     const reads = rightReads.current
+    const pending = reads.foreground
+    if (silent && !group && pending && pending.status !== 'ready') {
+      if (pending.first && pending.status === 'pending') pending.refreshAfterSuccess = true
+      return
+    }
+    const foreground: RightForegroundRead | null = silent ? null : { first: !pending, status: 'pending', refreshAfterSuccess: false }
+    if (foreground) reads.foreground = foreground
     const taskLimit = group ? 50 : reads.taskLimit
     const sequence = ++reads.sequence
     reads.latest.set(group, sequence)
@@ -639,16 +652,30 @@ export default function App(): React.ReactNode {
         reads.snapshotSequence = sequence
         setProjection(result.projection)
       }
+      if (foreground) foreground.status = 'ready'
       if (!group) setRightError('')
     } catch (err) {
       if (!isCurrent()) return
       const message = err instanceof Error ? err.message : '右栏数据加载失败，可稍后刷新重试'
+      if (foreground) foreground.status = 'failed'
       if (group) setRightGroupErrors((current) => ({ ...current, [group]: message }))
       else if (!silent || (reads.snapshotSequence === 0 && !cached)) setRightError(message)
     } finally {
       if (!group && isCurrent()) setRightLoading(false)
     }
+    // 首次读取尚在途时，成功返回后再补订阅前的变化。失败留给用户重试。
+    if (foreground?.status === 'ready' && foreground.refreshAfterSuccess) void readProjection(sessionId, true)
   }, [])
+
+  const captureRightRefresh = useCallback((sessionId: string, firstSubscription = false): (() => void) | undefined => {
+    const reads = rightReads.current
+    const foreground = reads.foreground
+    // 用户已接手读取，后台刷新不能成为它之后的额外重试。
+    if (foreground && (foreground.status === 'failed' || (!foreground.first && (firstSubscription || foreground.status === 'pending')))) return
+    return () => {
+      if (reads === rightReads.current && foreground === reads.foreground) void loadRight(sessionId, true)
+    }
+  }, [loadRight])
 
   // 展开和重试使用相同的组请求，保留已有快照和其它组的错误。
   const expandRightGroup = useCallback((group: RightTaskGroup): void => {
@@ -859,20 +886,21 @@ export default function App(): React.ReactNode {
   }, [closeTaskDetail, loadTaskGraph, taskCounts?.all])
 
   /** 筛选切换、标签切换、收起右栏都不改变角标，只重取列表与 counts（§17.3）。 */
-  const refreshTasksSoon = useCallback((): void => {
+  const refreshTasksSoon = useCallback((firstSubscription = false): void => {
     const sessionId = activeIdRef.current
     if (!sessionId) return
+    const refreshRight = captureRightRefresh(sessionId, firstSubscription)
     if (taskRefreshTimer.current !== null) window.clearTimeout(taskRefreshTimer.current)
     taskRefreshTimer.current = window.setTimeout(() => {
       taskRefreshTimer.current = null
       if (activeIdRef.current !== sessionId) return
       void loadTasks(sessionId, taskFilterRef.current)
-      void loadRight(sessionId, true)
+      refreshRight?.()
       const detailId = pendingDetailRefresh.current
       pendingDetailRefresh.current = null
       if (detailId && detailId === currentDetailId.current) void loadTaskDetail(sessionId, detailId)
     }, 300)
-  }, [loadTasks, loadRight, loadTaskDetail])
+  }, [loadTasks, captureRightRefresh, loadTaskDetail])
 
   const decideTask = useCallback(async (taskId: string, decision: 'confirm' | 'cancel'): Promise<void> => {
     const sessionId = activeIdRef.current
@@ -1178,20 +1206,21 @@ export default function App(): React.ReactNode {
 
   useEffect(() => {
     if (!activeId) return
+    let hasSubscribed = false
     let legacyRefresh: number | undefined
     let projectionTimer: number | undefined
     const refreshProjection = (): void => {
       window.clearTimeout(projectionTimer)
-      projectionTimer = window.setTimeout(() => {
-        if (activeIdRef.current === activeId) void loadRight(activeId, true)
-      }, 250)
+      const refreshRight = captureRightRefresh(activeId)
+      if (refreshRight) projectionTimer = window.setTimeout(refreshRight, 250)
     }
     const events = connectEvents(activeId, {
       // since 是事件日志序号（数字），由 onCursor 从 WS 信封顶层 id 维护；消息 id 不能当游标。
       since: () => syncStateRef.current.lastEventId,
       onSubscribed: () => {
         // 首次 GET 和服务端注册之间可能已提交任务。队列生效后补取列表、计数和右栏投影。
-        if (activeIdRef.current === activeId && activeSessionRef.current?.draft !== true) refreshTasksSoon()
+        if (activeIdRef.current === activeId && activeSessionRef.current?.draft !== true) refreshTasksSoon(!hasSubscribed)
+        hasSubscribed = true
       },
       onCursor: (eventId) => {
         const previous = syncStateRef.current.lastEventId
@@ -1306,7 +1335,7 @@ export default function App(): React.ReactNode {
       if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current)
       if (unreadTimer.current !== null) { window.clearTimeout(unreadTimer.current); unreadTimer.current = null }
     }
-  }, [activeId, applyTaskEvent, loadMessages, loadRight, loadSessions, refreshSessions, refreshTasksSoon, scheduleStatsRefresh])
+  }, [activeId, applyTaskEvent, captureRightRefresh, loadMessages, loadSessions, refreshSessions, refreshTasksSoon, scheduleStatsRefresh])
 
   // 组件卸载时清掉统计节流窗口，避免定时器回调落在已卸载的组件上。
   useEffect(() => () => {

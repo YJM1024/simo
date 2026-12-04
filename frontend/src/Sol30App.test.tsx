@@ -452,10 +452,69 @@ it('右栏首取失败只显示错误，重试同一会话后才显示投影任�
   expect(panel.getByRole('alert')).toHaveTextContent('投影暂时离线')
   expect(panel.queryByRole('button', { name: /已核对台账/ })).toBeNull()
   expect(inspectorRequests()).toEqual([['main', 3]])
+  act(() => socket('main').onSubscribed?.())
+  await advance(300)
+  expect(inspectorRequests()).toEqual([['main', 3]])
+  expect(panel.getByRole('alert')).toHaveTextContent('投影暂时离线')
   await act(async () => { fireEvent.click(panel.getByRole('button', { name: '重试' })) })
   expect(inspectorRequests()).toEqual([['main', 3], ['main', 3]])
   expect(panel.queryByRole('alert')).toBeNull()
   expect(panel.getByRole('button', { name: /已核对台账/ })).toBeVisible()
+})
+
+it('订阅确认时首屏仍在读取，成功后才补读投影，重连后继续同步', async () => {
+  const first = deferred<api.SpecProjectionResult>()
+  const goals = ['订阅后补回遗漏目标', '重连后读回新目标']
+  let reads = 0
+  vi.mocked(api.getSpecProjection).mockImplementation(async (id, limit) => {
+    if (id !== 'main' || limit !== 3) return { projection: projection(id), notModified: false }
+    const index = reads++
+    if (index === 0) return first.promise
+    return { projection: { ...projection(id), goal: goals[index - 1] }, notModified: false }
+  })
+  await openApp()
+  expect(inspector().getByText('右栏加载中…')).toBeVisible()
+  const subscription = socket('main')
+  act(() => subscription.onSubscribed?.())
+  await advance(300)
+  expect(reads).toBe(1)
+  await act(async () => { first.resolve({ projection: projection('main'), notModified: false }) })
+  expect(reads).toBe(2)
+  expect(inspector().getByText(goals[0])).toBeVisible()
+
+  act(() => {
+    subscription.onStatus('reconnecting')
+    subscription.onStatus('open')
+    subscription.onSubscribed?.()
+  })
+  await advance(300)
+  expect(reads).toBe(3)
+  expect(inspector().getByText(goals[1])).toBeVisible()
+})
+
+it.each(['first-pending', 'retry-pending', 'retry-ready'] as const)('首个确认落在 %s 时手动重试仍是唯一第二次读取', async (ackAt) => {
+  const initial = deferred<api.SpecProjectionResult>()
+  const retry = deferred<api.SpecProjectionResult>()
+  let reads = 0
+  vi.mocked(api.getSpecProjection).mockImplementation(async (id, limit) => {
+    if (id !== 'main' || limit !== 3) return { projection: projection(id), notModified: false }
+    return ++reads === 1 ? initial.promise : retry.promise
+  })
+  await openApp()
+  const acknowledge = () => act(() => socket('main').onSubscribed?.())
+  if (ackAt === 'first-pending') acknowledge()
+  await act(async () => { initial.reject(new Error('首次投影读取失败')) })
+  expect(inspector().getByRole('alert')).toHaveTextContent('首次投影读取失败')
+  fireEvent.click(inspector().getByRole('button', { name: '重试' }))
+  expect(reads).toBe(2)
+  if (ackAt === 'retry-pending') acknowledge()
+  const recovered = { projection: { ...projection('main'), goal: '手动恢复投影' }, notModified: false }
+  await act(async () => { retry.resolve(recovered) })
+  if (ackAt === 'retry-ready') acknowledge()
+  await advance(300)
+  expect(reads).toBe(2)
+  expect(inspector().getByText('手动恢复投影')).toBeVisible()
+  expect(inspector().queryByRole('alert')).toBeNull()
 })
 
 it('概览跳到完整任务列表，执行分组补取失败仅影响该组，恢复后跳到原消息', async () => {

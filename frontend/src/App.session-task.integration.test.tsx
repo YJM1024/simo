@@ -296,6 +296,45 @@ it('首次任务列表为空时，订阅确认补回连接间隙提交的任务�
   expect(row('child')).toHaveAttribute('aria-current', 'page')
 })
 
+it('首屏投影失败时正常订阅只同步任务列表，用户点击才发第二次投影请求', async () => {
+  rows = [{ ...newTask('child'), title: '手动恢复的原会话任务' }]
+  const projectionReads: boolean[] = []
+  let taskReads = 0
+  let clicked = false
+  server.use(
+    http.get('/api/sessions/child/tasks', () => {
+      taskReads++
+      return HttpResponse.json({ tasks: rows, counts: totals(rows), total: rows.length, hasMore: false })
+    }),
+    http.get('/api/sessions/child/spec-projection', ({ request }) => {
+      if (new URL(request.url).searchParams.get('taskLimit') !== '3') return HttpResponse.json(projection('child'))
+      projectionReads.push(clicked)
+      if (!clicked) return new HttpResponse(null, { status: 500 })
+      const spec = projection('child')
+      const items = rows.map((task) => ({ id: task.id, title: task.title, state: 'done', updatedAt: at }))
+      return HttpResponse.json({ ...spec, tasks: { ...spec.tasks, done: { total: items.length, items, hasMore: false } } })
+    }),
+  )
+  await openApp()
+  openSession('child')
+  const panel = within(screen.getByRole('complementary', { name: '会话右栏' }))
+  expect(await panel.findByRole('alert')).toHaveTextContent('500')
+  expect(projectionReads).toEqual([false])
+  expect(panel.queryByText(rows[0].title)).toBeNull()
+  act(() => socket().emit('message', { data: JSON.stringify({ type: 'subscribed', data: { sessionId: 'child' } }) }))
+  await waitFor(() => expect(taskReads).toBe(2))
+  expect(projectionReads).toEqual([false])
+  expect(panel.getByRole('alert')).toHaveTextContent('500')
+  expect(panel.queryByText(rows[0].title)).toBeNull()
+
+  clicked = true
+  fireEvent.click(panel.getByRole('button', { name: '重试' }))
+  expect(await panel.findByText(rows[0].title)).toBeVisible()
+  expect(panel.queryByRole('alert')).toBeNull()
+  expect(projectionReads).toEqual([false, true])
+  expect(row('child')).toHaveAttribute('aria-current', 'page')
+})
+
 it('订阅对账领先迟到的空快照时保留新任务，并在切换后忽略旧订阅', async () => {
   let recordFirstRead!: () => void, releaseFirstResponse!: () => void, recordFirstResponse!: () => void
   const firstRead = new Promise<void>((resolve) => { recordFirstRead = resolve })
