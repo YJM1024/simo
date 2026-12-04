@@ -82,17 +82,17 @@ export async function run({page,baseURL,check,snapshot}) {
     }))
     for(const mode of ['all','any','each']){
       const session=await create('依赖启动语义 '+mode)
-      await pick(session,true)
-      if(mode==='any'){
-        const tab=page.locator('aside.inspector[data-session="'+session+'"] button[data-tab="tasks"]')
-        if(await tab.getAttribute('aria-current')!=='page') await tab.click()
-      }
       const keys=[1,2,3].map(number=>mode+'-'+number)
       const {tasks:created}=await body('POST',tasks(session),201,{mode:'plan',tasks:[
         ...keys.map(key=>({key,title:'前置任务 QA-PREREQ-'+key})),
         {key:'join',title:'依赖合并 '+mode,dependsOn:keys,joinMode:mode},
       ]})
       assert.equal(created.length,4)
+      await pick(session,true)
+      if(mode==='any'){
+        const tab=page.locator('aside.inspector[data-session="'+session+'"] button[data-tab="tasks"]')
+        if(await tab.getAttribute('aria-current')!=='page') await tab.click()
+      }
       const joined=created.at(-1)
       let cardObserver
       const joinedCard=page.locator('button.task-card[data-task-id="'+joined.id+'"]')
