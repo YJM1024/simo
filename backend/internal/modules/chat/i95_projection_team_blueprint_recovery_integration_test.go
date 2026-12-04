@@ -40,7 +40,7 @@ func TestIntegrationI95ProjectionTeamBlueprintRestoresInheritedRolesForItsRealMe
 	i95ChatExec(t, m, `CREATE VIEW team_templates AS SELECT * FROM archived_team_templates WHERE id <> '`+contract+`'`)
 	fiveHTTP(t, mux, "POST", "/api/actions/team.template.get", map[string]any{"id": contract}, http.StatusInternalServerError)
 	retained := get(local)
-	if retained["id"] != local || retained["version"] != float64(1) || retained["name"] != "本地团队蓝本" {
+	if retained["id"] != local || retained["version"] != float64(1) || retained["name"] != "本地团队蓝本" || retained["inheritanceIncomplete"] != true {
 		t.Fatalf("missing ancestor corrupted the original authored descriptor: %v", retained)
 	}
 	var hasOwn bool
@@ -51,9 +51,14 @@ func TestIntegrationI95ProjectionTeamBlueprintRestoresInheritedRolesForItsRealMe
 	if !hasOwn {
 		t.Fatalf("valid local role disappeared when a different descriptor was missing: %v", retained)
 	}
+	blockedLead := i95ChatSession(t, mux, "main", "Retry after recovering parent")
+	blocked := fiveHTTP(t, mux, "POST", "/api/actions/team.create", map[string]any{"sessionId": blockedLead, "templateId": local}, http.StatusConflict)
+	sol30ErrorCode(t, blocked, "TEAM_TEMPLATE_INCOMPLETE")
+	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM teams WHERE lead_session_id=?", 0, blockedLead)
+	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM sessions WHERE parent_id=?", 0, blockedLead)
 	i95ChatExec(t, m, "DROP VIEW team_templates")
 	i95ChatExec(t, m, "ALTER TABLE archived_team_templates RENAME TO team_templates")
-	if refreshed := get(local); refreshed["version"] != float64(1) || len(refreshed["roles"].([]any)) != 4 {
+	if refreshed := get(local); refreshed["version"] != float64(1) || len(refreshed["roles"].([]any)) != 4 || refreshed["inheritanceIncomplete"] != false {
 		t.Fatalf("recovering the real ancestor failed to restore the same published roles: %v", refreshed)
 	}
 	created := i95ChatObjectAction(t, mux, "team.create", map[string]any{"sessionId": lead, "templateId": local})

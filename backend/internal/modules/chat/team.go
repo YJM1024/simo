@@ -528,28 +528,32 @@ func (m *Module) templateViewDepth(ctx context.Context, templateID string, depth
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	merged, err := m.mergedTemplateRoles(ctx, inherits, roles, depth)
+	merged, incomplete, err := m.mergedTemplateRoles(ctx, inherits, roles, depth)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"id": id, "name": name, "version": version, "inheritsFrom": inherits,
 		"basePersona": basePersona, "status": statusValue, "createdAt": createdAt,
-		"updatedAt": updatedAt, "roles": merged}, nil
+		"updatedAt": updatedAt, "roles": merged, "inheritanceIncomplete": incomplete}, nil
 }
 
-func (m *Module) mergedTemplateRoles(ctx context.Context, inherits string, own []map[string]any, depth int) ([]map[string]any, error) {
+func (m *Module) mergedTemplateRoles(ctx context.Context, inherits string, own []map[string]any, depth int) ([]map[string]any, bool, error) {
 	ownKeys := map[string]bool{}
 	for _, role := range own {
 		ownKeys[stringArg(role, "roleKey")] = true
 	}
 	merged := append([]map[string]any{}, own...)
 	if strings.TrimSpace(inherits) == "" {
-		return merged, nil
+		return merged, false, nil
 	}
 	parent, err := m.templateViewDepth(ctx, inherits, depth+1)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, sql.ErrNoRows) {
+			return merged, true, nil
+		}
+		return nil, false, err
 	}
+	incomplete, _ := parent["inheritanceIncomplete"].(bool)
 	if parentRoles, ok := parent["roles"].([]map[string]any); ok {
 		for _, role := range parentRoles {
 			if ownKeys[stringArg(role, "roleKey")] {
@@ -559,13 +563,16 @@ func (m *Module) mergedTemplateRoles(ctx context.Context, inherits string, own [
 			merged = append(merged, role)
 		}
 	}
-	return merged, nil
+	return merged, incomplete, nil
 }
 
 func (m *Module) createTeamFromTemplate(ctx context.Context, leadSessionID, templateID string) (map[string]any, []map[string]any, error) {
 	template, err := m.templateView(ctx, templateID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if incomplete, _ := template["inheritanceIncomplete"].(bool); incomplete {
+		return nil, nil, &actionError{Code: "TEAM_TEMPLATE_INCOMPLETE", Message: "团队模板继承不完整，请恢复父模板后重试", Status: http.StatusConflict}
 	}
 	roles, _ := template["roles"].([]map[string]any)
 	leadSessionID = strings.TrimSpace(leadSessionID)

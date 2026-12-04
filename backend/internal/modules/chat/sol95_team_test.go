@@ -304,6 +304,19 @@ func TestUnitSol95TeamTemplateProjectionFailsClosedOnRoleAndParentReadErrors(t *
 			t.Fatalf("failed parent lookup returned a template with missing inherited roles: %+v, %v", view, err)
 		}
 	})
+	t.Run("missing legacy ancestor", func(t *testing.T) {
+		f := unitLoop(t)
+		teamTemplateQuery(f, "child", "Regional review", "removed-parent", 2, teamRoleRows([][4]string{{"reviewer", "Reviewer", "generic", "agent:researcher"}}))
+		f.sql.ExpectQuery("FROM team_templates WHERE id").WithArgs("removed-parent").WillReturnError(sql.ErrNoRows)
+		view, err := f.m.templateView(t.Context(), "child")
+		if err != nil || view["inheritanceIncomplete"] != true {
+			t.Fatalf("missing imported parent was not surfaced as incomplete: %+v, %v", view, err)
+		}
+		roles := view["roles"].([]map[string]any)
+		if len(roles) != 1 || stringArg(roles[0], "roleKey") != "reviewer" {
+			t.Fatalf("missing ancestor erased the locally authored role: %+v", roles)
+		}
+	})
 }
 
 func TestUnitSol95TeamTemplateCreatesGenericAndInstanceMembers(t *testing.T) {
