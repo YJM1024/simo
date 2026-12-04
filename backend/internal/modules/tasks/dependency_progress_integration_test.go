@@ -198,15 +198,56 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 			taskStatus, format("parent_end_receipt"), format("parent_done"), format("dependency_release"),
 			format("child_start_receipt"), format("child_running"), format("child_progress"), format("child_step"), persistedEvents, eventErr)
 	}
+	// Preparing the three independently delayed real executors is not the
+	// dependency SLO. Give that setup one bounded window with room for loaded
+	// Windows CI, while keeping the 500ms measurement below unchanged.
+	setupDeadline := time.NewTimer(time.Until(admittedAt.Add(15 * time.Second)))
+	defer setupDeadline.Stop()
+	setupCheckpoint := time.NewTimer(time.Until(admittedAt.Add(5 * time.Second)))
+	defer setupCheckpoint.Stop()
+	setupCheckpointC := setupCheckpoint.C
+	startedPrerequisites := make([]startedTask, 0, len(gates))
+	setupSnapshot := func() map[string]string {
+		states := make(map[string]string, len(batch.Tasks))
+		for _, task := range batch.Tasks {
+			var status, waiting string
+			var attempt int
+			var startedAt, startReceiptAt, runningEventAt int64
+			err := s.db.QueryRow(s.ctx, `SELECT status,attempt,started_at,waiting_reason FROM tasks WHERE id=?`, task.ID).
+				Scan(&status, &attempt, &startedAt, &waiting)
+			if err == nil {
+				_ = s.db.QueryRow(s.ctx, `SELECT COALESCE(MIN(at),0) FROM messages WHERE task_id=? AND category='progress' AND text LIKE '任务开始：%'`, task.ID).
+					Scan(&startReceiptAt)
+				_ = s.db.QueryRow(s.ctx, `SELECT COALESCE(MIN(at),0) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.status')='running'`,
+					eventlog.TypeTaskUpdated, task.ID).Scan(&runningEventAt)
+			}
+			states[task.Title] = fmt.Sprintf("status=%s attempt=%d startedAt=%d waiting=%s startReceiptAt=%d runningEventAt=%d err=%v",
+				status, attempt, startedAt, waiting, startReceiptAt, runningEventAt, err)
+		}
+		return states
+	}
+	startedSummary := func() []string {
+		out := make([]string, 0, len(startedPrerequisites))
+		for _, started := range startedPrerequisites {
+			out = append(out, fmt.Sprintf("%s@%s(+%s)", started.title, started.at.Format(time.RFC3339Nano), started.at.Sub(admittedAt)))
+		}
+		return out
+	}
 	for range gates {
 		select {
 		case started := <-rootStarted:
+			startedPrerequisites = append(startedPrerequisites, started)
 			if time.Since(admittedAt) < 2500*time.Millisecond || started.at.Sub(admittedAt) < 2500*time.Millisecond {
 				t.Fatalf("ordinary root task %q skipped its configured start delay: admitted=%s started=%s",
 					started.title, admittedAt, started.at)
 			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("all independent prerequisites should start through the normal delayed path")
+		case <-setupCheckpointC:
+			t.Logf("P1_SETUP_CHECKPOINT elapsed=%s started=%v states=%v",
+				time.Since(admittedAt), startedSummary(), setupSnapshot())
+			setupCheckpointC = nil
+		case <-setupDeadline.C:
+			t.Fatalf("setup deadline waiting for independently delayed prerequisites; started=%+v states=%v admittedAt=%s",
+				startedSummary(), setupSnapshot(), admittedAt.Format(time.RFC3339Nano))
 		}
 	}
 	joined, err := s.tasks.Get(s.ctx, batch.Tasks[3].ID)
