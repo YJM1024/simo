@@ -1,12 +1,15 @@
 package chat
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,7 +31,13 @@ func TestIntegrationI95ToolsTaskConfirmationKeepsCheckpointAndDispatchesOnce(t *
 				}, ReasoningDeltas: []string{"原始表先只读核对"}},
 				llm.MockScript{Deltas: []string{"已整理对账报表\n复核完成。"}},
 			)
-			site := newFollowupSite(t, model)
+			began := time.Now()
+			var providerStarted atomic.Int64
+			provider := loopProvider{func(ctx context.Context, request llm.ChatRequest) (<-chan llm.Event, error) {
+				providerStarted.CompareAndSwap(0, int64(time.Since(began)))
+				return model.Stream(ctx, request)
+			}}
+			site := newFollowupSite(t, provider)
 			site.tasks.StartDelay = 0
 			site.tasks.SetExecutor(site.chat)
 			mux := http.NewServeMux()
@@ -40,13 +49,25 @@ func TestIntegrationI95ToolsTaskConfirmationKeepsCheckpointAndDispatchesOnce(t *
 			}
 			outPath := filepath.Join(site.chat.sandbox.Workspace, output)
 			ctx := t.Context()
+			// Subscribe before admission, then verify the committed state when it
+			// is published without continuously querying the worker's connection.
+			stream, unsubscribe := site.events.Subscribe(ctx)
+			defer unsubscribe()
 			task, err := site.tasks.Create(ctx, coretask.NewTask{
 				SessionID: site.work, Title: "读取并写入对账报表", Payload: "读取文件 closing-ledger.txt 并写入独立报告",
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitI95ToolTask(t, site, task.ID, func(task coretask.Task) bool { return task.WaitingReason == "confirmation" })
+			admittedAt := time.Since(began)
+			wait := func(phase string, ready func(task coretask.Task) bool) coretask.Task {
+				t.Helper()
+				return waitI95PersistedConfirmationEvent(t, site, stream, task.ID, phase, ready, func() {
+					t.Logf("confirmation fixture: admitted=%s provider_entered=%s provider_requests=%d elapsed=%s",
+						admittedAt, time.Duration(providerStarted.Load()), len(model.Requests()), time.Since(began))
+				})
+			}
+			wait("requires confirmation", func(task coretask.Task) bool { return task.WaitingReason == "confirmation" })
 			if _, err := os.Stat(outPath); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("output appeared before approval: %v", err)
 			}
@@ -81,7 +102,7 @@ func TestIntegrationI95ToolsTaskConfirmationKeepsCheckpointAndDispatchesOnce(t *
 			if decision == "cancel" {
 				wantStatus, wantApproval = coretask.StatusFailed, "denied"
 			}
-			completed := waitI95ToolTask(t, site, task.ID, func(row coretask.Task) bool { return row.Status == wantStatus })
+			completed := wait("decision persisted", func(row coretask.Task) bool { return row.Status == wantStatus })
 			if completed.Attempt != task.Attempt || completed.WaitingReason != "" {
 				t.Fatalf("unexpected final attempt: %+v", completed)
 			}
@@ -123,6 +144,58 @@ func TestIntegrationI95ToolsTaskConfirmationKeepsCheckpointAndDispatchesOnce(t *
 				t.Fatalf("approved write produced %d action traces, want one", got)
 			}
 		})
+	}
+}
+
+func waitI95PersistedConfirmationEvent(t *testing.T, site *followupSite, stream <-chan eventlog.Event, taskID, phase string,
+	ready func(coretask.Task) bool, diagnostic func()) coretask.Task {
+	t.Helper()
+	const limit = 3 * time.Second
+	started := time.Now()
+	defer diagnostic()
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
+	var published coretask.Task
+	for {
+		select {
+		case event, open := <-stream:
+			if !open {
+				t.Fatalf("task events closed before %s for %s", phase, taskID)
+			}
+			if event.Type != eventlog.TypeTaskUpdated {
+				continue
+			}
+			var state coretask.Task
+			if err := json.Unmarshal(event.Payload, &state); err != nil {
+				t.Fatalf("reading durable task update %d: %v", event.ID, err)
+			}
+			if state.ID != taskID {
+				continue
+			}
+			published = state
+			if !ready(state) {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), limit)
+			defer cancel()
+			durable, err := site.tasks.Get(ctx, taskID)
+			if err != nil || !ready(durable) || durable.Attempt != state.Attempt {
+				t.Fatalf("%s event %d does not match committed task state: %+v / %v", phase, event.ID, durable, err)
+			}
+			t.Logf("committed task %s: elapsed=%s event=%d attempt=%d progress=%d start=%s end=%s",
+				phase, time.Since(started), event.ID, durable.Attempt, durable.Progress, durable.ReportMessageID, durable.EndMessageID)
+			return durable
+		case <-deadline.C:
+			ctx, cancel := context.WithTimeout(t.Context(), limit)
+			defer cancel()
+			last, readErr := site.tasks.Get(ctx, taskID)
+			var approvalCount, traceCount int
+			approvalErr := site.store.QueryRow(ctx, "SELECT COUNT(*) FROM approvals WHERE task_id=?", taskID).Scan(&approvalCount)
+			traceErr := site.store.QueryRow(ctx, `SELECT COUNT(*) FROM events
+				WHERE type=? AND json_extract(payload,'$.taskId')=?`, eventlog.TypeTaskTrace, taskID).Scan(&traceCount)
+			t.Fatalf("task did not reach %s in %s: published=%+v persisted=%+v read_error=%v approvals=%d/%v traces=%d/%v",
+				phase, limit, published, last, readErr, approvalCount, approvalErr, traceCount, traceErr)
+		}
 	}
 }
 
