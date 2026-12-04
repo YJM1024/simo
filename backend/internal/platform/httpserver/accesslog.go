@@ -5,9 +5,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+var diagnosticRequestID atomic.Uint64
+var diagnosticRequestsInFlight atomic.Int64
 
 // Options 控制平台层 HTTP 基础设施的可选行为。
 type Options struct {
@@ -27,6 +32,13 @@ func withAccessLog(next http.Handler, logger *slog.Logger) http.Handler {
 			return
 		}
 		start := time.Now()
+		diagnostic := strings.TrimSpace(os.Getenv("SIMO_SQLITE_DIAGNOSTICS")) == "1"
+		requestID, inFlight := uint64(0), int64(0)
+		if diagnostic {
+			requestID = diagnosticRequestID.Add(1)
+			inFlight = diagnosticRequestsInFlight.Add(1)
+			defer diagnosticRequestsInFlight.Add(-1)
+		}
 		rec := &accessLogWriter{ResponseWriter: w}
 		next.ServeHTTP(rec, r)
 		status := rec.status
@@ -42,6 +54,9 @@ func withAccessLog(next http.Handler, logger *slog.Logger) http.Handler {
 		}
 		if query := requestQuerySummary(r); query != "" {
 			attrs = append(attrs, "query", query)
+		}
+		if diagnostic {
+			attrs = append(attrs, "diag_request_id", requestID, "diag_requests_in_flight", inFlight)
 		}
 		logger.Info("http_access", attrs...)
 	})
