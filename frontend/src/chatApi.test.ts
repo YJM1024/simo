@@ -228,6 +228,40 @@ it('实时订阅用日志数字游标续接，过滤其他会话正文和非法�
   expect(handlers.onDelta).not.toHaveBeenCalled()
 })
 
+it('只有当前连接所属会话的订阅确认才能触发一次对账，且确认不推进事件游标', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('WebSocket', MockWebSocket)
+  MockWebSocket.instances = []
+  const handlers = { onDelta: vi.fn(), onStatus: vi.fn(), onSubscribed: vi.fn(), onCursor: vi.fn(), since: () => 33 }
+  const connection = api.connectEvents('current', handlers)
+  const emit = (socket: MockWebSocket, type: string, sessionId: string) =>
+    socket.emit('message', { data: JSON.stringify({ type, data: { sessionId } }) })
+  try {
+    await Promise.resolve()
+    const first = MockWebSocket.instances[0]
+    expect(JSON.parse(first.sent[0])).toEqual({ type: 'subscribe', data: { sessionId: 'current', since: 33, ack: true } })
+    emit(first, 'hello', 'current')
+    emit(first, 'subscribed', 'other')
+    expect(handlers.onSubscribed).not.toHaveBeenCalled()
+    emit(first, 'subscribed', 'current')
+    emit(first, 'subscribed', 'current')
+    expect(handlers.onSubscribed).toHaveBeenCalledTimes(1)
+    first.emit('close', {})
+    await vi.advanceTimersByTimeAsync(800)
+    const second = MockWebSocket.instances[1]
+    emit(first, 'subscribed', 'current')
+    expect(handlers.onSubscribed).toHaveBeenCalledTimes(1)
+    second.emit('message', { data: JSON.stringify({ type: 'subscribed', id: 99, data: { sessionId: 'current' } }) })
+    expect(handlers.onSubscribed).toHaveBeenCalledTimes(2)
+    expect(handlers.onCursor).not.toHaveBeenCalled()
+    connection.close()
+    emit(second, 'subscribed', 'current')
+    expect(handlers.onSubscribed).toHaveBeenCalledTimes(2)
+  } finally {
+    connection.close()
+  }
+})
+
 it('长期连接在15秒后重置重试预算，区分提示、任务增量和已读标记', async () => {
   vi.useFakeTimers()
   vi.stubGlobal('WebSocket', MockWebSocket)

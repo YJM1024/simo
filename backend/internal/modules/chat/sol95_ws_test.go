@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -155,6 +156,26 @@ func TestUnitSol95WebSocketRejectsInvalidFramesAndRetainsTypedUserErrors(t *test
 	assertSocketError(t, s.output, "bad_request", "", "未知帧类型")
 	if len(journal.subscriptions) != 1 || len(journal.replayFrom) != 0 {
 		t.Fatalf("invalid/duplicate frames created wrong subscriptions: live=%d replay=%d", len(journal.subscriptions), len(journal.replayFrom))
+	}
+}
+
+func TestUnitWebSocketAcknowledgesOnlyExplicitSubscriptionsAfterRegistration(t *testing.T) {
+	f := unitLoop(t)
+	journal := newWSEventScript()
+	f.m.events = journal
+	s, _ := startUnitSocket(t, f.m, "/api/ws?sessionId=owner")
+	s.input <- []byte(`{"type":"subscribe","data":{"sessionId":"owner"}}`)
+	s.input <- []byte(`{"type":"other"}`)
+	assertSocketError(t, s.output, "bad_request", "", "未知帧类型")
+
+	s.input <- []byte(`{"type":"subscribe","data":{"sessionId":"ignored","ack":true}}`)
+	ack := awaitChatTest(t, s.output, "subscription acknowledgement")
+	data, _ := json.Marshal(ack.Data)
+	if ack.Type != "subscribed" || ack.ID != 0 || string(data) != `{"sessionId":"owner"}` {
+		t.Fatalf("subscription acknowledgement = %+v (%s)", ack, data)
+	}
+	if len(journal.subscriptions) != 1 || len(journal.replayFrom) != 0 {
+		t.Fatalf("acknowledgement created the wrong subscriptions: live=%d replay=%d", len(journal.subscriptions), len(journal.replayFrom))
 	}
 }
 

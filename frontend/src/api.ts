@@ -208,6 +208,8 @@ export function connectEvents(sessionId: string, handlers: {
   onDelta: (delta: WsDelta) => void
   onMessageCreated?: (message: Message) => void
   onStatus: (status: string) => void
+  /** 服务端已经注册此会话的实时队列，可以补取列表快照。 */
+  onSubscribed?: () => void
   onEvent?: (event: { type: string; id: string; seq?: number; eventId?: number; data?: Record<string, unknown> }) => void
   /**
    * 事件日志游标（since）：只认 WS 信封顶层的数字 id（eventlog.Event.ID）。
@@ -230,9 +232,11 @@ export function connectEvents(sessionId: string, handlers: {
   const open = (): void => {
     if (stopped) return
     const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-    socket = new WebSocket(`${protocol}://${location.host}/api/ws?sessionId=${encodeURIComponent(sessionId)}`)
-    socket.addEventListener('open', () => {
-      if (stopped) return
+    const currentSocket = new WebSocket(`${protocol}://${location.host}/api/ws?sessionId=${encodeURIComponent(sessionId)}`)
+    socket = currentSocket
+    let awaitingSubscription = false
+    currentSocket.addEventListener('open', () => {
+      if (stopped || socket !== currentSocket) return
       // 只有连接稳定存活一段时间才清零重试预算；反复 open 后立刻 close 仍算连续失败。
       stable = window.setTimeout(() => {
         failures = 0
@@ -240,12 +244,25 @@ export function connectEvents(sessionId: string, handlers: {
       }, stableMs)
       handlers.onStatus('open')
       const cursor = handlers.since?.()
-      socket?.send(JSON.stringify({ type: 'subscribe', data: { sessionId, since: typeof cursor === 'number' && Number.isFinite(cursor) ? cursor : undefined } }))
+      awaitingSubscription = Boolean(handlers.onSubscribed)
+      currentSocket.send(JSON.stringify({ type: 'subscribe', data: {
+        sessionId,
+        since: typeof cursor === 'number' && Number.isFinite(cursor) ? cursor : undefined,
+        ack: awaitingSubscription || undefined,
+      } }))
     })
-    socket.addEventListener('message', (event) => {
-      if (stopped) return
+    currentSocket.addEventListener('message', (event) => {
+      if (stopped || socket !== currentSocket) return
       try {
         const frame = JSON.parse(String(event.data)) as { type?: string; data?: unknown; id?: unknown }
+        if (frame.type === 'subscribed') {
+          const scope = (frame.data as { sessionId?: unknown } | null)?.sessionId
+          if (awaitingSubscription && scope === sessionId) {
+            awaitingSubscription = false
+            handlers.onSubscribed?.()
+          }
+          return
+        }
         // 事件游标取信封顶层的数字 id；缺失（hello/status/错误帧等非持久化事件）时不推进游标。
         const eventId = typeof frame.id === 'number' && Number.isInteger(frame.id) && frame.id >= 0 ? frame.id : undefined
         if (eventId !== undefined) handlers.onCursor?.(eventId)
@@ -302,8 +319,9 @@ export function connectEvents(sessionId: string, handlers: {
         // 非 JSON 帧忽略
       }
     })
-    socket.addEventListener('close', () => {
-      if (stopped) return
+    currentSocket.addEventListener('close', () => {
+      if (stopped || socket !== currentSocket) return
+      socket = null
       if (stable !== null) { window.clearTimeout(stable); stable = null }
       failures += 1
       // 彻底关闭：连续失败超过上限后停止重连，进入终态 closed（C-07）

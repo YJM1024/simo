@@ -50,6 +50,7 @@ type errorPayload struct {
 type subscribePayload struct {
 	SessionID string `json:"sessionId"`
 	Since     *int64 `json:"since,omitempty"`
+	Ack       bool   `json:"ack,omitempty"`
 }
 
 type chatPayload struct {
@@ -360,6 +361,10 @@ func (m *Module) serveWS(r *http.Request, conn chatSocket) {
 				// 未带 since：只订阅"连接之后"的事件，避免把历史 delta 重放给 onDelta 型客户端。
 				// 需要历史回放请显式传 since=0 或查询参数 ?since=。
 				startSubscription(0, false)
+			}
+			if payload.Ack {
+				// Registration is synchronous. A subsequent HTTP snapshot covers all writes before this boundary.
+				_ = m.wsSend(ctx, out, wsEnvelope{Type: "subscribed", Data: subscribePayload{SessionID: scope}})
 			}
 		case "chat":
 			var payload chatPayload

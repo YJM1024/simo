@@ -4,6 +4,7 @@ import { BroadcastChannel as NativeChannel } from 'node:worker_threads'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import App from './app'
+import { request } from './api'
 import { appHandlers, at, createSnapshot, MockWebSocket, projection } from './App.test-utils'
 import type { TaskPlan, TaskView } from './types'
 
@@ -246,6 +247,99 @@ it('旧任务投影不会把计划的完成行画成空状态，并允许从概�
   const task = await screen.findByText('验证价差')
   fireEvent.click(task)
   expect(await screen.findByText('检查金额')).toBeVisible()
+})
+
+it('首次任务列表为空时，订阅确认补回连接间隙提交的任务和计数，无需重新打开会话', async () => {
+  const childReads: number[] = []
+  server.use(
+    http.get('/api/sessions/:id/tasks', ({ params }) => {
+      const tasks = rows.filter((task) => task.sessionId === params.id)
+      if (params.id === 'child') childReads.push(tasks.length)
+      return HttpResponse.json({ tasks, counts: totals(tasks), total: tasks.length, hasMore: false })
+    }),
+    http.get('/api/sessions/:id/spec-projection', ({ params }) => {
+      const sessionId = String(params.id)
+      const spec = projection(sessionId)
+      if (rows.some((task) => task.sessionId === sessionId)) {
+        return HttpResponse.json({ ...spec, revision: 2, goal: { text: '核对任务已写入的目标', achieved: true } })
+      }
+      return HttpResponse.json(spec)
+    }),
+    http.post('/api/sessions/child/tasks', async ({ request: submitted }) => {
+      const { title } = await submitted.json() as { title: string }
+      rows = [{ ...newTask('child'), title }]
+      return HttpResponse.json({ tasks: rows }, { status: 201 })
+    }),
+  )
+  await openApp()
+  openSession('child')
+  await screen.findByText('子会话消息')
+  await screen.findByText('本会话还没有任务。')
+  const tab = within(screen.getByLabelText('右栏导航')).getByRole('button', { name: /^任务(?:，|$)/ })
+  expect(tab).toHaveAttribute('aria-disabled', 'true')
+  expect(childReads).toEqual([0])
+
+  const selected = socket()
+  const title = '订阅前提交的独立核对任务'
+  const created = await request<{ tasks: TaskView[] }>('/api/sessions/child/tasks', { method: 'POST', body: JSON.stringify({ title }) })
+  expect(created.tasks[0]).toMatchObject({ id: 'review', title, status: 'done' })
+  expect(tab).toHaveAttribute('aria-disabled', 'true')
+  expect(childReads).toEqual([0])
+  act(() => selected.emit('message', { data: JSON.stringify({ type: 'subscribed', data: { sessionId: 'child' } }) }))
+
+  await waitFor(() => expect(childReads).toEqual([0, 1]))
+  await waitFor(() => expect(tab).not.toHaveAttribute('aria-disabled', 'true'))
+  expect(await screen.findByText('核对任务已写入的目标')).toBeVisible()
+  fireEvent.click(tab)
+  expect(await screen.findByText(title)).toBeVisible()
+  expect(screen.getAllByText(title)).toHaveLength(1)
+  expect(row('child')).toHaveAttribute('aria-current', 'page')
+})
+
+it('订阅对账领先迟到的空快照时保留新任务，并在切换后忽略旧订阅', async () => {
+  let recordFirstRead!: () => void, releaseFirstResponse!: () => void, recordFirstResponse!: () => void
+  const firstRead = new Promise<void>((resolve) => { recordFirstRead = resolve })
+  const releaseResponse = new Promise<void>((resolve) => { releaseFirstResponse = resolve })
+  const firstResponse = new Promise<void>((resolve) => { recordFirstResponse = resolve })
+  const observeStale = ({ response }: { response: Response }) => {
+    if (response.headers.has('x-test-first-task-list')) recordFirstResponse()
+  }
+  server.events.on('response:mocked', observeStale)
+  let childReads = 0
+  let mainReads = 0
+  server.use(http.get('/api/sessions/:id/tasks', async ({ params }) => {
+    if (params.id === 'child' && ++childReads === 1) {
+      recordFirstRead()
+      await releaseResponse
+      return HttpResponse.json({ tasks: [], counts: totals([]), total: 0, hasMore: false }, { headers: { 'x-test-first-task-list': '1' } })
+    }
+    if (params.id === 'main') mainReads++
+    const tasks = rows.filter((task) => task.sessionId === params.id)
+    return HttpResponse.json({ tasks, counts: totals(tasks), total: tasks.length, hasMore: false })
+  }))
+  try {
+    await openApp()
+    const old = socket()
+    openSession('child')
+    await firstRead
+    rows = [newTask('child')]
+    act(() => {
+      old.emit('message', { data: JSON.stringify({ type: 'subscribed', data: { sessionId: 'main' } }) })
+      socket().emit('message', { data: JSON.stringify({ type: 'subscribed', data: { sessionId: 'child' } }) })
+    })
+    const tab = within(screen.getByLabelText('右栏导航')).getByRole('button', { name: /^任务(?:，|$)/ })
+    await waitFor(() => expect(childReads).toBe(2))
+    await waitFor(() => expect(tab).not.toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(tab)
+    expect(await screen.findByText('验证价差')).toBeVisible()
+    await act(async () => { releaseFirstResponse(); await firstResponse })
+    expect(screen.getByText('验证价差')).toBeVisible()
+    expect(childReads).toBe(2)
+    expect(mainReads).toBe(1)
+  } finally {
+    server.events.removeListener('response:mocked', observeStale)
+    releaseFirstResponse()
+  }
 })
 
 it('切换后晚到的旧 socket、其他会话和旧协议无归属的回复都不能污染当前会话', async () => {

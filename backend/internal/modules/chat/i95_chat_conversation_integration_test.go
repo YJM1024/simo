@@ -916,6 +916,52 @@ func TestIntegrationI95WebSocketWithoutReplayOnlyDeliversLiveScopedMessages(t *t
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.id') IN (?,?,?)", 3, eventlog.TypeMessageCreated, history, unrelated, current)
 }
 
+func TestIntegrationWebSocketSubscriptionAcknowledgementCoversTheNextTaskEvent(t *testing.T) {
+	m, mux := generationSite(t)
+	owner := i95ChatSession(t, mux, "main", "Reconcile live tasks")
+	probe := &i95LiveSubscriptionProbe{chatEvents: m.events, ready: make(chan struct{})}
+	probe.armed.Store(true)
+	m.events = probe
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/api/ws?sessionId="+owner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.CloseNow() })
+	type frame struct {
+		Type string         `json:"type"`
+		Data map[string]any `json:"data"`
+		ID   int64          `json:"id"`
+	}
+	var hello frame
+	if err := wsjson.Read(ctx, client, &hello); err != nil || hello.Type != "hello" {
+		t.Fatalf("socket greeting %+v (%v)", hello, err)
+	}
+	if err := wsjson.Write(ctx, client, map[string]any{"type": "subscribe", "data": map[string]any{"sessionId": owner, "ack": true}}); err != nil {
+		t.Fatal(err)
+	}
+	var ack frame
+	if err := wsjson.Read(ctx, client, &ack); err != nil || ack.Type != "subscribed" || ack.ID != 0 || ack.Data["sessionId"] != owner {
+		t.Fatalf("socket acknowledgement %+v (%v)", ack, err)
+	}
+	select {
+	case <-probe.ready:
+	default:
+		t.Fatal("socket acknowledged before registering its live queue")
+	}
+	created, err := m.events.Append(ctx, eventlog.TypeTaskCreated, map[string]string{"id": "own-task", "sessionId": owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delivered frame
+	if err := wsjson.Read(ctx, client, &delivered); err != nil || delivered.Type != eventlog.TypeTaskCreated || delivered.ID != created.ID || delivered.Data["id"] != "own-task" {
+		t.Fatalf("expected the first live task after acknowledgement, got %+v (%v)", delivered, err)
+	}
+}
+
 func TestIntegrationI95ConversationLiveUnreadHintRecoversFromUnreadableCursor(t *testing.T) {
 	m, mux := generationSite(t)
 	m.sessions.(*sessions.Module).SetUnreadSource(m)

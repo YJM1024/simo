@@ -1203,6 +1203,10 @@ export default function App(): React.ReactNode {
     const events = connectEvents(activeId, {
       // since 是事件日志序号（数字），由 onCursor 从 WS 信封顶层 id 维护；消息 id 不能当游标。
       since: () => syncStateRef.current.lastEventId,
+      onSubscribed: () => {
+        // 首次 GET 和服务端注册之间可能已提交任务。队列生效后补取列表、计数和右栏投影。
+        if (activeIdRef.current === activeId && activeSessionRef.current?.draft !== true) refreshTasksSoon()
+      },
       onCursor: (eventId) => {
         const previous = syncStateRef.current.lastEventId
         if (previous === null || eventId > previous) syncStateRef.current.lastEventId = eventId
