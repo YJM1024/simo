@@ -16,6 +16,39 @@ import (
 	"simo/internal/platform/llm"
 )
 
+func TestUnitP9SkillDistinguishesUnreadableDocumentFromMissingDocument(t *testing.T) {
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		t.Skip("Skill permission denial requires a non-root Unix account")
+	}
+	home := t.TempDir()
+	unitP9WriteSkill(t, home, "review", "---\nname: Review\ndescription: Read an approved document\n---\nAuthorized notes.\n")
+	root, err := os.OpenRoot(filepath.Join(home, "skills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	if _, text, err := readSkill(root, "missing"); err == nil || err.Error() != "找不到普通的 SKILL.md" || text != "" {
+		t.Fatalf("missing document returned %q (%v)", text, err)
+	}
+	skillDir := filepath.Join(home, "skills", "review")
+	if runtime.GOOS == "windows" {
+		denyP9CatalogueRead(t, filepath.Join(skillDir, "SKILL.md"))
+	} else {
+		// Without search permission on the child directory, Lstat itself fails.
+		if err := os.Chmod(skillDir, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(skillDir, 0o700); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	if _, text, err := readSkill(root, "review"); err == nil || err.Error() != "无法打开 SKILL.md" || text != "" {
+		t.Fatalf("unreadable document returned %q (%v)", text, err)
+	}
+}
+
 func TestIntegrationP9CatalogueRecoversAfterOperatorFilesLoseReadPermission(t *testing.T) {
 	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
 		t.Skip("catalogue permission denial requires a non-root Unix account")

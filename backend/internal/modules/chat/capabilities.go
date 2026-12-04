@@ -298,6 +298,9 @@ func readSkill(root *os.Root, name string) (skillMetadata, string, error) {
 	var meta skillMetadata
 	filename := filepath.Join(name, "SKILL.md")
 	info, err := root.Lstat(filename)
+	if errors.Is(err, os.ErrPermission) {
+		return meta, "", errors.New("无法打开 SKILL.md")
+	}
 	if err != nil || !info.Mode().IsRegular() {
 		return meta, "", errors.New("找不到普通的 SKILL.md")
 	}
