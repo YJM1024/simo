@@ -396,6 +396,42 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 			t.Fatalf("event replay reordered completed steps: stored=%v replayed=%v", storedStepIDs, replayedStepIDs)
 		}
 	}
+	var tailIDs []int64
+	var tailTypes []string
+	tailRows, err := s.db.Query(s.ctx, `SELECT id,type FROM events WHERE id>? AND (
+		(type=? AND json_extract(payload,'$.taskId')=? AND json_extract(payload,'$.status')='done') OR
+		(type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.status')='done') OR
+		(type=? AND json_extract(payload,'$.taskId')=? AND json_extract(payload,'$.progress')=100)
+		) ORDER BY id`, dependentReleaseEvent, eventlog.TypeTaskStep, parentID,
+		eventlog.TypeTaskUpdated, parentID, eventlog.TypeTaskProgress, parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tailRows.Next() {
+		var id int64
+		var kind string
+		if err := tailRows.Scan(&id, &kind); err != nil {
+			tailRows.Close()
+			t.Fatal(err)
+		}
+		tailIDs = append(tailIDs, id)
+		tailTypes = append(tailTypes, kind)
+	}
+	if err := tailRows.Err(); err != nil {
+		tailRows.Close()
+		t.Fatal(err)
+	}
+	tailRows.Close()
+	if len(tailIDs) != len(storedStepIDs)+2 || tailTypes[len(tailTypes)-2] != eventlog.TypeTaskUpdated ||
+		tailTypes[len(tailTypes)-1] != eventlog.TypeTaskProgress {
+		t.Fatalf("terminal projection tail order/count = ids %v types %v, want %d steps then task.updated and progress",
+			tailIDs, tailTypes, len(storedStepIDs))
+	}
+	for i := 1; i < len(tailIDs); i++ {
+		if tailIDs[i] != tailIDs[i-1]+1 {
+			t.Fatalf("terminal projection was not committed as one contiguous event batch: ids=%v types=%v", tailIDs, tailTypes)
+		}
+	}
 	select {
 	case <-joinedStarted:
 		t.Fatal("any downstream executed more than once")

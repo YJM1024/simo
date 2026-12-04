@@ -862,21 +862,59 @@ func (m *Module) emit(ctx context.Context, typ string, payload any) {
 // id 为任务 id，eventId 由事件信封给出，另带 taskId/progress/updatedAtMs。
 // 进度没变时不重复发，避免与 task.updated 同频刷屏。
 func (m *Module) emitProgress(ctx context.Context, task coretask.Task) {
+	entry := m.progressEventEntry(task)
+	if entry != nil {
+		m.emit(ctx, entry.Type, entry.Payload)
+	}
+}
+
+func (m *Module) progressEventEntry(task coretask.Task) *eventlog.Entry {
 	m.progressMu.Lock()
 	prev, seen := m.lastProgress[task.ID]
 	if seen && prev == task.Progress {
 		m.progressMu.Unlock()
-		return
+		return nil
 	}
 	m.lastProgress[task.ID] = task.Progress
 	m.progressMu.Unlock()
-	m.emit(ctx, eventlog.TypeTaskProgress, map[string]any{
+	return &eventlog.Entry{Type: eventlog.TypeTaskProgress, Payload: map[string]any{
 		"id":          task.ID,
 		"taskId":      task.ID,
 		"sessionId":   task.SessionID,
 		"progress":    task.Progress,
 		"updatedAtMs": task.UpdatedAt,
-	})
+	}}
+}
+
+// emitTaskCompletionTail persists the full terminal projection in one batch.
+// Dependency release is committed first by the caller; these step/task/progress
+// events then retain their original order without serializing three separate
+// SQLite flushes ahead of another eligible task.
+func (m *Module) emitTaskCompletionTail(ctx context.Context, task coretask.Task, steps []ConvStep) {
+	entries := make([]eventlog.Entry, 0, len(steps)+2)
+	for _, step := range steps {
+		entries = append(entries, taskStepEventEntry(task, step))
+	}
+	entries = append(entries, eventlog.Entry{Type: eventlog.TypeTaskUpdated, Payload: m.taskEvent(ctx, task, "", "")})
+	if progress := m.progressEventEntry(task); progress != nil {
+		entries = append(entries, *progress)
+	}
+	if len(entries) == 0 {
+		return
+	}
+	if batched, ok := m.events.(batchTaskEvents); ok {
+		persisted, err := batched.AppendWith(ctx, entries, nil)
+		if err == nil || persisted != nil {
+			if err != nil {
+				m.log.Error("写任务完成投影事件失败", "err", err, "taskId", task.ID)
+			}
+			return
+		}
+		m.log.Error("批量写任务完成投影事件失败，将逐条补写", "err", err, "taskId", task.ID)
+	}
+	for _, entry := range entries {
+		m.emit(ctx, entry.Type, entry.Payload)
+	}
 }
 
 func (m *Module) taskEvent(ctx context.Context, task coretask.Task, phaseID, stepID string) map[string]any {

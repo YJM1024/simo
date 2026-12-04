@@ -134,7 +134,14 @@ func finishTaskNoticeTx(ctx context.Context, tx *sql.Tx, task *coretask.Task) (s
 }
 
 func (m *Module) publishTaskCompletion(ctx context.Context, task coretask.Task, text string) {
+	m.publishTaskCompletionMode(ctx, task, text, true)
+}
+
+func (m *Module) publishTaskCompletionMode(ctx context.Context, task coretask.Task, text string, wakeQueues bool) {
 	if text == "" {
+		if wakeQueues {
+			m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
+		}
 		return
 	}
 	entries := []eventlog.Entry{{Type: eventlog.TypeMessageCreated, Payload: map[string]any{
@@ -151,7 +158,9 @@ func (m *Module) publishTaskCompletion(ctx context.Context, task coretask.Task, 
 			m.emit(ctx, entry.Type, entry.Payload)
 		}
 	}
-	m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
+	if wakeQueues {
+		m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
+	}
 }
 
 func insertTaskNoticeTx(ctx context.Context, tx *sql.Tx, messageID string, task coretask.Task, text string, at int64) error {

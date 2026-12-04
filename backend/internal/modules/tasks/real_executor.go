@@ -198,17 +198,20 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 		task.Steps[i].Status = "done"
 	}
 	task.UpdatedAt = clock.NowUnixMilli()
-	if !m.saveExecution(ctx, &task, 0, &result.Report, true) {
+	if !m.saveExecutionWithQueueWake(ctx, &task, 0, &result.Report, true, false) {
 		return
 	}
-	// Release dependencies after the durable completion receipt is published,
-	// before the remaining per-step and progress fanout.
+	// Release dependencies after the durable completion receipt is published.
+	// Do this before scanning unrelated workflow queues or writing presentation
+	// fanout so those writes cannot hold the shared SQLite writer ahead of a
+	// dependency that is already eligible to execute.
 	m.notifyDependents(ctx, task.ID)
+	m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
 	if steps, err := m.loadSteps(ctx, task.ID); err == nil {
-		m.emitStepEvents(ctx, task, steps)
+		m.emitTaskCompletionTail(ctx, task, steps)
+	} else {
+		m.emitTaskCompletionTail(ctx, task, nil)
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
-	m.emitProgress(ctx, task)
 	m.retriggerEach(ctx, task)
 	if task.WorkflowID != "" {
 		m.publishWorkflowTaskReport(ctx, task, coretask.StatusDone, task.Summary, result.Report)
@@ -293,6 +296,10 @@ func (m *Module) failQueuedTaskStartDispatch(ctx context.Context, task *coretask
 // report, artifact or dependent task is published. A late result from a cancelled
 // or superseded attempt cannot change the new owner's state.
 func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq int, report *string, final bool) bool {
+	return m.saveExecutionWithQueueWake(ctx, task, stepSeq, report, final, true)
+}
+
+func (m *Module) saveExecutionWithQueueWake(ctx context.Context, task *coretask.Task, stepSeq int, report *string, final, wakeQueues bool) bool {
 	saved := false
 	var notice string
 	var finishArtifact func(bool)
@@ -381,7 +388,7 @@ func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq
 		}
 	}
 	if err == nil && saved {
-		m.publishTaskCompletion(commitCtx, *task, notice)
+		m.publishTaskCompletionMode(commitCtx, *task, notice, wakeQueues)
 		return true
 	}
 	return false
