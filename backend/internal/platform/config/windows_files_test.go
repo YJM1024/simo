@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func assertWindowsFileBytes(t *testing.T, path string, want string) {
@@ -225,5 +227,108 @@ func TestIntegrationWindowsStartupReportsAndRecoversFromReadOnlyArtifactsDirecto
 	}
 	if got, err := os.ReadFile(marker); err != nil || string(got) != "keep this operator note" {
 		t.Fatalf("recovered startup altered existing operator data: %q (%v)", got, err)
+	}
+}
+
+func TestIntegrationWindowsLegacyHomeRetryAfterBackupReaderReleasesFile(t *testing.T) {
+	username := os.Getenv("USERNAME")
+	if username == "" {
+		t.Fatal("Windows test runner has no USERNAME for scoped ACL fixture")
+	}
+	for _, mode := range []string{"exclusive file reader", "unreadable nested directory"} {
+		t.Run(mode, func(t *testing.T) {
+			base := t.TempDir()
+			legacy := filepath.Join(base, legacyHomeDirName)
+			nested := filepath.Join(legacy, "workspace", "signed")
+			if err := os.MkdirAll(nested, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeArchiveReceipt(t, filepath.Join(legacy, legacyDBName), "keep signed history")
+			const payload = "backup software held this evidence during startup"
+			evidence := filepath.Join(nested, "receipt.txt")
+			if err := os.WriteFile(evidence, []byte(payload), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SIMO_HOME", "")
+			locate := func() (string, error) { return base, nil }
+			var release func()
+			released := false
+			releaseOnce := func() {
+				if released {
+					return
+				}
+				released = true
+				if release != nil {
+					release()
+				}
+			}
+			blockedPath := evidence
+			switch mode {
+			case "exclusive file reader":
+				name, err := windows.UTF16PtrFromString(evidence)
+				if err != nil {
+					t.Fatal(err)
+				}
+				handle, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+				if err != nil {
+					t.Fatalf("open a real exclusive backup-reader handle: %v", err)
+				}
+				release = func() {
+					if err := windows.CloseHandle(handle); err != nil {
+						t.Errorf("close exclusive backup-reader handle: %v", err)
+					}
+				}
+				t.Cleanup(releaseOnce)
+			case "unreadable nested directory":
+				blockedPath = filepath.Dir(evidence)
+				release = func() {
+					if output, err := exec.Command("icacls.exe", blockedPath, "/remove:d", username).CombinedOutput(); err != nil {
+						t.Errorf("restore the exact legacy directory ACL: %v: %s", err, output)
+					}
+				}
+				t.Cleanup(releaseOnce)
+				denyRead := exec.Command("icacls.exe", blockedPath, "/deny", username+":(R)")
+				if output, err := denyRead.CombinedOutput(); err != nil {
+					t.Fatalf("deny backup-reader traversal of one legacy subdirectory: %v: %s", err, output)
+				}
+			}
+			if mode == "exclusive file reader" {
+				probe, err := os.Open(evidence)
+				if err == nil {
+					_ = probe.Close()
+					t.Fatal("exclusive backup-reader handle still allowed a second read handle")
+				}
+			} else if _, err := os.ReadDir(blockedPath); err == nil {
+				t.Fatal("temporary ACL did not block traversal of the nested directory")
+			}
+
+			if active, err := homeDir(locate); err == nil || active != "" ||
+				!strings.Contains(err.Error(), "迁移旧数据目录失败") || !strings.Contains(err.Error(), blockedPath) {
+				t.Fatalf("startup activated an incomplete backup copy: home=%q err=%v", active, err)
+			}
+			if _, err := os.Lstat(filepath.Join(base, ".simo")); !os.IsNotExist(err) {
+				t.Fatalf("failed migration published an incomplete home: %v", err)
+			}
+			if stages, err := filepath.Glob(filepath.Join(base, ".simo-home-*")); err != nil || len(stages) != 0 {
+				t.Fatalf("failed migration left staging homes: %v / %v", stages, err)
+			}
+			releaseOnce()
+			if source, err := os.ReadFile(evidence); err != nil || string(source) != payload {
+				t.Fatalf("blocked import altered the only original receipt: %q / %v", source, err)
+			}
+			if active, err := homeDir(locate); err != nil || active != filepath.Join(base, ".simo") {
+				t.Fatalf("home migration did not recover after the backup read was released: %q / %v", active, err)
+			}
+			t.Setenv("SIMO_HOME", filepath.Join(base, ".simo"))
+			cfg, err := Parse([]string{"-model", "mock", "-addr", "127.0.0.1:0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			copied := filepath.Join(cfg.WorkspaceDir, "signed", "receipt.txt")
+			if imported, err := os.ReadFile(copied); err != nil || string(imported) != payload {
+				t.Fatalf("recovered startup did not import the original document: %q / %v", imported, err)
+			}
+			checkArchiveReceipt(t, cfg.DBPath, "keep signed history")
+		})
 	}
 }
