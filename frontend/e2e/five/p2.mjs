@@ -186,31 +186,64 @@ export async function run({page,baseURL,check,snapshot}) {
     await snapshot('空会话真实投影')
     return {session:emptySession,rows:0}
   })
-  await checkCase('001-05','首次模拟 500，用户重试后仅发第 2 次请求并恢复真实任务投影','full',async()=>{
+  await checkCase('001-05','首次投影 500，用户重试后第 2 次请求恢复真实任务投影','full',async()=>{
     assert(parent && subject)
     await selectSession(emptySession)
     const needle='/api/sessions/'+parent+'/spec-projection'
-    const matcher=url=>url.pathname===needle
-    let count=0
+    const matcher=url=>url.pathname===needle && url.searchParams.get('taskLimit')==='3'
+    const requests=[]
+    const socketFrames=[]
+    const watchSocket=socket=>{
+      const uri=new URL(socket.url())
+      if(uri.pathname!=='/api/ws' || uri.searchParams.get('sessionId')!==parent) return
+      socket.on('framereceived',frame=>{
+        try {
+          const message=JSON.parse(String(frame.payload))
+          if(message.type==='subscribed' && message.data?.sessionId===parent) socketFrames.push(Date.now())
+        } catch { /* other actual events do not affect this assertion */ }
+      })
+    }
+    page.on('websocket',watchSocket)
+    let clicked=false
+    await page.evaluate(()=>{
+      window.simoTaskProjectionRetry=false
+      window.addEventListener('click',event=>{
+        const button=event.target.closest?.('aside.inspector button')
+        if(button?.textContent?.trim()==='重试') window.simoTaskProjectionRetry=true
+      },true)
+    })
     await page.route(matcher,async route=>{
-      count++
-      if (count===1) return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({ok:false,error:{message:'投影读取失败'}})})
+      clicked=await page.evaluate(()=>window.simoTaskProjectionRetry)
+      requests.push({clicked,at:Date.now()})
+      if (!clicked) return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({ok:false,error:{message:'投影读取失败'}})})
       return route.continue()
     })
     try {
       await selectSession(parent)
       const pane=await overview()
-      const retry=pane.getByRole('button',{name:'重试'})
+      const retry=pane.getByRole('button',{name:'重试',exact:true})
       await retry.waitFor()
-      assert.equal(count,1)
       assert.equal(await pane.locator('button.exec-row[data-task-id]').count(),0)
       await snapshot('受控500后的重试入口')
+      const retried=page.waitForResponse(response=>matcher(new URL(response.url())) &&
+        (response.status()===200 || response.status()===304))
       await retry.click()
-      await pane.locator('[data-block="tasks"]').waitFor()
-      assert.equal(count,2)
-      assert.match(await pane.locator('[data-block="tasks"]').innerText(),/1 已完成/)
-      await snapshot('重试恢复真实投影')
-      return {requests:count, session:parent, simulated:'one HTTP 500', recovery:'live server'}
-    } finally { await page.unroute(matcher) }
+      const response=await retried
+      const taskBlock=pane.locator('[data-block="tasks"]')
+      await taskBlock.locator('button.exec-row[data-task-id="'+subject.id+'"]').waitFor()
+      assert.match(await taskBlock.innerText(),/1 已完成/)
+      const persisted=await tasks(parent)
+      assert.equal(persisted.find(task=>task.id===subject.id)?.status,'done')
+      await snapshot('手动重试恢复真实投影及所属任务')
+      assert.equal(socketFrames.length,1,'the real session handshake completed')
+      assert.deepEqual(requests.map(request=>request.clicked),[false,true])
+      return {requests, session:parent, task:subject.id, socketFrames, failureStatus:500, retryStatus:response.status()}
+    } catch(error) {
+      error.observed={session:parent,task:subject.id,requests,socketFrames}
+      throw error
+    } finally {
+      await page.unroute(matcher)
+      page.off('websocket',watchSocket)
+    }
   })
 }
