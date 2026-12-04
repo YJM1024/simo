@@ -1,0 +1,41 @@
+name: Verify two real Windows backup and restore recovery faults
+on:
+  push:
+    branches: [codex/simo-last-five-4725c46-p8-native-recovery-v3]
+jobs:
+  p8:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '1dc4197f2927210301cf368b6028d46a10a27f94'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - name: Check actual Windows fault and recovery outcomes three times
+        shell: pwsh
+        run: |
+          $required = @('TestIntegrationSystemBackupRetriesAfterWorkspaceFileReadIsRestored', 'TestIntegrationSystemRestoreRetriesAfterWindowsWorkspaceFileLockIsReleased')
+          $pattern = '^(' + ($required -join '|') + ')$'
+          $out = Join-Path $PWD '.tmp/windows-p8-recovery'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          git rev-parse HEAD | Set-Content (Join-Path $out 'source.txt')
+          git status --porcelain | Set-Content (Join-Path $out 'source-status.txt')
+          go version | Set-Content (Join-Path $out 'platform.txt')
+          $profile = Join-Path $out 'go-integration.cover'
+          go test -C backend -count=3 -timeout=5m -json -covermode=atomic '-coverpkg=./internal/...' "-coverprofile=$profile" -run $pattern ./internal/platform/system | Tee-Object -FilePath (Join-Path $out 'go-integration.jsonl')
+          $result = $LASTEXITCODE
+          $events = @(Get-Content (Join-Path $out 'go-integration.jsonl') | ConvertFrom-Json)
+          foreach ($name in $required) {
+            $passes = @($events | Where-Object { $_.Test -eq $name -and $_.Action -eq 'pass' }).Count
+            Write-Host "$name actual Windows pass count: $passes"
+            if ($passes -ne 3) { $result = 1 }
+          }
+          if ($result -ne 0) { exit $result }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-p8-native-faults
+          path: .tmp/windows-p8-recovery
