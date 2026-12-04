@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	coresession "simo/internal/core/session"
 	coretask "simo/internal/core/task"
@@ -190,6 +191,7 @@ func (m *Module) handleConvGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleConvCancel(w http.ResponseWriter, r *http.Request) {
+	deadline := time.Now().Add(5 * time.Second)
 	sessionID, err := m.ensureSession(r)
 	if err != nil {
 		writeConvError(w, err)
@@ -197,7 +199,7 @@ func (m *Module) handleConvCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	taskID := strings.TrimSpace(r.PathValue("taskId"))
 	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
-	task, cancelled, changed, err := m.cancelScopeForSession(r.Context(), sessionID, taskID, scope)
+	task, cancelled, changed, err := m.cancelScopeForSession(r.Context(), sessionID, taskID, scope, deadline)
 	if err != nil {
 		writeConvError(w, err)
 		return

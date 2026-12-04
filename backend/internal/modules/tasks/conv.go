@@ -1501,14 +1501,14 @@ func (m *Module) Transition(ctx context.Context, taskID, to string, touch func(*
 // 已完成的下游保留结果，未开始的下游保持依赖等待，进行中的下游中断并落一条中断轨迹。
 // 取消不会级联到上游，也不会把等待中的下游标成失败。
 func (m *Module) CancelScope(ctx context.Context, taskID, scope string) (coretask.Task, []string, bool, error) {
-	return m.cancelScope(ctx, "", taskID, scope)
+	return m.cancelScope(ctx, "", taskID, scope, time.Now().Add(5*time.Second))
 }
 
-func (m *Module) cancelScopeForSession(ctx context.Context, sessionID, taskID, scope string) (coretask.Task, []string, bool, error) {
-	return m.cancelScope(ctx, sessionID, taskID, scope)
+func (m *Module) cancelScopeForSession(ctx context.Context, sessionID, taskID, scope string, deadline time.Time) (coretask.Task, []string, bool, error) {
+	return m.cancelScope(ctx, sessionID, taskID, scope, deadline)
 }
 
-func (m *Module) cancelScope(ctx context.Context, sessionID, taskID, scope string) (coretask.Task, []string, bool, error) {
+func (m *Module) cancelScope(ctx context.Context, sessionID, taskID, scope string, deadline time.Time) (coretask.Task, []string, bool, error) {
 	if scope == "" {
 		scope = "self"
 	}
@@ -1541,11 +1541,15 @@ func (m *Module) cancelScope(ctx context.Context, sessionID, taskID, scope strin
 		ctx = context.WithValue(ctx, taskExecutorSelectionKey{}, taskExecutorSelection{
 			taskID: task.ID, executor: task.ExecutorAgentID,
 		})
-		m.stopAttemptWithin(task.ID, task.Attempt, time.Now().Add(5*time.Second))
+		done := m.signalAttemptStop(task.ID, task.Attempt)
 		updated, changed, err := m.stopTaskState(ctx, task.ID, task.Attempt, coretask.StatusCancelled, "已取消")
 		if err != nil {
 			return coretask.Task{}, nil, false, err
 		}
+		// Commit the durable fence before waiting for worker cleanup. The worker
+		// has already received cancellation; its context and attempt CAS prevent
+		// any late report, artifact or status write after this transaction.
+		waitAttemptUntil(done, deadline.Add(-100*time.Millisecond))
 		updated.ExecutorAgentID = task.ExecutorAgentID
 		decorateTask(&updated)
 		if changed {
@@ -1565,7 +1569,6 @@ func (m *Module) cancelScope(ctx context.Context, sessionID, taskID, scope strin
 	}
 	cancelled := make([]string, 0, len(ordered))
 	interrupted := 0
-	deadline := time.Now().Add(5 * time.Second)
 	for _, id := range ordered {
 		current, err := m.getTask(ctx, id)
 		if err != nil {
@@ -1604,20 +1607,41 @@ func (m *Module) cancelScope(ctx context.Context, sessionID, taskID, scope strin
 // stopAttemptWithin 把等待上限压到同一个截止时间：整链取消时多个执行器共享 5 秒预算，
 // 不会按目标数线性放大接口耗时。
 func (m *Module) stopAttemptWithin(id string, attempt int, deadline time.Time) {
+	done := m.signalAttemptStop(id, attempt)
+	waitAttemptUntil(done, deadline)
+}
+
+func (m *Module) signalAttemptStop(id string, attempt int) <-chan struct{} {
 	m.mu.Lock()
 	handle := m.active[id]
 	m.mu.Unlock()
 	if handle == nil || handle.attempt != attempt {
-		return
+		return nil
 	}
 	handle.cancel()
+	return handle.done
+}
+
+func waitAttemptUntil(done <-chan struct{}, deadline time.Time) bool {
+	if done == nil {
+		return true
+	}
 	wait := time.Until(deadline)
 	if wait <= 0 {
-		return
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
 	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	select {
-	case <-handle.done:
-	case <-time.After(wait):
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 
@@ -1808,22 +1832,11 @@ func (m *Module) stopTaskWithOutcomePrepared(
 			return nil, err
 		}
 		changed = true
-		entries := []eventlog.Entry{
-			{Type: eventlog.TypeTaskUpdated, Payload: m.taskEventV2(ctx, task, []string{"status"})},
-			{Type: eventlog.TypeTaskReport, Payload: m.taskEventV2(ctx, task, nil)},
-		}
 		m.progressMu.Lock()
 		previous, seen := m.lastProgress[task.ID]
 		m.progressMu.Unlock()
 		progressChanged = !seen || previous != task.Progress
-		if progressChanged {
-			entries = append(entries, eventlog.Entry{Type: eventlog.TypeTaskProgress, Payload: map[string]any{
-				"id": task.ID, "taskId": task.ID, "sessionId": task.SessionID,
-				"progress": task.Progress, "updatedAtMs": task.UpdatedAt,
-			}})
-		}
-		entries = append(entries, taskCompletionEntries(m, ctx, task, text)...)
-		return entries, nil
+		return taskCancellationEntries(m, ctx, task, text, progressChanged), nil
 	})
 	if err != nil && len(persisted) == 0 {
 		return task, false, err
@@ -1843,6 +1856,20 @@ func (m *Module) stopTaskWithOutcomePrepared(
 		m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
 	}
 	return task, true, nil
+}
+
+func taskCancellationEntries(m *Module, ctx context.Context, task coretask.Task, text string, includeProgress bool) []eventlog.Entry {
+	entries := []eventlog.Entry{
+		{Type: eventlog.TypeTaskUpdated, Payload: m.taskEventV2(ctx, task, []string{"status"})},
+		{Type: eventlog.TypeTaskReport, Payload: m.taskEventV2(ctx, task, nil)},
+	}
+	if includeProgress {
+		entries = append(entries, eventlog.Entry{Type: eventlog.TypeTaskProgress, Payload: map[string]any{
+			"id": task.ID, "taskId": task.ID, "sessionId": task.SessionID,
+			"progress": task.Progress, "updatedAtMs": task.UpdatedAt,
+		}})
+	}
+	return append(entries, taskCompletionEntries(m, ctx, task, text)...)
 }
 
 func (m *Module) transitiveDeps(ctx context.Context, taskID string) ([]string, error) {
