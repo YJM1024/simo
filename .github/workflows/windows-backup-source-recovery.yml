@@ -1,0 +1,32 @@
+name: native Windows workspace backup repair
+
+on:
+  push:
+    branches: [codex/simo-last-five-windows-portable-backup]
+
+jobs:
+  native-backup:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - name: Verify the real backup transition twice
+        shell: pwsh
+        run: |
+          $out = Join-Path $PWD '.tmp/portable-backup'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          (git rev-parse HEAD) | Set-Content "$out/source-sha.txt"
+          $test = 'TestIntegrationP8BackupRejectsUnportableWorkspaceEntriesAndRetriesWithTheSameData'
+          go test -C backend -count=2 -timeout=8m -json -covermode=atomic '-coverpkg=./internal/platform/system' "-coverprofile=$out/windows-backup.cover" -run ('^' + $test + '$') ./internal/platform/system > "$out/windows-backup.jsonl"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $proof = @(Get-Content "$out/windows-backup.jsonl" | ConvertFrom-Json | Where-Object { $_.Test -eq $test -and $_.Action -eq 'pass' })
+          if ($proof.Count -ne 2) { throw ('Expected two real pass events, found ' + $proof.Count) }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-portable-backup
+          path: .tmp/portable-backup/
