@@ -1153,6 +1153,45 @@ it('概览保持两条；任务页按执行状态展示三行，补取 500 保�
   expect(document.querySelectorAll('#task-list .task-card')).toHaveLength(11)
 })
 
+it('后台订阅对账收到完整三条后，用户补取 500 仍保留原组重试入口', async () => {
+  rows = Array.from({ length: 6 }, (_, index) => ({ ...newTask('main'), id: `audit-${index}`, title: `账目核对 ${index}` }))
+  const reads: number[] = []
+  let failExpansion = true
+  server.use(http.get('/api/sessions/main/spec-projection', ({ request }) => {
+    const limit = Number(new URL(request.url).searchParams.get('taskLimit'))
+    reads.push(limit)
+    if (limit === 50 && failExpansion) return new HttpResponse(null, { status: 500 })
+    const spec = projection('main')
+    const background = limit === 3 && reads.filter((read) => read === 3).length > 1
+    const items = rows.slice(0, limit).map((task, index) => ({
+      id: task.id, title: background && index === 0 ? '后台已校对首条账目' : task.title, state: 'done', updatedAt: at,
+    }))
+    return HttpResponse.json({ ...spec, tasks: { ...spec.tasks, done: { total: rows.length, items, hasMore: items.length < rows.length } } })
+  }))
+
+  await openApp()
+  await screen.findByText('账目核对 0')
+  fireEvent.click(document.querySelector('.insp-rail [data-tab="tasks"]')!)
+  fireEvent.click(screen.getByRole('button', { name: '按执行状态分组' }))
+  const section = within(screen.getByRole('region', { name: '按执行状态分组' }))
+  const heading = section.getByRole('button', { name: /已完成.*3\/6/ })
+  const done = within(heading.parentElement!)
+  fireEvent.click(heading)
+  expect(await done.findByRole('alert')).toHaveTextContent('500')
+  act(() => socket().emit('message', { data: JSON.stringify({ type: 'subscribed', data: { sessionId: 'main' } }) }))
+  expect(await done.findByText('后台已校对首条账目')).toBeVisible()
+  expect(done.getByRole('alert')).toHaveTextContent('500')
+  expect(done.getByRole('button', { name: /已完成.*3\/6/ })).toHaveAttribute('aria-expanded', 'true')
+  expect(done.queryByText('账目核对 5')).toBeNull()
+
+  failExpansion = false
+  fireEvent.click(done.getByRole('button', { name: '重试' }))
+  expect(await done.findByRole('button', { name: /已完成.*6\/6/ })).toBeVisible()
+  expect(done.queryByRole('alert')).toBeNull()
+  expect(done.getByText('账目核对 5')).toBeVisible()
+  expect(reads.filter((limit) => limit !== 1)).toEqual([3, 50, 3, 50])
+})
+
 it('标题查询保留命中集合，读点随进入会话与实时树变化，迟到的旧查询不能复活读点', async () => {
   const child = data.tree[0].children![0]
   child.hasUnread = true

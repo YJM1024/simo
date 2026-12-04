@@ -1362,6 +1362,7 @@ export function ConversationPanel({ timeline, children, state = 'ready', empty, 
 }
 
 export type RightTab = 'overview' | 'tasks' | 'deliverables'
+export type RightTaskGroup = keyof import('../types').SessionSpecProjection['tasks']
 export const RIGHT_TABS: Array<{ key: RightTab; label: string; icon: string }> = [
   { key: 'overview', label: '概览', icon: '☰' },
   { key: 'tasks', label: '任务', icon: '◷' },
@@ -1635,9 +1636,8 @@ type RightPanelProps = React.ComponentProps<typeof OverviewContent> & {
   onCloseGraph?: () => void
   onRetryGraph?: () => void
   /** 任务标签的分组视图按需补取本会话投影。 */
-  onExpandGroup?: (kind: string) => void
-  groupError?: { group: string; message: string } | null
-  onRetryGroup?: () => void
+  onExpandGroup?: (kind: RightTaskGroup) => void
+  groupErrors?: Partial<Record<RightTaskGroup, string>>
 }
 
 /** 760–1023 右栏只留竖条，面板改抽屉；其余档位抽屉样式不生效，状态是空操作。 */
@@ -1801,11 +1801,12 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
             <section aria-label="按执行状态分组">
               {([['done', '已完成'], ['running', '进行中'], ['pending', '未开始']] as const).map(([state, label]) => {
                 const group = props.projection!.tasks[state]
+                const expand = props.onExpandGroup
+                const loadGroup = expand && (() => expand(state))
                 return <ExecutionGroup key={state} sessionId={session?.id} tone={state} title={label} defaultCount={3}
                   tasks={group.items} total={group.total} emptyTitle={`暂无${label}任务`} emptyDescription=""
-                  onTaskClick={props.onTaskClick} onExpandAll={() => props.onExpandGroup?.(state)}
-                  groupError={props.groupError?.group === state ? props.groupError.message : undefined}
-                  onRetryGroup={props.onRetryGroup}
+                  onTaskClick={props.onTaskClick} onExpandAll={loadGroup}
+                  groupError={props.groupErrors?.[state]} onRetryGroup={loadGroup}
                 />
               })}
             </section>

@@ -47,7 +47,7 @@ import { SessionFollowups, type FollowupLocation } from './components/SessionFol
 import { ScheduleDashboard } from './components/ScheduleDashboard'
 import { SettingsAndSystem, ToolsCapabilities } from './components/SystemConsole'
 import { applyPreferences, useAppPreferences } from './preferences'
-import { Composer, ConversationPanel, EmptyState, ErrorState, Icon, MessageItem, MetricsDashboard, RightPanel, Segmented, Sidebar, StatusBar, TimelineGroups, readInspCollapsed, saveInspCollapsed, type MessageTaskInfo, type RightTab, type TaskFilter } from './components'
+import { Composer, ConversationPanel, EmptyState, ErrorState, Icon, MessageItem, MetricsDashboard, RightPanel, Segmented, Sidebar, StatusBar, TimelineGroups, readInspCollapsed, saveInspCollapsed, type MessageTaskInfo, type RightTab, type RightTaskGroup, type TaskFilter } from './components'
 
 type Page = 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools'
 
@@ -58,6 +58,10 @@ const STATS_REFRESH_THROTTLE_MS = 1000
 const MAIN_SESSION_ID = 'main'
 
 const TASK_PROGRESS_POLL_MS = 4000
+
+function newRightReads() {
+  return { sequence: 0, latest: new Map<RightTaskGroup | undefined, number>(), snapshotSequence: 0, taskLimit: 3 }
+}
 
 function metricsLoadErrorMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 403) return '当前账号没有查看指标的权限。'
@@ -210,14 +214,8 @@ export default function App(): React.ReactNode {
   const messageLoadSequence = useRef(0)
   const [rightLoading, setRightLoading] = useState(false)
   const [rightError, setRightError] = useState('')
-  /**
-   * 展开任务组补取失败只落在触发它的那一组：错误进组内，整栏数据与其它组保持原状。
-   * group 取 done / running / pending；首屏整栏失败仍走 rightError。
-   */
-  const [rightGroupError, setRightGroupError] = useState<{ group: string; message: string } | null>(null)
-  /** 右栏当前已请求的 taskLimit；展开任务组补取后记 50（合同上限），切会话时归 3。 */
-  const rightTaskLimitRef = useRef(3)
-  const rightLoadSeq = useRef(0)
+  const [rightGroupErrors, setRightGroupErrors] = useState<Partial<Record<RightTaskGroup, string>>>({})
+  const rightReads = useRef(newRightReads())
   // ---- §17 任务域：右栏三标签的列表、详情、任务图与消息流任务卡 ----
   const [followupRevision, setFollowupRevision] = useState(0)
   const [followupLocation, setFollowupLocation] = useState<FollowupLocation | null>(null)
@@ -616,58 +614,46 @@ export default function App(): React.ReactNode {
     }
   }, [])
 
-  const loadRight = useCallback(async (sessionId: string, taskLimit = 3, silent = false, group?: string): Promise<void> => {
+  const loadRight = useCallback(async (sessionId: string, silent = false, group?: RightTaskGroup): Promise<void> => {
+    if (!sessionId || activeIdRef.current !== sessionId) return
+    const reads = rightReads.current
+    const taskLimit = group ? 50 : reads.taskLimit
+    const sequence = ++reads.sequence
+    reads.latest.set(group, sequence)
+    const isCurrent = (): boolean => reads === rightReads.current && activeIdRef.current === sessionId && reads.latest.get(group) === sequence
     // 同一会话同一 taskLimit 已有上一份投影：先占位再用 If-None-Match 条件请求。
     // 命中 304 时服务端没有新数据，占位内容原样保留；因此这类请求从一开始就不亮骨架，也不清空右栏。
-    const seq = ++rightLoadSeq.current
     const cached = peekSpecProjection(sessionId, taskLimit)
     if (!silent) {
       if (cached) setProjection((current) => current ?? cached)
       setRightLoading(cached === null)
-      setRightGroupError(null)
+      setRightError('')
     }
-    setRightError('')
+    if (group) setRightGroupErrors((current) => ({ ...current, [group]: undefined }))
     try {
       const result = await getSpecProjection(sessionId, taskLimit)
-      if (activeIdRef.current === sessionId && seq === rightLoadSeq.current) {
-        // 304 时 result.projection 就是同键缓存（与当前已显示的是同一份数据），保留它即可；
-        // 200 时它是服务端最新数据。两种情况都不清空、不进错误态。
-        setProjection((current) => result.projection ?? current)
-        rightTaskLimitRef.current = taskLimit
-        setRightGroupError(null)
+      if (!isCurrent()) return
+      // 窄快照可以补首屏，但不能缩回已经补齐的列表。同宽快照按请求顺序更新。
+      if (result.projection && (taskLimit > reads.taskLimit || (taskLimit === reads.taskLimit && sequence > reads.snapshotSequence))) {
+        reads.taskLimit = taskLimit
+        reads.snapshotSequence = sequence
+        setProjection(result.projection)
       }
+      if (!group) setRightError('')
     } catch (err) {
-      if (activeIdRef.current === sessionId && seq === rightLoadSeq.current) {
-        const message = err instanceof Error ? err.message : '右栏数据加载失败，可稍后刷新重试'
-        // 组内补取失败不动整栏：只把错误交给触发补取的那一组，组头计数与其它组已展开内容留在原位。
-        // silent=false 是首屏整栏加载，失败仍进整栏错误态。
-        if (silent && group) setRightGroupError({ group, message })
-        else setRightError(message)
-        // 复位到 3，让失败后重新展开或组内重试可以再次发起补取。
-        rightTaskLimitRef.current = 3
-      }
+      if (!isCurrent()) return
+      const message = err instanceof Error ? err.message : '右栏数据加载失败，可稍后刷新重试'
+      if (group) setRightGroupErrors((current) => ({ ...current, [group]: message }))
+      else if (!silent || (reads.snapshotSequence === 0 && !cached)) setRightError(message)
     } finally {
-      // 会话在请求期间被切走时，不要用旧请求的收尾把新会话的骨架关掉。
-      if (activeIdRef.current === sessionId && seq === rightLoadSeq.current) setRightLoading(false)
+      if (!group && isCurrent()) setRightLoading(false)
     }
   }, [])
 
-  // 展开任务组时若只拿到首页（total > items），按合同上限补取一次；silent 保住展开态，
-  // 否则 loading 会卸载右栏内容，ExecutionGroup 的展开 state 随之丢失。
-  const expandRightGroup = useCallback((group: string): void => {
-    rightTaskLimitRef.current = 50
-    setRightGroupError(null)
-    void loadRight(activeIdRef.current, 50, true, group)
+  // 展开和重试使用相同的组请求，保留已有快照和其它组的错误。
+  const expandRightGroup = useCallback((group: RightTaskGroup): void => {
+    void loadRight(activeIdRef.current, true, group)
   }, [loadRight])
-
-  // 组内重试只重取该组的补取请求：不经过首屏骨架，不清空已渲染的投影与其它组。
-  const retryRightGroup = useCallback((): void => {
-    const group = rightGroupError?.group
-    if (!group) return
-    rightTaskLimitRef.current = 50
-    setRightGroupError(null)
-    void loadRight(activeIdRef.current, 50, true, group)
-  }, [loadRight, rightGroupError])
 
   const chooseTaskSnapshot = useCallback((current: TaskView | undefined, incoming: TaskView, requestedAt: number): TaskView =>
     preferTaskSnapshot(current, incoming, (taskEventRevisions.current.get(incoming.id) ?? 0) > requestedAt), [])
@@ -881,7 +867,7 @@ export default function App(): React.ReactNode {
       taskRefreshTimer.current = null
       if (activeIdRef.current !== sessionId) return
       void loadTasks(sessionId, taskFilterRef.current)
-      void loadRight(sessionId, rightTaskLimitRef.current, true)
+      void loadRight(sessionId, true)
       const detailId = pendingDetailRefresh.current
       pendingDetailRefresh.current = null
       if (detailId && detailId === currentDetailId.current) void loadTaskDetail(sessionId, detailId)
@@ -1070,6 +1056,8 @@ export default function App(): React.ReactNode {
   // 清理上一会话的内容后再绘制新标题，同时使旧会话尚在途的祖先请求失效。
   useLayoutEffect(() => {
     ancestorScope.current += 1
+    rightReads.current = newRightReads()
+    setRightGroupErrors({})
     deliverablesLoadSequence.current += 1
     taskListAppended.current = false
     if (taskRefreshTimer.current !== null) { window.clearTimeout(taskRefreshTimer.current); taskRefreshTimer.current = null }
@@ -1093,7 +1081,6 @@ export default function App(): React.ReactNode {
       setProjection(null)
       setRightError('')
       setRightLoading(false)
-      rightTaskLimitRef.current = 3
       setTasks([])
       setTaskCounts(null)
       setTasksError('')
@@ -1120,7 +1107,6 @@ export default function App(): React.ReactNode {
     ancestorLoadingRef.current = false
     ancestorRequestRef.current = null
     setProjection(null)
-    rightTaskLimitRef.current = 3
     // 切换会话：筛选与标签保留，列表、详情、任务图与批次展开态全部重来（§17.4）。
     setTasks([])
     setTaskCounts(null)
@@ -1197,7 +1183,7 @@ export default function App(): React.ReactNode {
     const refreshProjection = (): void => {
       window.clearTimeout(projectionTimer)
       projectionTimer = window.setTimeout(() => {
-        if (activeIdRef.current === activeId) void loadRight(activeId, rightTaskLimitRef.current, true)
+        if (activeIdRef.current === activeId) void loadRight(activeId, true)
       }, 250)
     }
     const events = connectEvents(activeId, {
@@ -1515,7 +1501,7 @@ export default function App(): React.ReactNode {
       return
     }
     await loadSessions()
-    if (activeIdRef.current === id) void loadRight(id, rightTaskLimitRef.current, true)
+    if (activeIdRef.current === id) void loadRight(id, true)
   }
 
   const togglePin = async (id: string, pinned: boolean): Promise<void> => {
@@ -1934,8 +1920,7 @@ export default function App(): React.ReactNode {
                 onTaskClick={locateTask}
                 onArtifactOpen={(id) => void openArtifact(id)}
                 onExpandGroup={expandRightGroup}
-                groupError={rightGroupError}
-                onRetryGroup={retryRightGroup}
+                groupErrors={rightGroupErrors}
                 counts={taskCounts}
                 tasks={tasks}
                 tasksLoading={tasksLoading}

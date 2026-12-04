@@ -496,6 +496,95 @@ it('概览跳到完整任务列表，执行分组补取失败仅影响该组，�
   expect(api.getTaskDetail).not.toHaveBeenCalled()
 })
 
+it('并发发生的两组补取失败可各自重试，晚到的订阅首屏不会缩回已补齐的列表', async () => {
+  const states = ['done', 'pending'] as const
+  const items = states.flatMap((state) => Array.from({ length: 4 }, (_, index) => ({
+    ...task(`${state}-${index}`, `${state}任务 ${index}`), status: state, displayStatus: state,
+  })))
+  const snapshot = (limit: number) => {
+    const value = projection('main')
+    for (const state of states) {
+      const group = items.filter((item) => item.displayStatus === state)
+      value.tasks[state] = { total: group.length, items: group.slice(0, limit).map((item) => ({ ...item, state })), hasMore: limit < group.length }
+    }
+    return { projection: value, notModified: false }
+  }
+  const overview = deferred<api.SpecProjectionResult>()
+  const doneResponse = deferred<api.SpecProjectionResult>()
+  const pendingResponse = deferred<api.SpecProjectionResult>()
+  let shortReads = 0
+  let longReads = 0
+  vi.mocked(api.getSpecProjection).mockImplementation(async (id, limit = 3) => {
+    if (id !== 'main' || limit === 1) return { projection: projection(id), notModified: false }
+    if (limit === 3) return ++shortReads === 1 ? snapshot(3) : overview.promise
+    const wideRead = ++longReads
+    if (wideRead === 1) return doneResponse.promise
+    if (wideRead === 2) return pendingResponse.promise
+    return snapshot(50)
+  })
+  vi.mocked(api.listSessionTasks).mockResolvedValue(taskPage(items))
+
+  await openApp()
+  fireEvent.click(document.querySelector('.insp-rail [data-tab="tasks"]')!)
+  fireEvent.click(inspector().getByRole('button', { name: '按执行状态分组' }))
+  const panel = within(inspector().getByRole('region', { name: '按执行状态分组' }))
+  const done = within(panel.getByRole('button', { name: /已完成.*3\/4/ }).parentElement!)
+  const pending = within(panel.getByRole('button', { name: /未开始.*3\/4/ }).parentElement!)
+  act(() => socket('main').onSubscribed?.())
+  await advance(300)
+  expect(shortReads).toBe(2)
+  fireEvent.click(done.getByRole('button', { name: /已完成/ }))
+  fireEvent.click(pending.getByRole('button', { name: /未开始/ }))
+  expect(longReads).toBe(2)
+  await act(async () => { pendingResponse.reject(new Error('未开始组读取失败')); doneResponse.reject(new Error('已完成组读取失败')) })
+  expect(pending.getByRole('alert')).toHaveTextContent('未开始组读取失败')
+  expect(done.getByRole('alert')).toHaveTextContent('已完成组读取失败')
+
+  await act(async () => { fireEvent.click(done.getByRole('button', { name: '重试' })) })
+  expect(done.queryByRole('alert')).toBeNull()
+  expect(pending.getByRole('alert')).toHaveTextContent('未开始组读取失败')
+  await act(async () => { overview.resolve(snapshot(3)) })
+  expect(done.getByRole('button', { name: /已完成.*4\/4/ })).toBeVisible()
+  expect(done.getByText('done任务 3')).toBeVisible()
+  await act(async () => { fireEvent.click(pending.getByRole('button', { name: '重试' })) })
+  expect(pending.queryByRole('alert')).toBeNull()
+  expect(pending.getByRole('button', { name: /未开始.*4\/4/ })).toBeVisible()
+  expect(longReads).toBe(4)
+})
+
+it('离开会话再返回后，旧组的补取响应不能扩宽当前快照', async () => {
+  const stale = deferred<api.SpecProjectionResult>()
+  const items = Array.from({ length: 4 }, (_, index) => task(`archive-${index}`, `会话账目 ${index}`))
+  const view = (sessionId: string, goal: string, limit: number) => {
+    const value = { ...projection(sessionId), goal }
+    if (sessionId === 'main') value.tasks.done = { total: items.length, items: items.slice(0, limit).map((item) => ({ ...item, state: 'done' })), hasMore: limit < items.length }
+    return { projection: value, notModified: false }
+  }
+  vi.mocked(api.getSpecProjection).mockImplementation(async (id, limit = 3) => {
+    if (id === 'main' && limit === 50) return stale.promise
+    return view(id, id === 'main' ? '当前主会话目标' : '当前子会话目标', limit)
+  })
+  vi.mocked(api.listSessionTasks).mockImplementation(async (id) => taskPage(id === 'main' ? items : []))
+
+  await openApp()
+  fireEvent.click(document.querySelector('.insp-rail [data-tab="tasks"]')!)
+  fireEvent.click(inspector().getByRole('button', { name: '按执行状态分组' }))
+  fireEvent.click(inspector().getByRole('button', { name: /已完成.*3\/4/ }))
+  expect(api.getSpecProjection).toHaveBeenCalledWith('main', 50)
+  await select('child')
+  fireEvent.click(document.querySelector('.insp-rail [data-tab="overview"]')!)
+  expect(inspector().getByText('当前子会话目标')).toBeVisible()
+  await select('main')
+  expect(inspector().getByText('当前主会话目标')).toBeVisible()
+  await act(async () => { stale.resolve(view('main', '离开前的旧目标', 50)) })
+  expect(inspector().getByText('当前主会话目标')).toBeVisible()
+  expect(inspector().queryByText('离开前的旧目标')).toBeNull()
+  vi.mocked(api.getSpecProjection).mockClear()
+  act(() => socket('main').onSubscribed?.())
+  await advance(300)
+  expect(api.getSpecProjection).toHaveBeenCalledExactlyOnceWith('main', 3)
+})
+
 it('祖先批次失败可重试，展开只升级到 100 条，选择任务会切回该批次所属会话', async () => {
   const batchTask = task('t1', '验证凭证', 'main')
   const lastTask = task('t11', '导出最后一批', 'main')
