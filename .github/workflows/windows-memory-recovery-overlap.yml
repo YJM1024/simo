@@ -1,0 +1,77 @@
+name: Windows task memory recovery beside chat workloads
+on:
+  push:
+    branches: [codex/simo-last-five-63c4c16-memory-native]
+jobs:
+  recovery:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '63c4c16af0fee29cd072b9a50da55a7767f10371'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Build exact browser assets for actual fixture
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          node frontend/e2e/five/build.mjs .tmp/memory-recovery/build
+      - name: Repeat actual recovery with adjacent sessions and chat tests on two workers
+        shell: pwsh
+        timeout-minutes: 14
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path -LiteralPath $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $logs = Join-Path $PWD '.tmp/memory-recovery'
+          git rev-parse HEAD | Set-Content (Join-Path $logs 'tested-head.txt')
+          $names = @(
+            'TestIntegrationArchiveAndRestoreRollBackTogetherInSQLite',
+            'TestIntegrationI95TaskCompletionRetainsEvidenceAcrossMemoryWriteFailure',
+            'TestIntegrationI95TaskReadsMemoryAfterRecovery',
+            'TestIntegrationI95ChatCorrectionKeepsRawEvidenceAndBothDisputedValues',
+            'TestIntegrationI95ConversationAdmissionRetriesAfterTheLastEventCannotCommit',
+            'TestIntegrationP9ModelDiscoversScopedDocumentationAndReassemblesBoundedDetailPages',
+            'TestIntegrationP9MCPRequestsKeepLastHealthyInventoryOnCancellationAndRejectStaleProbes',
+            'TestIntegrationP9MCPStartupRestoresEnabledInventoryAndReportsMissingCredential',
+            'TestIntegrationP9InterruptedTLSMCPResultDoesNotRepeatAnApprovedCall',
+            'TestIntegrationP9ModelCannotBypassCurrentCapabilityAndHumanApprovalRules',
+            'TestIntegrationP9SearchRequiresExplicitNativeAuthorizationForAnotherDirectory'
+          )
+          $pattern = '^(' + ($names -join '|') + ')$'
+          $log = Join-Path $logs 'go-memory-recovery.jsonl'
+          $coverage = Join-Path $logs 'go-memory-recovery.cover'
+          go test -C backend -p 2 -count 6 -timeout 12m -json -covermode=atomic '-coverpkg=./cmd/simo,./internal/...' "-coverprofile=$coverage" -run $pattern ./internal/modules/sessions ./internal/modules/chat | Tee-Object -FilePath $log
+          $result = $LASTEXITCODE
+          $events = @(Get-Content $log | ConvertFrom-Json)
+          $summary = @()
+          foreach ($name in $names) {
+            $terminal = @($events | Where-Object { $_.Test -eq $name -and $_.Action -in 'pass','fail','skip' })
+            $passed = @($terminal | Where-Object Action -eq pass)
+            $failed = @($terminal | Where-Object Action -eq fail)
+            $skipped = @($terminal | Where-Object Action -eq skip)
+            $summary += [pscustomobject]@{test=$name;passes=$passed.Count;failures=$failed.Count;skips=$skipped.Count;elapsed=@($terminal | ForEach-Object Elapsed)}
+            Write-Host ("{0}: pass {1}, fail {2}, skip {3}" -f $name,$passed.Count,$failed.Count,$skipped.Count)
+            if ($passed.Count -ne 6 -or $failed.Count -gt 0 -or $skipped.Count -gt 0) { $result = 1 }
+          }
+          $summary | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $logs 'go-memory-recovery-results.json')
+          exit $result
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-memory-recovery-overlap
+          path: |
+            .tmp/memory-recovery/build/build.json
+            .tmp/memory-recovery/tested-head.txt
+            .tmp/memory-recovery/*.json*
+            .tmp/memory-recovery/*.cover
