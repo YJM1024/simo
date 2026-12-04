@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
+import { writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { propose } from './model-fixture.mjs'
 
-export async function run({page,baseURL,check,snapshot}) {
+export async function run({page,baseURL,check,snapshot,out}) {
   const home=process.env.SIMO_HOME
   assert(home,'Use isolated.mjs with a fresh test home')
   const database=new DatabaseSync(path.join(home,'simo.db'),{readOnly:true})
@@ -14,6 +15,20 @@ export async function run({page,baseURL,check,snapshot}) {
   const capture=id=>({messages:countMessages.get(id).n,artifacts:countArtifacts.get(id).n})
   const source='网页与本次隔离实例的只读数据库'
   let task,session,firstDB,lastDB,begin,end,firstView,lastView
+  const timing={}
+  const isTargetCancel=request=>task&&session&&request.method()==='POST'&&
+    new URL(request.url()).pathname==='/api/sessions/'+session+'/tasks/'+task+'/cancel'
+  const observeRequest=request=>{
+    if(isTargetCancel(request)&&!timing.requestObservedAt) timing.requestObservedAt=Date.now()
+  }
+  const observeResponse=response=>{
+    if(!isTargetCancel(response.request())||timing.responseObservedAt) return
+    timing.responseObservedAt=Date.now()
+    timing.responseCode=response.status()
+    timing.requestStartedAt=response.request().timing().startTime
+  }
+  page.on('request',observeRequest)
+  page.on('response',observeResponse)
   try {
     await check({id:'AC-TASK-006-01',scope:'full',title:'取消运行任务后在五秒内核对页面、实际响应和数据库步骤',run:async()=>{
       const created=await propose(page,'请按三步处理取消窗口验收：1. 整理下周排期 2. 比较登记项目 3. 汇总本轮结果。')
@@ -28,22 +43,31 @@ export async function run({page,baseURL,check,snapshot}) {
       const card=pane.locator('button.task-card[data-task-id="'+task+'"]')
       await card.locator('.task-status[data-status="running"]').waitFor({timeout:3000})
       const cancel=pane.locator('#task-list').getByRole('button',{name:/取消任务/})
-      const observed=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname.endsWith('/tasks/'+task+'/cancel'))
-      await cancel.click()
-      const cancelResponse=await observed
+      timing.armedAt=Date.now()
+      const observed=page.waitForResponse(response=>isTargetCancel(response.request()),{timeout:8000})
+      timing.clickAt=Date.now()
+      const [,cancelResponse]=await Promise.all([cancel.click(),observed])
       assert.equal(cancelResponse.status(),200)
       assert.equal((await cancelResponse.json()).task.status,'cancelled')
+      timing.confirmedResponseAt=Date.now()
       const finished=await page.request.get(baseURL+'/api/tasks/'+task+'?sessionId='+session)
       assert.equal(finished.status(),200)
       assert.equal((await finished.json()).task.status,'cancelled')
-      const elapsedMs=Date.now()-cancelResponse.request().timing().startTime
-      assert(elapsedMs>=0&&elapsedMs<=5000)
+      timing.stateReadAt=Date.now()
       const steps=dbSteps.all(task)
+      const persisted=row.get(task)
+      timing.persistedReadAt=Date.now()
+      timing.lastPersistedAt=persisted.updated_at
+      const elapsedMs=timing.persistedReadAt-cancelResponse.request().timing().startTime
+      assert(elapsedMs>=0&&elapsedMs<=5000,'Cancellation and persisted read took '+elapsedMs+'ms')
+      assert.equal(persisted.status,'cancelled')
       assert(!steps.some(step=>step.status==='running'))
       await card.locator('.task-status[data-status="cancelled"]').waitFor({timeout:5000})
+      timing.visibleCancelledAt=Date.now()
       const endMsg=page.locator('.conversation-scroll .msg[data-task-id="'+task+'"]').filter({hasText:'任务结束'})
       await endMsg.waitFor()
       assert.match(await endMsg.innerText(),/取消/)
+      timing.endReceiptVisibleAt=Date.now()
       assert.equal(await cancel.count(),0)
       await snapshot('取消后同一任务与结束消息')
       return {session,task,elapsedMs,steps:steps.map(step=>step.status),ended:await endMsg.innerText()}
@@ -112,5 +136,15 @@ export async function run({page,baseURL,check,snapshot}) {
       await snapshot('再次取消同一任务保持已取消')
       return {session,task,before:{status:before.status,updatedAt:before.updatedAt},after:{status:after.status,updatedAt:after.updatedAt},code:response.status()}
     }})
-  } finally {database.close()}
+  } finally {
+    page.off('request',observeRequest)
+    page.off('response',observeResponse)
+    if(task) {
+      timing.finalState=row.get(task)
+      timing.finalStepStates=dbSteps.all(task).map(step=>step.status)
+      timing.noLateChangesWindow=begin&&end?{begin,end,firstDB,lastDB,firstView,lastView}:null
+    }
+    database.close()
+    writeFileSync(path.join(out,'cancel-timing.json'),JSON.stringify({session,task,timing},null,2)+'\n')
+  }
 }
