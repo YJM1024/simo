@@ -1,0 +1,85 @@
+name: 4725c46 Windows Go isolated repeat
+
+on:
+  push:
+    branches: [codex/simo-last-five-4725c46-win-go-retry]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: '1.27.x'
+  NODE_VERSION: '24'
+
+jobs:
+  build-test:
+    name: windows / go + web + mock evals + package
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: '4725c46acd744ce10464f0fc150fd7980cc47c82'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: backend/go.sum
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup pnpm
+        shell: pwsh
+        run: |
+          corepack enable
+          corepack prepare pnpm@latest --activate
+          pnpm --version
+
+      - name: Install web dependencies
+        working-directory: frontend
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+
+      - name: Install Office Python helpers
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx pypdf
+
+      # One command runs: preflight -> web build -> go vet/test -> build exe
+      # -> mock evals (4 blocks, fresh server + GUID home per block) -> package -> docker (SKIP when absent)
+      - name: Pipeline (deploy/ci.ps1)
+        shell: pwsh
+        run: |
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required for native Go media tests' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\ci.ps1 -GoPackageJobs 2 -GoTestTimeout 20m -GoLayerCoverage
+
+      - name: Upload portable package
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simo-portable-package
+          path: |
+            deploy/dist/*.zip
+            deploy/dist/*.sha256
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload CI logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs
+          path: .tmp/ci-*
+          if-no-files-found: warn
+          retention-days: 14
+          include-hidden-files: true
