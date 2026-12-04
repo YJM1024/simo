@@ -449,6 +449,9 @@ func (m *Module) upsertTeamTemplate(ctx context.Context, args map[string]any) (m
 		if inherits == templateID {
 			return nil, fmt.Errorf("模板继承环")
 		}
+		if _, err := m.templateViewDepth(ctx, inherits, 1); err != nil {
+			return nil, fmt.Errorf("父模板不能用于继承: %w", err)
+		}
 	}
 	roles := anyMapList(args["roles"])
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {

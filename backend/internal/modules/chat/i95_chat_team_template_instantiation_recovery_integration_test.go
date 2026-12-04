@@ -3,6 +3,7 @@ package chat
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -232,6 +233,64 @@ func TestIntegrationI95ArchivedTeamParentRejectsAtomicCreation(t *testing.T) {
 	assertFailedTemplateAttemptClean(t, m, lead)
 	if i95ChatCount(t, m, "SELECT COUNT(*) FROM events WHERE type=?", "team.created") != createdBefore {
 		t.Fatal("archived parent produced a team.created success event")
+	}
+}
+
+func TestIntegrationI95TemplateDepthLimitRejectsPublicWriteWithoutSavingBrokenRow(t *testing.T) {
+	m, mux := generationSite(t)
+	lead := i95ChatSession(t, mux, "main", "Template depth owner")
+	root := i95ChatObjectAction(t, mux, "team.template.upsert", map[string]any{
+		"sessionId": lead, "name": "Depth root", "roles": []any{
+			map[string]any{"roleKey": "reviewer", "title": "Reviewer", "agentId": "researcher"},
+		},
+	})
+	parentID := stringArg(root, "id")
+	if parentID == "" {
+		t.Fatalf("root template was not saved: %v", root)
+	}
+	var deepest map[string]any
+	for level := 1; level <= 3; level++ {
+		deepest = i95ChatObjectAction(t, mux, "team.template.upsert", map[string]any{
+			"sessionId": lead, "name": fmt.Sprintf("Depth %d", level), "inheritsFrom": parentID,
+		})
+		parentID = stringArg(deepest, "id")
+		if parentID == "" {
+			t.Fatalf("valid depth %d template did not save: %v", level, deepest)
+		}
+	}
+	if roles := i95ChatItems(t, deepest["roles"], 1); len(roles) != 1 || stringArg(sol30Object(t, roles[0]), "roleKey") != "reviewer" {
+		t.Fatalf("maximum supported depth lost inherited role: %v", deepest)
+	}
+	stable := i95ChatObjectAction(t, mux, "team.template.upsert", map[string]any{
+		"sessionId": lead, "name": "Stable template", "inheritsFrom": stringArg(root, "id"),
+	})
+	stableID := stringArg(stable, "id")
+	if stableID == "" {
+		t.Fatalf("stable update fixture did not save: %v", stable)
+	}
+	countBefore := i95ChatCount(t, m, "SELECT COUNT(*) FROM team_templates")
+	applicationsBefore := i95ChatCount(t, m, "SELECT COUNT(*) FROM events WHERE type='team.template.applied'")
+	tooDeep := fiveHTTP(t, mux, "POST", "/api/actions/team.template.upsert", map[string]any{
+		"sessionId": lead, "name": "Depth 4", "inheritsFrom": parentID,
+	}, 500)
+	sol30ErrorCode(t, tooDeep, "ACTION_INTERNAL")
+	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM team_templates", countBefore)
+	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM events WHERE type='team.template.applied'", applicationsBefore)
+	tooDeepUpdate := fiveHTTP(t, mux, "POST", "/api/actions/team.template.upsert", map[string]any{
+		"sessionId": lead, "templateId": stableID, "name": "Must keep stable value", "inheritsFrom": parentID,
+	}, 500)
+	sol30ErrorCode(t, tooDeepUpdate, "ACTION_INTERNAL")
+	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM team_templates", countBefore)
+	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM events WHERE type='team.template.applied'", applicationsBefore)
+	if got := i95ChatObjectAction(t, mux, "team.template.get", map[string]any{"id": parentID}); got["name"] != "Depth 3" || len(i95ChatItems(t, got["roles"], 1)) != 1 {
+		t.Fatalf("rejected deep write damaged the last valid template: %v", got)
+	}
+	if got := i95ChatObjectAction(t, mux, "team.template.get", map[string]any{"id": stableID}); got["name"] != "Stable template" || got["inheritsFrom"] != root["id"] || got["version"] != float64(1) {
+		t.Fatalf("rejected deep update changed the existing template: %v", got)
+	}
+	created := i95ChatObjectAction(t, mux, "team.create", map[string]any{"sessionId": lead, "templateId": parentID})
+	if teamID := stringArg(sol30Object(t, created["team"]), "id"); teamID == "" || len(i95ChatItems(t, created["members"], 1)) != 1 {
+		t.Fatalf("valid maximum-depth template could not be applied: %v", created)
 	}
 }
 

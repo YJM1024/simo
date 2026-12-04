@@ -46,14 +46,17 @@ func TestIntegrationI95TeamRosterDeliverableAndTriggerProjectionRecoverDurableRo
 	}
 	m.wg.Wait()
 
-	// Session projection must report a failed member read, then return its real
-	// roster after SQLite storage is restored.
-	i95ChatExec(t, m, "ALTER TABLE team_members RENAME TO unavailable_team_members")
+	// The team lookup can still find its lead through a legacy-compatible view,
+	// while the view lacks columns required for the roster projection. The
+	// endpoint must report that second read failure without returning a team.
+	i95ChatExec(t, m, "ALTER TABLE team_members RENAME TO retained_team_members")
+	i95ChatExec(t, m, "CREATE VIEW team_members AS SELECT id,team_id,session_id FROM retained_team_members")
 	failedRoster := fiveHTTP(t, mux, "GET", "/api/sessions/"+lead+"/team", nil, 500)
 	if failedRoster["members"] != nil || failedRoster["team"] != nil {
 		t.Fatalf("unreadable roster returned a partial team projection: %v", failedRoster)
 	}
-	i95ChatExec(t, m, "ALTER TABLE unavailable_team_members RENAME TO team_members")
+	i95ChatExec(t, m, "DROP VIEW team_members")
+	i95ChatExec(t, m, "ALTER TABLE retained_team_members RENAME TO team_members")
 	teamView := fiveHTTP(t, mux, "GET", "/api/sessions/"+lead+"/team", nil, 200)
 	if len(i95ChatItems(t, teamView["members"], 2)) != 2 || stringArg(sol30Object(t, teamView["team"]), "id") != teamID {
 		t.Fatalf("restored team projection lost its persisted members: %v", teamView)

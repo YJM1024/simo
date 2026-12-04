@@ -238,6 +238,9 @@ func TestUnitSol95TeamTemplateOverrideAndVersionUpdate(t *testing.T) {
 	version.WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(2))
 	f.sql.ExpectQuery("SELECT COUNT").WithArgs("parent-template").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	teamTemplateQuery(f, "parent-template", "Parent", "", 1, teamRoleRows([][4]string{
+		{"reviewer", "Old reviewer", "generic", "reviewer"}, {"researcher", "Researcher", "generic", "researcher"},
+	}))
 	f.sql.ExpectBegin()
 	f.record("INSERT INTO team_templates", "child-template", "Review", 3, "parent-template", sqlmock.AnyArg(), sqlmock.AnyArg())
 	f.record("DELETE FROM team_template_roles", "child-template")
