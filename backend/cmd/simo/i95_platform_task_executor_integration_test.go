@@ -1074,9 +1074,11 @@ func TestIntegrationLiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream
 	firstStarted, secondStarted := make(chan struct{}), make(chan struct{})
 	finishFirst, secondCanceled := make(chan struct{}), make(chan struct{})
 	var requests atomic.Int32
+	var firstRequestAt, secondRequestAt atomic.Int64
 	site := i95TaskModelSite(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch requests.Add(1) {
 		case 1:
+			firstRequestAt.Store(time.Now().UnixNano())
 			i95ModelEvents(w, `{"choices":[{"delta":{"reasoning_content":"核对排队中的回执"}}]}`)
 			close(firstStarted)
 			select {
@@ -1085,6 +1087,7 @@ func TestIntegrationLiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream
 			case <-r.Context().Done():
 			}
 		case 2:
+			secondRequestAt.Store(time.Now().UnixNano())
 			i95ModelEvents(w, `{"choices":[{"delta":{"reasoning_content":"等待当前工作流结束"}}]}`)
 			close(secondStarted)
 			<-r.Context().Done()
@@ -1117,8 +1120,41 @@ func TestIntegrationLiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream
 	if observed := i95WorkflowHTTP(t, site, second.ID); len(observed.Tasks) != 1 || observed.Tasks[0].Status != coretask.StatusPending || requests.Load() != 1 {
 		t.Fatalf("workflow occupied an unavailable global slot: %+v", observed)
 	}
+	firstReleasedAt := time.Now()
 	close(finishFirst)
-	wait(secondStarted, "next workflow taking the free slot")
+	select {
+	case <-secondStarted:
+	case <-time.After(6 * time.Second):
+		snapshot := func(workflowID, taskID string) string {
+			var workflowStatus string
+			var taskStatus, waiting, receipt, endReceipt string
+			var attempt int
+			var startedAt, updatedAt int64
+			workflowErr := site.db.QueryRow(t.Context(), `SELECT status FROM workflows WHERE id=?`, workflowID).Scan(&workflowStatus)
+			taskErr := site.db.QueryRow(t.Context(), `SELECT status,attempt,waiting_reason,started_at,report_message_id,end_message_id,updated_at
+				FROM tasks WHERE id=?`, taskID).Scan(&taskStatus, &attempt, &waiting, &startedAt, &receipt, &endReceipt, &updatedAt)
+			return fmt.Sprintf("workflow=%s/%v task=%s/%v attempt=%d waiting=%q started=%d receipt=%q end=%q updated=%d",
+				workflowStatus, workflowErr, taskStatus, taskErr, attempt, waiting, startedAt, receipt, endReceipt, updatedAt)
+		}
+		rows, queryErr := site.db.Query(t.Context(), `SELECT id,at,type,json_extract(payload,'$.status') FROM events
+			WHERE json_extract(payload,'$.id') IN (?,?) OR json_extract(payload,'$.taskId') IN (?,?) ORDER BY id DESC LIMIT 12`,
+			first.Tasks[0].ID, second.Tasks[0].ID, first.Tasks[0].ID, second.Tasks[0].ID)
+		var latestEvents []string
+		if queryErr == nil {
+			for rows.Next() {
+				var id, at int64
+				var kind, status string
+				if rows.Scan(&id, &at, &kind, &status) == nil {
+					latestEvents = append(latestEvents, fmt.Sprintf("%d@%d:%s:%s", id, at, kind, status))
+				}
+			}
+			_ = rows.Close()
+		}
+		t.Fatalf("next workflow did not take the released slot within 6s: releasedAt=%s firstRequestAt=%s secondRequestAt=%s requests=%d first={%s} second={%s} recentEvents=%v eventReadErr=%v",
+			firstReleasedAt.Format(time.RFC3339Nano), time.Unix(0, firstRequestAt.Load()).Format(time.RFC3339Nano),
+			time.Unix(0, secondRequestAt.Load()).Format(time.RFC3339Nano), requests.Load(),
+			snapshot(first.ID, first.Tasks[0].ID), snapshot(second.ID, second.Tasks[0].ID), latestEvents, queryErr)
+	}
 	i95Await(t, "first workflow durable terminal status", func() bool { return i95WorkflowHTTP(t, site, first.ID).Status == "done" })
 	path := "/api/workflows/" + second.ID
 	for _, step := range []struct{ action, want string }{{"pause", "paused"}, {"resume", "running"}, {"cancel", "cancelled"}} {
