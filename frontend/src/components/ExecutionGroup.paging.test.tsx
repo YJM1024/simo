@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ExecutionGroup } from './library'
 import { request } from '../api'
@@ -68,4 +69,28 @@ it('切换会话会取消旧续页并丢弃迟到结果；新会话按自身游�
   expect(screen.queryByText('过期任务')).toBeNull()
   expect(screen.getByText('本地结果')).toBeVisible()
   expect(vi.mocked(request).mock.calls[1][0]).toBe('/api/sessions/new/spec-projection/tasks/done?after=new49')
+})
+
+it('50项刚显示时点击可用的下一页，切换首屏游标不会取消这个请求', async () => {
+  let settle!: (reply: unknown) => void
+  vi.mocked(request).mockImplementationOnce(() => new Promise((resolve) => { settle = resolve }))
+  function ClickOnWideCommit({ rows }: { rows: typeof page }) {
+    useLayoutEffect(() => {
+      if (rows.length !== page.length) return
+      const next = screen.getByRole<HTMLButtonElement>('button', { name: '下一页' })
+      expect(next).toBeEnabled()
+      next.click()
+    }, [rows])
+    return view('ready', rows)
+  }
+  const mounted = render(<ClickOnWideCommit rows={page.slice(0, 3)} />)
+  fireEvent.click(button())
+  expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled()
+  mounted.rerender(<ClickOnWideCommit rows={page} />)
+
+  expect(vi.mocked(request).mock.calls.map(([url]) => url)).toEqual(['/api/sessions/ready/spec-projection/tasks/done?after=t49'])
+  expect(vi.mocked(request).mock.calls[0][1]?.signal?.aborted).toBe(false)
+  await act(async () => settle({ items: [{ id: 'next', title: '新一页工作', updatedAt: 1 }], nextAfter: '' }))
+  expect(screen.getByText('新一页工作')).toBeVisible()
+  expect(button()).toHaveTextContent('1/60')
 })

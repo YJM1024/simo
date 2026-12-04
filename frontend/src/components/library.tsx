@@ -1269,7 +1269,8 @@ export function ExecutionGroup({ title, tasks, total, defaultCount, tone, emptyT
   const cursor = useRef<{ key: string; after: string } | null>(null)
   const pageRequest = useRef<AbortController | null>(null)
   const pageKey = `${sessionId ?? ''}:${tasks.length}:${tasks[0]?.id ?? ''}:${tasks[tasks.length - 1]?.id ?? ''}`
-  useEffect(() => {
+  // Reset the cursor before the new rows and their Next button can be used.
+  useLayoutEffect(() => {
     pageRequest.current?.abort()
     pageRequest.current = null
     setPageError('')
