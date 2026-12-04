@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"simo/internal/platform/config"
@@ -139,8 +140,9 @@ func TestUnitP8BackupLayoutRejectsUnresolvableConfiguredPaths(t *testing.T) {
 			invalid := cfg
 			scenario.change(&invalid)
 			roots, err := backupLayout(invalid)
-			var filesystemErr *os.PathError
-			if err == nil || roots != nil || !errors.As(err, &filesystemErr) {
+			// Windows rejects the NUL during UTF-16 conversion, before any
+			// filesystem operation can construct an os.PathError.
+			if roots != nil || !errors.Is(err, syscall.EINVAL) {
 				t.Fatalf("an unresolvable configured path produced usable maintenance roots: %q (%v)", roots, err)
 			}
 			if err.Error() != "无法检查备份数据目录，请检查目录设置和访问权限" {
