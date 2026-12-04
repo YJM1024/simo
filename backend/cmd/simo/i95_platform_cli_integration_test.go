@@ -16,7 +16,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"simo/internal/core/eventlog"
 	coresession "simo/internal/core/session"
 	coretask "simo/internal/core/task"
 	"simo/internal/modules/chat"
@@ -255,27 +257,86 @@ func TestIntegrationCLIPositionalUIAndTextArgumentsReachRegisteredActions(t *tes
 		}
 	}
 	const userText = "请确认四季度通勤记录"
+	events, unsubscribe := site.events.Subscribe(t.Context())
+	defer unsubscribe()
+	submittedAt := time.Now()
 	send := i95Command(t, "chat", "send", "--session=main", "--text", userText, "--json")
 	send.require(t, 0, "messageId")
 	receipt := i95Decode[struct{ Data struct{ MessageID string } }](t, []byte(send.stdout))
 	if receipt.Data.MessageID == "" {
 		t.Fatalf("send did not return a message reference: %s", send.stdout)
 	}
-	i95Await(t, "persisted CLI turn to reach completion", func() bool {
-		var n int
-		if err := site.db.QueryRow(t.Context(), `SELECT count(*) FROM messages reply JOIN messages user
-			ON user.id=? AND user.session_id=reply.session_id AND reply.at>=user.at
-			WHERE reply.session_id='main' AND reply.status='done' AND reply.role='agent' AND reply.text<>''`,
-			receipt.Data.MessageID).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n == 1
-	})
+	i95RequirePersistedCLIReply(t, site, events, receipt.Data.MessageID, submittedAt)
 	i95Command(t, "chat", "list", "--session", "main", "--json").require(t, 0, userText)
 	i95Command(t, "chat", "correct", "--id", receipt.Data.MessageID, "--text", "不会更改", "--json").require(t, 2, "edit_disabled")
 	var retained string
 	if err := site.db.QueryRow(t.Context(), "SELECT text FROM messages WHERE id=?", receipt.Data.MessageID).Scan(&retained); err != nil || retained != userText {
 		t.Fatalf("rejected correction changed the CLI message: %q / %v", retained, err)
+	}
+}
+
+func i95RequirePersistedCLIReply(t *testing.T, site i95LiveSite, events <-chan eventlog.Event, userID string, submittedAt time.Time) {
+	t.Helper()
+	t.Logf("CLI send accepted user=%s in %s", userID, time.Since(submittedAt))
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	var userEventID int64
+	var replyID string
+	var deltas int
+	var lastDelta time.Duration
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for persisted CLI reply: user=%s creationEvent=%d reply=%q deltas=%d lastDelta=%s",
+				userID, userEventID, replyID, deltas, lastDelta)
+		case event, open := <-events:
+			if !open {
+				t.Fatalf("event stream closed waiting for CLI reply to %s", userID)
+			}
+			switch event.Type {
+			case eventlog.TypeMessageCreated, eventlog.TypeReplyCreated, eventlog.TypeReplyDelta,
+				eventlog.TypeReplyDone, eventlog.TypeReplyRetracted:
+			default:
+				continue
+			}
+			payload := i95Decode[struct {
+				ID, SessionID, Status string
+			}](t, event.Payload)
+			if payload.SessionID != "main" || payload.ID == "" {
+				continue
+			}
+			elapsed := time.UnixMilli(event.At).Sub(submittedAt).Round(time.Millisecond)
+			switch {
+			case event.Type == eventlog.TypeMessageCreated && payload.ID == userID:
+				userEventID = event.ID
+			case event.Type == eventlog.TypeReplyCreated && userEventID != 0 && event.ID == userEventID+1:
+				// Admission commits the user's creation and the corresponding reply creation consecutively.
+				replyID = payload.ID
+				t.Logf("CLI reply admitted user=%s reply=%s in %s", userID, replyID, elapsed)
+			case payload.ID != replyID:
+				continue
+			case event.Type == eventlog.TypeReplyDelta:
+				deltas++
+				lastDelta = elapsed
+			case event.Type == eventlog.TypeReplyDone || event.Type == eventlog.TypeReplyRetracted:
+				if event.Type != eventlog.TypeReplyDone || payload.Status != chat.StatusDone {
+					t.Fatalf("CLI reply %s reached %s with status %q in %s", replyID, event.Type, payload.Status, elapsed)
+				}
+				var persistedID string
+				var count int
+				err := site.db.QueryRow(ctx, `SELECT count(*), COALESCE(MIN(reply.id), '')
+					FROM messages reply JOIN messages user
+					ON user.id=? AND user.role='user' AND user.session_id=reply.session_id AND reply.at>=user.at
+					WHERE reply.session_id='main' AND reply.status='done' AND reply.role='agent' AND reply.text<>''`,
+					userID).Scan(&count, &persistedID)
+				if err != nil || count != 1 || persistedID != replyID {
+					t.Fatalf("CLI reply %s settled in %s, durable lookup found %d replies (ID=%q): %v",
+						replyID, elapsed, count, persistedID, err)
+				}
+				t.Logf("CLI reply persisted user=%s reply=%s elapsed=%s deltas=%d", userID, replyID, elapsed, deltas)
+				return
+			}
+		}
 	}
 }
 
