@@ -104,7 +104,7 @@ it('停止动作按两条活动回复分别发送，断线重连使用确定的�
     await vi.waitFor(() => expect(screen.getAllByText(/重连/).length).toBeGreaterThan(0))
     await act(async () => { await vi.advanceTimersByTimeAsync(800) })
     expect(wire()).not.toBe(first)
-    await vi.waitFor(() => expect(wire().sent.map(raw => JSON.parse(raw))).toContainEqual({ type: 'subscribe', data: { sessionId: 'main', since: 33 } }))
+    await vi.waitFor(() => expect(wire().sent.map(raw => JSON.parse(raw))).toContainEqual({ type: 'subscribe', data: { sessionId: 'main', since: 33, ack: true } }))
     frame('error', { message: '服务端拒绝了订阅' })
     await vi.waitFor(() => expect(screen.getByText(/服务端拒绝了订阅/)).toBeVisible())
     frame('message.created', { id: 'recovered', sessionId: 'main', role: 'agent', text: '重连后恢复可读记录', status: 'done', at: at + 90 }, 34)
@@ -404,7 +404,7 @@ it('短周期断线最多重连五次，超过预算显示连接关闭，换会�
     await vi.waitFor(() => expect(screen.getByText('主会话消息')).toBeVisible())
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const current = wire()
-      await vi.waitFor(() => expect(current.sent.map(raw => JSON.parse(raw))).toContainEqual({type:'subscribe', data:{sessionId:'main'}}))
+      await vi.waitFor(() => expect(current.sent.map(raw => JSON.parse(raw))).toContainEqual({type:'subscribe', data:{sessionId:'main', ack:true}}))
       await act(async () => {
         current.emit('close', {})
         await new Promise<void>(resolve => setImmediate(resolve))
@@ -420,7 +420,7 @@ it('短周期断线最多重连五次，超过预算显示连接关闭，换会�
     expect(MockWebSocket.instances).toHaveLength(6)
     fireEvent.click(row('child'))
     await vi.waitFor(() => expect(screen.getByText('子会话消息')).toBeVisible())
-    await vi.waitFor(() => expect(wire().sent.map(raw=>JSON.parse(raw))).toContainEqual({type:'subscribe', data:{sessionId:'child'}}))
+    await vi.waitFor(() => expect(wire().sent.map(raw=>JSON.parse(raw))).toContainEqual({type:'subscribe', data:{sessionId:'child', ack:true}}))
     expect(within(document.querySelector<HTMLElement>('.topbar')!).getByText('已连接')).toBeVisible()
   } finally {
     vi.useRealTimers()
