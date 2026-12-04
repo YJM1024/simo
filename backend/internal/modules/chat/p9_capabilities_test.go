@@ -304,6 +304,9 @@ func TestIntegrationP9MCPWireFixture(t *testing.T) {
 				{"name": "not_allowed", "description": "Not enrolled", "inputSchema": json.RawMessage(`{"type":"object"}`)},
 			}
 			switch mode {
+			case "list_rpc_error":
+				_ = output.Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": map[string]any{"code": -32000}})
+				continue
 			case "typed":
 				result["tools"] = []map[string]any{{"name": "echo", "inputSchema": json.RawMessage(`{
 					"type":"object",
@@ -826,6 +829,7 @@ func TestIntegrationP9MCPStdioRejectsMalformedConnectionsAndKeepsRegistryRetryab
 		{"invalid_message", "无效的 JSON-RPC"},
 		{"bad_id", "响应 ID"},
 		{"rpc_error", "拒绝 initialize"},
+		{"list_rpc_error", "拒绝 tools/list"},
 		{"malformed_result", "initialize 返回的数据格式"},
 		{"wrong_schema", "参数定义"},
 		{"unknown_tools", "未导出白名单"},

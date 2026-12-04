@@ -126,6 +126,24 @@ func TestIntegrationP9CatalogueRecoversAfterOperatorFilesLoseReadPermission(t *t
 		t.Fatalf("repaired CLI did not read the actual file after authority was granted: %v", decision)
 	}
 	assertDeliveryCount(t, site.chat, "SELECT COUNT(*) FROM approvals WHERE session_id=? AND tool=? AND status='approved'", 1, site.work, tool)
+
+	const probeMode = "MCP_CATALOG_FILE_FIXTURE_MODE"
+	t.Setenv(probeMode, "echo")
+	mcpManifest := filepath.Join(home, "mcp.local.json")
+	unitP9Write(t, mcpManifest, map[string][]mcpServerConfig{"servers": {{
+		ID: "file-fixture", Transport: "stdio", Command: unitP9Executable(t), AllowTools: []string{"echo"},
+		Args: []string{"-test.run=^TestIntegrationP9MCPWireFixture$"}, EnvRefs: map[string]string{"MCP_FIXTURE_MODE": probeMode},
+	}}})
+	allowMCP := denyP9CatalogueRead(t, mcpManifest)
+	refresh("")
+	if problem := p9Request(t, mux, "GET", path+"mcp", nil, http.StatusConflict); problem["error"] != "无法读取 MCP 配置" {
+		t.Fatalf("unreadable MCP manifest appeared usable: %v", problem)
+	}
+	allowMCP()
+	refresh("")
+	if active := p9Request(t, mux, "PUT", path+"mcp/file-fixture", map[string]bool{"enabled": true}, http.StatusOK)["server"].(map[string]any); active["enabled"] != true || active["available"] != true || active["toolCount"] != float64(1) {
+		t.Fatalf("repaired MCP manifest did not restore the intended tool: %v", active)
+	}
 }
 
 func denyP9CatalogueRead(t *testing.T, path string) func() {

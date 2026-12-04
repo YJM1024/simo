@@ -154,8 +154,14 @@ func TestIntegrationCLIPublishedActionsReachTheirDurableBackend(t *testing.T) {
 		site := i95OpenSite(t, i95IsolatedConfig(t))
 		owner, archived := newSession(t, site, "File owner"), newSession(t, site, "Read-only file scope")
 		i95HTTP(t, site, http.MethodPost, "/api/actions/session.archive", map[string]string{"id": archived}, http.StatusOK)
+		const (
+			redirectedUpload int32 = iota + 1
+			closedConnection
+			truncatedReceipt
+			missingReceipt
+		)
 		var redirected, authorized atomic.Int32
-		var redirect atomic.Bool
+		var fault atomic.Int32
 		destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			redirected.Add(1)
 			w.WriteHeader(http.StatusNoContent)
@@ -168,8 +174,21 @@ func TestIntegrationCLIPublishedActionsReachTheirDurableBackend(t *testing.T) {
 					return
 				}
 				authorized.Add(1)
-				if redirect.Load() {
+				switch fault.Load() {
+				case redirectedUpload:
 					http.Redirect(w, r, destination.URL+"/elsewhere", http.StatusTemporaryRedirect)
+					return
+				case closedConnection:
+					if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+						_ = conn.Close()
+					}
+					return
+				case truncatedReceipt:
+					w.Header().Set("Content-Length", "1024")
+					_, _ = w.Write([]byte(`{"ok":true`))
+					return
+				case missingReceipt:
+					_, _ = w.Write([]byte(`{"ok":true}`))
 					return
 				}
 			}
@@ -213,15 +232,23 @@ func TestIntegrationCLIPublishedActionsReachTheirDurableBackend(t *testing.T) {
 		run(t, upstream.URL, "file", "upload", "--session", owner, "--path", selected, "--dry-run", "--json").require(t, 0, `"dryRun":true`)
 		for _, sample := range []struct{ file, diagnostic string }{
 			{filepath.Join(private, "missing.txt"), "读取选定文件失败"},
-			{empty, "非空普通文件"}, {oversized, "20 MiB"},
+			{empty, "非空普通文件"}, {oversized, "20 MiB"}, {filepath.Join(private, "invalid\npart.txt"), "附件文件名非法"},
 		} {
 			run(t, upstream.URL, "file", "upload", "--session", owner, "--path", sample.file, "--json").require(t, 2, sample.diagnostic)
 		}
 		run(t, upstream.URL, "file", "upload", "--session", owner, "--path", unsupported, "--json").require(t, 1, "unsupported_type")
 		run(t, upstream.URL, "file", "upload", "--session", archived, "--path", selected, "--json").require(t, 1, "session_archived")
-		redirect.Store(true)
-		run(t, upstream.URL, "file", "upload", "--session", owner, "--path", selected, "--json").require(t, 1, "不跟随重定向")
-		redirect.Store(false)
+		for _, sample := range []struct {
+			fault      int32
+			diagnostic string
+		}{
+			{redirectedUpload, "不跟随重定向"}, {closedConnection, "上传请求失败"},
+			{truncatedReceipt, "无法读取上传结果"}, {missingReceipt, "上传服务未返回单文件回执"},
+		} {
+			fault.Store(sample.fault)
+			run(t, upstream.URL, "file", "upload", "--session", owner, "--path", selected, "--json").require(t, 1, sample.diagnostic)
+		}
+		fault.Store(0)
 		var count int
 		if err := site.db.QueryRow(t.Context(), `SELECT COUNT(*) FROM uploads`).Scan(&count); err != nil || count != 0 || redirected.Load() != 0 {
 			t.Fatalf("rejected upload changed storage: %d uploads, %d redirects followed (%v)", count, redirected.Load(), err)
@@ -237,7 +264,7 @@ func TestIntegrationCLIPublishedActionsReachTheirDurableBackend(t *testing.T) {
 		files := i95Decode[struct {
 			Data struct{ Attachments []chat.Attachment }
 		}](t, []byte(sent.stdout)).Data.Attachments
-		if len(files) != 1 || files[0].ID == "" || files[0].Name != "selected.txt" || files[0].Size != int64(len(note)) || authorized.Load() != 4 {
+		if len(files) != 1 || files[0].ID == "" || files[0].Name != "selected.txt" || files[0].Size != int64(len(note)) || authorized.Load() != 7 {
 			t.Fatalf("unexpected upload receipt or authentication count: %+v / %d", files, authorized.Load())
 		}
 		var scope string
