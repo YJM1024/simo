@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 type sol30RoundTrip func(*http.Request) (*http.Response, error)
@@ -22,6 +23,7 @@ type sol30CLIExchange struct {
 	status                 int
 	request                func(*http.Request)
 	err                    error
+	readErr                error
 }
 
 func sol30Describe(path, action string) sol30CLIExchange {
@@ -69,7 +71,11 @@ func sol30RunCLIWithBaseURL(t *testing.T, envURL string, args []string, exchange
 		if want.err != nil {
 			return nil, want.err
 		}
-		return &http.Response{StatusCode: want.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(want.response))}, nil
+		var body io.Reader = strings.NewReader(want.response)
+		if want.readErr != nil {
+			body = iotest.ErrReader(want.readErr)
+		}
+		return &http.Response{StatusCode: want.status, Header: make(http.Header), Body: io.NopCloser(body)}, nil
 	})
 
 	code := runCLI(args)

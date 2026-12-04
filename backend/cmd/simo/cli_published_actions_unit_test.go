@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -40,17 +41,18 @@ func TestUnitCLIUploadPreservesTheRouteResultAndDoesNotReadBodyOnlyPaths(t *test
 	for _, test := range []struct {
 		name, body, detail string
 		status, code       int
-		upstream           error
+		upstream, readErr  error
 	}{
-		{"ready", `{"ok":true,"attachments":[{"id":"att-fixture"}]}`, "att-fixture", 200, 0, nil},
-		{"forbidden", `{"ok":false,"error":{"code":"local_only"}}`, "local_only", 403, 4, nil},
-		{"transport", "", "上传请求失败", 0, 1, errors.New("client transport unavailable")},
-		{"redirect response", "", "不跟随重定向", 307, 1, nil},
-		{"missing receipt", `{"ok":true}`, "上传服务未返回单文件回执", 200, 1, nil},
+		{"ready", `{"ok":true,"attachments":[{"id":"att-fixture"}]}`, "att-fixture", 200, 0, nil, nil},
+		{"forbidden", `{"ok":false,"error":{"code":"local_only"}}`, "local_only", 403, 4, nil, nil},
+		{"transport", "", "上传请求失败", 0, 1, errors.New("client transport unavailable"), nil},
+		{"redirect response", "", "不跟随重定向", 307, 1, nil, nil},
+		{"missing receipt", `{"ok":true}`, "上传服务未返回单文件回执", 200, 1, nil, nil},
+		{"interrupted receipt", "", "无法读取上传结果", 200, 1, nil, io.ErrUnexpectedEOF},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			code, stdout, stderr := sol30RunCLI(t, selected, describe, sol30CLIExchange{
-				method: http.MethodPost, path: "/api/uploads?sessionId=main", status: test.status, response: test.body, err: test.upstream,
+				method: http.MethodPost, path: "/api/uploads?sessionId=main", status: test.status, response: test.body, err: test.upstream, readErr: test.readErr,
 			})
 			if code != test.code || !strings.Contains(stdout+stderr, test.detail) {
 				t.Fatalf("upload result = %d %q %q, want %d %q", code, stdout, stderr, test.code, test.detail)
@@ -117,9 +119,19 @@ func TestUnitCLIUploadRejectsUnreadableSelectionsBeforeSending(t *testing.T) {
 	}
 	for _, sample := range []struct{ filename, diagnostic string }{
 		{root, "非空普通文件"}, {empty, "非空普通文件"}, {large, "20 MiB"}, {filepath.Join(root, "missing.txt"), "读取选定文件失败"},
+		{filepath.Join(root, "invalid\npart.txt"), "附件文件名非法"},
 	} {
 		if req, err := cliUploadRequest("http://local-fixture.test", sample.filename, ""); req != nil || err == nil || !strings.Contains(err.Error(), sample.diagnostic) {
 			t.Errorf("invalid selection %q constructed a request: %v (%v)", sample.filename, req, err)
+		}
+	}
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		unreadable := filepath.Join(root, "unreadable.txt")
+		if err := os.WriteFile(unreadable, []byte("local note"), 0o200); err != nil {
+			t.Fatal(err)
+		}
+		if req, err := cliUploadRequest("http://local-fixture.test", unreadable, ""); req != nil || !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("inaccessible selected file supplied upload bytes: %v (%v)", req, err)
 		}
 	}
 }

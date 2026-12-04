@@ -41,6 +41,15 @@ func TestUnitScheduleActionUsesTheExistingTypedTriggerContract(t *testing.T) {
 func TestUnitScheduleActionKeepsItsSelectedSessionAndRejectsReadOnlyScopes(t *testing.T) {
 	f, clock := unitSchedule(t)
 	args := map[string]any{"prompt": "review receipts", "trigger": "every 1h", "timezone": "UTC"}
+	for _, invalid := range []map[string]any{
+		{"trigger": "every 500ms", "prompt": "review receipts"},
+		{"trigger": "every 1h", "prompt": "   "},
+	} {
+		var refusal *actionError
+		if _, err := f.m.executeAction(t.Context(), "chosen-session", "schedule.create", invalid); !errors.As(err, &refusal) || refusal.Code != "INVALID_ACTION_ARGS" {
+			t.Fatalf("invalid schedule action returned %v", err)
+		}
+	}
 	for _, sample := range []struct {
 		scope  unitP9Sessions
 		status int

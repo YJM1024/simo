@@ -72,6 +72,14 @@ func TestUnitTaskListActionFiltersOnlyItsSelectedScope(t *testing.T) {
 	}
 }
 
+func TestUnitFileUploadActionRequiresMultipartContents(t *testing.T) {
+	m := &Module{}
+	var refusal *actionError
+	if _, err := m.executeAction(t.Context(), "child", "file.upload", map[string]any{"path": "provided.txt"}); !errors.As(err, &refusal) || refusal.Code != "UPLOAD_REQUIRES_MULTIPART" {
+		t.Fatalf("the server path argument reached an upload handler: %v", err)
+	}
+}
+
 func (p *sol30TaskAdmin) Cancel(ctx context.Context, id string) (coreTask.Task, error) {
 	p.cancelled = append(p.cancelled, id)
 	row, err := p.Get(ctx, id)
