@@ -59,19 +59,65 @@ export async function run({ page, context, check, snapshot }) {
     await engineerAgent.selectOption('builder')
     assert.equal(await researcherAgent.inputValue(), 'reviewer')
     assert.equal(await engineerAgent.inputValue(), 'builder')
-    await button('保存角色模板').click()
+    const savedTemplate = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/actions/team.template.upsert' && response.request().method() === 'POST')
+    const [savedResponse] = await Promise.all([savedTemplate, button('保存角色模板').click()])
+    assert.equal(savedResponse.status(), 200)
+    const { data: template } = await savedResponse.json()
+    assert.ok(template?.id && template.roles?.length === 2)
     await page.getByRole('status').filter({ hasText: '角色模板已保存' }).waitFor()
+    // The public template action configures a generated role in the template
+    // selected by the user. Team creation still happens through the visible UI.
+    const dynamic = { roleKey: 'audit-instance', roleType: 'template', title: '模板动态审阅员' }
+    const updated = await page.evaluate(async value => {
+      const response = await fetch('/api/actions/team.template.upsert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(value),
+      })
+      return { status: response.status, body: await response.json() }
+    }, { sessionId, templateId: template.id, name: template.name, roles: [...template.roles, dynamic] })
+    assert.equal(updated.status, 200)
+    assert.equal(updated.body.data.id, template.id)
     await button('使用已保存模板创建团队').click()
     const members = page.getByRole('region', { name: '成员与隔离' })
     await members.getByText('P6 Template Application', { exact: true }).waitFor()
     await members.getByText('agent:reviewer', { exact: true }).waitFor()
     await members.getByText('agent:builder', { exact: true }).waitFor()
-    const saved = await page.evaluate(async id => {
+    await members.getByText(dynamic.title, { exact: true }).waitFor()
+    const readBindings = () => page.evaluate(async id => {
       const response = await fetch('/api/sessions/' + encodeURIComponent(id) + '/team')
-      return { status: response.status, body: await response.json() }
+      const body = await response.json()
+      const roles = await Promise.all((body.members ?? []).map(async member => {
+        const owner = await fetch('/api/sessions/' + encodeURIComponent(member.sessionId) + '/owner')
+        return {
+          roleKey: member.roleKey, roleType: member.roleType, agentId: member.agentId,
+          sessionId: member.sessionId, ownerStatus: owner.status, owner: await owner.json(),
+        }
+      }))
+      roles.sort((left, right) => left.roleKey.localeCompare(right.roleKey))
+      return { status: response.status, team: body.team, roles }
     }, sessionId)
+    const saved = await readBindings()
     assert.equal(saved.status, 200)
-    assert.deepEqual(saved.body.members.map(member => member.agentId), ['agent:reviewer', 'agent:builder'])
+    assert.equal(saved.team.leadSessionId, sessionId)
+    assert.equal(saved.roles.length, 3)
+    const expected = {
+      'member-1': 'agent:reviewer',
+      'member-2': 'agent:builder',
+      [dynamic.roleKey]: 'agent:' + dynamic.roleKey + '-' + saved.team.id.replace(/^team-/, ''),
+    }
+    assert.deepEqual(Object.fromEntries(saved.roles.map(role => [role.roleKey, role.agentId])), expected)
+    assert.equal(saved.roles.find(role => role.roleKey === dynamic.roleKey).roleType, 'template')
+    assert.equal(new Set(saved.roles.map(role => role.sessionId)).size, 3)
+    for (const role of saved.roles) {
+      assert.equal(role.ownerStatus, 200)
+      assert.equal(role.owner.sessionId, role.sessionId)
+      const ownerId = role.owner.ownerAgentId
+      assert.ok(typeof ownerId === 'string' && ownerId)
+      const ownerIdentity = role.roleType === 'template' || ownerId.startsWith('agent:') ? ownerId : 'agent:' + ownerId
+      assert.equal(ownerIdentity, role.agentId, 'member owner must follow the assigned template identity')
+    }
     await members.scrollIntoViewIfNeeded()
     await snapshot('角色模板保存并应用到持久化成员')
     await page.reload()
@@ -80,9 +126,11 @@ export async function run({ page, context, check, snapshot }) {
     const reloaded = page.getByRole('region', { name: '成员与隔离' })
     await reloaded.getByText('agent:reviewer', { exact: true }).waitFor()
     await reloaded.getByText('agent:builder', { exact: true }).waitFor()
+    await reloaded.getByText(dynamic.title, { exact: true }).waitFor()
+    assert.deepEqual(await readBindings(), saved, 'reloading must preserve each role, session owner, and team identity')
     await reloaded.scrollIntoViewIfNeeded()
     await snapshot('重新加载后保留模板角色智能体')
-    return { sessionId, agentIds: saved.body.members.map(member => member.agentId) }
+    return { sessionId, templateId: template.id, teamId: saved.team.id, roles: saved.roles }
   } })
 
   await check({ id: 'AC-TEAM-004-01', scope: 'full', title: '从对话创建团队并读取真实只读投影', run: async () => {
