@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -43,6 +44,9 @@ type DB struct {
 
 	db      *sql.DB
 	writeMu sync.Mutex
+
+	diagStop chan struct{}
+	diagDone chan struct{}
 
 	lockPath     string
 	lockFile     *os.File
@@ -160,6 +164,7 @@ func openLocked(path string, connect func(driver, dsn string) (*sql.DB, error), 
 	if err := d.ensureMeta(ctx); err != nil {
 		return nil, errors.Join(err, d.Close())
 	}
+	d.startDiagnostics()
 	return d, nil
 }
 
@@ -263,31 +268,49 @@ func (d *DB) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 	if fn == nil {
 		return errors.New("Write 需要事务函数")
 	}
+	started := time.Now()
 	d.writeMu.Lock()
+	lockWait := time.Since(started)
 	defer d.writeMu.Unlock()
 
+	beginStarted := time.Now()
 	tx, err := d.db.BeginTx(ctx, nil)
+	beginWait := time.Since(beginStarted)
 	if err != nil {
+		d.logWriteDiagnostic("begin-error", lockWait, beginWait, 0, 0, time.Since(started), err)
 		return fmt.Errorf("开启事务失败: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	fnStarted := time.Now()
 	if err := fn(tx); err != nil {
+		d.logWriteDiagnostic("callback-error", lockWait, beginWait, time.Since(fnStarted), 0, time.Since(started), err)
 		return err
 	}
+	commitStarted := time.Now()
 	if err := tx.Commit(); err != nil {
+		d.logWriteDiagnostic("commit-error", lockWait, beginWait, time.Since(fnStarted), time.Since(commitStarted), time.Since(started), err)
 		return fmt.Errorf("提交事务失败: %w", err)
 	}
+	d.logWriteDiagnostic("ok", lockWait, beginWait, time.Since(fnStarted), time.Since(commitStarted), time.Since(started), nil)
 	return nil
 }
 
 // Query 执行只读查询。
 func (d *DB) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return d.db.QueryContext(ctx, query, args...)
+	before := d.db.Stats()
+	started := time.Now()
+	rows, err := d.db.QueryContext(ctx, query, args...)
+	d.logReadDiagnostic("query", query, time.Since(started), before, err)
+	return rows, err
 }
 
 // QueryRow 执行单行查询。
 func (d *DB) QueryRow(ctx context.Context, query string, args ...any) *sql.Row {
-	return d.db.QueryRowContext(ctx, query, args...)
+	before := d.db.Stats()
+	started := time.Now()
+	row := d.db.QueryRowContext(ctx, query, args...)
+	d.logReadDiagnostic("query_row", query, time.Since(started), before, nil)
+	return row
 }
 
 // Flush 是 M1 三屏障检查点最小版：把 WAL 内容 checkpoint 到主库。
@@ -299,9 +322,12 @@ func (d *DB) Flush(ctx context.Context) error {
 	if d == nil || d.db == nil {
 		return errors.New("数据库未打开")
 	}
+	started := time.Now()
 	if _, err := d.db.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`); err != nil {
+		d.logReadDiagnostic("flush_error", `PRAGMA wal_checkpoint(PASSIVE)`, time.Since(started), d.db.Stats(), err)
 		return fmt.Errorf("Flush checkpoint 失败: %w", err)
 	}
+	d.logReadDiagnostic("flush", `PRAGMA wal_checkpoint(PASSIVE)`, time.Since(started), d.db.Stats(), nil)
 	return nil
 }
 
@@ -391,6 +417,13 @@ func (d *DB) Close() error {
 	}
 	d.closeOnce.Do(func() {
 		var errs []error
+		if d.diagStop != nil {
+			close(d.diagStop)
+			<-d.diagDone
+			if err := d.writeDiagnosticSnapshot(); err != nil {
+				log.Printf("sqlite_diag_snapshot_error path=%s err=%v", d.path, err)
+			}
+		}
 		if d.db != nil {
 			if err := d.db.Close(); err != nil {
 				errs = append(errs, err)
