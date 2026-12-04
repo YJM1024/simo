@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -67,7 +68,9 @@ func TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		command := exec.Command(executable, "-test.run=^TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts$")
+		args := []string{"-test.run=^TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts$"}
+		args = append(args, windowsNativeCoverageArgs()...)
+		command := exec.Command(executable, args...)
 		command.Env = windowsNativeMainEnvironment(home, addr)
 		command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
 		var stdout, stderr bytes.Buffer
@@ -236,6 +239,22 @@ func TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts(t *testing.
 	if _, err := os.Stat(dbPath + ".lock"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("second normal console shutdown left the native DB lock: %v", err)
 	}
+}
+
+func windowsNativeCoverageArgs() []string {
+	if testing.CoverMode() == "" {
+		return nil
+	}
+	coverageDir := flag.Lookup("test.gocoverdir")
+	if coverageDir == nil || coverageDir.Value.String() == "" {
+		return nil
+	}
+	directory := coverageDir.Value.String()
+	info, err := os.Stat(directory)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	return []string{"-test.gocoverdir=" + directory}
 }
 
 func windowsReadOnlySQLiteURI(path string) string {
