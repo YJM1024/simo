@@ -235,6 +235,7 @@ func buildAppWithDatabaseOpener(ctx context.Context, cfg config.Config, logger *
 	}
 	// M10.1：只有真实模型模式用 LLM 执行器；mock 评测继续走确定性 Mock 执行器。
 	if cfg.ModelMode == config.ModelReal && tasksMod != nil {
+		tasksMod.StartDelay = 0
 		tasksMod.SetExecutor(chatMod)
 	}
 	known := map[string]bool{"sessions": true, "chat": true, "tasks": true, "memory": true}
