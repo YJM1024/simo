@@ -139,9 +139,6 @@ func (m *Module) publishTaskCompletion(ctx context.Context, task coretask.Task, 
 
 func (m *Module) publishTaskCompletionMode(ctx context.Context, task coretask.Task, text string, wakeQueues bool) {
 	if text == "" {
-		if wakeQueues {
-			m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
-		}
 		return
 	}
 	entries := []eventlog.Entry{{Type: eventlog.TypeMessageCreated, Payload: map[string]any{

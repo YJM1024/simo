@@ -899,9 +899,6 @@ func (m *Module) emitTaskCompletionTail(ctx context.Context, task coretask.Task,
 	if progress := m.progressEventEntry(task); progress != nil {
 		entries = append(entries, *progress)
 	}
-	if len(entries) == 0 {
-		return
-	}
 	if batched, ok := m.events.(batchTaskEvents); ok {
 		persisted, err := batched.AppendWith(ctx, entries, nil)
 		if err == nil || persisted != nil {

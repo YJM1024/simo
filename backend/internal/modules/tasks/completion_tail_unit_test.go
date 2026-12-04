@@ -10,6 +10,21 @@ import (
 	coretask "simo/internal/core/task"
 )
 
+type completionTailCountingStore struct {
+	taskStorage
+	queries int
+}
+
+func (s *completionTailCountingStore) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	s.queries++
+	return s.taskStorage.Query(ctx, query, args...)
+}
+
+func (s *completionTailCountingStore) QueryRow(ctx context.Context, query string, args ...any) *sql.Row {
+	s.queries++
+	return s.taskStorage.QueryRow(ctx, query, args...)
+}
+
 type completionTailEventProbe struct {
 	batchErr     error
 	durableBatch bool
@@ -90,5 +105,15 @@ func TestUnitCompletionTailFallsBackOnlyBeforeCommit(t *testing.T) {
 				t.Fatalf("completion batch = %+v", probe.batches)
 			}
 		})
+	}
+}
+
+func TestUnitEmptyCompletionDoesNotWakeWorkflowQueues(t *testing.T) {
+	unit := taskUnitFixture(t)
+	counted := &completionTailCountingStore{taskStorage: unit.store}
+	unit.store = counted
+	unit.publishTaskCompletionMode(unit.ctx, unitTaskRow("waiting", coretask.StatusRunning), "", true)
+	if counted.queries != 0 {
+		t.Fatalf("empty/nonterminal completion triggered %d workflow queue reads", counted.queries)
 	}
 }
