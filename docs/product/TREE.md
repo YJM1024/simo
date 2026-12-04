@@ -81,7 +81,7 @@ mindmap
 | [`P10`](#p10) | 指标 | `METRIC` | 3 | 6 | 6 | 0 | 0 | [spec](../../specs/product/P10-METRIC/spec.md) | [test](../../specs/test/P10-METRIC/test-plan.md) |
 | **合计** | — | 12 个技术域码 | **41** | **73** | **58** | **15** | **0** | **10/10** | **10/10** |
 
-> 2026-12-04 状态按当前域规格回写：P1-CONV-011 与 P3-WORK-005 为 partial，P5-MEM-006 为 implemented；P8/P9 分别为 12/0/0 与 7/0/0。TREE 的 73 项实现状态合计 **58 / 15 / 0**（implemented / partial / unimplemented）。追溯覆盖是独立轴，见 [TRACEABILITY](TRACEABILITY.md)。冻结候选 `1a8c67c2` 的 P1 跨平台验收仅有 500ms 依赖启动 SLO 待新候选复验。
+> 2026-12-04 状态按当前域规格回写：P1-CONV-011 与 P3-WORK-005 为 partial，P5-MEM-006 为 implemented；P8/P9 分别为 12/0/0 与 7/0/0。TREE 的 73 项实现状态合计 **58 / 15 / 0**（implemented / partial / unimplemented）。追溯覆盖是独立轴，见 [TRACEABILITY](TRACEABILITY.md)。正式审阅候选 `2c7552e` 的 P1 任一前置启动通过 500 毫秒门槛，macOS 和 Windows 系统 Chrome 实测 17、64 毫秒。Windows 原生四轮重载的执行回调最高 330.893 毫秒。[十域验收原件索引](../../specs/test/ten-domain-acceptance.md)
 >
 > P2 的 R5 历史记录为 31 条 AC 通过。11 月 27 日的后续复核把六项分为四项已实现、两项部分实现（TASK-004、TASK-006）。当前 backlog 仅收录仍标为 `unimplemented` 的条目；历史清单见 [BACKLOG](BACKLOG.md)。[复核明细](SPEC-GAP.md#domain-task) · [R5 原始记录](../../specs/speckit/task-domain/evidence.md)
 
