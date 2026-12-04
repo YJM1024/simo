@@ -45,10 +45,10 @@ func (d *DB) logReadDiagnostic(op, query string, elapsed time.Duration, before s
 	after := d.db.Stats()
 	waits := after.WaitCount - before.WaitCount
 	waitDuration := after.WaitDuration - before.WaitDuration
-	if elapsed < 50*time.Millisecond && waits == 0 && err == nil {
+	if elapsed < 50*time.Millisecond && waitDuration < 50*time.Millisecond && err == nil {
 		return
 	}
-	log.Printf("sqlite_diag_read op=%s query=%s elapsed=%s pool_waits=%d pool_wait_duration=%s in_use=%d idle=%d err=%v",
+	log.Printf("sqlite_diag_read op=%s query=%s elapsed=%s shared_pool_waits_delta=%d shared_pool_wait_duration_delta=%s in_use=%d idle=%d err=%v",
 		op, diagnosticQueryTag(query), elapsed, waits, waitDuration, after.InUse, after.Idle, err)
 }
 
