@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -224,12 +225,19 @@ func (m *Module) handleChat(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusBadRequest, "请求体不是合法 JSON")
 		return
 	}
-	messageID, duplicated, err := m.startTurnIdempotent(r.Context(), req.ClientMutationID, req.SessionID, req.Text, ClassRefine,
+	trace := newChatDiagnosticTrace(m.log)
+	if trace != nil {
+		trace.mark("http.body_decoded", "session_id", strings.TrimSpace(req.SessionID), "text_bytes", len(req.Text), "has_mutation_id", strings.TrimSpace(req.ClientMutationID) != "")
+	}
+	ctx := withChatDiagnosticTrace(r.Context(), trace)
+	messageID, duplicated, err := m.startTurnIdempotent(ctx, req.ClientMutationID, req.SessionID, req.Text, ClassRefine,
 		req.Attachments, req.ReplyToMessageID, strings.TrimSpace(req.SessionID) != "")
 	if err != nil {
+		trace.mark("http.turn_rejected", "error_type", fmt.Sprintf("%T", err))
 		m.writeRequestError(w, err)
 		return
 	}
+	trace.mark("http.turn_admitted", "message_id", messageID, "duplicated", duplicated)
 	// 契约字段是 messageId；同时保留 id 兼容旧前端/旧评测。
 	payload := map[string]any{
 		"ok":        true,

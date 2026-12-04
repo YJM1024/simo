@@ -38,8 +38,10 @@ const (
 // startTurnIdempotent 是 startTurnExplicit 的幂等包装：clientMutationID 非空时，
 // 同一 id 只执行一次。返回的 messageID 在重复提交时是首次落库的消息 id。
 func (m *Module) startTurnIdempotent(ctx context.Context, clientMutationID, sessionID, text string, class messageClass, attachmentIDs []string, replyToMessageID string, explicitSession bool) (string, bool, error) {
+	trace := chatDiagnosticTraceFrom(ctx)
 	clientMutationID = strings.TrimSpace(clientMutationID)
 	if clientMutationID == "" {
+		trace.mark("mutation.skipped")
 		msg, err := m.startTurnExplicit(ctx, sessionID, text, class, attachmentIDs, replyToMessageID, explicitSession)
 		if err != nil {
 			return "", false, err
@@ -47,7 +49,9 @@ func (m *Module) startTurnIdempotent(ctx context.Context, clientMutationID, sess
 		return msg.ID, false, nil
 	}
 
+	trace.mark("mutation.claim_begin")
 	existingID, duplicated, err := m.beginClientMutation(ctx, clientMutationID, sessionID)
+	trace.mark("mutation.claim_end", "duplicated", duplicated, "error", err != nil)
 	if err != nil {
 		return "", false, err
 	}

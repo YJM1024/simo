@@ -149,6 +149,7 @@ func (m *Module) startTurnExplicit(ctx context.Context, sessionID, text string, 
 }
 
 func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text string, class messageClass, attachmentIDs []string, replyToMessageID string, explicitSession bool, write turnAdmissionWrite) (Message, error) {
+	trace := chatDiagnosticTraceFrom(ctx)
 	text = strings.TrimSpace(text)
 	attachmentIDs = uniqueStrings(attachmentIDs)
 	if text == "" && len(attachmentIDs) == 0 {
@@ -163,6 +164,7 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 	if isInternalControlText(text) && !isInternalTurn(ctx) {
 		return Message{}, newRequestError(codeBadRequest, "内部操作文本不允许作为用户消息发送")
 	}
+	trace.mark("turn.input_validated", "text_bytes", len(text), "attachment_count", len(attachmentIDs), "explicit_session", explicitSession)
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		sessionID = defaultSessionID
@@ -194,6 +196,7 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 			return Message{}, newRequestError(codeSessionArchived, "会话已归档（只读），请先 unarchive")
 		}
 	}
+	trace.mark("turn.session_checked")
 	replySnapshot, err := m.resolveReplySnapshot(ctx, replyToMessageID)
 	if err != nil {
 		return Message{}, err
@@ -213,6 +216,7 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 		routeIntent = routeIntentResult{Route: "main", Confidence: 1, Reason: "internal_operation"}
 		intentAttempted = true
 	}
+	trace.mark("turn.route_classified", "attempted", intentAttempted, "confidence", routeIntent.Confidence)
 	if routeIntent.Confidence >= routeConfidenceThreshold() {
 		switch {
 		case strings.HasPrefix(routeIntent.Route, "existing:"):
@@ -278,6 +282,7 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 	if err != nil {
 		return Message{}, err
 	}
+	trace.mark("turn.session_metadata_loaded", "attachment_count", len(uploads))
 
 	now := time.Now().UnixMilli()
 	turn := TurnRecord{
@@ -324,6 +329,7 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 	if err := m.admitTurnWithWrite(ctx, turn, user, reply, routeReason, write); err != nil {
 		return Message{}, fmt.Errorf("保存会话回合失败: %w", err)
 	}
+	trace.mark("turn.admission_committed", "turn_id", turn.ID)
 
 	// The receipt is durable. A disconnected client can retry while the
 	// originally accepted turn finishes its memory and workflow decisions.
@@ -343,6 +349,7 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 			teamNote = m.createMockTeam(ctx, sessionID)
 		}
 	}
+	trace.mark("turn.memory_workflow_preflight_done", "memory_note", memoryNote != "", "workflow_note", workflowNote != "", "team_note", teamNote != "")
 	var decision DecisionEnvelope
 	if internal {
 		decision = DecisionEnvelope{Kind: DecisionAnswer, Reason: "internal_operation"}
@@ -363,6 +370,7 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 		decision = DecisionEnvelope{Kind: DecisionAnswer, Reason: "memory write"}
 	}
 	intent := m.buildIntentFrame(ctx, sessionID, user.ID, text, class)
+	trace.mark("turn.intent_frame_built", "open_task_count", len(intent.OpenTasks))
 	m.persistIntentFrame(ctx, turn.ID, intent)
 
 	payload, _ := json.Marshal(map[string]any{"envelope": decision, "class": class})
@@ -382,6 +390,7 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 	if _, err := m.events.Append(ctx, eventlog.TypeStatus, statusPayload{State: "thinking", SessionID: sessionID}); err != nil {
 		m.log.Warn("写 status(thinking) 失败", "err", err)
 	}
+	trace.mark("turn.decision_and_status_persisted", "decision_kind", decision.Kind)
 
 	runCtx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 	active := &activeTurn{
@@ -414,6 +423,7 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 
 	m.wg.Add(1)
 	go m.runTurn(active, user, decision, text)
+	trace.mark("turn.async_executor_started", "turn_id", turn.ID, "reply_id", reply.ID)
 	if internal {
 		return reply, nil
 	}
