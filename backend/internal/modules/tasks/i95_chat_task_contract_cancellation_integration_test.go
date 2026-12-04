@@ -470,6 +470,7 @@ func TestIntegrationI95ContractLateConfirmationCannotOverrideACommittedCancellat
 	}
 	path := base + "/" + task.ID + "/confirmation"
 	confirmed := make(chan *httptest.ResponseRecorder, 1)
+	startedAt := time.Now()
 	go func() {
 		confirmed <- request(context.WithValue(ctx, i95BeforeTaskCommitKey{}, true), path, `{"decision":"confirm"}`)
 	}()
@@ -491,7 +492,21 @@ func TestIntegrationI95ContractLateConfirmationCannotOverrideACommittedCancellat
 			t.Fatalf("late confirmation did not recheck its decision: %d %s (%v)", outdated.Code, outdated.Body, err)
 		}
 	case <-ctx.Done():
-		t.Fatal("late confirmation did not return")
+		diagCtx, stopDiag := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stopDiag()
+		var status, outcome, waiting, endMessageID string
+		var attempt, receipts int
+		stateErr := db.QueryRow(diagCtx, `SELECT status,outcome,waiting_reason,end_message_id,attempt FROM tasks WHERE id=?`, task.ID).
+			Scan(&status, &outcome, &waiting, &endMessageID, &attempt)
+		receiptErr := db.QueryRow(diagCtx, `SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress'`, task.ID).Scan(&receipts)
+		select {
+		case response := <-confirmed:
+			t.Fatalf("late confirmation returned after the shared deadline (%s): HTTP %d %s; durable task=%s/%s attempt=%d waiting=%s end=%s receipts=%d (%v; %v)",
+				time.Since(startedAt), response.Code, response.Body, status, outcome, attempt, waiting, endMessageID, receipts, stateErr, receiptErr)
+		default:
+			t.Fatalf("late confirmation did not return within %s: durable task=%s/%s attempt=%d waiting=%s end=%s receipts=%d (%v; %v)",
+				time.Since(startedAt), status, outcome, attempt, waiting, endMessageID, receipts, stateErr, receiptErr)
+		}
 	}
 	after, err := worker.ConvTaskDetail(ctx, owner.ID, task.ID, 1, 0)
 	if err != nil || after.Task.Attempt != 1 || after.Task.Status != coretask.StatusFailed || after.Task.EndMessageID != cancelled.Task.EndMessageID ||
