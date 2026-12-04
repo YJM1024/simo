@@ -1,0 +1,136 @@
+diff --git a/frontend/e2e/five/p3.mjs b/frontend/e2e/five/p3.mjs
+index e71d34e..e0a4937 100644
+--- a/frontend/e2e/five/p3.mjs
++++ b/frontend/e2e/five/p3.mjs
+@@ -26,6 +26,26 @@ export async function run({ page, context, baseURL, check, snapshot }) {
+       const selected = page.locator('.session-row.is-active[data-session-id="'+id+'"]')
+       await selected.waitFor()
+       await page.locator('aside.inspector[data-session="'+id+'"]').waitFor()
++      const remount=process.env.SIMO_QA_P3_HOLD_SESSION_TREE==='1'
++      const exactTree=url=>url.pathname==='/api/sessions/tree'
++      let allowTree, receiveTree, breakTree
++      const heldTree=new Promise(resolve=>{allowTree=resolve})
++      const nestedTree=new Promise((resolve,reject)=>{receiveTree=resolve;breakTree=reject})
++      const delayedTree=async route=>{
++        try {
++          const response=await route.fetch()
++          if(response.status()===200){
++            const body=await response.json()
++            const contains=(nodes,depth)=>nodes?.some(node=>(node.id===id&&depth>0)||contains(node.children,depth+1))
++            if(contains(body.tree??body.sessions,0)){
++              receiveTree({status:response.status(),url:response.url(),nested:true})
++              await heldTree
++            }
++          }
++          await route.fulfill({response})
++        } catch(error) { breakTree(error) }
++      }
++      if(remount) await page.route(exactTree,delayedTree)
+       const composer = page.getByRole('textbox', { name: '消息输入框' })
+       const sent=page.waitForResponse(response=>response.request().method()==='POST' &&
+         new URL(response.url()).pathname==='/api/chat' &&
+@@ -38,11 +58,90 @@ export async function run({ page, context, baseURL, check, snapshot }) {
+       await selected.getByRole('button',{name:'会话操作'}).waitFor({timeout:30000})
+       await selected.locator('.session-title').dblclick()
+       const rename = page.getByRole('textbox', { name: '重命名会话' })
+-      const renamed=page.waitForResponse(response=>response.request().method()==='PATCH' &&
+-        new URL(response.url()).pathname==='/api/sessions/'+id)
+-      await rename.fill('工作台核验-' + stamp)
+-      await rename.press('Enter')
+-      assert.equal((await renamed).status(),200)
++      const endpoint='/api/sessions/'+id
++      const requestLog=[]
++      const observe=(type,data)=>{
++        if(data.method()!=='PATCH' || new URL(data.url()).pathname!==endpoint) return
++        requestLog.push({at:Date.now(),type,status:data.responseStatus??null,
++          title:data.postDataJSON()?.title})
++      }
++      const request=req=>observe('request',req)
++      const failure=req=>observe('requestfailed',req)
++      page.on('request',request)
++      page.on('requestfailed',failure)
++      await page.evaluate(targetId=>{
++        const selector='.session-row[data-session-id="'+targetId+'"] input.session-rename'
++        const nodes=new WeakMap()
++        let nodeCount=0
++        const identity=node=>{
++          if(!node||typeof node!=='object') return null
++          if(!nodes.has(node)) nodes.set(node,++nodeCount)
++          return nodes.get(node)
++        }
++        function read(){
++          const input=document.querySelector(selector)
++          return {time:performance.now(),value:input?.value,renderedValue:input?.getAttribute('value'),
++            focused:document.activeElement===input,active:document.activeElement?.className,
++            depth:input?.closest('.session-row')?.dataset.depth,
++            inputId:identity(input),activeId:identity(document.activeElement),
++            errors:[...document.querySelectorAll('[role="alert"]')].map(e=>e.textContent)}
++        }
++        const trace={states:[],events:[],read}
++        const event=phase=>e=>{
++          if((e.type==='keydown'||e.type==='keyup') && e.key!=='Enter') return
++          trace.events.push({...read(),type:e.type,phase,key:e.key,code:e.code,composing:e.isComposing,trust:e.isTrusted,
++            defaultPrevented:e.defaultPrevented,target:e.target?.className,targetId:identity(e.target),
++            targetSession:e.target?.closest('.session-row')?.dataset.sessionId,targetIsEditor:e.target?.matches(selector)})
++        }
++        window.simoRenameTrace=trace
++        for (const type of ['focusin','focusout','keydown','keyup','input','compositionstart','compositionend']) {
++          document.addEventListener(type,event('capture'),true)
++          document.addEventListener(type,event('bubble'))
++        }
++        const row=document.querySelector(selector)?.closest('.session-row')
++        let previous=''
++        if(row) new MutationObserver(()=>{
++          const {time,...state}=read()
++          const key=JSON.stringify(state)
++          if(key!==previous && trace.states.length<40){ previous=key;trace.states.push({time,...state}) }
++        }).observe(row,{subtree:true,childList:true,attributes:true})
++      },id)
++      const remountEvidence={}
++      const waitForRename=()=>page.waitForResponse(response=>response.request().method()==='PATCH' &&
++        new URL(response.url()).pathname===endpoint)
++      const originalResponse=remount ? null : waitForRename()
++      try {
++        await rename.fill('工作台核验-' + stamp)
++        if(remount){
++          remountEvidence.before=await page.evaluate(()=>window.simoRenameTrace.read())
++          assert.equal(remountEvidence.before.depth,'0')
++          remountEvidence.server=await Promise.race([nestedTree,new Promise((_,reject)=>setTimeout(()=>reject(new Error('real server tree did not materialize the child')),8000))])
++          assert.equal(remountEvidence.server.status,200)
++          allowTree()
++          await page.waitForFunction(target=>document.querySelector('.session-row[data-session-id="'+target+'"][data-depth="1"] input.session-rename'),id)
++          remountEvidence.after=await page.evaluate(()=>window.simoRenameTrace.read())
++          assert.notEqual(remountEvidence.after.inputId,remountEvidence.before.inputId)
++        }
++        if(!remount){
++          await rename.press('Enter')
++          assert.equal((await originalResponse).status(),200)
++        } else {
++          const [response]=await Promise.all([waitForRename(),page.keyboard.press('Enter')])
++          assert.equal(response.status(),200)
++        }
++        assert.equal(response.status(),200)
++      } catch(error) {
++        const tree=await page.request.get(baseURL+'/api/sessions/tree')
++        const data=await tree.json()
++        const find=nodes=>{for(const n of nodes??[]){if(n.id===id)return n.title;const x=find(n.children);if(x)return x}}
++        error.observed={target:id,requests:requestLog,remount:remountEvidence,trueTreeStatus:tree.status(),persistedTitle:find(data.tree??data.sessions),
++          browser:await page.evaluate(()=>({states:window.simoRenameTrace.states,events:window.simoRenameTrace.events,final:window.simoRenameTrace.read()}))}
++        throw error
++      } finally {
++        if(remount){ allowTree(); await page.unroute(exactTree,delayedTree) }
++        page.off('request',request)
++        page.off('requestfailed',failure)
++      }
+       await selected.getByText('工作台核验-' + stamp, { exact: true }).waitFor()
+       await work()
+       await page.getByRole('heading', { name: '工作台', exact: true }).waitFor()
+@@ -51,7 +150,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
+       await page.locator('.conversation-scroll .from-user').filter({ hasText: marker }).waitFor()
+       assert.equal(await selected.getAttribute('data-session-id'), id)
+       await snapshot('返回发起会话')
+-      return { session: id, message: marker }
++      return { session: id, message: marker, requests:requestLog, remount:remountEvidence, browser:await page.evaluate(()=>window.simoRenameTrace.events) }
+     },
+   })
+   await work()

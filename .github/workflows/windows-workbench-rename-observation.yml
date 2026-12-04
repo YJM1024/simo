@@ -1,0 +1,75 @@
+name: Windows Chrome workbench navigation and real rename key observation
+on:
+  push:
+    branches: [codex/simo-last-five-7ddb7a4-workbench-trace]
+jobs:
+  browser:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '7ddb7a47e0e3687562601b39dd628103e046a442'
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          path: diagnostic-runner
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Build the unmodified source and use the official native toolchain
+        shell: pwsh
+        run: |
+          Move-Item -LiteralPath diagnostic-runner -Destination .tmp-workbench-config
+          Add-Content -LiteralPath .git/info/exclude -Value '/.tmp-workbench-config/'
+          if (git status --porcelain) { throw 'The source checkout must be clean before building' }
+          pnpm --dir frontend install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --dir frontend/e2e install --frozen-lockfile --ignore-scripts --node-linker=hoisted
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node frontend/e2e/five/build.mjs .tmp/workbench-observation/build
+          exit $LASTEXITCODE
+      - name: Run unmodified, passively observed, and controlled real Chrome rounds
+        shell: pwsh
+        timeout-minutes: 22
+        run: |
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          $env:SIMO_EXPECT_SCOPED_OWNER = '1'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $output = Join-Path $PWD '.tmp/workbench-observation'
+          $results = @()
+          foreach ($trial in 1..6) {
+            if ($trial -eq 3) {
+              Copy-Item .tmp-workbench-config/qa-diagnostic/rename-keyboard-observer.patch $output
+              git apply (Join-Path $output 'rename-keyboard-observer.patch')
+              if ($LASTEXITCODE -ne 0) { throw 'Could not install the isolated browser observer' }
+            }
+            $kind = if ($trial -lt 3) {'original'} elseif ($trial -eq 6) {'controlled'} else {'observed'}
+            if ($trial -eq 6) { $env:SIMO_QA_P3_HOLD_SESSION_TREE = '1' }
+            $port = 44000+10*$trial
+            $out = Join-Path $output "browser-$kind-$trial"
+            node frontend/e2e/five/isolated.mjs (Join-Path $output 'build/build.json') $out $port p3 | Tee-Object -FilePath (Join-Path $output "$kind-$trial.log")
+            $code=$LASTEXITCODE
+            $results += [pscustomobject]@{ trial=$trial; kind=$kind; exitCode=$code; report=$out }
+          }
+          $results | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $output 'trials.json')
+          if (@($results | Where-Object exitCode -ne 0).Count -gt 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workbench-rename-observation
+          path: |
+            .tmp/workbench-observation/build/build.json
+            .tmp/workbench-observation/browser-*
+            .tmp/workbench-observation/trials.json
+            .tmp/workbench-observation/*.log
+            .tmp/workbench-observation/*.patch
