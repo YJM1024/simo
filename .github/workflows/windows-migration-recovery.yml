@@ -1,0 +1,32 @@
+name: windows migration recovery against native sharing and ACLs
+
+on:
+  push:
+    branches: [codex/simo-last-five-windows-migration-retry]
+
+jobs:
+  native-migration:
+    runs-on: windows-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - name: Exercise migration twice with Win32 handles and directory permissions
+        shell: pwsh
+        run: |
+          $out = Join-Path $PWD '.tmp/migration-proof'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          git rev-parse HEAD | Set-Content (Join-Path $out 'source-sha.txt')
+          go version | Set-Content -Encoding utf8 (Join-Path $out 'go-version.txt')
+          go test -C backend -count=2 -timeout=8m -json -covermode=atomic '-coverpkg=./internal/platform/config' "-coverprofile=$out/migration.cover" -run '^TestIntegrationWindowsLegacyHomeRetryAfterBackupReaderReleasesFile$' ./internal/platform/config > "$out/migration.jsonl"
+          $code = $LASTEXITCODE
+          $code | Set-Content -Encoding utf8 "$out/exit.txt"
+          if ($code -ne 0) { exit $code }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-migration-recovery
+          path: .tmp/migration-proof/
