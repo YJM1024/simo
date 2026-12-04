@@ -142,7 +142,10 @@ func TestIntegrationI95ContractConcurrentCancelDoesNotCancelANewerAttempt(t *tes
 	id := batch.Tasks[0].ID
 	path := base + "/" + id
 	paused := make(chan *httptest.ResponseRecorder, 1)
-	go func() { paused <- do("POST", path+"/cancel", "") }()
+	// Chain cancellation retains its dependency ordering query, which keeps this
+	// race fixture paused after the first attempt was observed. The ordinary self
+	// cancellation path intentionally skips that redundant ordering read.
+	go func() { paused <- do("POST", path+"/cancel?scope=chain", "") }()
 	select {
 	case <-gate.started:
 	case <-ctx.Done():
@@ -180,6 +183,89 @@ func TestIntegrationI95ContractConcurrentCancelDoesNotCancelANewerAttempt(t *tes
 	}
 	if stored, err := worker.Get(ctx, id); err != nil || stored.Attempt != 2 || stored.Status != coretask.StatusQueued || stored.EndMessageID != "" {
 		t.Fatalf("old request altered the retried task: %+v (%v)", stored, err)
+	}
+}
+
+func TestIntegrationI95SelfCancelPersistsOneReceiptAndSessionExecutorEvents(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, worker, sessionSvc, mux, _ := i95ContractCancellationSite(t, false)
+	owner, err := sessionSvc.Create(ctx, "main", "Persist a scoped cancellation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessionSvc.SetExecutorAgent(ctx, owner.ID, "simo"); err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body)))
+		return response
+	}
+	var created coretask.BatchCreateResult
+	response := request(http.MethodPost, "/api/sessions/"+owner.ID+"/tasks", `{"tasks":[{"title":"Stop this scoped task"}]}`)
+	if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &created) != nil || len(created.Tasks) != 1 {
+		t.Fatalf("create task: %d %s", response.Code, response.Body)
+	}
+	taskID := created.Tasks[0].ID
+	response = request(http.MethodPost, "/api/sessions/"+owner.ID+"/tasks/"+taskID+"/cancel", "")
+	var result struct {
+		OK        bool
+		Changed   bool
+		Cancelled []string
+		Task      coretask.Task
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil {
+		t.Fatalf("cancel task: %d %s", response.Code, response.Body)
+	}
+	if !result.OK || !result.Changed || len(result.Cancelled) != 1 || result.Cancelled[0] != taskID ||
+		result.Task.Status != coretask.StatusCancelled || result.Task.EndMessageID == "" || result.Task.ExecutorAgentID != "agent:simo" {
+		t.Fatalf("cancel response lost durable scope/receipt/executor: %+v", result)
+	}
+	var persistedStatus, endMessageID string
+	if err := db.QueryRow(ctx, `SELECT status,end_message_id FROM tasks WHERE id=?`, taskID).Scan(&persistedStatus, &endMessageID); err != nil ||
+		persistedStatus != coretask.StatusCancelled || endMessageID != result.Task.EndMessageID {
+		t.Fatalf("cancel was not durable before response: status=%q end=%q task=%+v err=%v", persistedStatus, endMessageID, result.Task, err)
+	}
+	var runningSteps, receipts, receiptEvents, terminalEvents int
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM task_steps WHERE task_id=? AND status='running'`, taskID).Scan(&runningSteps); err != nil || runningSteps != 0 {
+		t.Fatalf("cancel left running steps=%d (%v)", runningSteps, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress'`, taskID).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("cancel receipts=%d, want exactly one (%v)", receipts, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.messageId')=?`, eventlog.TypeMessageCreated, endMessageID).Scan(&receiptEvents); err != nil || receiptEvents != 1 {
+		t.Fatalf("public durable receipt events=%d, want exactly one (%v)", receiptEvents, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.id')=?
+		AND json_extract(payload,'$.status')='cancelled' AND json_extract(payload,'$.executorAgentId')='agent:simo'`,
+		eventlog.TypeTaskUpdated, taskID).Scan(&terminalEvents); err != nil || terminalEvents < 1 {
+		t.Fatalf("public cancellation state did not retain the explicit session executor: events=%d (%v)", terminalEvents, err)
+	}
+	var receiptEventID, terminalEventID int64
+	if err := db.QueryRow(ctx, `SELECT id FROM events WHERE type=? AND json_extract(payload,'$.messageId')=?`, eventlog.TypeMessageCreated, endMessageID).Scan(&receiptEventID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `SELECT id FROM events WHERE type=? AND json_extract(payload,'$.id')=?
+		AND json_extract(payload,'$.status')='cancelled' AND json_extract(payload,'$.endMessageId')=? ORDER BY id DESC LIMIT 1`,
+		eventlog.TypeTaskUpdated, taskID, endMessageID).Scan(&terminalEventID); err != nil || terminalEventID != receiptEventID+1 {
+		t.Fatalf("completion receipt and terminal event were not ordered in the same batch: receipt=%d terminal=%d (%v)", receiptEventID, terminalEventID, err)
+	}
+	response = request(http.MethodPost, "/api/sessions/"+owner.ID+"/tasks/"+taskID+"/cancel", "")
+	var repeated struct {
+		Changed bool
+		Task    coretask.Task
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &repeated) != nil || repeated.Changed || repeated.Task.EndMessageID != endMessageID {
+		t.Fatalf("terminal repeated cancellation changed the receipt: %d %+v %s", response.Code, repeated, response.Body)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress'`, taskID).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("repeated terminal cancel duplicated receipt: count=%d (%v)", receipts, err)
+	}
+	stored, err := worker.Get(ctx, taskID)
+	if err != nil || stored.Status != coretask.StatusCancelled || stored.EndMessageID != endMessageID {
+		t.Fatalf("post-response persisted task = %+v (%v)", stored, err)
 	}
 }
 

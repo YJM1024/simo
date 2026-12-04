@@ -1501,6 +1501,14 @@ func (m *Module) Transition(ctx context.Context, taskID, to string, touch func(*
 // 已完成的下游保留结果，未开始的下游保持依赖等待，进行中的下游中断并落一条中断轨迹。
 // 取消不会级联到上游，也不会把等待中的下游标成失败。
 func (m *Module) CancelScope(ctx context.Context, taskID, scope string) (coretask.Task, []string, bool, error) {
+	return m.cancelScope(ctx, "", taskID, scope)
+}
+
+func (m *Module) cancelScopeForSession(ctx context.Context, sessionID, taskID, scope string) (coretask.Task, []string, bool, error) {
+	return m.cancelScope(ctx, sessionID, taskID, scope)
+}
+
+func (m *Module) cancelScope(ctx context.Context, sessionID, taskID, scope string) (coretask.Task, []string, bool, error) {
 	if scope == "" {
 		scope = "self"
 	}
@@ -1514,18 +1522,43 @@ func (m *Module) CancelScope(ctx context.Context, taskID, scope string) (coretas
 	if err != nil {
 		return coretask.Task{}, nil, false, err
 	}
+	if sessionID != "" && task.SessionID != sessionID {
+		return coretask.Task{}, nil, false, errTaskNotFound()
+	}
 	if isTerminalStatus(task.Status) {
 		m.decorateTask(ctx, &task)
 		return task, nil, false, nil
 	}
-	targets := []string{task.ID}
-	if scope == "chain" {
-		downstream, err := m.transitiveDependents(ctx, task.ID)
+	// The common self-cancel path needs no dependency graph lookup, ordering
+	// query, or task reread after the terminal transaction returns its row.
+	if scope == "self" {
+		executor, err := m.resolveTaskExecutor(ctx, task)
 		if err != nil {
 			return coretask.Task{}, nil, false, err
 		}
-		targets = append(targets, downstream...)
+		task.ExecutorAgentID = executor
+		decorateTask(&task)
+		ctx = context.WithValue(ctx, taskExecutorSelectionKey{}, taskExecutorSelection{
+			taskID: task.ID, executor: task.ExecutorAgentID,
+		})
+		m.stopAttemptWithin(task.ID, task.Attempt, time.Now().Add(5*time.Second))
+		updated, changed, err := m.stopTaskState(ctx, task.ID, task.Attempt, coretask.StatusCancelled, "已取消")
+		if err != nil {
+			return coretask.Task{}, nil, false, err
+		}
+		updated.ExecutorAgentID = task.ExecutorAgentID
+		decorateTask(&updated)
+		if changed {
+			return updated, []string{task.ID}, true, nil
+		}
+		return updated, nil, false, nil
 	}
+	targets := []string{task.ID}
+	downstream, err := m.transitiveDependents(ctx, task.ID)
+	if err != nil {
+		return coretask.Task{}, nil, false, err
+	}
+	targets = append(targets, downstream...)
 	ordered, err := m.orderTaskIDs(ctx, targets)
 	if err != nil {
 		return coretask.Task{}, nil, false, err
@@ -1659,6 +1692,13 @@ func (m *Module) dropPendingTask(ctx context.Context, observed coretask.Task, su
 }
 
 func (m *Module) stopTaskWithOutcome(ctx context.Context, id string, attempt int, status, outcome, reason string) (coretask.Task, bool, error) {
+	if selection, ok := ctx.Value(taskExecutorSelectionKey{}).(taskExecutorSelection); ok && selection.taskID == id && status == coretask.StatusCancelled && outcome == coretask.StatusCancelled {
+		if prepared, ok := m.events.(interface {
+			AppendPrepared(context.Context, func(*sql.Tx) ([]eventlog.Entry, error)) ([]eventlog.Event, error)
+		}); ok {
+			return m.stopTaskWithOutcomePrepared(ctx, prepared, id, attempt, reason)
+		}
+	}
 	var task coretask.Task
 	changed := false
 	var stepID, notice string
@@ -1719,6 +1759,89 @@ func (m *Module) stopTaskWithOutcome(ctx context.Context, id string, attempt int
 	m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(ctx, task, nil))
 	m.emitProgress(ctx, task)
 	m.publishTaskCompletion(ctx, task, notice)
+	return task, true, nil
+}
+
+// stopTaskWithOutcomePrepared commits a self-cancel row, its single end notice,
+// and the public cancellation events through one event-log transaction/flush.
+func (m *Module) stopTaskWithOutcomePrepared(
+	ctx context.Context,
+	events interface {
+		AppendPrepared(context.Context, func(*sql.Tx) ([]eventlog.Entry, error)) ([]eventlog.Event, error)
+	},
+	id string,
+	attempt int,
+	reason string,
+) (coretask.Task, bool, error) {
+	var task coretask.Task
+	changed, progressChanged := false, false
+	persisted, err := events.AppendPrepared(ctx, func(tx *sql.Tx) ([]eventlog.Entry, error) {
+		var err error
+		task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", id))
+		if err != nil || task.Attempt != attempt || isTerminalStatus(task.Status) {
+			return nil, err
+		}
+		for i := range task.Steps {
+			if task.Steps[i].Status == "running" {
+				task.Steps[i].Status = "pending"
+			}
+		}
+		for i := range task.Phases {
+			if task.Phases[i].Status == "running" {
+				task.Phases[i].Status = "pending"
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE task_steps SET status='pending',started_at=0,finished_at=0
+			WHERE task_id=? AND status='running'`, id); err != nil {
+			return nil, err
+		}
+		task.Status, task.Outcome, task.Summary = coretask.StatusCancelled, coretask.StatusCancelled, reason
+		task.WaitingReason, task.WaitingSince = "", 0
+		task.FinishedAt = time.Now().UnixMilli()
+		task.UpdatedAt = task.FinishedAt
+		task.Progress = 0
+		if err := saveTaskConvTx(ctx, tx, task); err != nil {
+			return nil, err
+		}
+		text, err := finishTaskNoticeTx(ctx, tx, &task)
+		if err != nil || task.EndMessageID == "" {
+			return nil, err
+		}
+		changed = true
+		entries := []eventlog.Entry{
+			{Type: eventlog.TypeTaskUpdated, Payload: m.taskEventV2(ctx, task, []string{"status"})},
+			{Type: eventlog.TypeTaskReport, Payload: m.taskEventV2(ctx, task, nil)},
+		}
+		m.progressMu.Lock()
+		previous, seen := m.lastProgress[task.ID]
+		m.progressMu.Unlock()
+		progressChanged = !seen || previous != task.Progress
+		if progressChanged {
+			entries = append(entries, eventlog.Entry{Type: eventlog.TypeTaskProgress, Payload: map[string]any{
+				"id": task.ID, "taskId": task.ID, "sessionId": task.SessionID,
+				"progress": task.Progress, "updatedAtMs": task.UpdatedAt,
+			}})
+		}
+		entries = append(entries, taskCompletionEntries(m, ctx, task, text)...)
+		return entries, nil
+	})
+	if err != nil && len(persisted) == 0 {
+		return task, false, err
+	}
+	if err != nil {
+		m.log.Error("取消已持久化，但事件检查点失败", "err", err, "taskId", id)
+	}
+	if !changed {
+		return task, false, nil
+	}
+	if progressChanged {
+		m.progressMu.Lock()
+		m.lastProgress[task.ID] = task.Progress
+		m.progressMu.Unlock()
+	}
+	if task.WorkflowID != "" {
+		m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
+	}
 	return task, true, nil
 }
 

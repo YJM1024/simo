@@ -196,12 +196,8 @@ func (m *Module) handleConvCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID := strings.TrimSpace(r.PathValue("taskId"))
-	if _, err := m.ConvTaskDetail(r.Context(), sessionID, taskID, 1, 0); err != nil {
-		writeConvError(w, err)
-		return
-	}
 	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
-	task, cancelled, changed, err := m.CancelScope(r.Context(), taskID, scope)
+	task, cancelled, changed, err := m.cancelScopeForSession(r.Context(), sessionID, taskID, scope)
 	if err != nil {
 		writeConvError(w, err)
 		return
