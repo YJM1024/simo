@@ -1,0 +1,74 @@
+name: Windows dependent and resumed task state evidence
+
+on:
+  push:
+    branches: [codex/simo-last-five-windows-dependency-evidence-8dee29c]
+
+jobs:
+  dependency-evidence:
+    name: Two real dependency contracts / sixteen repetitions
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Build the embedded application
+        shell: pwsh
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --dir frontend build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force backend/internal/webui/dist | Out-Null
+          Copy-Item frontend/dist/* backend/internal/webui/dist/ -Recurse -Force
+      - name: Repeat original assertions while preserving both state snapshots
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          $out = '.tmp/windows-dependency-evidence'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $log = Join-Path $out 'go.jsonl'
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          $required = @(
+            'TestIntegrationEachDependencyRetriggersOnceWithBothCompletionReceipts',
+            'TestIntegrationResumedQueuedRetryWaitsForAnUnfinishedDependencyEvenWithFreeSlots'
+          )
+          [ordered]@{
+            source = (git rev-parse HEAD)
+            runtime = (go version)
+            windows = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
+            repetitions = 16
+            cases = $required
+          } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $out 'execution.json')
+          $selector = '^(' + ($required -join '|') + ')$'
+          go test -C backend -p=2 -count=16 -timeout=15m -json -run $selector ./cmd/simo ./internal/modules/tasks | Tee-Object -FilePath $log
+          $status = $LASTEXITCODE
+          $events = @(Get-Content $log | ConvertFrom-Json)
+          $summary = foreach ($case in $required) {
+            $observed = @($events | Where-Object { $_.Test -eq $case -and $_.Action -in @('pass','fail','skip') })
+            $passes = @($observed | Where-Object { $_.Action -eq 'pass' }).Count
+            if ($passes -ne 16) { $status = 1 }
+            [ordered]@{ case = $case; finished = $observed.Count; passed = $passes; events = $observed }
+          }
+          $summary | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $out 'summary.json')
+          if ($status -ne 0) { exit 1 }
+      - name: Archive original dependency evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dependency-state-evidence
+          path: .tmp/windows-dependency-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+          include-hidden-files: true
