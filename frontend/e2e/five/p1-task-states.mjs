@@ -312,6 +312,28 @@ export async function run({page,baseURL,check,snapshot}) {
   }})
   await check({id:'AC-CONV-008-05',scope:'full',method,title:'六项和四项任务都在一秒内展开，补取 500 保持此前三条且可原位重试',run:async()=>{
     const session=f.sessions['六四分组'].id
+    const chronology=[]
+    const mark=(event,detail={})=>chronology.push({event,at:Date.now(),...detail})
+    const path='/api/sessions/'+session+'/spec-projection'
+    await page.evaluate(targetSession=>{
+      const nativeAdd=WebSocket.prototype.addEventListener
+      WebSocket.prototype.addEventListener=function(type, listener, options){
+        if(type!=='message' || typeof listener!=='function') return nativeAdd.call(this,type,listener,options)
+        const wrapped=function(event){
+          let frame
+          try { frame=JSON.parse(event.data) } catch { return listener.call(this,event) }
+          if(frame.type!=='subscribed' || frame.data?.sessionId!==targetSession || window.simoReleaseProjectionAck)
+            return listener.call(this,event)
+          window.simoReleaseProjectionAck=()=>listener.call(this,event)
+        }
+        return nativeAdd.call(this,type,wrapped,options)
+      }
+      window.simoRestoreProjectionSocket=()=>{WebSocket.prototype.addEventListener=nativeAdd}
+    },session)
+    page.on('response',response=>{
+      const uri=new URL(response.url())
+      if(uri.pathname===path) mark('projection-response',{taskLimit:uri.searchParams.get('taskLimit'),status:response.status()})
+    })
     await selectTasks('六四分组')
     await pane.getByRole('button',{name:'按执行状态分组',exact:true}).click()
     const groups=pane.getByRole('region',{name:'按执行状态分组'})
@@ -322,7 +344,6 @@ export async function run({page,baseURL,check,snapshot}) {
     const saved=await titles(six)
     assert.equal(saved.length,3)
     assert.equal((await titles(four)).length,3)
-    const path='/api/sessions/'+session+'/spec-projection'
     const matches=url=>url.pathname===path && url.searchParams.get('taskLimit')==='50'
     let hit=0
     const injected=route=>{
@@ -341,6 +362,21 @@ export async function run({page,baseURL,check,snapshot}) {
       assert.equal(await six.locator('.exec-count').innerText(),'3/6')
       assert.equal(await four.locator('.exec-count').innerText(),'3/4')
       await snapshot('首次补取500仍保留三条且错误只在当前组')
+      try {
+        await page.waitForFunction(()=>typeof window.simoReleaseProjectionAck==='function',{},{timeout:2000})
+        mark('server-subscribe-confirmed',{session})
+        const background=page.waitForResponse(r=>new URL(r.url()).pathname===path &&
+          new URL(r.url()).searchParams.get('taskLimit')==='3' && (r.ok() || r.status()===304),{timeout:2000})
+        mark('forward-actual-ack',{session})
+        await page.evaluate(()=>window.simoReleaseProjectionAck())
+        const real=await background
+        await real.finished()
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+        mark('after-actual-background-reconcile',{status:real.status(),count:await six.locator('.exec-count').innerText(),
+          titles:await titles(six),alerts:await six.getByRole('alert').count(),combinedTasks:(await page.request.get(new URL('/api/sessions/'+session+'/tasks?limit=50',baseURL).href)).status()})
+        assert.equal(await six.getByRole('alert').count(),1,'the three-item background refresh cannot erase the group error')
+        assert.deepEqual(await titles(six),saved)
+      } catch(cause) { cause.observed={session,storedInitial:saved,chronology}; throw cause }
       const retried=page.waitForResponse(response=>matches(new URL(response.url())) && response.status()===200)
       const sixStart=Date.now()
       await six.getByRole('button',{name:'重试'}).click()
@@ -348,7 +384,10 @@ export async function run({page,baseURL,check,snapshot}) {
       await six.locator('.exec-count').getByText('6/6',{exact:true}).waitFor({timeout:1000})
       sixMs=Date.now()-sixStart
       assert(sixMs<=1000)
-    } finally { await page.unroute(matches,injected) }
+    } finally {
+      await page.unroute(matches,injected)
+      await page.evaluate(()=>window.simoRestoreProjectionSocket())
+    }
     const fourStart=Date.now()
     await four.locator('.exec-head').click()
     await four.locator('.exec-count').getByText('4/4',{exact:true}).waitFor({timeout:1000})
@@ -360,7 +399,7 @@ export async function run({page,baseURL,check,snapshot}) {
     assert.equal(hit,2)
     await snapshot('重试后六条可读、另一组展开为四条')
     await pane.getByRole('button',{name:'返回任务列表'}).click()
-    return {session,sixMs,fourMs,requests:hit,failedResponse:500,restoredCounts:[6,4]}
+    return {session,sixMs,fourMs,requests:hit,failedResponse:500,restoredCounts:[6,4],chronology}
   }})
   async function openGraph(label,n) {
     await select(label)

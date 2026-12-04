@@ -5,7 +5,7 @@ import { verifyDeniedOrigin } from './denied-origin.mjs'
 
 // Fresh SIMO_HOME and the executable's normal mock-model mode. Chrome's network
 // settings change latency/availability. Permission checks forward the actual operator-gate response.
-export async function run({ page, context, check, snapshot }) {
+export async function run({ page, context, baseURL, check, snapshot }) {
   const nav = page.getByRole('navigation', { name: '页面' })
   const work = () => nav.getByRole('button', {name:'工作台', exact:true}).click()
   const chat = () => nav.getByRole('button', {name:'对话', exact:true}).click()
@@ -202,11 +202,17 @@ export async function run({ page, context, check, snapshot }) {
     const ids=await visibleMessageIds()
     const title=await selected.locator('.session-title').innerText()
     await work()
-    await chart.waitFor()
-    const buckets=await chart.locator('.bar').evaluateAll(nodes=>nodes.map(node=>({
+    const stats=await page.request.get(baseURL+'/api/stats?metric=messages&granularity=day')
+    assert.equal(stats.status(),200)
+    const expected=(await stats.json()).buckets.slice(-10).map(bucket=>({date:bucket.label,messages:bucket.messages}))
+    assert(expected.length>0)
+    assert.equal(expected.reduce((total,bucket)=>total+bucket.messages,0),ids.length)
+    await chart.locator('.bar').last().waitFor()
+    const buckets=await chart.evaluate(element=>[...element.querySelectorAll('.bar')].map(node=>({
       date:node.title.split(' · ')[0], messages:Number(node.title.split(' · ')[1]),
       height:parseFloat(node.querySelector('i').style.height)
     })))
+    assert.deepEqual(buckets.map(({date,messages})=>({date,messages})),expected)
     assert.equal(new Set(buckets.map(b=>b.date)).size,buckets.length)
     assert.equal(buckets.reduce((n,b)=>n+b.messages,0),ids.length)
     assert(buckets.some(b=>b.messages===0 && b.height===0))

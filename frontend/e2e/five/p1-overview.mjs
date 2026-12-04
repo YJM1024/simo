@@ -58,7 +58,20 @@ export async function run({page,context,baseURL,check,snapshot}) {
     await fresh(async tab=>{
       let release
       const hold=new Promise(resolve=>{release=resolve})
-      await tab.route(projection,async route=>{await hold;await route.fulfill({status:500,json:{error:'投影暂不可用'}})})
+      await tab.addInitScript(()=>{
+        window.addEventListener('click',event=>{
+          const button=event.target.closest?.('aside.inspector button')
+          if(button?.textContent?.trim()==='重试') window.simoProjectionRetryClicked=true
+        },true)
+      })
+      const attempts=[]
+      await tab.route(projection,async route=>{
+        await hold
+        const clicked=await tab.evaluate(()=>window.simoProjectionRetryClicked===true)
+        attempts.push({clicked,at:Date.now()})
+        if(clicked) await route.continue()
+        else await route.fulfill({status:500,json:{error:'投影暂不可用'}})
+      })
       try {
         await tab.goto(baseURL,{waitUntil:'domcontentloaded'})
         const loading=panel(tab).getByText('右栏加载中…',{exact:true})
@@ -72,12 +85,17 @@ export async function run({page,context,baseURL,check,snapshot}) {
       assert.equal(await failed.count(),1)
       evidence.error=await failed.innerText()
       await snapshot('同一投影返回错误后可从右栏重试',tab)
-      await tab.unroute(projection)
       const retried=tab.waitForResponse(response=>projection(new URL(response.url())) && response.status()===200)
       await panel(tab).getByRole('button',{name:'重试',exact:true}).click()
       const result=await (await retried).json()
       const recovered=result.projection??result
-      await panel(tab).getByText('rev '+recovered.revision,{exact:true}).waitFor({timeout:1000})
+      assert(attempts.some(attempt=>!attempt.clicked),'failure was requested before the user retried')
+      assert(attempts.some(attempt=>attempt.clicked),'a real click released the intercepted fault')
+      evidence.requests=attempts
+      evidence.recoveredRevision=recovered.revision
+      const mainOverview=panel(tab).and(tab.locator('[data-session="main"]'))
+      await mainOverview.getByText('rev '+recovered.revision,{exact:true}).waitFor({timeout:1000})
+      await snapshot('手动重试读到主会话真实投影',tab)
     })
     await fresh(async tab=>{
       await tab.route(projection,route=>route.fulfill({status:304}))
