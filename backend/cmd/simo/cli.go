@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,7 +28,7 @@ func runCLI(args []string) int {
 		baseURL = "http://127.0.0.1:8787"
 	}
 	jsonOut, pretty, yes, dryRun := false, false, false, false
-	bodyFile, explicitFile := "", ""
+	bodyFile, explicitFile, uploadPath := "", "", ""
 	var positional []string
 	var argsMap = map[string]any{}
 	for i := 0; i < len(args); i++ {
@@ -76,6 +77,9 @@ func runCLI(args []string) int {
 			}
 			if key == "file" {
 				explicitFile = value
+			}
+			if key == "path" || key == "file" {
+				uploadPath = value
 			}
 			argsMap[flagArgKey(key)] = value
 		default:
@@ -185,6 +189,21 @@ func runCLI(args []string) int {
 	if code := cliValidateArgs(def, argsMap); code != 0 {
 		return code
 	}
+	if fullName == "schedule.create" {
+		if value, supplied := argsMap["enabled"].(string); supplied {
+			enabled, err := strconv.ParseBool(value)
+			if err != nil {
+				return cliUsageError("--enabled 必须为布尔值")
+			}
+			argsMap["enabled"] = enabled
+		}
+	}
+	if fullName == "file.upload" {
+		path, _ := argsMap["path"].(string)
+		if uploadPath == "" || path != uploadPath {
+			return cliUsageError("文件上传需要使用 --path 或 --file 明确指定本地文件")
+		}
+	}
 	risk, _ := def["risk"].(string)
 	if risk == "" {
 		risk = "R0"
@@ -218,6 +237,10 @@ func runCLI(args []string) int {
 			return cliError(4, "DENIED_NEVER", "never 策略拒绝该动作")
 		}
 	}
+	if fullName == "file.upload" {
+		sessionID, _ := argsMap["sessionId"].(string)
+		return cliUploadFile(baseURL, uploadPath, sessionID, jsonOut)
+	}
 	_ = yes
 	payload, _ := json.Marshal(argsMap)
 	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/actions/"+fullName, bytes.NewReader(payload))
@@ -233,6 +256,10 @@ func runCLI(args []string) int {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
+	return cliWriteResponse(raw, resp.StatusCode, jsonOut)
+}
+
+func cliWriteResponse(raw []byte, status int, jsonOut bool) int {
 	var envelope map[string]any
 	_ = json.Unmarshal(raw, &envelope)
 	if jsonOut {
@@ -245,7 +272,7 @@ func runCLI(args []string) int {
 			prettyJSON(envelope)
 		}
 	}
-	return cliHTTPExit(resp.StatusCode, envelope)
+	return cliHTTPExit(status, envelope)
 }
 
 func cliActions(baseURL string, args []string, jsonOut bool) int {
@@ -361,6 +388,10 @@ func flagArgKey(key string) string {
 		return "path"
 	case "prompt":
 		return "prompt"
+	case "trigger_type":
+		return "triggerType"
+	case "trigger_expr":
+		return "triggerExpr"
 	case "name":
 		return "name"
 	case "theme":

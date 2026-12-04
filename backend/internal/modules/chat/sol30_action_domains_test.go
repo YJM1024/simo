@@ -47,6 +47,31 @@ type sol30TaskAdmin struct {
 	retried   []string
 }
 
+func TestUnitTaskListActionFiltersOnlyItsSelectedScope(t *testing.T) {
+	repository := &sol30Tasks{rows: []coreTask.Task{
+		{ID: "failed", SessionID: "child", Status: coreTask.StatusFailed},
+		{ID: "queued", SessionID: "child", Status: coreTask.StatusQueued, DisplayStatus: coreTask.StatusPending},
+		{ID: "outside", SessionID: "foreign", Status: coreTask.StatusQueued, DisplayStatus: coreTask.StatusPending},
+	}}
+	m := &Module{taskSvc: repository}
+	for _, status := range []string{coreTask.StatusPending, coreTask.StatusQueued} {
+		data, err := m.executeAction(t.Context(), "child", "task.list", map[string]any{"session": "child", "status": status})
+		rows, ok := data.([]coreTask.Task)
+		if err != nil || !ok || len(rows) != 1 || rows[0].ID != "queued" {
+			t.Fatalf("listing %q returned %+v (%v)", status, data, err)
+		}
+	}
+	for _, status := range []any{false, "unknown"} {
+		var refusal *actionError
+		if _, err := m.executeAction(t.Context(), "child", "task.list", map[string]any{"sessionId": "child", "status": status}); !errors.As(err, &refusal) || refusal.Code != "invalid_task_status" {
+			t.Fatalf("invalid filter %v reached storage: %v", status, err)
+		}
+	}
+	if !reflect.DeepEqual(repository.listScopes, []string{"child", "child"}) {
+		t.Fatalf("task query escaped its selected scope: %v", repository.listScopes)
+	}
+}
+
 func (p *sol30TaskAdmin) Cancel(ctx context.Context, id string) (coreTask.Task, error) {
 	p.cancelled = append(p.cancelled, id)
 	row, err := p.Get(ctx, id)

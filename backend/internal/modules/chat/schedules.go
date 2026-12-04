@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	coresession "simo/internal/core/session"
 	"simo/internal/platform/httpserver"
 )
 
@@ -79,14 +81,43 @@ func (t *ScheduleTrigger) UnmarshalJSON(data []byte) error {
 }
 
 type scheduleInput struct {
-	SessionID   string           `json:"sessionId"`
-	Title       string           `json:"title"`
-	Trigger     *ScheduleTrigger `json:"trigger"`
-	TriggerType string           `json:"triggerType"`
-	TriggerExpr string           `json:"triggerExpr"`
-	Timezone    string           `json:"timezone"`
-	Prompt      string           `json:"prompt"`
-	Enabled     *bool            `json:"enabled"`
+	SessionID          string           `json:"sessionId"`
+	Title              string           `json:"title"`
+	Trigger            *ScheduleTrigger `json:"trigger"`
+	TriggerType        string           `json:"triggerType"`
+	TriggerExpr        string           `json:"triggerExpr"`
+	Timezone           string           `json:"timezone"`
+	Prompt             string           `json:"prompt"`
+	Enabled            *bool            `json:"enabled"`
+	useExistingSession bool
+}
+
+func scheduleInputForAction(sessionID string, args map[string]any) (scheduleInput, error) {
+	if shorthand, ok := args["trigger"].(string); ok {
+		fields := strings.Fields(shorthand)
+		if len(fields) < 2 {
+			return scheduleInput{}, fmt.Errorf("%w: trigger 需要类型和表达式，例如 every 1h", errScheduleInvalid)
+		}
+		trigger := ScheduleTrigger{Type: strings.ToLower(fields[0]), Expr: strings.Join(fields[1:], " ")}
+		if trigger.Type == "every" {
+			interval, err := time.ParseDuration(trigger.Expr)
+			if err != nil || interval <= 0 || interval%time.Second != 0 {
+				return scheduleInput{}, fmt.Errorf("%w: every 需要以整秒计的正时长", errScheduleInvalid)
+			}
+			trigger.Type = scheduleInterval
+			trigger.Expr = strconv.FormatInt(int64(interval/time.Second), 10)
+		}
+		args = maps.Clone(args)
+		args["trigger"] = trigger
+	}
+	raw, err := json.Marshal(args)
+	var input scheduleInput
+	if err != nil || json.Unmarshal(raw, &input) != nil {
+		return scheduleInput{}, fmt.Errorf("%w: 定时任务参数非法", errScheduleInvalid)
+	}
+	input.SessionID = sessionID
+	input.useExistingSession = true
+	return input, nil
 }
 
 type scheduleClock interface {
@@ -298,7 +329,15 @@ func (m *Module) createSchedule(ctx context.Context, input scheduleInput) (Sched
 		sessionID = defaultSessionID
 	}
 	if m.sessions != nil {
-		if _, err := m.sessions.Get(ctx, sessionID); err != nil {
+		session, err := m.sessions.Get(ctx, sessionID)
+		if input.useExistingSession {
+			if err != nil {
+				return Schedule{}, err
+			}
+			if session.Archived != 0 {
+				return Schedule{}, coresession.ErrArchived
+			}
+		} else if err != nil {
 			if created, createErr := m.sessions.Create(ctx, "", firstNonEmpty(input.Title, "定时任务")); createErr == nil {
 				sessionID = created.ID
 			}

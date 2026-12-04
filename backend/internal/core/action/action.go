@@ -107,7 +107,7 @@ func build() []Definition {
 		def("file.upload-meta", "GET /api/uploads/{id}/meta", "R0", "读取上传文件元数据", true, "id"),
 		def("file.preview", "GET /api/artifacts/{id}/content", "R0", "预览文件内容", true, "id"),
 		def("file.download", "GET /api/artifacts/{id}/content", "R0", "下载文件", true, "id"),
-		def("file.upload", "POST /api/uploads", "R2", "上传文件", false, "path"),
+		def("file.upload", "POST /api/uploads", "R2", "CLI 上传指定本地文件，服务端通过 multipart 接收文件内容", false, "path"),
 		def("file.delete", "DELETE /api/uploads/{id}", "R4", "删除文件（破坏性）", false, "id"),
 		def("permission.get", "GET /api/permissions", "R0", "读取会话权限", true, ""),
 		def("permission.approvals", "GET /api/approvals", "R0", "列出审批", true, ""),
@@ -146,6 +146,19 @@ func build() []Definition {
 		def("session.decisions", "GET /api/decisions", "R0", "读取决策记录", true, ""),
 	}
 	for i := range out {
+		if out[i].Name == "task.list" {
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"status":{"type":"string","enum":["pending","blocked","queued","running","done","failed","cancelled","interrupted"]}}}`)
+		}
+		if out[i].Name == "schedule.create" {
+			out[i].Params = json.RawMessage(`{
+				"type":"object",
+				"properties":{
+					"sessionId":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},
+					"trigger":{"oneOf":[{"type":"string","description":"例如 every 1h"},{"type":"object"}]},
+					"triggerType":{"type":"string","enum":["once","interval","daily","weekly","cron"]},
+					"triggerExpr":{"type":"string"},"timezone":{"type":"string"},"enabled":{"type":"boolean"}
+				},"required":["prompt"]}`)
+		}
 		if out[i].Name == "chat.correct" {
 			out[i].Disabled = true
 			out[i].Description = "已禁用：消息编辑/修改不再提供"
