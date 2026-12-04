@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"simo/internal/core/module"
@@ -173,6 +174,41 @@ func TestUnitAppCompositionRegistersOnlyConfiguredModulesAndKeepsReadinessSepara
 		t.Fatalf("before workers start = %+v", got)
 	}
 	mock.ExpectClose()
+}
+
+func TestUnitAppCompositionPreservesDemoTimingAndDispatchesRealTasksImmediately(t *testing.T) {
+	for _, mode := range []struct {
+		name  string
+		delay time.Duration
+	}{
+		{config.ModelMock, 3 * time.Second},
+		{config.ModelReal, 0},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			cfg := sol95AppConfig(t, map[string]bool{"tasks": true})
+			cfg.ModelMode = mode.name
+			open, mock := sol95AppStorage(t)
+			sol95Schema(mock, "core/eventlog", 1)
+			migrations := (&tasks.Module{}).Migrations()
+			for range 2 {
+				sol95Schema(mock, "tasks", migrations[len(migrations)-1].Version)
+			}
+			a, err := buildAppWithDatabaseOpener(t.Context(), cfg, slog.New(slog.DiscardHandler), llm.NewMock(), open)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mock.ExpectClose()
+			t.Cleanup(func() { _ = a.Close() })
+			modules := a.registry.Modules()
+			if len(modules) != 1 {
+				t.Fatalf("task runtime was not configured: %v", a.registry.IDs())
+			}
+			worker, ok := modules[0].(*tasks.Module)
+			if !ok || worker.StartDelay != mode.delay || worker.RunDelay != 5*time.Second {
+				t.Fatalf("configured mode %s produced incorrect task timing: %+v", mode.name, worker)
+			}
+		})
+	}
 }
 
 type sol95HealthPayload struct {
