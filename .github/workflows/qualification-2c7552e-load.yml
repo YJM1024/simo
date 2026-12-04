@@ -1,0 +1,77 @@
+name: Windows dependency, workflow, and cancellation timing
+
+on:
+  push:
+    branches: [codex/simo-last-five-2c7552e-loaded-check]
+
+jobs:
+  timing:
+    name: P1 dependency and P2 cancellation in system Chrome and native model input
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '2c7552e94e6a053ffa3a71859c08c6ad280b2686'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install locked dependencies
+        shell: pwsh
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend/e2e install --frozen-lockfile --ignore-scripts --node-linker=hoisted
+      - name: Freeze the acceptance binary
+        id: build
+        run: node frontend/e2e/five/build.mjs .tmp/dependency-timing/build
+      - name: Verify the real dependency and cancellation contracts in three fresh Chrome homes
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $env:CHROME_BIN = $env:SIMO_CHROME
+          $env:SIMO_EXPECT_SCOPED_OWNER = '1'
+          $failed = $false
+          foreach ($iteration in 1,2,3) {
+            $suite = if ($iteration -eq 1) { 'p1-queues,p2-cancel-window,p2-recovery,p2-recovery-restart,p6' } else { 'p1-queues,p2-cancel-window' }
+            node frontend/e2e/five/isolated.mjs .tmp/dependency-timing/build/build.json ".tmp/dependency-timing/browser-$iteration" (39600+10*$iteration) $suite
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+      - name: Verify native dependency, workflow, view, and socket transitions four times
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 16
+        shell: pwsh
+        run: |
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          go test -C backend -p=2 -count=4 -timeout=11m -json -run '^(TestIntegration(I95TemplateDepthLimitRejectsPublicWriteWithoutSavingBrokenRow|CLIPublishedActionsReachTheirDurableBackend|OfflineWorkerRecoversItsAtomicTaskAndStepWrites|I95TaskCompletionRetainsEvidenceAcrossMemoryWriteFailure|I95ImportedExecutorNameUsesDeploymentDefaultForTheNextTask|OfflineRecoveryReusesItsStartReceiptAcrossFailedClaims|P8BackupCatalogueAndDownloadRecoverIndependentlyAfterReadDenial|TerminalEventFailureRollsBackReportAndDoesNotStartDependent|PreparedEventBatchCommitsGeneratedReceiptBeforePublication|RecoveredWorkflowQuarantinesUnknownEffectsWithoutReplayingNativeWork|ResumedQueuedRetryWaitsForAnUnfinishedDependencyEvenWithFreeSlots|WorkflowRecoversWhenStorageRefusesToClaimReadyDependent|P9CatalogueRecoversAfterOperatorFilesLoseReadPermission|I95SelfCancelFencesSlowExecutorBeforeResponse|I95SelfCancelPersistsOneReceiptAndSessionExecutorEvents|I95ContractCommittedCancellationCanBeReadBackAfterAcknowledgementLoss|I95ContractConcurrentCancelDoesNotCancelANewerAttempt|I95ContractLateConfirmationCannotOverrideACommittedCancellation|CancellationRecoversAfterRealSQLiteFenceWriteFailures|CancellationKeepsCommittedReceiptAfterEventCheckpointFailure|ChainCancellationRecoversAfterDownstreamWriteFailure|SystemManualBackupRetriesAfterSQLiteSnapshotFailure|SystemBackupReportsInvalidWorkspacePathAndRecovers|SystemConcurrentPortableDownloadReturnsOneVerifiedPackage|AnyDependencyStartsWithin500msAfterFirstCompletedPrerequisite|LiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream|RealWorkflowRetriesUpstreamFailureBeforeBlockingDependent|WorkflowBudgetHoldResumesBeforePassingVerifiedDependencyToModel|I95ViewRenderRechecksServerVersionAndRejectsUnreliableEventSnapshot|I95ViewProjectsOwnedWorkflowTaskAndArtifactData|P1SessionMaterializePersistReadAndArchive|P1MessageSequenceSocketAndHistory|DependencyDispatchStepProjectionFailureRunsQuietlyOnce|WorkerRetainsStepIdentitiesAfterStepStorageIsRepaired|UncommittedTaskStartCannotDispatchAndRestartsWithOneNotice|RequiredDispatchCheckpointFailureIsVisibleAndRetryable|StartReceiptFailureKeepsOriginalAttemptForRestart|EachDependencyRetriggersOnceWithBothCompletionReceipts|CancelChainInterruptsOnlyStartedDescendants)|TestUnit(P9SkillDistinguishesUnreadableDocumentFromMissingDocument|AppCompositionPreservesDemoTimingAndDispatchesRealTasksImmediately|PreparedCompletionTreatsPostCommitFlushErrorAsAcceptedOnce|PreparedEventBatchRejectsEntriesAndRollsBackChange|RealExecutorDoesNotDispatchWhenStartEventsCannotPersist|BatchedTaskDispatchRejectsStaleClaimAndRollsBackStepFailure|CompletedStepsUseOneOrderedDurableEventBatch|CompletedStepBatchFailureFallsBackToCompleteOrderedEvents|CompletedStepBatchAndFallbackFailureEmitsNoPartialEvents|CompletionTailUsesOneDurableOrderedBatch|CompletionTailFallsBackOnlyBeforeCommit))$' ./internal/modules/tasks ./cmd/simo ./internal/modules/chat ./internal/core/eventlog ./internal/modules/sessions ./internal/platform/system | Tee-Object -FilePath .tmp/dependency-timing/go.jsonl
+          $status = $LASTEXITCODE
+          $events = @(Get-Content .tmp/dependency-timing/go.jsonl | ConvertFrom-Json)
+          $required = 'TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisite|TestIntegrationLiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream|TestIntegrationRealWorkflowRetriesUpstreamFailureBeforeBlockingDependent|TestIntegrationRecoveredWorkflowQuarantinesUnknownEffectsWithoutReplayingNativeWork|TestIntegrationResumedQueuedRetryWaitsForAnUnfinishedDependencyEvenWithFreeSlots|TestIntegrationWorkflowRecoversWhenStorageRefusesToClaimReadyDependent|TestIntegrationP9CatalogueRecoversAfterOperatorFilesLoseReadPermission|TestIntegrationTerminalEventFailureRollsBackReportAndDoesNotStartDependent|TestIntegrationPreparedEventBatchCommitsGeneratedReceiptBeforePublication|TestUnitPreparedCompletionTreatsPostCommitFlushErrorAsAcceptedOnce|TestUnitAppCompositionPreservesDemoTimingAndDispatchesRealTasksImmediately|TestIntegrationOfflineWorkerRecoversItsAtomicTaskAndStepWrites|TestIntegrationI95TaskCompletionRetainsEvidenceAcrossMemoryWriteFailure|TestIntegrationI95ImportedExecutorNameUsesDeploymentDefaultForTheNextTask|TestIntegrationOfflineRecoveryReusesItsStartReceiptAcrossFailedClaims|TestIntegrationP8BackupCatalogueAndDownloadRecoverIndependentlyAfterReadDenial|TestIntegrationCLIPublishedActionsReachTheirDurableBackend|TestUnitP9SkillDistinguishesUnreadableDocumentFromMissingDocument|TestIntegrationI95SelfCancelFencesSlowExecutorBeforeResponse|TestIntegrationI95SelfCancelPersistsOneReceiptAndSessionExecutorEvents|TestIntegrationI95ContractCommittedCancellationCanBeReadBackAfterAcknowledgementLoss|TestIntegrationI95ContractConcurrentCancelDoesNotCancelANewerAttempt|TestIntegrationI95ContractLateConfirmationCannotOverrideACommittedCancellation|TestIntegrationCancellationRecoversAfterRealSQLiteFenceWriteFailures|TestIntegrationCancellationKeepsCommittedReceiptAfterEventCheckpointFailure|TestIntegrationChainCancellationRecoversAfterDownstreamWriteFailure|TestIntegrationI95TemplateDepthLimitRejectsPublicWriteWithoutSavingBrokenRow|TestIntegrationSystemManualBackupRetriesAfterSQLiteSnapshotFailure|TestIntegrationSystemBackupReportsInvalidWorkspacePathAndRecovers|TestIntegrationSystemConcurrentPortableDownloadReturnsOneVerifiedPackage'.Split('|')
+          foreach ($test in $required) {
+            $passes = @($events | Where-Object { $_.Test -eq $test -and $_.Action -eq 'pass' }).Count
+            if ($passes -ne 4) { Write-Host "$test native pass count: $passes"; $status = 1 }
+          }
+          if ($status -ne 0) { exit 1 }
+      - name: Upload original timing evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-workflow-and-cancel-timing
+          path: |
+            .tmp/dependency-timing/build/build.json
+            .tmp/dependency-timing/browser-*/
+            .tmp/dependency-timing/go.jsonl
