@@ -1,0 +1,77 @@
+name: Compare the original Windows conversation task burst
+on:
+  push:
+    branches: [codex/simo-last-five-2801-burst-diagnostic]
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '2801e51a98e4b4fcf14766e431fbadb90193c095'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install the locked browser runner and build the original product
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend/e2e install --frozen-lockfile --ignore-scripts --node-linker=hoisted
+          node frontend/e2e/five/build.mjs .tmp/p1-burst/build
+      - name: Repeat the original interaction with real Chrome and sample host load
+        shell: pwsh
+        run: |
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path -LiteralPath $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $env:CHROME_BIN = $env:SIMO_CHROME
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $folder = Join-Path $PWD '.tmp/p1-burst'
+          Get-FileHash -Algorithm SHA256 frontend/e2e/five/p1-tasks-ui.mjs | ConvertTo-Json | Set-Content (Join-Path $folder 'original-script.json')
+          $system = [pscustomobject]@{
+            os = [System.Environment]::OSVersion.VersionString
+            processors = [System.Environment]::ProcessorCount
+            architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            runId = $env:GITHUB_RUN_ID
+          }
+          $system | ConvertTo-Json | Set-Content (Join-Path $folder 'host.json')
+          $sampling = Start-Job -ArgumentList (Join-Path $folder 'host-samples.jsonl') -ScriptBlock {
+            param($output)
+            while ($true) {
+              $processes = @(Get-Process -Name 'simo','chrome','node','pwsh' -ErrorAction SilentlyContinue |
+                Select-Object Id,ProcessName,CPU,WorkingSet64,ThreadCount,HandleCount)
+              [pscustomobject]@{ utc = [DateTimeOffset]::UtcNow.ToString('o'); processes = $processes } |
+                ConvertTo-Json -Compress -Depth 4 | Add-Content -LiteralPath $output
+              Start-Sleep -Seconds 1
+            }
+          }
+          $statuses = @()
+          try {
+            foreach ($iteration in 1,2) {
+              node frontend/e2e/five/isolated.mjs .tmp/p1-burst/build/build.json ".tmp/p1-burst/browser-$iteration" (42800+10*$iteration) p1-tasks-ui
+              $statuses += [pscustomobject]@{iteration=$iteration; exitCode=$LASTEXITCODE; finished=[DateTimeOffset]::UtcNow.ToString('o')}
+            }
+          } finally {
+            Stop-Job $sampling
+            Receive-Job $sampling 2>&1 | Out-File (Join-Path $folder 'host-sampler.log')
+            Remove-Job $sampling
+            $statuses | ConvertTo-Json | Set-Content (Join-Path $folder 'browser-status.json')
+          }
+          if ($statuses.Count -ne 2 -or @($statuses | Where-Object exitCode -ne 0).Count) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-original-p1-burst-observation
+          path: |
+            .tmp/p1-burst/*.json
+            .tmp/p1-burst/*.jsonl
+            .tmp/p1-burst/*.log
+            .tmp/p1-burst/browser-*/
+            .tmp/p1-burst/build/build.json
