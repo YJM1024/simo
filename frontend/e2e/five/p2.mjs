@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 
 // UI actions create the subjects. Read-only HTTP responses independently check identity and ownership.
 export async function run({page,baseURL,check,snapshot}) {
-  async function read(endpoint) {
-    const response = await page.request.get(baseURL + endpoint)
+  async function read(endpoint,timeout) {
+    const response = await page.request.get(baseURL + endpoint,{timeout})
     assert.equal(response.status(), 200, endpoint)
     return response.json()
   }
   const tasks = async s => (await read('/api/tasks?sessionId='+s)).tasks
-  const messages = async s => (await read('/api/sessions/'+s+'/messages?scope=all')).messages
+  const messages = async (s,timeout) => (await read('/api/sessions/'+s+'/messages?scope=all',timeout)).messages
   async function children(s) {
     const data = await read('/api/sessions/tree')
     const pending = [...data.tree]
@@ -27,15 +27,17 @@ export async function run({page,baseURL,check,snapshot}) {
     await selected.waitFor()
     return selected.getAttribute('data-session-id')
   }
-  async function send(text) {
+  async function send(text,timeout) {
     const box=page.getByRole('textbox',{name:'消息输入框'})
     await box.fill(text)
-    const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/chat' && r.request().method()==='POST')
-    const before=Date.now()
-    await page.getByRole('button',{name:'发送',exact:true}).click()
-    const status=(await response).status()
+    const startedAt=Date.now()
+    const [response]=await Promise.all([
+      page.waitForResponse(r=>new URL(r.url()).pathname==='/api/chat' && r.request().method()==='POST',{timeout}),
+      page.getByRole('button',{name:'发送',exact:true}).click({timeout}),
+    ])
+    const status=response.status()
     assert(status>=200 && status<300)
-    return Date.now()-before
+    return {startedAt,postMs:Date.now()-startedAt}
   }
   const checkCase=(id,title,scope,run)=>check({id:'AC-TASK-'+id,title,scope,run})
   let parent, subject, emptySession
@@ -43,30 +45,35 @@ export async function run({page,baseURL,check,snapshot}) {
     const seen=[]
     const s=await child()
     for (const text of ['请写一句欢迎词。','请按两步处理：1. 提取标题 2. 汇总标题。']) {
-      await send(text)
+      const budgetMs=20000
+      const {startedAt,postMs}=await send(text,budgetMs)
       const beforeIds=seen.map(entry=>entry.reply)
+      const remaining=()=>Math.max(0,startedAt+budgetMs-Date.now())
       let local=[], reply
-      const deadline=Date.now()+20000
-      do {
-        local=await messages(s)
+      while (remaining()>0) {
+        local=await messages(s,Math.max(1,remaining()))
         reply=local.find(m=>m.role==='agent' && m.status==='done' && m.text.trim() && !beforeIds.includes(m.id))
         if (reply) break
-        await new Promise(resolve=>setTimeout(resolve,150))
-      } while (Date.now()<deadline)
-      assert(reply, '没等到新的终态回复；最后的会话消息状态：'+JSON.stringify(local.map(m=>[m.role,m.status,m.category])))
+        await new Promise(resolve=>setTimeout(resolve,Math.min(150,remaining())))
+      }
+      const terminalMs=Date.now()-startedAt
+      assert(reply && terminalMs<=budgetMs,
+        '没在20秒内等到新的终态回复；最后的会话消息状态：'+JSON.stringify(local.map(m=>[m.role,m.status,m.category])))
+      await page.locator('.from-agent[data-message-id="'+reply.id+'"]').waitFor({timeout:Math.max(1,remaining())})
+      const visibleMs=Date.now()-startedAt
+      assert(visibleMs<=budgetMs,'页面未在同一个20秒窗口内显示回复')
       assert.equal(local.filter(m=>m.category==='confirmation' || m.taskPlan).length,0)
       assert.equal((await tasks(s)).length,0)
       assert.equal((await children(s)).length,0)
       assert.equal(await page.locator('.msg-plan-card').count(),0)
-      await page.locator('.from-agent[data-message-id="'+reply.id+'"]').waitFor()
-      seen.push({session:s,reply:reply.id})
+      seen.push({session:s,reply:reply.id,postMs,terminalMs,visibleMs})
     }
     await snapshot('无需方案的轻量请求')
     return seen
   })
   await checkCase('003-01','用户发送三步请求、检查方案后点击确认，出现原会话的一项任务','full',async()=>{
     parent=await child()
-    const elapsedMs=await send('请按三步完成验收台账：1. 汇总输入凭证 2. 核对明细 3. 归纳核对结论。')
+    const {postMs:elapsedMs}=await send('请按三步完成验收台账：1. 汇总输入凭证 2. 核对明细 3. 归纳核对结论。')
     assert(elapsedMs<5000, '聊天 HTTP 响应超过 5 秒')
     const plan=page.locator('.msg-plan-card[data-complexity="C2"][data-status="pending"]')
     await plan.waitFor()
