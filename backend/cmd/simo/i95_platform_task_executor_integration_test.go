@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
 	"simo/internal/modules/tasks"
 	"simo/internal/platform/config"
@@ -61,12 +62,54 @@ func i95StartTask(t *testing.T, site i95LiveSite, title string) coretask.Task {
 
 func i95ReadTask(t *testing.T, site i95LiveSite, id string, ready func(coretask.Task) bool) coretask.Task {
 	t.Helper()
-	var result coretask.Task
-	i95Await(t, "user-visible task state", func() bool {
-		result = i95Decode[struct{ Task coretask.Task }](t, i95HTTP(t, site, "GET", "/api/sessions/main/tasks/"+id, nil, 200)).Task
-		return ready(result)
-	})
-	return result
+	if site.events == nil {
+		t.Fatal("task event journal is unavailable for event-driven task wait")
+	}
+	stream, unsubscribe := site.events.Subscribe(t.Context())
+	defer unsubscribe()
+	read := func() coretask.Task {
+		return i95Decode[struct{ Task coretask.Task }](t,
+			i95HTTP(t, site, "GET", "/api/sessions/main/tasks/"+id, nil, 200)).Task
+	}
+	result := read()
+	if ready(result) {
+		return result
+	}
+	deadline := time.NewTimer(8 * time.Second)
+	defer deadline.Stop()
+	// Persisted task.updated events are the normal wakeup. A low-frequency
+	// readback also covers a durable event whose post-commit broadcast failed,
+	// without hammering the single SQLite connection every few milliseconds.
+	poll := time.NewTicker(250 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case event, open := <-stream:
+			if !open {
+				t.Fatalf("task event stream closed before task %s reached the requested state", id)
+			}
+			if event.Type != eventlog.TypeTaskUpdated {
+				continue
+			}
+			var payload struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(event.Payload, &payload) != nil || payload.ID != id {
+				continue
+			}
+			result = read()
+			if ready(result) {
+				return result
+			}
+		case <-poll.C:
+			result = read()
+			if ready(result) {
+				return result
+			}
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for user-visible task state; last read: %+v", result)
+		}
+	}
 }
 
 func i95TaskArtifactArea(t *testing.T, site i95LiveSite, owner []string, taskID, area string) string {

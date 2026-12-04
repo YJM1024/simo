@@ -98,6 +98,7 @@ serve flags（优先级：flag > env > config.local.json > 默认值）:
 type app struct {
 	cfg      config.Config
 	db       *sqlite.DB
+	events   *eventlog.Logger
 	registry *module.Registry
 	handler  http.Handler
 	logger   *slog.Logger
@@ -313,7 +314,7 @@ func buildAppWithDatabaseOpener(ctx context.Context, cfg config.Config, logger *
 	}, healthFn)
 
 	ok = true
-	return &app{cfg: cfg, db: db, registry: registry, handler: handler, logger: logger, sandbox: sandbox}, nil
+	return &app{cfg: cfg, db: db, events: events, registry: registry, handler: handler, logger: logger, sandbox: sandbox}, nil
 }
 
 func (a *app) Stop(ctx context.Context) error {
