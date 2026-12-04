@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { request } from '../api';
 import { applyPreferences, preferenceText, savePreferencesWithStatus, useAppPreferences } from '../preferences';
 type Model = {
@@ -895,9 +895,32 @@ export function ToolsCapabilities(): React.ReactNode {
   const [args, setArgs] = useState('{}');
   const [runResult, setRunResult] = useState('');
   const [detail, setDetail] = useState<Capability | null>(null);
-  const skipCatalogEffect = useRef(false);
+  const [scanning, setScanning] = useState(false);
+  const catalogRead = useRef(0);
+  const catalogView = useRef<{ english: boolean; sessionId: string; searchTerm: string } | null>(null);
+  useLayoutEffect(() => {
+    catalogView.current = { english, sessionId, searchTerm };
+    return () => {
+      catalogView.current = null;
+      catalogRead.current++;
+    };
+  }, [english, sessionId, searchTerm]);
   const load = useCallback(async () => {
-    setLoading(true); setError(''); setApprovalsKnown(false); setApprovals([]); setItems([]); setCategories([]); setNextCursor(''); setRegistryKnown(false); setMcpKnown(false); setMcpServers([]); try {
+    const view = catalogView.current;
+    if (!view) return;
+    const { english, searchTerm, sessionId } = view;
+    const read = ++catalogRead.current;
+    setLoading(true);
+    setError('');
+    setApprovalsKnown(false);
+    setApprovals([]);
+    setItems([]);
+    setCategories([]);
+    setNextCursor('');
+    setRegistryKnown(false);
+    setMcpKnown(false);
+    setMcpServers([]);
+    try {
       const query = searchTerm ? `?q=${encodeURIComponent(searchTerm)}` : '';
       const [caps, ap] = await Promise.all([request<{
         capabilities?: Capability[];
@@ -906,6 +929,7 @@ export function ToolsCapabilities(): React.ReactNode {
       }>(`/api/capabilities${query}`), request<{
         approvals?: Approval[];
       }>('/api/approvals?sessionId=' + encodeURIComponent(sessionId))]);
+      if (read !== catalogRead.current) return;
       if (!Array.isArray(caps.capabilities)) throw new Error(english ? 'The server returned an invalid capability catalog. Refresh to retry.' : '服务未返回有效能力清单；请刷新重试');
       setItems(caps.capabilities ?? []);
       setCategories(caps.categories ?? []);
@@ -915,35 +939,32 @@ export function ToolsCapabilities(): React.ReactNode {
       setRegistryKnown(true);
     }
       catch (e) {
-        setError(apiMessage(e));
-        setApprovals([]);
-        setApprovalsKnown(false);
-        setRegistryKnown(false);
-      }
-      finally {
-      try {
-        const mcp = await request<{
-          servers?: McpServer[];
-        }>('/api/capabilities/mcp');
-        if (!Array.isArray(mcp.servers)) throw new Error(english ? 'The server returned an invalid MCP list. Refresh to retry.' : '服务未返回有效 MCP 清单；请刷新重试');
-        setMcpServers(mcp.servers ?? []);
-        setMcpKnown(true);
-        setMcpError('');
-      }
-      catch (e) {
-        setMcpKnown(false);
-        setMcpError(apiMessage(e));
-      }
-      setLoading(false);
+      if (read !== catalogRead.current) return;
+      setError(apiMessage(e));
+      setApprovals([]);
+      setApprovalsKnown(false);
+      setRegistryKnown(false);
     }
-  }, [english, sessionId, searchTerm]);
+    try {
+      const mcp = await request<{
+        servers?: McpServer[];
+      }>('/api/capabilities/mcp');
+      if (read !== catalogRead.current) return;
+      if (!Array.isArray(mcp.servers)) throw new Error(english ? 'The server returned an invalid MCP list. Refresh to retry.' : '服务未返回有效 MCP 清单；请刷新重试');
+      setMcpServers(mcp.servers ?? []);
+      setMcpKnown(true);
+      setMcpError('');
+    }
+    catch (e) {
+      if (read !== catalogRead.current) return;
+      setMcpKnown(false);
+      setMcpError(apiMessage(e));
+    }
+    setLoading(false);
+  }, []);
   useEffect(() => {
-    if (skipCatalogEffect.current) {
-      skipCatalogEffect.current = false;
-      return;
-    }
     void load();
-  }, [load]);
+  }, [english, sessionId, searchTerm, load]);
   async function toggle(item: Capability) {
     if (!item.available)
       return; setBusy(item.id); setError(''); try {
@@ -964,46 +985,51 @@ export function ToolsCapabilities(): React.ReactNode {
     }
   }
   async function refresh() {
-    setError(''); setBusy('refresh'); setSearchInput('');
-    if (searchTerm) { skipCatalogEffect.current = true; setSearchTerm(''); }
-    setItems([]); setCategories([]); setNextCursor(''); setRegistryKnown(false); setDetail(null); setRunTarget(null); try {
+    setError('');
+    setScanning(true);
+    setItems([]);
+    setCategories([]);
+    setNextCursor('');
+    setRegistryKnown(false);
+    setDetail(null);
+    setRunTarget(null);
+    try {
       const r = await request<{
         capabilities?: Capability[];
-        categories?: CatalogCategory[];
-        nextCursor?: string;
       }>('/api/capabilities/refresh', { method: 'POST' });
       if (!Array.isArray(r.capabilities)) throw new Error(english ? 'The server returned an invalid capability catalog. Refresh to retry.' : '服务未返回有效能力清单；请刷新重试');
-      setItems(r.capabilities ?? []);
-      setCategories(r.categories ?? []);
-      setNextCursor(r.nextCursor ?? '');
-      setRegistryKnown(true);
+      // The scan response is unfiltered. Read the current search and scope after it finishes.
+      await load();
       setNotice(text('能力清单已从本机服务刷新', 'Capability catalog refreshed from the local service.'));
     }
-      catch (e) {
-        setError(apiMessage(e));
-      }
-      finally {
-      setBusy('');
-    }
-  }
-  async function loadMore() {
-    if (!nextCursor)
-      return; setBusy('more'); try {
-        const query = searchTerm ? `&q=${encodeURIComponent(searchTerm)}` : '';
-        const r = await request<{
-          capabilities?: Capability[];
-          categories?: CatalogCategory[];
-          nextCursor?: string;
-        }>(`/api/capabilities?cursor=${encodeURIComponent(nextCursor)}${query}`);
-        setItems(prev => [...prev, ...(r.capabilities ?? [])]);
-        setCategories(prev => [...prev, ...(r.categories ?? [])]);
-        setNextCursor(r.nextCursor ?? '');
-      }
     catch (e) {
       setError(apiMessage(e));
     }
     finally {
-      setBusy('');
+      setScanning(false);
+    }
+  }
+  async function loadMore() {
+    if (!nextCursor) return;
+    const read = catalogRead.current;
+    setBusy('more');
+    try {
+      const query = searchTerm ? `&q=${encodeURIComponent(searchTerm)}` : '';
+      const r = await request<{
+        capabilities?: Capability[];
+        categories?: CatalogCategory[];
+        nextCursor?: string;
+      }>(`/api/capabilities?cursor=${encodeURIComponent(nextCursor)}${query}`);
+      if (read !== catalogRead.current) return;
+      setItems(prev => [...prev, ...(r.capabilities ?? [])]);
+      setCategories(prev => [...prev, ...(r.categories ?? [])]);
+      setNextCursor(r.nextCursor ?? '');
+      }
+    catch (e) {
+      if (read === catalogRead.current) setError(apiMessage(e));
+    }
+    finally {
+      setBusy(current => current === 'more' ? '' : current);
     }
   }
   async function inspect(item: Capability) {
@@ -1096,7 +1122,7 @@ export function ToolsCapabilities(): React.ReactNode {
       </div>
       <div className="button-row">
         <button className="btn sm" type="button" onClick={() => void load()} disabled={loading}>{english ? 'Refresh' : '刷新'}</button>
-        <button className="btn primary" type="button" onClick={() => void refresh()} disabled={busy === 'refresh'}>{busy === 'refresh' ? (english ? 'Scanning…' : '扫描中…') : (english ? 'Refresh catalog' : '刷新能力目录')}</button>
+        <button className="btn primary" type="button" onClick={() => void refresh()} disabled={scanning}>{scanning ? (english ? 'Scanning…' : '扫描中…') : (english ? 'Refresh catalog' : '刷新能力目录')}</button>
       </div>
     </header>
     {error && <div className="system-alert error" role="alert"><span>{error}</span><button className="btn sm" type="button" onClick={() => void load()}>{text('重试', 'Retry')}</button></div>}{notice && <p className="system-alert success" role="status">{notice}</p>}
@@ -1119,7 +1145,7 @@ export function ToolsCapabilities(): React.ReactNode {
             <h2>{text('能力清单', 'Capabilities')} <small>{registryKnown && items.length ? text(`${items.length} 项`, `${items.length} items`) : ''}</small>
             </h2>
           </div>
-        </div>{loading ? <p role="status">{text('正在读取本机能力清单…', 'Loading the local capability catalog…')}</p> : busy === 'refresh' ? <p role="status">{text('正在扫描本机能力目录…', 'Scanning the local capability catalog…')}</p> : !registryKnown ? <p className="system-empty">{text('能力目录读取失败；重试以读取服务端状态。', 'Could not load the capability catalog. Retry to read the server state.')}</p> : shown.length === 0 ? <p className="system-empty">{text('服务端没有返回此类型的能力。', 'The server returned no capabilities for this type.')}</p> : <div className="capability-list">{shown.map(item => <article className={`capability-row ${!item.available ? 'unavailable' : ''}`} key={item.id}>
+        </div>{loading ? <p role="status">{text('正在读取本机能力清单…', 'Loading the local capability catalog…')}</p> : scanning ? <p role="status">{text('正在扫描本机能力目录…', 'Scanning the local capability catalog…')}</p> : !registryKnown ? <p className="system-empty">{text('能力目录读取失败；重试以读取服务端状态。', 'Could not load the capability catalog. Retry to read the server state.')}</p> : shown.length === 0 ? <p className="system-empty">{text('服务端没有返回此类型的能力。', 'The server returned no capabilities for this type.')}</p> : <div className="capability-list">{shown.map(item => <article className={`capability-row ${!item.available ? 'unavailable' : ''}`} key={item.id}>
           <div className="capability-main">
             <div className="capability-name">
               <strong>{item.name}</strong>

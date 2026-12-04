@@ -677,7 +677,8 @@ it('recovers catalog, MCP, detail, policy, approval and execution failures witho
   expect(screen.queryByRole('button', { name: 'Inspect native停用' })).toBeNull()
   refreshFails = false
   fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
-  await screen.findByText('能力清单')
+  await screen.findByText('能力清单已从本机服务刷新')
+  expect(search).toHaveValue('Inspect native')
 
   const row = screen.getByText('Inspect native').closest('.capability-row') as HTMLElement
   fireEvent.click(within(row).getByRole('button', { name: '详情' }))

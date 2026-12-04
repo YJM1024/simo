@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { SettingsAndSystem, ToolsCapabilities } from './SystemConsole'
 
 const api = vi.hoisted(() => ({ request: vi.fn() }))
@@ -93,15 +93,40 @@ it('shows real capabilities, keeps unavailable items disabled, and toggles throu
   await waitFor(()=>expect(api.request).toHaveBeenCalledWith('/api/capabilities/web_search',expect.objectContaining({method:'PUT',body:'{"enabled":false}'})))
 })
 
-it('clears the previous search when refreshing the capability registry', async () => {
+it('scans the registry and reloads the submitted search without resetting it', async () => {
+  const defaultRequest = api.request.getMockImplementation()!
+  api.request.mockImplementation((path: string, init?: RequestInit) => path === '/api/capabilities?q=web_search'
+    ? Promise.resolve({ capabilities: [cap] }) : defaultRequest(path, init))
   render(<ToolsCapabilities />)
   await screen.findByText('联网搜索')
   fireEvent.change(screen.getByLabelText('搜索能力'), { target: { value: 'web_search' } })
   fireEvent.click(screen.getByRole('button', { name: '搜索' }))
-  await waitFor(() => expect(api.request).toHaveBeenCalledWith('/api/capabilities?q=web_search'))
+  await screen.findByText('联网搜索')
   fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
   await screen.findByText('能力清单已从本机服务刷新')
-  expect(screen.getByLabelText('搜索能力')).toHaveValue('')
+  expect(screen.getByLabelText('搜索能力')).toHaveValue('web_search')
+  expect(screen.getByText('联网搜索')).toBeVisible()
+  expect(screen.queryByText('Skills 扫描')).toBeNull()
+  expect(api.request.mock.calls.filter(([path]) => path === '/api/capabilities?q=web_search')).toHaveLength(2)
+})
+
+it('keeps a cleared search when the preceding filtered read completes later', async () => {
+  let finishPreviousSearch!: (response: { capabilities: typeof cap[] }) => void
+  const previousSearch = new Promise<{ capabilities: typeof cap[] }>(resolve => { finishPreviousSearch = resolve })
+  const defaultRequest = api.request.getMockImplementation()!
+  api.request.mockImplementation((path: string, init?: RequestInit) => path === '/api/capabilities?q=web_search'
+    ? previousSearch : defaultRequest(path, init))
+  render(<ToolsCapabilities />)
+  await screen.findByText('Skills 扫描')
+  const input = screen.getByLabelText('搜索能力')
+  fireEvent.change(input, { target: { value: 'web_search' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(api.request).toHaveBeenCalledWith('/api/capabilities?q=web_search'))
+  fireEvent.click(screen.getByRole('button', { name: '清除搜索' }))
+  await screen.findByText('Skills 扫描')
+  await act(async () => { finishPreviousSearch({ capabilities: [cap] }) })
+  expect(input).toHaveValue('')
+  expect(screen.getByText('Skills 扫描')).toBeVisible()
 })
 
 it('runs a capability with JSON arguments and displays the returned result', async () => {
