@@ -1,0 +1,57 @@
+name: Windows native Python approvals and concurrent view storage
+on:
+  push:
+    branches: [codex/simo-last-five-0e6cbc2-python-overlap]
+jobs:
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '0e6cbc29051439a32f94919563a6b2693f8513a6'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install locked frontend dependencies and freeze the same product
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          node frontend/e2e/five/build.mjs .tmp/python-native/build
+      - name: Repeat the Windows Python approval and adjacent package work three times
+        shell: pwsh
+        run: |
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path -LiteralPath $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $logs = Join-Path $PWD '.tmp/python-native'
+          $required = @('TestIntegrationOfflinePythonApprovalsUseNativeProcessAndOutputStorage','TestIntegrationI95OwnershipUpgradeKeepsExplicitWorkflowPermissionOnReopenedDatabase','TestIntegrationI95EarlyWorkspaceUpgradeReopensHistoryWithApprovalsAndFileAccess','TestIntegrationI95ViewMemoryBindingRefreshesOnlyItsSessionTaskScopes')
+          $pattern = '^(' + ($required -join '|') + ')$'
+          $profile = Join-Path $logs 'go-python-native.cover'
+          go test -C backend -count=3 -p=2 -timeout=15m -json -covermode=atomic '-coverpkg=./cmd/simo,./internal/...' "-coverprofile=$profile" -run $pattern ./cmd/simo ./internal/modules/chat | Tee-Object -FilePath (Join-Path $logs 'go-python-native.jsonl')
+          $result = $LASTEXITCODE
+          $events = @(Get-Content (Join-Path $logs 'go-python-native.jsonl') | ConvertFrom-Json)
+          foreach ($name in $required) {
+            $pass = @($events | Where-Object { $_.Test -eq $name -and $_.Action -eq 'pass' }).Count
+            Write-Host "$name native pass count: $pass"
+            if ($pass -ne 3) { $result=1 }
+          }
+          foreach ($event in $events) {
+            if ($event.Action -eq 'skip' -and $event.Test) { $result=1 }
+          }
+          if ($result -ne 0) { exit $result }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-python-native-overlap
+          path: |
+            .tmp/python-native/build/build.json
+            .tmp/python-native/*.jsonl
+            .tmp/python-native/*.cover
