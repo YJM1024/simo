@@ -286,6 +286,42 @@ func TestIntegrationI95TeamTemplateInheritanceAndOwnerRoundTrip(t *testing.T) {
 		t.Fatal(reused)
 	}
 	reviewer := stringArg(members["reviewer"], "sessionId")
+
+	// Historical template instances could persist a scoped team role while the
+	// child session kept the user's explicit default owner. Reading/reloading
+	// that row must preserve both values until the user changes the owner.
+	analyst := stringArg(members["analyst"], "sessionId")
+	analystRole := stringArg(members["analyst"], "agentId")
+	if analyst == "" || !strings.HasPrefix(analystRole, "agent:analyst-") {
+		t.Fatalf("dynamic template member fixture is incomplete: %+v", members["analyst"])
+	}
+	otherLead := i95ChatSession(t, mux, "main", "Unrelated template team")
+	otherTeam := i95ChatObjectAction(t, mux, "team.create", map[string]any{"sessionId": otherLead, "templateId": childID})
+	otherMembers := i95ChatTeamMembersByRole(t, otherTeam["members"], 3)
+	otherAnalyst := stringArg(otherMembers["analyst"], "sessionId")
+	otherRole := stringArg(otherMembers["analyst"], "agentId")
+	i95ChatExec(t, m, "UPDATE sessions SET owner_agent_id='simo' WHERE id=?", analyst)
+	legacyOwner := fiveHTTP(t, mux, "GET", "/api/sessions/"+analyst+"/owner", nil, 200)
+	legacyMembers := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 200)
+	if legacyOwner["ownerAgentId"] != "simo" ||
+		i95ChatTeamMembersByRole(t, legacyMembers["members"], 3)["analyst"]["agentId"] != analystRole {
+		t.Fatalf("legacy owner/member mismatch was rewritten during read: owner=%v members=%v", legacyOwner, legacyMembers)
+	}
+	fiveHTTP(t, mux, "PUT", "/api/sessions/"+analyst+"/owner", map[string]any{"agentId": analystRole}, 200)
+	repairedOwner := fiveHTTP(t, mux, "GET", "/api/sessions/"+analyst+"/owner", nil, 200)
+	repairedMembers := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 200)
+	if repairedOwner["ownerAgentId"] != analystRole ||
+		i95ChatTeamMembersByRole(t, repairedMembers["members"], 3)["analyst"]["agentId"] != analystRole {
+		t.Fatalf("explicit owner repair did not restore agreement: owner=%v members=%v", repairedOwner, repairedMembers)
+	}
+	otherOwner := fiveHTTP(t, mux, "GET", "/api/sessions/"+otherAnalyst+"/owner", nil, 200)
+	if otherOwner["ownerAgentId"] != otherRole || otherRole == analystRole {
+		t.Fatalf("repair changed the unrelated team owner: first=%s other=%v want=%s", analystRole, otherOwner, otherRole)
+	}
+	var stored string
+	if err := m.store.QueryRow(t.Context(), "SELECT owner_agent_id FROM sessions WHERE id=?", otherAnalyst).Scan(&stored); err != nil || stored != otherRole {
+		t.Fatalf("unrelated team's durable owner changed: owner=%q err=%v", stored, err)
+	}
 	direct := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID, nil, 200)
 	meta := sol30Object(t, direct["team"])
 	if meta["templateId"] != childID || meta["templateVersion"] != float64(1) ||
