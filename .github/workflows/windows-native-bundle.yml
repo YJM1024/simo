@@ -1,0 +1,169 @@
+name: windows native candidate with complete coverage and console
+
+on:
+  push:
+    branches: [codex/simo-last-five-windows-native-bundle]
+
+jobs:
+  native-cases:
+    name: Private Windows console and complete Go layers
+    runs-on: windows-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install web assets required for instrumented Go
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check python-docx openpyxl python-pptx Pillow pypdf
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend build
+          New-Item -ItemType Directory -Force backend/internal/webui/dist | Out-Null
+          Copy-Item frontend/dist/* backend/internal/webui/dist/ -Recurse -Force
+      - name: Establish actual private console startup, stop, and data reload
+        id: console
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $out = Join-Path $PWD '.tmp/windows-native-coverage'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          go test -C backend -count=1 -p=2 -timeout=7m -json -covermode=atomic '-coverpkg=./cmd/simo' "-coverprofile=$out/native-console.cover" -run '^TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts$' ./cmd/simo > "$out/native-console.jsonl"
+          $code = $LASTEXITCODE
+          $code | Set-Content -Encoding utf8 "$out/console-exit.txt"
+          if ($code -ne 0) { exit $code }
+      - name: Verify Windows unit and integration cases with separate profiles
+        shell: pwsh
+        timeout-minutes: 47
+        run: |
+          $out = Join-Path $PWD '.tmp/windows-native-coverage'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          git rev-parse HEAD | Set-Content (Join-Path $out 'source-sha.txt')
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required for native media tests' }
+          [ordered]@{
+            sha = (git rev-parse HEAD)
+            os = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
+            architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            go = (go version)
+            python = (python --version)
+            powershell = $env:SIMO_PWSH
+            chrome = (Get-Item $env:SIMO_CHROME).VersionInfo.ProductVersion
+            packageJobs = 2
+          } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'runtime.json')
+          $groups = @(@{Name='unit'; Pattern='^TestUnit'}, @{Name='integration'; Pattern='^TestIntegration'})
+          $status = foreach ($group in $groups) {
+            $log = Join-Path $out ('go-' + $group.Name + '.jsonl')
+            $profile = Join-Path $out ('go-' + $group.Name + '.cover')
+            $savedPreference = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              go test -C backend -count=1 -p=2 -timeout=20m -json -covermode=atomic '-coverpkg=./cmd/simo,./internal/...' "-coverprofile=$profile" -run $group.Pattern ./... > $log
+              $code = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $savedPreference }
+            [PSCustomObject]@{ Layer = $group.Name; Pattern = $group.Pattern; ExitCode = $code }
+          }
+          $status | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'layer-exits.json')
+          if ($status.Where({$_.ExitCode -ne 0}).Count) { exit 1 }
+      - name: Upload original scoped coverage and test events
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-coverage
+          path: .tmp/windows-native-coverage/
+
+  timing:
+    name: Chrome timing, native PDF and portable backup recovery
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install locked dependencies
+        shell: pwsh
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend/e2e install --frozen-lockfile --ignore-scripts --node-linker=hoisted
+      - name: Freeze the acceptance binary
+        id: build
+        run: node frontend/e2e/five/build.mjs .tmp/dependency-timing/build
+      - name: Verify the 500 ms contract and native recovery in system Chrome
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $env:CHROME_BIN = $env:SIMO_CHROME
+          $env:SIMO_EXPECT_SCOPED_OWNER = '1'
+          $failed = $false
+          foreach ($iteration in 1) {
+            $suite = if ($iteration -eq 1) { 'p1-queues,p2-recovery,p2-recovery-restart' } else { 'p1-queues' }
+            node frontend/e2e/five/isolated.mjs .tmp/dependency-timing/build/build.json ".tmp/dependency-timing/browser-$iteration" (39600+10*$iteration) $suite
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+      - name: Verify native dependency and workflow transitions twice on the merged source
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 16
+        shell: pwsh
+        run: |
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          go test -C backend -p=2 -count=2 -timeout=11m -json -run '^(TestIntegration(AnyDependencyStartsWithin500msAfterFirstCompletedPrerequisite|LiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream|RealWorkflowRetriesUpstreamFailureBeforeBlockingDependent|WorkflowBudgetHoldResumesBeforePassingVerifiedDependencyToModel|I95ViewRenderRechecksServerVersionAndRejectsUnreliableEventSnapshot|I95ViewProjectsOwnedWorkflowTaskAndArtifactData|P1SessionMaterializePersistReadAndArchive|P1MessageSequenceSocketAndHistory|DependencyDispatchStepProjectionFailureRunsQuietlyOnce|WorkerRetainsStepIdentitiesAfterStepStorageIsRepaired|UncommittedTaskStartCannotDispatchAndRestartsWithOneNotice|RequiredDispatchCheckpointFailureIsVisibleAndRetryable|StartReceiptFailureKeepsOriginalAttemptForRestart|EachDependencyRetriggersOnceWithBothCompletionReceipts|CancelChainInterruptsOnlyStartedDescendants)|TestUnit(RealExecutorDoesNotDispatchWhenStartEventsCannotPersist|BatchedTaskDispatchRejectsStaleClaimAndRollsBackStepFailure|CompletedStepsUseOneOrderedDurableEventBatch|CompletedStepBatchFailureFallsBackToCompleteOrderedEvents|CompletedStepBatchAndFallbackFailureEmitsNoPartialEvents|CompletionTailUsesOneDurableOrderedBatch|CompletionTailFallsBackOnlyBeforeCommit))$' ./internal/modules/tasks ./cmd/simo ./internal/modules/chat | Tee-Object -FilePath .tmp/dependency-timing/go.jsonl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify actual native Chrome PDF scratch failure and recovery twice
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 9
+        shell: pwsh
+        run: |
+          $out = (Resolve-Path '.tmp/dependency-timing').Path
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required' }
+          $env:CHROME_BIN = $env:SIMO_CHROME
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          go test -C backend -count=2 -timeout=8m -json -covermode=atomic '-coverpkg=./internal/modules/chat' "-coverprofile=$out/windows-native-pdf.cover" -run '^TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveries$/^PDF_browser_scratch_directory$' ./internal/modules/chat > "$out/windows-native-pdf.jsonl"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify Windows portable backup restore after a rejected workspace entry
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 9
+        shell: pwsh
+        run: |
+          $out = (Resolve-Path '.tmp/dependency-timing').Path
+          go test -C backend -count=1 -timeout=8m -json -covermode=atomic '-coverpkg=./cmd/simo,./internal/platform/system' "-coverprofile=$out/windows-backup.cover" -run '^TestIntegrationP8BackupRejectsUnportableWorkspaceEntriesAndRetriesWithTheSameData$' ./cmd/simo > "$out/windows-backup.jsonl"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload original timing evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-bundle-runtime
+          path: |
+            .tmp/dependency-timing/build/build.json
+            .tmp/dependency-timing/browser-*/
+            .tmp/dependency-timing/go.jsonl
+            .tmp/dependency-timing/windows-native-pdf.jsonl
+            .tmp/dependency-timing/windows-native-pdf.cover
+            .tmp/dependency-timing/windows-backup.jsonl
+            .tmp/dependency-timing/windows-backup.cover
