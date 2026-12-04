@@ -146,6 +146,10 @@ func TestIntegrationI95TaskReadsMemoryAfterRecovery(t *testing.T) {
 	defer unsubscribe()
 	run := func(want string) coretask.Task {
 		t.Helper()
+		cursor, err := a.journal.LatestID(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
 		created, err := a.tasks.Create(t.Context(), coretask.NewTask{Title: subject, SessionID: owner.ID})
 		if err != nil {
 			t.Fatal(err)
@@ -170,7 +174,20 @@ func TestIntegrationI95TaskReadsMemoryAfterRecovery(t *testing.T) {
 				}
 				return visible.Task
 			case <-deadline.C:
-				t.Fatalf("task %s never completed", created.ID)
+				var durable struct{ Task coretask.Task }
+				a.request(t, http.MethodGet, "/api/tasks/"+created.ID+"?sessionId="+url.QueryEscape(owner.ID), "", http.StatusOK, &durable)
+				persisted, replayErr := a.journal.Replay(t.Context(), cursor)
+				var taskEvents []string
+				for _, event := range persisted {
+					var payload struct{ ID, Status string }
+					if event.Type == eventlog.TypeTaskUpdated && json.Unmarshal(event.Payload, &payload) == nil && payload.ID == created.ID {
+						taskEvents = append(taskEvents, fmt.Sprintf("%d:%s", event.ID, payload.Status))
+					}
+				}
+				requests := model.Requests()
+				t.Fatalf("task %s did not complete within 5s: durable status=%s display=%s attempt=%d progress=%d summary=%q fail=%q; model requests=%d; persisted task.updated=%v (replay err=%v)",
+					created.ID, durable.Task.Status, durable.Task.DisplayStatus, durable.Task.Attempt, durable.Task.Progress,
+					durable.Task.Summary, durable.Task.FailReason, len(requests), taskEvents, replayErr)
 			}
 		}
 	}
