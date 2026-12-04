@@ -57,8 +57,18 @@ export async function run({page,baseURL,check,snapshot}) {
     assert.deepEqual(actual.context.inputs,inputs)
     assert(!JSON.stringify(actual.context).includes(prefix))
     const inspector=page.locator('aside.inspector[data-session="'+session+'"]')
-    await inspector.locator('button[data-tab="tasks"]:not([aria-disabled="true"])').click({timeout:20000})
-    await inspector.locator('button.task-card[data-task-id="'+task.id+'"]').click()
+    // Let the normal session projection expose the new task before using its tab.
+    const tabDeadline=Date.now()+20000
+    const taskBlock=inspector.locator('.insp-block[data-block="tasks"]')
+    await Promise.all([
+      taskBlock.locator('.exec-row[data-task-id="'+task.id+'"]').waitFor({timeout:20000}),
+      taskBlock.locator('.insp-block-head').getByText('1',{exact:true}).waitFor({timeout:20000})
+    ])
+    const remaining=tabDeadline-Date.now()
+    assert(remaining>0,'the synced task must appear before the task tab deadline')
+    await inspector.locator('button[data-tab="tasks"]:not([aria-disabled="true"])').click({timeout:remaining})
+    const taskList=inspector.and(page.locator('[data-tab="tasks"]'))
+    await taskList.locator('button.task-card[data-task-id="'+task.id+'"]').click({timeout:8000})
     const view=page.getByRole('dialog',{name:'任务详情'}).locator('.task-context')
     await view.getByText(goal,{exact:true}).waitFor()
     assert.equal(await view.getByText('0 条',{exact:true}).count(),1)
