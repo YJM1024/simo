@@ -102,6 +102,7 @@ func (s *loopEvents) kinds() []string {
 type loopFixture struct {
 	m      *Module
 	sql    sqlmock.Sqlmock
+	db     *sql.DB
 	events *loopEvents
 }
 
@@ -121,7 +122,7 @@ func unitLoop(t *testing.T) loopFixture {
 	events := &loopEvents{store: loopStore{db}}
 	m.store = loopStore{db}
 	m.events = events
-	return loopFixture{m, sqlScript, events}
+	return loopFixture{m: m, sql: sqlScript, db: db, events: events}
 }
 func (f loopFixture) write(q string, args ...driver.Value) {
 	f.sql.ExpectBegin()

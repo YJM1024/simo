@@ -400,7 +400,10 @@ func TestIntegrationI95TeamReadAndCreationFailuresPreserveTeamAndMessageState(t 
 	m, mux := generationSite(t)
 	lead := i95ChatSession(t, mux, "main", "Working group lead")
 	const create = "/api/actions/team.create"
-	input := map[string]any{"sessionId": lead, "members": []any{map[string]any{"role": "reviewer"}, map[string]any{"role": "writer", "name": "Writer"}}}
+	input := map[string]any{"sessionId": lead, "members": []any{
+		map[string]any{"role": "reviewer", "agentId": "reviewer"},
+		map[string]any{"role": "writer", "name": "Writer", "agentId": "builder"},
+	}}
 	i95ChatExec(t, m, `CREATE TRIGGER fixture_rejects_team_create BEFORE INSERT ON teams
 		BEGIN SELECT RAISE(ABORT, 'team cannot commit'); END`)
 	sol30ErrorCode(t, fiveHTTP(t, mux, "POST", create, input, 500), "ACTION_INTERNAL")
@@ -414,6 +417,11 @@ func TestIntegrationI95TeamReadAndCreationFailuresPreserveTeamAndMessageState(t 
 	members := i95ChatTeamMembersByRole(t, created["members"], 2)
 	if id == "" || team["name"] != "团队" || members["reviewer"]["name"] != "成员" {
 		t.Fatal(created)
+	}
+	for role, owner := range map[string]string{"reviewer": "reviewer", "writer": "builder"} {
+		if got := i95ChatOwnerAgent(t, m, stringArg(members[role], "sessionId")); got != owner || members[role]["agentId"] != "agent:"+owner {
+			t.Fatalf("ordinary team role %s owner=%q does not match projected identity %v", role, got, members[role])
+		}
 	}
 	leadView := "/api/sessions/" + lead + "/team"
 	i95ChatExec(t, m, "ALTER TABLE teams RENAME TO temporarily_unavailable_team_table")

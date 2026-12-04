@@ -130,17 +130,20 @@ func TestUnitSol95ActionTeamReadsPreserveMembershipContentAndTemplateRevision(t 
 
 func TestUnitSol95ActionTeamCreateFailuresNeverProvisionMembers(t *testing.T) {
 	f := unitLoop(t)
-	port := &teamSessionPort{}
-	f.m.sessions = port
+	port := &teamSessionPort{children: map[string]string{"Read quotes": "read-child"}}
+	atomicPort := &atomicTeamSessionPort{teamSessionPort: port, db: f.db}
+	f.m.sessions = atomicPort
 	const path = "/api/actions/team.create"
 	f.sql.ExpectQuery("FROM team_templates WHERE id").WithArgs("missing").WillReturnError(sql.ErrNoRows)
 	sol30ErrorCode(t, sol30Request(t, f.m, "POST", path, `{"sessionId":"lead","templateId":"missing"}`, "", 500), "ACTION_INTERNAL")
 	f.sql.ExpectBegin()
+	f.record("INSERT INTO sessions", "read-child", "lead", "Read quotes", sqlmock.AnyArg(), "simo")
+	f.record("INSERT OR IGNORE INTO specs", "spec-read-child", "read-child", "draft", 1, "[]", "[]", sqlmock.AnyArg(), sqlmock.AnyArg())
 	f.sql.ExpectExec("INSERT INTO teams").WithArgs(sqlmock.AnyArg(), "Prep", "lead", sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnError(errors.New("team storage unavailable"))
 	f.sql.ExpectRollback()
 	sol30ErrorCode(t, sol30Request(t, f.m, "POST", path, `{"sessionId":"lead","name":"Prep","members":[{"title":"Read quotes"}]}`, "", 500), "ACTION_INTERNAL")
-	if len(port.createCalls) != 0 || len(port.owners) != 0 || len(f.events.entries) != 0 {
+	if len(port.createCalls) != 1 || len(atomicPort.requestedOwners) != 1 || len(f.events.entries) != 0 {
 		t.Fatalf("failed registration provisioned members or published success: %v, %v, %v", port.createCalls, port.owners, f.events.kinds())
 	}
 }

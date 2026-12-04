@@ -192,54 +192,78 @@ func (m *Module) createTeam(ctx context.Context, leadSessionID, name string, mem
 	if strings.TrimSpace(name) == "" {
 		name = "团队"
 	}
+	if err := m.ensureTeamLead(ctx, leadSessionID); err != nil {
+		return nil, nil, err
+	}
+	type pendingMember struct {
+		id, roleKey, agentID, title string
+	}
+	prepared := make([]pendingMember, 0, len(members))
+	children := make([]coresession.ChildCreation, 0, len(members))
+	for _, member := range members {
+		memberName := firstNonEmptyString(stringArg(member, "name"), stringArg(member, "title"), "成员")
+		roleKey := firstNonEmptyString(stringArg(member, "roleKey"), stringArg(member, "role"), "member")
+		agentID := firstNonEmptyString(stringArg(member, "agentId"), coreagent.DefaultID)
+		if !strings.HasPrefix(agentID, "agent:") {
+			agentID = "agent:" + agentID
+		}
+		prepared = append(prepared, pendingMember{id: newID("member"), roleKey: roleKey, agentID: agentID, title: memberName})
+		children = append(children, coresession.ChildCreation{Title: memberName, OwnerAgentID: strings.TrimPrefix(agentID, "agent:")})
+	}
+	creator, ok := m.sessions.(coresession.AtomicChildCreator)
+	if !ok {
+		return nil, nil, fmt.Errorf("会话服务不支持团队的原子创建")
+	}
+	now := time.Now().UnixMilli()
+	teamID := newID("team")
+	createdSessions, err := creator.CreateChildrenWith(ctx, leadSessionID, children, func(tx *sql.Tx, sessions []coresession.Session) error {
+		if len(sessions) != len(prepared) {
+			return fmt.Errorf("团队成员会话数量不匹配")
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO teams(id,name,lead_session_id,status,created_at,updated_at)
+			VALUES (?,?,?, 'active', ?, ?)`, teamID, name, leadSessionID, now, now)
+		if err != nil {
+			return err
+		}
+		for i, member := range prepared {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO team_members(id,team_id,session_id,role_key,role_type,agent_id,status,created_at)
+				VALUES (?,?,?,?, 'generic', ?, 'active', ?)`, member.id, teamID, sessions[i].ID,
+				member.roleKey, member.agentID, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	teamMembers := make([]map[string]any, 0, len(prepared))
+	for i, member := range prepared {
+		teamMembers = append(teamMembers, map[string]any{"id": member.id, "sessionId": createdSessions[i].ID,
+			"roleKey": member.roleKey, "roleType": "generic", "agentId": member.agentID,
+			"name": member.title, "status": "active", "createdAt": now})
+		m.emitInternal(ctx, "team.member.added", map[string]any{"teamId": teamID, "sessionId": createdSessions[i].ID, "agentId": member.agentID})
+	}
+	m.emitInternal(ctx, "team.created", map[string]any{"teamId": teamID, "leadSessionId": leadSessionID, "sessionId": leadSessionID})
+	return map[string]any{"id": teamID, "name": name, "leadSessionId": leadSessionID, "status": "active", "createdAt": now, "updatedAt": now}, teamMembers, nil
+}
+
+func (m *Module) ensureTeamLead(ctx context.Context, leadSessionID string) error {
 	// A freshly created UI conversation can still be a lazy session draft.
 	// Materialize it before creating the team so child sessions have a real
 	// persisted parent instead of silently failing and leaving an empty team.
 	if drafts, ok := m.sessions.(coresession.DraftService); ok {
 		if drafts.IsDraft(ctx, leadSessionID) {
 			if _, found, err := drafts.MaterializeDraft(ctx, leadSessionID); err != nil {
-				return nil, nil, fmt.Errorf("物化团队负责人会话失败: %w", err)
+				return fmt.Errorf("物化团队负责人会话失败: %w", err)
 			} else if !found {
-				return nil, nil, fmt.Errorf("团队负责人会话不存在")
+				return fmt.Errorf("团队负责人会话不存在")
 			}
 		} else if _, err := m.sessions.Get(ctx, leadSessionID); err != nil {
-			return nil, nil, fmt.Errorf("团队负责人会话不存在: %w", err)
+			return fmt.Errorf("团队负责人会话不存在: %w", err)
 		}
 	}
-	now := time.Now().UnixMilli()
-	teamID := newID("team")
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO teams(id,name,lead_session_id,status,created_at,updated_at)
-			VALUES (?,?,?, 'active', ?, ?)`, teamID, name, leadSessionID, now, now)
-		return err
-	}); err != nil {
-		return nil, nil, err
-	}
-	for _, member := range members {
-		memberName := firstNonEmptyString(stringArg(member, "name"), stringArg(member, "title"), "成员")
-		roleKey := firstNonEmptyString(stringArg(member, "roleKey"), stringArg(member, "role"), "member")
-		agentID := firstNonEmptyString(stringArg(member, "agentId"), coreagent.DefaultID)
-		child, err := m.sessions.Create(ctx, leadSessionID, memberName)
-		if err != nil {
-			continue
-		}
-		if admin, ok := m.sessions.(sessionActionAdmin); ok {
-			_, _ = admin.SetOwner(ctx, child.ID, strings.TrimPrefix(agentID, "agent:"))
-		}
-		_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO team_members(id,team_id,session_id,role_key,role_type,agent_id,status,created_at)
-				VALUES (?,?,?,?, 'generic', ?, 'active', ?)`,
-				newID("member"), teamID, child.ID, roleKey, "agent:"+strings.TrimPrefix(agentID, "agent:"), now)
-			return err
-		})
-		m.emitInternal(ctx, "team.member.added", map[string]any{"teamId": teamID, "sessionId": child.ID, "agentId": agentID})
-	}
-	m.emitInternal(ctx, "team.created", map[string]any{"teamId": teamID, "leadSessionId": leadSessionID, "sessionId": leadSessionID})
-	teamMembers, err := m.teamMembers(ctx, teamID)
-	if err != nil {
-		return nil, nil, err
-	}
-	return map[string]any{"id": teamID, "name": name, "leadSessionId": leadSessionID, "status": "active", "createdAt": now, "updatedAt": now}, teamMembers, nil
+	return nil
 }
 
 func (m *Module) dispatchTeamTasks(ctx context.Context, callerSessionID, teamID, mutationID, goal string, rawAssignments []map[string]any) (any, error) {
@@ -480,38 +504,51 @@ func (m *Module) templateViewDepth(ctx context.Context, templateID string, depth
 	rows, err := m.store.Query(ctx, `SELECT role_key,title,role_type,agent_id,persona_override,tools_json,model,
 		responsibilities,inputs_json,outputs_json,inherits_from,order_index FROM team_template_roles
 		WHERE template_id=? ORDER BY order_index ASC`, templateID)
+	if err != nil {
+		return nil, err
+	}
 	roles := make([]map[string]any, 0, 8)
-	if err == nil {
-		for rows.Next() {
-			var roleKey, title, roleType, agentID, persona, tools, model, responsibilities, inputs, outputs, inheritsRole string
-			var orderIndex int
-			if rows.Scan(&roleKey, &title, &roleType, &agentID, &persona, &tools, &model,
-				&responsibilities, &inputs, &outputs, &inheritsRole, &orderIndex) == nil {
-				roles = append(roles, map[string]any{"roleKey": roleKey, "title": title, "roleType": roleType,
-					"agentId": agentID, "personaOverride": persona, "tools": json.RawMessage(tools), "model": model,
-					"responsibilities": responsibilities, "inputs": json.RawMessage(inputs),
-					"outputs": json.RawMessage(outputs), "inheritsFrom": inheritsRole, "orderIndex": orderIndex})
-			}
+	for rows.Next() {
+		var roleKey, title, roleType, agentID, persona, tools, model, responsibilities, inputs, outputs, inheritsRole string
+		var orderIndex int
+		if err := rows.Scan(&roleKey, &title, &roleType, &agentID, &persona, &tools, &model,
+			&responsibilities, &inputs, &outputs, &inheritsRole, &orderIndex); err != nil {
+			_ = rows.Close()
+			return nil, err
 		}
+		roles = append(roles, map[string]any{"roleKey": roleKey, "title": title, "roleType": roleType,
+			"agentId": agentID, "personaOverride": persona, "tools": json.RawMessage(tools), "model": model,
+			"responsibilities": responsibilities, "inputs": json.RawMessage(inputs),
+			"outputs": json.RawMessage(outputs), "inheritsFrom": inheritsRole, "orderIndex": orderIndex})
+	}
+	if err := rows.Err(); err != nil {
 		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	merged, err := m.mergedTemplateRoles(ctx, inherits, roles, depth)
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{"id": id, "name": name, "version": version, "inheritsFrom": inherits,
 		"basePersona": basePersona, "status": statusValue, "createdAt": createdAt,
-		"updatedAt": updatedAt, "roles": m.mergedTemplateRoles(ctx, inherits, roles, depth)}, nil
+		"updatedAt": updatedAt, "roles": merged}, nil
 }
 
-func (m *Module) mergedTemplateRoles(ctx context.Context, inherits string, own []map[string]any, depth int) []map[string]any {
+func (m *Module) mergedTemplateRoles(ctx context.Context, inherits string, own []map[string]any, depth int) ([]map[string]any, error) {
 	ownKeys := map[string]bool{}
 	for _, role := range own {
 		ownKeys[stringArg(role, "roleKey")] = true
 	}
 	merged := append([]map[string]any{}, own...)
 	if strings.TrimSpace(inherits) == "" {
-		return merged
+		return merged, nil
 	}
 	parent, err := m.templateViewDepth(ctx, inherits, depth+1)
 	if err != nil {
-		return merged
+		return nil, err
 	}
 	if parentRoles, ok := parent["roles"].([]map[string]any); ok {
 		for _, role := range parentRoles {
@@ -522,7 +559,7 @@ func (m *Module) mergedTemplateRoles(ctx context.Context, inherits string, own [
 			merged = append(merged, role)
 		}
 	}
-	return merged
+	return merged, nil
 }
 
 func (m *Module) createTeamFromTemplate(ctx context.Context, leadSessionID, templateID string) (map[string]any, []map[string]any, error) {
@@ -531,19 +568,20 @@ func (m *Module) createTeamFromTemplate(ctx context.Context, leadSessionID, temp
 		return nil, nil, err
 	}
 	roles, _ := template["roles"].([]map[string]any)
-	team, _, err := m.createTeam(ctx, leadSessionID, stringArg(template, "name"), nil)
-	if err != nil {
+	leadSessionID = strings.TrimSpace(leadSessionID)
+	if leadSessionID == "" {
+		leadSessionID = defaultSessionID
+	}
+	if err := m.ensureTeamLead(ctx, leadSessionID); err != nil {
 		return nil, nil, err
 	}
-	teamID, _ := team["id"].(string)
+	teamID := newID("team")
 	now := time.Now().UnixMilli()
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE teams SET template_id=?, template_version=? WHERE id=?`,
-			templateID, intArg(template, "version", 1), teamID)
-		return err
-	}); err != nil {
-		return nil, nil, err
+	type pendingMember struct {
+		id, roleKey, roleType, agentID, title string
 	}
+	prepared := make([]pendingMember, 0, len(roles))
+	children := make([]coresession.ChildCreation, 0, len(roles))
 	for _, role := range roles {
 		roleKey := stringArg(role, "roleKey")
 		title := firstNonEmptyString(stringArg(role, "title"), roleKey)
@@ -557,29 +595,60 @@ func (m *Module) createTeamFromTemplate(ctx context.Context, leadSessionID, temp
 		} else if !strings.HasPrefix(agentID, "agent:") {
 			agentID = "agent:" + agentID
 		}
-		child, err := m.sessions.Create(ctx, leadSessionID, title)
-		if err != nil {
-			continue
+		prepared = append(prepared, pendingMember{id: newID("member"), roleKey: roleKey,
+			roleType: roleType, agentID: agentID, title: title})
+		ownerAgentID := strings.TrimPrefix(agentID, "agent:")
+		if roleType == "template" {
+			ownerAgentID = agentID
 		}
-		if admin, ok := m.sessions.(sessionActionAdmin); ok {
-			_, _ = admin.SetOwner(ctx, child.ID, strings.TrimPrefix(agentID, "agent:"))
+		children = append(children, coresession.ChildCreation{Title: title, OwnerAgentID: ownerAgentID})
+	}
+	creator, ok := m.sessions.(coresession.AtomicChildCreator)
+	if !ok {
+		return nil, nil, fmt.Errorf("会话服务不支持团队模板的原子创建")
+	}
+	createdSessions, err := creator.CreateChildrenWith(ctx, leadSessionID, children, func(tx *sql.Tx, sessions []coresession.Session) error {
+		if len(sessions) != len(prepared) {
+			return fmt.Errorf("模板成员会话数量不匹配")
 		}
-		_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-			memberID := newID("member")
+		if _, err := tx.ExecContext(ctx, `INSERT INTO teams(id,name,lead_session_id,status,created_at,updated_at,template_id,template_version)
+			VALUES (?,?,?, 'active', ?, ?, ?, ?)`, teamID, stringArg(template, "name"), leadSessionID,
+			now, now, templateID, intArg(template, "version", 1)); err != nil {
+			return err
+		}
+		for i, member := range prepared {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO team_members(id,team_id,session_id,role_key,role_type,agent_id,status,created_at)
-				VALUES (?,?,?,?,?,?, 'active', ?)`, memberID, teamID, child.ID, roleKey, roleType, agentID, now); err != nil {
+				VALUES (?,?,?,?,?,?, 'active', ?)`, member.id, teamID, sessions[i].ID, member.roleKey,
+				member.roleType, member.agentID, now); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO team_member_roles(team_id,member_id,template_id,role_key,persona_version)
-				VALUES (?,?,?,?, 'v1')`, teamID, memberID, templateID, roleKey)
-			return err
-		})
-		m.emitInternal(ctx, "team.member.added", map[string]any{"teamId": teamID, "sessionId": child.ID,
-			"agentId": agentID, "roleType": roleType})
-	}
-	teamMembers, err := m.teamMembers(ctx, teamID)
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO team_member_roles(team_id,member_id,template_id,role_key,persona_version)
+				VALUES (?,?,?,?, 'v1')`, teamID, member.id, templateID, member.roleKey); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("原子创建模板团队失败: %w", err)
+	}
+	team := map[string]any{"id": teamID, "name": stringArg(template, "name"), "leadSessionId": leadSessionID,
+		"status": "active", "createdAt": now, "updatedAt": now, "templateId": templateID,
+		"templateVersion": intArg(template, "version", 1)}
+	teamMembers := make([]map[string]any, 0, len(prepared))
+	m.emitInternal(ctx, "team.created", map[string]any{"teamId": teamID, "leadSessionId": leadSessionID, "sessionId": leadSessionID})
+	for i, member := range prepared {
+		name := member.title
+		if strings.TrimSpace(name) == "" {
+			if agent, ok := coreagent.Find(strings.TrimPrefix(member.agentID, "agent:")); ok {
+				name = agent.Name
+			}
+		}
+		teamMembers = append(teamMembers, map[string]any{"id": member.id, "sessionId": createdSessions[i].ID,
+			"roleKey": member.roleKey, "roleType": member.roleType, "agentId": member.agentID,
+			"name": name, "status": "active", "createdAt": now})
+		m.emitInternal(ctx, "team.member.added", map[string]any{"teamId": teamID, "sessionId": createdSessions[i].ID,
+			"agentId": member.agentID, "roleType": member.roleType})
 	}
 	return team, teamMembers, nil
 }

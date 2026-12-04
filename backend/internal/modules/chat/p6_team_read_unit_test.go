@@ -116,14 +116,19 @@ func TestUnitP6TeamDispatchCreatesTasksForResolvedMemberSessions(t *testing.T) {
 func TestUnitP6CreateMockTeamCreatesDemoMembersAndKeepsReadOnlyResponse(t *testing.T) {
 	f := unitLoop(t)
 	port := &teamSessionPort{children: map[string]string{"研究员": "research-child", "工程师": "builder-child"}}
-	f.m.sessions = port
+	f.m.sessions = &atomicTeamSessionPort{teamSessionPort: port, db: f.db}
 	teamID := &sol30GeneratedID{prefix: "team-"}
-	f.write("INSERT INTO teams", teamID, "演示团队", "lead", sqlmock.AnyArg(), sqlmock.AnyArg())
-	f.write("INSERT INTO team_members", sqlmock.AnyArg(), teamID, "research-child", "researcher", "agent:researcher", sqlmock.AnyArg())
-	f.write("INSERT INTO team_members", sqlmock.AnyArg(), teamID, "builder-child", "builder", "agent:builder", sqlmock.AnyArg())
-	teamListMembers(f, teamID, teamMemberRows().
-		AddRow("member-r", "research-child", "researcher", "generic", "agent:researcher", "active", 1, "Researcher").
-		AddRow("member-b", "builder-child", "builder", "generic", "agent:builder", "active", 2, "Builder"))
+	f.sql.ExpectBegin()
+	for _, session := range []struct{ id, title, owner string }{
+		{"research-child", "研究员", "researcher"}, {"builder-child", "工程师", "builder"},
+	} {
+		f.record("INSERT INTO sessions", session.id, "lead", session.title, sqlmock.AnyArg(), session.owner)
+		f.record("INSERT OR IGNORE INTO specs", "spec-"+session.id, session.id, "draft", 1, "[]", "[]", sqlmock.AnyArg(), sqlmock.AnyArg())
+	}
+	f.record("INSERT INTO teams", teamID, "演示团队", "lead", sqlmock.AnyArg(), sqlmock.AnyArg())
+	f.record("INSERT INTO team_members", sqlmock.AnyArg(), teamID, "research-child", "researcher", "agent:researcher", sqlmock.AnyArg())
+	f.record("INSERT INTO team_members", sqlmock.AnyArg(), teamID, "builder-child", "builder", "agent:builder", sqlmock.AnyArg())
+	f.sql.ExpectCommit()
 	// The mock's optional message path exercises a real permission rejection here;
 	// it intentionally cannot change createMockTeam's durable creation response.
 	f.sql.ExpectQuery("SELECT COUNT\\(DISTINCT session_id\\)").WithArgs(teamID, "research-child", "builder-child").

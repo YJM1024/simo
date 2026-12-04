@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"simo/internal/core/eventlog"
@@ -117,6 +118,43 @@ type teamSessionPort struct {
 	ownerErr    error
 }
 
+type atomicTeamSessionPort struct {
+	*teamSessionPort
+	db              *sql.DB
+	requestedOwners [][2]string
+}
+
+func (p *atomicTeamSessionPort) CreateChildrenWith(ctx context.Context, parent string, requests []coreSession.ChildCreation,
+	write func(*sql.Tx, []coreSession.Session) error) ([]coreSession.Session, error) {
+	sessions := make([]coreSession.Session, len(requests))
+	for i, request := range requests {
+		p.createCalls = append(p.createCalls, [2]string{parent, request.Title})
+		id, ok := p.children[request.Title]
+		if !ok {
+			return nil, errors.New("session provisioning unavailable")
+		}
+		sessions[i] = coreSession.Session{ID: id, ParentID: parent, Title: request.Title, OwnerAgentID: request.OwnerAgentID}
+		p.requestedOwners = append(p.requestedOwners, [2]string{id, request.OwnerAgentID})
+	}
+	db := loopStore{p.db}
+	err := db.Write(ctx, func(tx *sql.Tx) error {
+		for _, session := range sessions {
+			now := time.Now().UnixMilli()
+			if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, parent_id, title, created_at, archived, pinned, owner_agent_id)
+				VALUES (?, ?, ?, ?, 0, 0, ?)`, session.ID, session.ParentID, session.Title, now, session.OwnerAgentID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO specs(
+				id, session_id, status, version, acceptance_keys, evidence, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, "spec-"+session.ID, session.ID, "draft", 1, "[]", "[]", now, now); err != nil {
+				return err
+			}
+		}
+		return write(tx, sessions)
+	})
+	return sessions, err
+}
+
 func (p *teamSessionPort) Create(_ context.Context, parent, title string) (coreSession.Session, error) {
 	p.createCalls = append(p.createCalls, [2]string{parent, title})
 	id, ok := p.children[title]
@@ -134,18 +172,22 @@ func (p *teamSessionPort) SetOwner(_ context.Context, sessionID, agentID string)
 func TestUnitSol95TeamCreationAndOwnerChangeUseSessionOwnerPort(t *testing.T) {
 	f := unitLoop(t)
 	port := &teamSessionPort{children: map[string]string{"Review": "child"}}
-	f.m.sessions = port
+	atomicPort := &atomicTeamSessionPort{teamSessionPort: port, db: f.db}
+	f.m.sessions = atomicPort
 	id := &sol30GeneratedID{prefix: "team-"}
-	f.write("INSERT INTO teams", id, "Review group", "lead", sqlmock.AnyArg(), sqlmock.AnyArg())
-	f.write("INSERT INTO team_members", sqlmock.AnyArg(), id, "child", "review", "agent:reviewer", sqlmock.AnyArg())
-	teamListMembers(f, id, teamMemberRows().AddRow("member-1", "child", "review", "generic", "agent:reviewer", "active", 10, "Review"))
+	f.sql.ExpectBegin()
+	f.record("INSERT INTO sessions", "child", "lead", "Review", sqlmock.AnyArg(), "reviewer")
+	f.record("INSERT OR IGNORE INTO specs", "spec-child", "child", "draft", 1, "[]", "[]", sqlmock.AnyArg(), sqlmock.AnyArg())
+	f.record("INSERT INTO teams", id, "Review group", "lead", sqlmock.AnyArg(), sqlmock.AnyArg())
+	f.record("INSERT INTO team_members", sqlmock.AnyArg(), id, "child", "review", "agent:reviewer", sqlmock.AnyArg())
+	f.sql.ExpectCommit()
 	r := sol30Request(t, f.m, "POST", "/api/actions/team.create",
 		`{"sessionId":"lead","name":"Review group","members":[{"title":"Review","role":"review","agentId":"agent:reviewer"}]}`, "", 200)
 	data := sol30Object(t, r["data"])
 	if sol30Object(t, data["team"])["id"] != id.id ||
 		sol30Object(t, data["members"].([]any)[0])["sessionId"] != "child" ||
 		!reflect.DeepEqual(port.createCalls, [][2]string{{"lead", "Review"}}) ||
-		!reflect.DeepEqual(port.owners, [][2]string{{"child", "reviewer"}}) ||
+		!reflect.DeepEqual(atomicPort.requestedOwners, [][2]string{{"child", "reviewer"}}) ||
 		!reflect.DeepEqual(f.events.kinds(), []string{eventlog.TypeTeamMemberAdded, eventlog.TypeTeamCreated, eventlog.TypeActionExecuted}) {
 		t.Fatalf("team creation did not bind child owner or audit: %v, owners=%v, events=%v", r, port.owners, f.events.kinds())
 	}
@@ -157,8 +199,8 @@ func TestUnitSol95TeamCreationAndOwnerChangeUseSessionOwnerPort(t *testing.T) {
 	body := sol30JSON(t, map[string]any{"teamId": id.id, "sessionId": "child", "agentId": " agent:builder "})
 	changed := sol30Request(t, f.m, "POST", "/api/actions/team.owner.set", body, "", 200)
 	ownerEvent := f.events.entries[len(f.events.entries)-2]
-	if sol30Object(t, changed["data"])["ok"] != true || len(port.owners) != 2 ||
-		port.owners[1] != [2]string{"child", "builder"} || ownerEvent.typ != eventlog.TypeTeamOwnerChanged ||
+	if sol30Object(t, changed["data"])["ok"] != true || len(port.owners) != 1 ||
+		port.owners[0] != [2]string{"child", "builder"} || ownerEvent.typ != eventlog.TypeTeamOwnerChanged ||
 		ownerEvent.data.(map[string]any)["agentId"] != "agent:builder" {
 		t.Fatalf("owner change = %v, authorities=%v, event=%+v", changed, port.owners, ownerEvent)
 	}
@@ -241,39 +283,97 @@ func TestUnitSol95TeamTemplateOverrideAndVersionUpdate(t *testing.T) {
 	}
 }
 
+func TestUnitSol95TeamTemplateProjectionFailsClosedOnRoleAndParentReadErrors(t *testing.T) {
+	t.Run("role query", func(t *testing.T) {
+		f := unitLoop(t)
+		f.sql.ExpectQuery("FROM team_templates WHERE id").WithArgs("template").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "version", "inherits_from", "base_persona", "status", "created_at", "updated_at"}).
+				AddRow("template", "Review", 1, "", "simo", "active", 5, 10))
+		f.sql.ExpectQuery("FROM team_template_roles WHERE template_id").WithArgs("template").
+			WillReturnError(errors.New("template roles unavailable"))
+		if view, err := f.m.templateView(t.Context(), "template"); err == nil || view != nil {
+			t.Fatalf("failed role query returned a partial template: %+v, %v", view, err)
+		}
+	})
+	t.Run("parent query", func(t *testing.T) {
+		f := unitLoop(t)
+		teamTemplateQuery(f, "child", "Regional review", "parent", 2, teamRoleRows([][4]string{{"reviewer", "Reviewer", "generic", "agent:researcher"}}))
+		f.sql.ExpectQuery("FROM team_templates WHERE id").WithArgs("parent").
+			WillReturnError(errors.New("parent template unavailable"))
+		if view, err := f.m.templateView(t.Context(), "child"); err == nil || view != nil {
+			t.Fatalf("failed parent lookup returned a template with missing inherited roles: %+v, %v", view, err)
+		}
+	})
+}
+
 func TestUnitSol95TeamTemplateCreatesGenericAndInstanceMembers(t *testing.T) {
 	f := unitLoop(t)
 	port := &teamSessionPort{children: map[string]string{"Review": "review-session", "Build": "build-session"}}
-	f.m.sessions = port
+	atomicPort := &atomicTeamSessionPort{teamSessionPort: port, db: f.db}
+	f.m.sessions = atomicPort
 	teamTemplateQuery(f, "template", "Review group", "", 5, teamRoleRows([][4]string{
 		{"reviewer", "Review", "generic", ""}, {"build", "Build", "template", ""},
 	}))
 	teamID := &sol30GeneratedID{prefix: "team-"}
-	f.write("INSERT INTO teams", teamID, "Review group", "lead", sqlmock.AnyArg(), sqlmock.AnyArg())
-	teamListMembers(f, teamID, teamMemberRows())
-	f.write("UPDATE teams SET template_id=", "template", 5, teamID)
-
-	for _, role := range []struct{ key, session, roleType string }{
-		{"reviewer", "review-session", "generic"}, {"build", "build-session", "template"},
+	f.sql.ExpectBegin()
+	for _, session := range []struct {
+		id, title string
+		owner     any
+	}{
+		{"review-session", "Review", "reviewer"}, {"build-session", "Build", sqlmock.AnyArg()},
 	} {
-		id := &sol30GeneratedID{prefix: "member-"}
-		f.sql.ExpectBegin()
-		if role.roleType == "generic" {
-			f.record("INSERT INTO team_members", id, teamID, role.session, role.key, role.roleType, "agent:reviewer", sqlmock.AnyArg())
-		} else {
-			f.record("INSERT INTO team_members", id, teamID, role.session, role.key, role.roleType,
-				teamAgentIdentity{role: role.key, team: teamID}, sqlmock.AnyArg())
-		}
-		f.record("INSERT OR REPLACE INTO team_member_roles", teamID, id, "template", role.key)
-		f.sql.ExpectCommit()
+		f.record("INSERT INTO sessions", session.id, "lead", session.title, sqlmock.AnyArg(), session.owner)
+		f.record("INSERT OR IGNORE INTO specs", "spec-"+session.id, session.id, "draft", 1, "[]", "[]", sqlmock.AnyArg(), sqlmock.AnyArg())
 	}
-	teamListMembers(f, teamID, teamMemberRows())
+	f.record("INSERT INTO teams", teamID, "Review group", "lead", sqlmock.AnyArg(), sqlmock.AnyArg(), "template", 5)
+	f.record("INSERT INTO team_members", sqlmock.AnyArg(), teamID, "review-session", "reviewer", "generic", "agent:reviewer", sqlmock.AnyArg())
+	f.record("INSERT OR REPLACE INTO team_member_roles", teamID, sqlmock.AnyArg(), "template", "reviewer")
+	f.record("INSERT INTO team_members", sqlmock.AnyArg(), teamID, "build-session", "build", "template",
+		teamAgentIdentity{role: "build", team: teamID}, sqlmock.AnyArg())
+	f.record("INSERT OR REPLACE INTO team_member_roles", teamID, sqlmock.AnyArg(), "template", "build")
+	f.sql.ExpectCommit()
 	result := sol30Request(t, f.m, "POST", "/api/actions/team.create", `{"sessionId":"lead","templateId":"template"}`, "", 200)
 	generated := "build-" + strings.TrimPrefix(teamID.id, "team-")
 	if sol30Object(t, sol30Object(t, result["data"])["team"])["id"] != teamID.id ||
-		!reflect.DeepEqual(port.owners, [][2]string{{"review-session", "reviewer"}, {"build-session", generated}}) ||
+		!reflect.DeepEqual(atomicPort.requestedOwners, [][2]string{{"review-session", "reviewer"}, {"build-session", "agent:build-" + strings.TrimPrefix(teamID.id, "team-")}}) ||
 		!reflect.DeepEqual(f.events.kinds(), []string{eventlog.TypeTeamCreated, eventlog.TypeTeamMemberAdded, eventlog.TypeTeamMemberAdded, eventlog.TypeActionExecuted}) {
 		t.Fatalf("instantiation lost role identity: %v, owners=%v, events=%v", result, port.owners, f.events.kinds())
+	}
+	if rows := sol30Object(t, result["data"])["members"].([]any); len(rows) != 2 ||
+		sol30Object(t, rows[1])["agentId"] != "agent:"+generated {
+		t.Fatalf("instantiation lost projected role identity: %v", rows)
+	}
+}
+
+func TestUnitSol95TemplateMemberBatchFailureRollsBackAllRows(t *testing.T) {
+	f := unitLoop(t)
+	port := &teamSessionPort{children: map[string]string{"Review": "review-session", "Build": "build-session"}}
+	f.m.sessions = &atomicTeamSessionPort{teamSessionPort: port, db: f.db}
+	teamTemplateQuery(f, "template", "Review group", "", 5, teamRoleRows([][4]string{
+		{"reviewer", "Review", "generic", ""}, {"writer", "Build", "generic", ""},
+	}))
+	teamID := &sol30GeneratedID{prefix: "team-"}
+	f.sql.ExpectBegin()
+	for _, session := range []struct{ id, title, owner string }{
+		{"review-session", "Review", "reviewer"}, {"build-session", "Build", "writer"},
+	} {
+		f.record("INSERT INTO sessions", session.id, "lead", session.title, sqlmock.AnyArg(), session.owner)
+		f.record("INSERT OR IGNORE INTO specs", "spec-"+session.id, session.id, "draft", 1, "[]", "[]", sqlmock.AnyArg(), sqlmock.AnyArg())
+	}
+	f.record("INSERT INTO teams", teamID, "Review group", "lead", sqlmock.AnyArg(), sqlmock.AnyArg(), "template", 5)
+	f.record("INSERT INTO team_members", sqlmock.AnyArg(), teamID, "review-session", "reviewer", "generic", "agent:reviewer", sqlmock.AnyArg())
+	f.record("INSERT OR REPLACE INTO team_member_roles", teamID, sqlmock.AnyArg(), "template", "reviewer")
+	f.sql.ExpectExec("INSERT INTO team_members").
+		WithArgs(sqlmock.AnyArg(), teamID, "build-session", "writer", "generic", "agent:writer", sqlmock.AnyArg()).
+		WillReturnError(errors.New("member persistence unavailable"))
+	f.sql.ExpectRollback()
+
+	requestResult := sol30Request(t, f.m, "POST", "/api/actions/team.create",
+		`{"sessionId":"lead","templateId":"template"}`, "", 500)
+	response := sol30ErrorCode(t, requestResult, "ACTION_INTERNAL")
+	if !strings.Contains(response["message"].(string), "原子创建模板团队失败") ||
+		len(f.events.entries) != 0 || !reflect.DeepEqual(port.createCalls, [][2]string{{"lead", "Review"}, {"lead", "Build"}}) {
+		t.Fatalf("failed template batch reported success or skipped cleanup: error=%v events=%v creates=%v", response, f.events.kinds(), port.createCalls)
 	}
 }
 
