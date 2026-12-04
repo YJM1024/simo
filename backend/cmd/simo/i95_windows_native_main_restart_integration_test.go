@@ -138,7 +138,7 @@ func TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts(t *testing.
 		t.Fatalf("no-argument native service did not become healthy: process=%v\nchild stdout:\n%s\nchild stderr:\n%s",
 			state, captured.stdout.String(), captured.stderr.String())
 	}
-	verifySession := func(id, title string) {
+	verifySession := func(id, title, messageID, messageText string) {
 		t.Helper()
 		var listing struct {
 			Sessions []struct {
@@ -150,12 +150,26 @@ func TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts(t *testing.
 		}
 		for _, session := range listing.Sessions {
 			if session.ID == id && session.Title == title {
-				return
+				var history struct {
+					Messages []struct {
+						ID, Role, Text string
+					}
+				}
+				path := "/api/messages?sessionId=" + url.QueryEscape(id)
+				if err := json.Unmarshal(call(http.MethodGet, path, nil, http.StatusOK), &history); err != nil {
+					t.Fatal(err)
+				}
+				for _, message := range history.Messages {
+					if message.ID == messageID && message.Role == "user" && message.Text == messageText {
+						return
+					}
+				}
+				t.Fatalf("restarted native process did not publish the original user message %q in session %s: %+v", messageID, id, history.Messages)
 			}
 		}
 		t.Fatalf("restarted native process did not publish saved session %q (%s): %+v", title, id, listing.Sessions)
 	}
-	verifyDatabase := func(id, title string) {
+	verifyDatabase := func(id, title string, messageID, messageText string) {
 		t.Helper()
 		dsn := windowsReadOnlySQLiteURI(dbPath)
 		database, err := sql.Open("sqlite", dsn)
@@ -163,9 +177,10 @@ func TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts(t *testing.
 			t.Fatal(err)
 		}
 		defer database.Close()
-		var stored string
-		if err := database.QueryRowContext(t.Context(), `SELECT title FROM sessions WHERE id=?`, id).Scan(&stored); err != nil || stored != title {
-			t.Fatalf("native service response was not committed to its own SQLite file: %q / %v", stored, err)
+		var stored, storedText string
+		if err := database.QueryRowContext(t.Context(), `SELECT s.title,m.text FROM sessions s
+			JOIN messages m ON m.session_id=s.id WHERE s.id=? AND m.id=? AND m.role='user'`, id, messageID).Scan(&stored, &storedText); err != nil || stored != title || storedText != messageText {
+			t.Fatalf("native service response was not committed to its own SQLite file: title=%q text=%q err=%v", stored, storedText, err)
 		}
 	}
 
@@ -188,7 +203,17 @@ func TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts(t *testing.
 	if created.Session.ID == "" || created.Session.Title != title || created.Session.ParentID != "main" {
 		t.Fatalf("native no-argument service did not create the user session: %+v", created.Session)
 	}
-	verifyDatabase(created.Session.ID, title)
+	messageText := "Persist this native restart receipt " + filepath.Base(home)
+	var accepted struct {
+		MessageID string `json:"messageId"`
+	}
+	if err := json.Unmarshal(call(http.MethodPost, "/api/chat", map[string]string{"sessionId": created.Session.ID, "text": messageText}, http.StatusAccepted), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if accepted.MessageID == "" {
+		t.Fatal("native chat request did not return its persistent message identity")
+	}
+	verifyDatabase(created.Session.ID, title, accepted.MessageID, messageText)
 	if opened, err := openWindowsNativeDatabaseWhileOwned(dbPath); opened || !errors.Is(err, sqlite.ErrLocked) {
 		t.Fatalf("second process did not respect the native DB lease: opened=%v err=%v", opened, err)
 	}
@@ -202,11 +227,11 @@ func TestIntegrationI95WindowsNativeMainNoArgsWritesStopsAndRestarts(t *testing.
 		_ = response.Body.Close()
 		t.Fatalf("listener remained available after native console shutdown: %d", response.StatusCode)
 	}
-	verifyDatabase(created.Session.ID, title)
+	verifyDatabase(created.Session.ID, title, accepted.MessageID, messageText)
 
 	second := start()
 	waitReady(second)
-	verifySession(created.Session.ID, title)
+	verifySession(created.Session.ID, title, accepted.MessageID, messageText)
 	stop(second)
 	if _, err := os.Stat(dbPath + ".lock"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("second normal console shutdown left the native DB lock: %v", err)
