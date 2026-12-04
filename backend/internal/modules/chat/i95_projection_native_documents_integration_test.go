@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 package chat
 
@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,9 @@ import (
 
 func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveries(t *testing.T) {
 	const (
-		pdfArgs    = `{"filename":"复核.pdf","markdown":"# Original approved receipt\n\n` + "```" + `text\nTotal 52\n` + "```" + `\n"}`
+		pdfBody    = `"markdown":"# Original approved receipt\n\n` + "```" + `text\nTotal 52\n` + "```" + `\n"`
+		pdfArgs    = `{"filename":"复核.pdf",` + pdfBody + `}`
+		pdfDefault = `{"filename":"...",` + pdfBody + `}`
 		officeArgs = `{"filename":"...","markdown":"# Original approved receipt\n\nTotal 52"}`
 	)
 	for _, test := range []struct {
@@ -28,13 +31,18 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 	}{
 		{"PDF temporary directory", "make_pdf", pdfArgs,
 			"复核.pdf", "复核-2.pdf", "application/pdf", "app temp", "创建临时目录失败"},
-		{"PDF browser scratch directory", "make_pdf", pdfArgs,
-			"复核.pdf", "复核-2.pdf", "application/pdf", "browser temp", "创建 Chrome 临时目录失败"},
+		{"PDF browser scratch directory", "make_pdf", pdfDefault,
+			"document.pdf", "document-2.pdf", "application/pdf", "browser temp", "创建 Chrome 临时目录失败"},
 		{"Office staging directory", "make_docx", officeArgs,
 			"document.docx", "document-2.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "app temp", "创建临时目录失败"},
 		{"Office helper response", "make_docx", officeArgs,
 			"document.docx", "document-2.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "helper response", "Python helper 输出非法"},
 	} {
+		// The app-directory and helper-wrapper faults below use Unix file modes
+		// and a shell launcher. Browser scratch isolation uses native Chrome on both platforms.
+		if runtime.GOOS == "windows" && test.fault != "browser temp" {
+			continue
+		}
 		t.Run(test.name, func(t *testing.T) {
 			document := llm.MockScript{ToolCalls: []llm.ToolCall{{ID: "approved-document", Type: "function", Function: llm.FunctionCall{
 				Name: test.tool, Arguments: test.args,
@@ -52,16 +60,23 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 			var chromeTempRoot, python string
 			if test.tool == "make_pdf" {
 				if site.chat.chromeExecutable() == "" {
+					if site.chat.chromePath != "" {
+						t.Fatalf("configured native Chrome cannot be launched: %q", site.chat.chromePath)
+					}
 					t.Skip("native PDF recovery requires Chrome")
 				}
 				// Keep the real Linux Chrome singleton socket within the Unix path limit.
+				tempParent := "/tmp"
+				if runtime.GOOS == "windows" {
+					tempParent = ""
+				}
 				var err error
-				chromeTempRoot, err = os.MkdirTemp("/tmp", "simo-native-chrome-")
+				chromeTempRoot, err = os.MkdirTemp(tempParent, "simo-native-chrome-")
 				if err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = os.RemoveAll(chromeTempRoot) })
-				t.Setenv("TMPDIR", chromeTempRoot)
+				setI95NativeDocumentTemp(t, chromeTempRoot)
 			} else {
 				python = site.chat.pythonExecutable()
 				if python == "" {
@@ -83,12 +98,12 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 				if err := os.WriteFile(obstruction, []byte(note), 0600); err != nil {
 					t.Fatal(err)
 				}
-				breakGenerator = func() { t.Setenv("TMPDIR", obstruction) }
+				breakGenerator = func() { setI95NativeDocumentTemp(t, obstruction) }
 				restoreGenerator = func() {
 					if saved, err := os.ReadFile(obstruction); err != nil || string(saved) != note {
 						t.Fatalf("failed renderer modified an unrelated file: %q (%v)", saved, err)
 					}
-					t.Setenv("TMPDIR", chromeTempRoot)
+					setI95NativeDocumentTemp(t, chromeTempRoot)
 				}
 			case "helper response":
 				breakGenerator, restoreGenerator = i95WrapOfficeHelper(t, site, python)
@@ -175,6 +190,15 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 			}
 			assertChromeTempClean()
 		})
+	}
+}
+
+func setI95NativeDocumentTemp(t *testing.T, path string) {
+	t.Helper()
+	t.Setenv("TMPDIR", path)
+	if runtime.GOOS == "windows" {
+		t.Setenv("TMP", path)
+		t.Setenv("TEMP", path)
 	}
 }
 
