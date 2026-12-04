@@ -47,8 +47,48 @@ func TestUnitRecoveredTaskStartReusesOriginalReceiptAndPreservesProgress(t *test
 	}
 }
 
+func TestUnitBeginTaskNoticeFailsClosedWhenClaimOrReceiptCannotCommit(t *testing.T) {
+	for _, tc := range []string{"invalid state", "stale claim", "claim count unreadable", "claim write failure", "notice insert failure"} {
+		t.Run(tc, func(t *testing.T) {
+			u := taskUnitFixture(t)
+			task := unitTaskRow("work", coretask.StatusQueued)
+			switch tc {
+			case "invalid state":
+				task.Status = coretask.StatusDone
+			case "stale claim", "claim count unreadable", "claim write failure", "notice insert failure":
+				u.mock.ExpectBegin()
+				update := u.mock.ExpectExec("UPDATE tasks SET status=.*report_message_id=.*WHERE id=.*attempt=.*status IN").
+					WithArgs(coretask.StatusRunning, 5, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.Attempt)
+				if tc == "stale claim" {
+					update.WillReturnResult(sqlmock.NewResult(0, 0))
+					u.mock.ExpectCommit()
+				} else if tc == "claim count unreadable" {
+					update.WillReturnResult(sqlmock.NewErrorResult(errors.New("claim count unavailable")))
+					u.mock.ExpectRollback()
+				} else if tc == "claim write failure" {
+					update.WillReturnError(errors.New("start state unavailable"))
+					u.mock.ExpectRollback()
+				} else {
+					update.WillReturnResult(sqlmock.NewResult(0, 1))
+					u.mock.ExpectExec("INSERT INTO messages").WithArgs(sqlmock.AnyArg(), task.SessionID,
+						"任务开始："+task.Title, sqlmock.AnyArg(), task.ID, "", sqlmock.AnyArg()).
+						WillReturnError(errors.New("start receipt unavailable"))
+					u.mock.ExpectRollback()
+				}
+			}
+			if u.beginTaskNotice(u.ctx, &task, 5) {
+				t.Fatal("task was allowed to start without its durable start receipt")
+			}
+			if task.Status != coretask.StatusQueued && task.Status != coretask.StatusDone || task.ReportMessageID != "" || len(u.recorded.items) != 0 {
+				t.Fatalf("failed start changed task or published a receipt: %+v / %+v", task, u.recorded.items)
+			}
+			u.quiet(t)
+		})
+	}
+}
+
 func TestUnitTerminalNoticePublishesOwnedDeliveryNamesExactlyOnce(t *testing.T) {
-	for _, tc := range []string{"new receipt", "already announced", "claimed by another writer", "receipt count unreadable"} {
+	for _, tc := range []string{"new receipt", "already announced", "claimed by another writer", "receipt count unreadable", "receipt write failure", "notice insert failure"} {
 		t.Run(tc, func(t *testing.T) {
 			u := taskUnitFixture(t)
 			task := unitTaskRow("work", coretask.StatusInterrupted)
@@ -70,6 +110,14 @@ func TestUnitTerminalNoticePublishesOwnedDeliveryNamesExactlyOnce(t *testing.T) 
 					u.mock.ExpectCommit()
 				case "receipt count unreadable":
 					update.WillReturnResult(sqlmock.NewErrorResult(errors.New("no claim count")))
+					u.mock.ExpectRollback()
+				case "receipt write failure":
+					update.WillReturnError(errors.New("receipt row unavailable"))
+					u.mock.ExpectRollback()
+				case "notice insert failure":
+					update.WillReturnResult(sqlmock.NewResult(0, 1))
+					u.mock.ExpectExec("INSERT INTO messages").WithArgs(notice, task.SessionID, text, a, task.ID, "", a).
+						WillReturnError(errors.New("terminal notice unavailable"))
 					u.mock.ExpectRollback()
 				case "new receipt":
 					update.WillReturnResult(sqlmock.NewResult(0, 1))

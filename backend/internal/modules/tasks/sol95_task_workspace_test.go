@@ -217,3 +217,41 @@ func TestUnitTaskResultPublishesInternalReportOnCommitAndRemovesFailedAttemptFil
 		})
 	}
 }
+
+func TestUnitPreparedCompletionRetainsCommittedArtifactWhenEventFlushFails(t *testing.T) {
+	u := taskUnitFixture(t)
+	p := sol95TaskSandbox(t)
+	u.sandbox = p
+	flushFailure := errors.New("post-commit event flush unavailable")
+	u.events = &unitPreparedTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded, flushErr: flushFailure}
+	task := unitTaskRow("atomic-report", coretask.StatusDone)
+	task.Title, task.Attempt, task.Progress, task.Outcome, task.Summary = "月结", 3, 100, "success", "核对完成"
+	content := "# 月结\n\n- 状态：done\n- 进度：100%\n- 尝试：3\n\n结论正文\n"
+	a := sqlmock.AnyArg()
+	id := &generatedTaskID{prefix: "art-"}
+	u.mock.ExpectBegin()
+	u.expectScope(task, coretask.StatusRunning, task.Attempt, "")
+	u.mock.ExpectExec("UPDATE task_steps SET status='done'").WithArgs(0, task.ID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectQuery("SELECT COALESCE.*FROM sessions WHERE id").WithArgs(task.SessionID).
+		WillReturnRows(unitRows("parent", []driver.Value{"main"}))
+	u.mock.ExpectExec("INSERT INTO task_artifacts").WithArgs(id, task.ID, "report-attempt-3.md", a,
+		"text/markdown", len(content), a, "internal", coretask.ArtifactStorageArtifacts).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.expectTaskSave(map[string]driver.Value{"id": task.ID, "attempt": 3, "status": "done", "outcome": "success"}).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.expectTerminalNotice(task, coretask.StatusDone)
+	u.mock.ExpectCommit()
+	u.mock.ExpectQuery("SELECT id FROM workflows w WHERE status='running' AND id<>").
+		WithArgs("").WillReturnRows(unitRows("id"))
+	report := "结论正文"
+	if !u.saveExecution(u.ctx, &task, 0, &report, true) {
+		t.Fatal("durable completion was rejected after a post-commit Flush failure")
+	}
+	if len(u.recorded.items) != 2 || u.recorded.items[0].kind != eventlog.TypeMessageCreated ||
+		u.recorded.items[1].kind != eventlog.TypeTaskUpdated || task.EndMessageID == "" {
+		t.Fatalf("completion receipt/event sequence = %+v / %+v", task, u.recorded.items)
+	}
+	reportPath := filepath.Join(p.Artifacts, "main", "conversations", "owner", "tasks", task.ID, "_internal", id.value+".md")
+	sol95TaskReadFile(t, reportPath, content)
+}

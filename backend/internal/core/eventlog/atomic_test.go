@@ -57,6 +57,46 @@ func TestUnitPreparedEventBatchRejectsEntriesAndRollsBackChange(t *testing.T) {
 	}
 }
 
+func TestUnitPreparedEventBatchRequiresCallbackAndRollsBackCallbackFailure(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "prepared-callback.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(ctx, "eventlog", eventlog.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(db)
+	log := eventlog.New(st)
+	defer log.Close()
+	if _, err := log.AppendPrepared(ctx, nil); err == nil {
+		t.Fatal("nil preparation callback was accepted")
+	}
+	if err := st.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec("CREATE TABLE operations(id TEXT PRIMARY KEY)")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	callbackFailure := errors.New("state preparation failed")
+	if events, err := log.AppendPrepared(ctx, func(tx *sql.Tx) ([]eventlog.Entry, error) {
+		if _, err := tx.Exec("INSERT INTO operations VALUES('rolled-back')"); err != nil {
+			return nil, err
+		}
+		return nil, callbackFailure
+	}); !errors.Is(err, callbackFailure) || len(events) != 0 {
+		t.Fatalf("callback failure result = %+v / %v", events, err)
+	}
+	var count int
+	if err := st.QueryRow(ctx, "SELECT COUNT(*) FROM operations").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("callback mutation survived rollback: %d / %v", count, err)
+	}
+	if events, err := log.Replay(ctx, 0); err != nil || len(events) != 0 {
+		t.Fatalf("callback failure published durable events: %+v / %v", events, err)
+	}
+}
+
 func TestIntegrationEventBatchCommitReplayAndRollback(t *testing.T) {
 	ctx := context.Background()
 	db, err := sqlite.Open(filepath.Join(t.TempDir(), "events.db"))
