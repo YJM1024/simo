@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
 	"strings"
@@ -273,6 +275,20 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	if checkpointCount != 1 || startMessageCount != 1 || runningSteps != 1 {
 		t.Fatalf("dispatch transaction did not persist one start receipt/checkpoint/running step before execution: task=%+v checkpoint=%d message=%d runningSteps=%d",
 			joined, checkpointCount, startMessageCount, runningSteps)
+	}
+	var parentReceiptEvent, parentTerminalEvent int64
+	if err := s.db.QueryRow(s.ctx, `SELECT id FROM events WHERE type=? AND json_extract(payload,'$.id')=?`,
+		eventlog.TypeMessageCreated, completed.EndMessageID).Scan(&parentReceiptEvent); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(s.ctx, `SELECT id FROM events WHERE type=? AND json_extract(payload,'$.id')=?
+		AND json_extract(payload,'$.status')='done' AND json_extract(payload,'$.endMessageId')=? ORDER BY id LIMIT 1`,
+		eventlog.TypeTaskUpdated, completed.ID, completed.EndMessageID).Scan(&parentTerminalEvent); err != nil {
+		t.Fatal(err)
+	}
+	if parentReceiptEvent == 0 || parentTerminalEvent != parentReceiptEvent+1 {
+		t.Fatalf("parent terminal receipt and state event were not appended as one ordered durable batch: receipt=%d terminal=%d",
+			parentReceiptEvent, parentTerminalEvent)
 	}
 	var prerequisiteDoneEvent, dependentReleaseEvent, dependentStartMessageEvent, dependentRunningEvent int64
 	if err := s.db.QueryRow(s.ctx, `SELECT MIN(id) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.status')='done'`,
@@ -672,5 +688,88 @@ func TestIntegrationCancelChainInterruptsOnlyStartedDescendants(t *testing.T) {
 	repeated, ids, changed, err := s.tasks.CancelScope(s.ctx, target.ID, "chain")
 	if err != nil || changed || len(ids) != 0 || repeated.EndMessageID != target.EndMessageID || repeated.UpdatedAt != target.UpdatedAt {
 		t.Fatal(repeated, ids, changed, err)
+	}
+}
+
+func TestIntegrationTerminalEventFailureRollsBackReportAndDoesNotStartDependent(t *testing.T) {
+	entered := make(chan string, 1)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	s := newTaskSite(t, executionFunc(func(ctx context.Context, req coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
+		calls.Add(1)
+		if req.Task.Title == "前置账单" {
+			entered <- req.Task.ExecutorAgentID
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return coretask.ExecutionResult{}, ctx.Err()
+			}
+			return coretask.ExecutionResult{Report: "已核对账单", Summary: "账单核对完成", Steps: 1}, nil
+		}
+		return coretask.ExecutionResult{Report: "下游不应运行", Steps: 1}, nil
+	}))
+	s.tasks.StartDelay = 0
+	owner := s.child("原子完成回执")
+	if _, err := s.sessions.SetExecutorAgent(s.ctx, owner, "simo"); err != nil {
+		t.Fatal(err)
+	}
+	flow, err := s.tasks.CreateWorkflow(s.ctx, coretask.NewWorkflow{SessionID: owner, Title: "账单核对", Tasks: []coretask.NewWorkflowTask{
+		{Key: "source", Title: "前置账单"},
+		{Key: "dependent", Title: "核对下游", DependsOn: []string{"source"}},
+	}})
+	if err != nil || len(flow.Tasks) != 2 {
+		t.Fatalf("workflow admission = %+v / %v", flow, err)
+	}
+	var storedExecutor string
+	if err := s.db.QueryRow(s.ctx, "SELECT executor_agent_id FROM tasks WHERE id=?", flow.Tasks[0].ID).Scan(&storedExecutor); err != nil || storedExecutor != "" {
+		t.Fatalf("session executor override was unexpectedly copied into the legacy task row: %q / %v", storedExecutor, err)
+	}
+	select {
+	case executor := <-entered:
+		if executor != "agent:simo" {
+			t.Fatalf("real executor did not receive the session override: %q", executor)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("source task did not enter its executor")
+	}
+	if err := s.db.Write(s.ctx, func(tx *sql.Tx) error {
+		statement := fmt.Sprintf(`CREATE TRIGGER refuse_source_done_event BEFORE INSERT ON events
+			WHEN NEW.type='task.updated' AND json_extract(NEW.payload,'$.id')='%s' AND json_extract(NEW.payload,'$.status')='done'
+			BEGIN SELECT RAISE(ABORT, 'terminal event unavailable'); END`, flow.Tasks[0].ID)
+		_, err := tx.ExecContext(s.ctx, statement)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	failed := s.awaitTask(flow.Tasks[0].ID, func(task coretask.Task) bool {
+		return task.Status == coretask.StatusFailed && task.EndMessageID != ""
+	})
+	if failed.Attempt != 1 || calls.Load() != 1 || s.number(`SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.status')='done'`,
+		eventlog.TypeTaskUpdated, flow.Tasks[0].ID) != 0 {
+		t.Fatalf("failed atomic completion was replayed or published as success: task=%+v calls=%d", failed, calls.Load())
+	}
+	dependent := s.awaitTask(flow.Tasks[1].ID, func(task coretask.Task) bool { return task.Status == coretask.StatusBlocked })
+	if dependent.Attempt != 1 || dependent.ReportMessageID != "" || calls.Load() != 1 {
+		t.Fatalf("a failed terminal commit dispatched its dependent: %+v calls=%d", dependent, calls.Load())
+	}
+	if artifacts := s.number("SELECT COUNT(*) FROM task_artifacts WHERE task_id=?", flow.Tasks[0].ID); artifacts != 0 {
+		t.Fatalf("rolled-back completion retained artifact metadata: %d", artifacts)
+	}
+	artifactRoot := filepath.Join(filepath.Dir(s.workspace), "artifacts")
+	var files []string
+	if err := filepath.WalkDir(artifactRoot, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			files = append(files, path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("rolled-back completion retained report files: %v", files)
 	}
 }

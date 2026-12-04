@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"slices"
@@ -13,6 +14,42 @@ import (
 	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
 )
+
+type unitPreparedTaskEvents struct {
+	db       *sql.DB
+	recorded *unitTaskEvents
+	flushErr error
+}
+
+func (e *unitPreparedTaskEvents) Append(ctx context.Context, kind string, payload any) (eventlog.Event, error) {
+	return e.recorded.Append(ctx, kind, payload)
+}
+
+func (e *unitPreparedTaskEvents) AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error) {
+	return nil, errors.New("unexpected non-prepared event batch")
+}
+
+func (e *unitPreparedTaskEvents) AppendPrepared(ctx context.Context, prepare func(*sql.Tx) ([]eventlog.Entry, error)) ([]eventlog.Event, error) {
+	tx, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := prepare(tx)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	events := make([]eventlog.Event, len(entries))
+	for index, entry := range entries {
+		payload, _ := entry.Payload.(map[string]any)
+		e.recorded.items = append(e.recorded.items, unitTaskEvent{kind: entry.Type, payload: payload})
+		events[index] = eventlog.Event{ID: int64(index + 1), Type: entry.Type}
+	}
+	return events, e.flushErr
+}
 
 type sol30TracedExecutor struct {
 	taskExecutorProbe
@@ -219,6 +256,41 @@ func TestUnitReportWriteFailureRecordsOwnedAttemptAsFailedWithoutCompletingAgain
 				t.Fatalf("fallback events = %+v", u.recorded.items)
 			}
 		})
+	}
+}
+
+func TestUnitPreparedCompletionTreatsPostCommitFlushErrorAsAcceptedOnce(t *testing.T) {
+	u := taskUnitFixture(t)
+	flushFailure := errors.New("post-commit checkpoint unavailable")
+	u.events = &unitPreparedTaskEvents{
+		db:       u.store.(taskUnitStore).DB,
+		recorded: u.recorded,
+		flushErr: flushFailure,
+	}
+	task := unitTaskRow("work", coretask.StatusDone)
+	task.Progress, task.Outcome, task.Summary, task.FinishedAt = 100, "success", "报告已提交", 42
+	task.Steps = []coretask.Step{{ID: "step", Title: "核对", Status: "done"}}
+	task.Phases = []coretask.Phase{{ID: "phase", Title: "复核", Status: "done"}}
+	report := "持久报告"
+	u.mock.ExpectBegin()
+	u.expectScope(task, coretask.StatusRunning, task.Attempt, "")
+	u.mock.ExpectExec("UPDATE task_steps SET status='done',fail_reason").WithArgs(task.FinishedAt, task.ID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.expectTaskSave(map[string]driver.Value{"id": task.ID, "status": coretask.StatusDone, "attempt": task.Attempt,
+		"progress": 100, "outcome": "success", "summary": "报告已提交", "finished_at": task.FinishedAt,
+	}).WillReturnResult(sqlmock.NewResult(0, 1))
+	u.expectTerminalNotice(task, coretask.StatusDone)
+	u.mock.ExpectCommit()
+	if !u.saveExecution(u.ctx, &task, 0, &report, true) {
+		t.Fatal("a committed completion was rejected after its checkpoint error")
+	}
+	if len(u.recorded.items) != 2 || u.recorded.items[0].kind != eventlog.TypeMessageCreated ||
+		u.recorded.items[0].payload["id"] != task.EndMessageID || u.recorded.items[1].kind != eventlog.TypeTaskUpdated ||
+		u.recorded.items[1].payload["status"] != coretask.StatusDone {
+		t.Fatalf("post-commit completion events were lost or duplicated: %+v", u.recorded.items)
+	}
+	if task.EndMessageID == "" {
+		t.Fatal("accepted completion lost its durable terminal receipt")
 	}
 }
 

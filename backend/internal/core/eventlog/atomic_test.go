@@ -24,6 +24,39 @@ func TestUnitEventBatchRejectsAllEntriesBeforeChangingState(t *testing.T) {
 	}
 }
 
+func TestUnitPreparedEventBatchRejectsEntriesAndRollsBackChange(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "prepared-events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(ctx, "eventlog", eventlog.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(db)
+	log := eventlog.New(st)
+	defer log.Close()
+	if err := st.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec("CREATE TABLE operations(id TEXT PRIMARY KEY)")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := log.AppendPrepared(ctx, func(tx *sql.Tx) ([]eventlog.Entry, error) {
+		if _, err := tx.Exec("INSERT INTO operations VALUES('rolled-back')"); err != nil {
+			return nil, err
+		}
+		return []eventlog.Entry{{Type: "not persisted", Payload: "invalid"}}, nil
+	}); err == nil {
+		t.Fatal("invalid prepared event batch committed")
+	}
+	var count int
+	if err := st.QueryRow(ctx, "SELECT COUNT(*) FROM operations").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("prepared state survived invalid event batch: %d / %v", count, err)
+	}
+}
+
 func TestIntegrationEventBatchCommitReplayAndRollback(t *testing.T) {
 	ctx := context.Background()
 	db, err := sqlite.Open(filepath.Join(t.TempDir(), "events.db"))
@@ -97,5 +130,58 @@ func TestIntegrationEventBatchCommitReplayAndRollback(t *testing.T) {
 	}
 	if err := st.QueryRow(ctx, "SELECT COUNT(*) FROM operations").Scan(&count); err != nil || count != 1 {
 		t.Fatal(count, err)
+	}
+}
+
+func TestIntegrationPreparedEventBatchCommitsGeneratedReceiptBeforePublication(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "prepared-receipt.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(ctx, "eventlog", eventlog.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(db)
+	log := eventlog.New(st)
+	defer log.Close()
+	if err := st.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec("CREATE TABLE receipts(id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	live, stop := log.Subscribe(t.Context())
+	defer stop()
+	events, err := log.AppendPrepared(ctx, func(tx *sql.Tx) ([]eventlog.Entry, error) {
+		if _, err := tx.Exec("INSERT INTO receipts VALUES('receipt-1','done')"); err != nil {
+			return nil, err
+		}
+		var status string
+		if err := tx.QueryRow("SELECT status FROM receipts WHERE id='receipt-1'").Scan(&status); err != nil {
+			return nil, err
+		}
+		return []eventlog.Entry{
+			{Type: eventlog.TypeMessageCreated, Payload: map[string]any{"id": "receipt-1", "status": status}},
+			{Type: eventlog.TypeTaskUpdated, Payload: map[string]any{"id": "task-1", "status": status}},
+		}, nil
+	})
+	if err != nil || len(events) != 2 || events[0].ID >= events[1].ID {
+		t.Fatalf("prepared receipt events = %+v / %v", events, err)
+	}
+	var status string
+	if err := st.QueryRow(ctx, "SELECT status FROM receipts WHERE id='receipt-1'").Scan(&status); err != nil || status != "done" {
+		t.Fatalf("prepared receipt state = %q / %v", status, err)
+	}
+	for i, want := range events {
+		select {
+		case received := <-live:
+			if received.ID != want.ID || received.Type != want.Type {
+				t.Fatalf("publication order[%d] = %+v, want %+v", i, received, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("prepared event %d was not published", want.ID)
+		}
 	}
 }
