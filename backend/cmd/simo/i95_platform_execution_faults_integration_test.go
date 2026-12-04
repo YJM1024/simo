@@ -292,10 +292,56 @@ func TestIntegrationResumedQueuedRetryWaitsForAnUnfinishedDependencyEvenWithFree
 		t.Fatalf("resume admitted a dependent before its predecessor: %+v", still)
 	}
 	close(first.release)
-	second := i95WaitForWorkflowModel(t, calls, flow.Tasks[1].Title)
+	second := i95WaitForWorkflowModelForTask(t, calls, site, flow.ID, flow.Tasks[1].ID, flow.Tasks[1].Title)
 	close(second.release)
 	done := i95AwaitWorkflowDone(t, site, flow.ID)
 	i95AssertOneRetriedTaskReceipt(t, site, done.Tasks[1])
+}
+
+func i95WaitForWorkflowModelForTask(t *testing.T, calls <-chan i95GuardedModelCall, site i95LiveSite,
+	workflowID, taskID, title string) i95GuardedModelCall {
+	t.Helper()
+	select {
+	case call := <-calls:
+		if call.title != title {
+			t.Fatalf("native slot was granted to %q, want %q", call.title, title)
+		}
+		return call
+	case <-time.After(8 * time.Second):
+		var status, waiting, report, end string
+		var attempt, trigger int
+		var started int64
+		taskErr := site.db.QueryRow(t.Context(), `SELECT status,attempt,trigger_count,waiting_reason,report_message_id,end_message_id,started_at
+			FROM tasks WHERE id=?`, taskID).Scan(&status, &attempt, &trigger, &waiting, &report, &end, &started)
+		var starts, ends, dispatches int
+		countErr := site.db.QueryRow(t.Context(), `SELECT count(CASE WHEN text LIKE '任务开始：%' THEN 1 END),
+			count(CASE WHEN text LIKE '任务结束：%' THEN 1 END) FROM messages WHERE task_id=?`, taskID).Scan(&starts, &ends)
+		if err := site.db.QueryRow(t.Context(), `SELECT count(*) FROM runtime_checkpoints WHERE scope='task' AND ref_id=? AND attempt=? AND reason='dispatch'`,
+			taskID, attempt).Scan(&dispatches); countErr == nil {
+			countErr = err
+		}
+		var eventRows []string
+		rows, eventErr := site.db.Query(t.Context(), `SELECT id,type,payload FROM events
+			WHERE json_extract(payload,'$.id')=? OR json_extract(payload,'$.taskId')=? ORDER BY id DESC LIMIT 8`, taskID, taskID)
+		if eventErr == nil {
+			for rows.Next() {
+				var id int64
+				var kind string
+				var payload []byte
+				if err := rows.Scan(&id, &kind, &payload); err != nil {
+					eventRows = append(eventRows, "scan-error="+err.Error())
+					break
+				}
+				eventRows = append(eventRows, fmt.Sprintf("%d:%s:%s", id, kind, payload))
+			}
+			eventErr = rows.Err()
+			rows.Close()
+		}
+		workflow := i95WorkflowHTTP(t, site, workflowID)
+		t.Fatalf("native model did not receive %q; task status=%q attempt=%d trigger=%d waiting=%q startReceipt=%q endReceipt=%q startedAt=%d taskErr=%v receipts=%d/%d dispatch=%d countErr=%v workflow=%+v recentEvents=%v eventErr=%v",
+			title, status, attempt, trigger, waiting, report, end, started, taskErr, starts, ends, dispatches, countErr, workflow.Tasks, eventRows, eventErr)
+		return i95GuardedModelCall{}
+	}
 }
 
 type i95GuardedModelCall struct {

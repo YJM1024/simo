@@ -601,7 +601,7 @@ func TestIntegrationEachDependencyRetriggersOnceWithBothCompletionReceipts(t *te
 			t.Fatal(n)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("second source completed during work but did not cause follow-up")
+		t.Fatalf("second source completed during work but did not cause follow-up: %s", eachDependencyFailureSnapshot(s, follow.ID))
 	}
 	done := s.awaitTask(follow.ID, func(t coretask.Task) bool {
 		return t.Status == "done" && t.Attempt == follow.Attempt+2 && t.EndMessageID != ""
@@ -628,6 +628,52 @@ func TestIntegrationEachDependencyRetriggersOnceWithBothCompletionReceipts(t *te
 		t.Fatal("unexpected repeated dispatch", n)
 	default:
 	}
+}
+
+func eachDependencyFailureSnapshot(s *taskSite, taskID string) string {
+	task, taskErr := s.tasks.Get(s.ctx, taskID)
+	rows, depErr := s.db.Query(s.ctx, `SELECT d.dep_id,t.status FROM task_deps d
+		LEFT JOIN tasks t ON t.id=d.dep_id WHERE d.task_id=? ORDER BY d.dep_id`, taskID)
+	var deps []string
+	if depErr == nil {
+		for rows.Next() {
+			var id string
+			var status sql.NullString
+			if err := rows.Scan(&id, &status); err != nil {
+				deps = append(deps, "scan-error="+err.Error())
+				break
+			}
+			deps = append(deps, fmt.Sprintf("%s:%s", id, status.String))
+		}
+		depErr = rows.Err()
+		rows.Close()
+	}
+	var starts, ends, dispatch int
+	countsErr := s.db.QueryRow(s.ctx, `SELECT count(CASE WHEN text LIKE '任务开始：%' THEN 1 END),
+		count(CASE WHEN text LIKE '任务结束：%' THEN 1 END) FROM messages WHERE task_id=?`, taskID).Scan(&starts, &ends)
+	if err := s.db.QueryRow(s.ctx, `SELECT count(*) FROM runtime_checkpoints WHERE scope='task' AND ref_id=? AND attempt=? AND reason='dispatch'`,
+		taskID, task.Attempt).Scan(&dispatch); countsErr == nil {
+		countsErr = err
+	}
+	events, eventErr := s.db.Query(s.ctx, `SELECT id,type,payload FROM events
+		WHERE json_extract(payload,'$.id')=? OR json_extract(payload,'$.taskId')=? ORDER BY id DESC LIMIT 8`, taskID, taskID)
+	var recent []string
+	if eventErr == nil {
+		for events.Next() {
+			var id int64
+			var kind string
+			var payload []byte
+			if err := events.Scan(&id, &kind, &payload); err != nil {
+				recent = append(recent, "scan-error="+err.Error())
+				break
+			}
+			recent = append(recent, fmt.Sprintf("%d:%s:%s", id, kind, payload))
+		}
+		eventErr = events.Err()
+		events.Close()
+	}
+	return fmt.Sprintf("task=%+v getErr=%v deps=%v depErr=%v receipts(start=%d end=%d) dispatchCheckpoints=%d countErr=%v events=%v eventErr=%v",
+		task, taskErr, deps, depErr, starts, ends, dispatch, countsErr, recent, eventErr)
 }
 func TestIntegrationCancelChainInterruptsOnlyStartedDescendants(t *testing.T) {
 	rootA, rootB, follow := make(chan struct{}), make(chan struct{}), make(chan struct{})
