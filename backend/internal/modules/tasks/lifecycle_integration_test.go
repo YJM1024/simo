@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,6 +58,12 @@ func newTaskSiteWithProvider(t *testing.T, executor coretask.Executor, provider 
 
 func newTaskSiteWithDatabase(t *testing.T, executor coretask.Executor, provider llm.Provider, open func(string) (*sqlite.DB, error)) *taskSite {
 	t.Helper()
+	return newTaskSiteWithDatabaseAndLog(t, executor, provider, open, platformlog.Discard())
+}
+
+func newTaskSiteWithDatabaseAndLog(t *testing.T, executor coretask.Executor, provider llm.Provider,
+	open func(string) (*sqlite.DB, error), logger *slog.Logger) *taskSite {
+	t.Helper()
 	ctx := context.Background()
 	dir, err := os.MkdirTemp("", "simo-p2-")
 	if err != nil {
@@ -82,7 +89,6 @@ func newTaskSiteWithDatabase(t *testing.T, executor coretask.Executor, provider 
 	if err != nil {
 		t.Fatal(err)
 	}
-	logger := platformlog.Discard()
 	tm := tasks.New(st, events, logger, sandbox)
 	sm := sessions.New(st, logger, sessions.Options{Tasks: tm, Workspace: sandbox})
 	cm := chat.New(st, events, provider, tm, nil, sandbox, logger, chat.Options{MockMode: true, Sessions: sm, Spec: sm})

@@ -491,9 +491,10 @@ func TestUnitLoadDispatchStepsFallsBackWhenTraceRowsAreMalformed(t *testing.T) {
 }
 
 func TestUnitFailedQueuedDispatchWritesTerminalReceiptAndRejectsStaleOwner(t *testing.T) {
-	for _, scenario := range []string{"checkpoint unavailable", "claim already changed"} {
+	for _, scenario := range []string{"checkpoint unavailable", "claim already changed", "failure receipt unavailable"} {
 		t.Run(scenario, func(t *testing.T) {
 			u := taskUnitFixture(t)
+			receiptErr := errors.New("failure receipt storage unavailable")
 			task := unitTaskRow("failed-start", coretask.StatusFailed)
 			task.FailReason, task.Summary, task.Outcome = "读取任务续跑记录失败，任务未执行", "读取任务续跑记录失败，任务未执行", "failed"
 			task.FinishedAt, task.UpdatedAt = 20, 20
@@ -517,17 +518,29 @@ func TestUnitFailedQueuedDispatchWritesTerminalReceiptAndRejectsStaleOwner(t *te
 				u.mock.ExpectExec("UPDATE tasks SET end_message_id").
 					WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.Attempt, coretask.StatusFailed).
 					WillReturnResult(sqlmock.NewResult(0, 1))
-				u.mock.ExpectExec("INSERT INTO messages").
-					WithArgs(sqlmock.AnyArg(), task.SessionID, sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.WorkflowID, sqlmock.AnyArg()).
-					WillReturnResult(sqlmock.NewResult(1, 1))
-				u.mock.ExpectCommit()
-				u.mock.ExpectQuery("SELECT id FROM workflows").WithArgs("").WillReturnRows(unitRows("id"))
+				receipt := u.mock.ExpectExec("INSERT INTO messages").
+					WithArgs(sqlmock.AnyArg(), task.SessionID, sqlmock.AnyArg(), sqlmock.AnyArg(), task.ID, task.WorkflowID, sqlmock.AnyArg())
+				if scenario == "failure receipt unavailable" {
+					receipt.WillReturnError(receiptErr)
+					u.mock.ExpectRollback()
+				} else {
+					receipt.WillReturnResult(sqlmock.NewResult(1, 1))
+					u.mock.ExpectCommit()
+					u.mock.ExpectQuery("SELECT id FROM workflows").WithArgs("").WillReturnRows(unitRows("id"))
+				}
 			}
 
 			err := u.failQueuedTaskStartDispatch(u.ctx, &task, 10)
 			if scenario == "claim already changed" {
 				if !errors.Is(err, errTaskStartClaimLost) || task.EndMessageID != "" || len(u.recorded.items) != 0 {
 					t.Fatalf("cancel/retry owner must win without stale failure receipt: task=%+v err=%v entries=%+v", task, err, u.recorded.items)
+				}
+				return
+			}
+			if scenario == "failure receipt unavailable" {
+				if !errors.Is(err, receiptErr) || task.EndMessageID != "" || len(u.recorded.items) != 0 {
+					t.Fatalf("failure receipt error must roll back without publishing a terminal result: task=%+v err=%v entries=%+v",
+						task, err, u.recorded.items)
 				}
 				return
 			}
