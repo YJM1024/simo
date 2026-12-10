@@ -111,6 +111,58 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+it('后台会话实时未读提示在慢树响应前出现，并由服务端已读游标挡住迟到帧', async () => {
+  const oldTree = deferred<api.SessionListPayload>()
+  const oldUnreadTree = deferred<api.SessionListPayload>()
+  const read = deferred<{ position: { at: number; order: number } }>()
+  const message = { at: at + 10, order: 2 }
+  await openApp()
+  const main = socket('main')
+  vi.mocked(api.listSessions).mockReturnValueOnce(oldTree.promise)
+  fireEvent.click(screen.getByRole('button', { name: '刷新会话' }))
+  act(() => main.onEvent?.({ type: 'session_unread', id: 'child', data: { position: message } }))
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+  act(() => main.onEvent?.({ type: 'session_unread', id: 'main', data: { position: message } }))
+  expect(within(row('main')).queryByLabelText('未读')).toBeNull()
+
+  await act(async () => oldTree.resolve({ tree: data.tree, notModified: false }))
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+  const beforeRead = structuredClone(data.tree)
+  beforeRead[0].children![0].hasUnread = true
+  vi.mocked(api.listSessions).mockReturnValueOnce(oldUnreadTree.promise)
+  fireEvent.click(screen.getByRole('button', { name: '刷新会话' }))
+  vi.mocked(api.markSessionRead).mockImplementation((id) => id === 'child' ? read.promise : Promise.resolve())
+  await select('child')
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+  await act(async () => read.resolve({ position: message }))
+  expect(within(row('child')).queryByLabelText('未读')).toBeNull()
+  await act(async () => oldUnreadTree.resolve({ tree: beforeRead, notModified: false }))
+  expect(within(row('child')).queryByLabelText('未读')).toBeNull()
+  await select('main')
+  const reopened = socket('main')
+  act(() => reopened.onEvent?.({ type: 'session_unread', id: 'child', data: { position: message } }))
+  expect(within(row('child')).queryByLabelText('未读')).toBeNull()
+  act(() => reopened.onEvent?.({ type: 'session_unread', id: 'child', data: { position: { ...message, order: 3 } } }))
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+  act(() => reopened.onEvent?.({ type: 'session_read', id: 'child', data: { position: message } }))
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+})
+
+it('切走后尚未送达的标读成功回执不能覆盖同一毫秒后来写入的未读消息', async () => {
+  const read = deferred<{ position: { at: number; order: number } }>()
+  const first = { at: at + 10, order: 2 }
+  await openApp()
+  act(() => socket('main').onEvent?.({ type: 'session_unread', id: 'child', data: { position: first } }))
+  vi.mocked(api.markSessionRead).mockImplementation(id => id === 'child' ? read.promise : Promise.resolve())
+  await select('child')
+  expect(api.markSessionRead).toHaveBeenCalledWith('child')
+  await select('main')
+  act(() => socket('main').onEvent?.({ type: 'session_unread', id: 'child', data: { position: { ...first, order: 3 } } }))
+  await act(async () => read.resolve({ position: first }))
+  expect(row('main')).toHaveAttribute('aria-current', 'page')
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+})
+
 it('按标题搜索可重试、去重，未读点跟随进入会话和实时会话树，旧查询无法覆盖新词', async () => {
   const child = data.tree[0].children![0]
   child.hasUnread = true

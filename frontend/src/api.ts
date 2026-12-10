@@ -268,11 +268,10 @@ export function connectEvents(sessionId: string, handlers: {
         if (eventId !== undefined) handlers.onCursor?.(eventId)
         const data = frame.data as (WsDelta & { seq?: number; message?: unknown }) | null
         if (frame.type === 'reply.delta') { if (data && typeof data.id === 'string' && typeof data.delta === 'string') handlers.onDelta(data); return }
-        // 已读/未读广播载荷是 { sessionId } 而不是 { id }：用 sessionId 透传，供上层刷新列表。
-        // session_unread 不区分会话（含当前会话以外的会话），由上层合并刷新。
+        // Read notifications also carry a position on current servers, without changing session scope.
         if (frame.type === 'session_read' || frame.type === 'session_unread') {
-          const sessionId = (data as { sessionId?: unknown } | null)?.sessionId
-          if (typeof sessionId === 'string') handlers.onEvent?.({ type: frame.type, id: sessionId })
+          const update = frame.data as Record<string, unknown> | null
+          if (typeof update?.sessionId === 'string') handlers.onEvent?.({ type: frame.type, id: update.sessionId, data: update })
           return
         }
         if (frame.type === 'error') {

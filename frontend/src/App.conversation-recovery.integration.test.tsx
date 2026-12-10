@@ -18,6 +18,63 @@ beforeEach(() => {
   useSnapshot(snapshot, () => tasks)
 })
 
+it('真树旧快照尚未送达时，后台帧即时显示目标会话未读点且后续同步已读', async () => {
+  const first = { at: at + 20, order: 3 }
+  const next = { ...first, order: 4 }
+  let shouldHold = false
+  let treeBlocked = false
+  let deliverOldTree!: () => void
+  const oldTreeReady = new Promise<void>(resolve => { deliverOldTree = resolve })
+  server.use(
+    http.get('/api/sessions/tree', async () => {
+      if (shouldHold && !treeBlocked) {
+        treeBlocked = true
+        const oldTree = structuredClone(snapshot.tree)
+        oldTree[0].title = '已收到旧快照的主会话'
+        await oldTreeReady
+        return HttpResponse.json({ tree: oldTree })
+      }
+      return HttpResponse.json({ tree: snapshot.tree })
+    }),
+    http.post(`${scoped}/read`, ({params}) => {
+      if (params.owner === 'child') {
+        snapshot.tree[0].children![0].hasUnread = false
+        return HttpResponse.json({ hasUnread: false, position: first })
+      }
+      return new HttpResponse(null, { status: 204 })
+    }),
+  )
+  await launch()
+  shouldHold = true
+  fireEvent.click(sidebar().getByRole('button', { name: '刷新会话' }))
+  try {
+    await waitFor(() => expect(treeBlocked).toBe(true))
+    snapshot.tree[0].children![0].hasUnread = true
+    frame('session_unread', { sessionId: 'child', position: first })
+    expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+    expect(within(row('main')).queryByLabelText('未读')).toBeNull()
+  } finally {
+    deliverOldTree()
+  }
+  await sidebar().findByText('已收到旧快照的主会话')
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+  fireEvent.click(row('child'))
+  await waitFor(() => expect(within(row('child')).queryByLabelText('未读')).toBeNull())
+  fireEvent.click(row('main'))
+  await waitFor(() => expect(row('main')).toHaveAttribute('aria-current', 'page'))
+  frame('session_unread', { sessionId: 'child', position: first })
+  expect(within(row('child')).queryByLabelText('未读')).toBeNull()
+  snapshot.tree[0].children![0].hasUnread = true
+  frame('session_unread', { sessionId: 'child', position: next })
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+  frame('session_read', { sessionId: 'child', position: first })
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+  snapshot.tree[0].children![0].hasUnread = false
+  frame('session_read', { sessionId: 'child', position: next })
+  expect(within(row('child')).queryByLabelText('未读')).toBeNull()
+  expect(row('main')).toHaveAttribute('aria-current', 'page')
+})
+
 it('旧会话树不能覆盖本页新草稿的选中态、输入和首条消息', async () => {
   const id = 'held-tree-draft'
   const message = '草稿在会话树同步后仍提交到原会话'

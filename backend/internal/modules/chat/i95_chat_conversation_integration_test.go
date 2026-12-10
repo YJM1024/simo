@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -504,14 +505,12 @@ func TestIntegrationI95ConversationWebSocketResumesAfterLastFrameAndResolvesLega
 	_, acknowledged := i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
 	type frame struct {
 		ID   int64          `json:"id"`
 		Type string         `json:"type"`
 		Data map[string]any `json:"data"`
 	}
-	connect := func(since int64) *websocket.Conn {
+	connect := func(ctx context.Context, since int64) *websocket.Conn {
 		t.Helper()
 		sock, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/api/ws?sessionId="+owner+"&since="+strconv.FormatInt(since, 10), nil)
 		if err != nil {
@@ -520,7 +519,7 @@ func TestIntegrationI95ConversationWebSocketResumesAfterLastFrameAndResolvesLega
 		t.Cleanup(func() { _ = sock.CloseNow() })
 		return sock
 	}
-	read := func(sock *websocket.Conn) frame {
+	read := func(ctx context.Context, sock *websocket.Conn) frame {
 		t.Helper()
 		var got frame
 		if err := wsjson.Read(ctx, sock, &got); err != nil {
@@ -528,15 +527,17 @@ func TestIntegrationI95ConversationWebSocketResumesAfterLastFrameAndResolvesLega
 		}
 		return got
 	}
-	first := connect(0)
+	firstCtx, cancelFirst := context.WithTimeout(t.Context(), 5*time.Second)
+	first := connect(firstCtx, 0)
 	var last int64
 	for last == 0 {
-		got := read(first)
+		got := read(firstCtx, first)
 		if got.Type == eventlog.TypeMessageCreated && got.Data["id"] == acknowledged {
 			last = got.ID
 		}
 	}
 	_ = first.CloseNow()
+	cancelFirst()
 	send := func(scope, text string) string {
 		t.Helper()
 		receipt := fiveHTTP(t, mux, "POST", "/api/chat", map[string]any{"sessionId": scope, "text": text}, 202)
@@ -555,9 +556,17 @@ func TestIntegrationI95ConversationWebSocketResumesAfterLastFrameAndResolvesLega
 		i95ChatExec(t, m, `UPDATE events SET payload=json_set(json_remove(payload,'$.id','$.sessionId','$.at','$.sequence'),'$.messageId',?)
 			WHERE type=? AND json_extract(payload,'$.id')=?`, id, eventlog.TypeMessageCreated, id)
 	}
-	if _, err := m.events.Append(ctx, eventlog.TypeMessageDelta, map[string]any{"messageId": "historical-purged-message", "delta": "Former transcript"}); err != nil {
-		t.Fatal(err)
+	appendFixtureEvent := func(kind string, payload any) eventlog.Event {
+		t.Helper()
+		opCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		row, err := m.events.Append(opCtx, kind, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row
 	}
+	appendFixtureEvent(eventlog.TypeMessageDelta, map[string]any{"messageId": "historical-purged-message", "delta": "Former transcript"})
 	badFrames := map[int64]bool{}
 	for _, imported := range []struct {
 		kind string
@@ -567,21 +576,23 @@ func TestIntegrationI95ConversationWebSocketResumesAfterLastFrameAndResolvesLega
 		{eventlog.TypeMessageDelta, []string{"Former transcript segment"}},
 		{eventlog.TypeStatus, "legacy opaque status"},
 	} {
-		row, err := m.events.Append(ctx, imported.kind, imported.data)
-		if err != nil {
-			t.Fatal(err)
-		}
+		row := appendFixtureEvent(imported.kind, imported.data)
 		badFrames[row.ID] = true
 	}
 	terminal := send(owner, "Review the second missed report")
 	var at, sequence int64
-	if err := m.store.QueryRow(ctx, "SELECT at,sequence FROM messages WHERE id=? AND session_id=?", note, owner).Scan(&at, &sequence); err != nil {
+	queryCtx, cancelQuery := context.WithTimeout(t.Context(), 5*time.Second)
+	if err := m.store.QueryRow(queryCtx, "SELECT at,sequence FROM messages WHERE id=? AND session_id=?", note, owner).Scan(&at, &sequence); err != nil {
+		cancelQuery()
 		t.Fatal(err)
 	}
-	second := connect(last)
+	cancelQuery()
+	secondCtx, cancelSecond := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelSecond()
+	second := connect(secondCtx, last)
 	var notes int
 	for {
-		got := read(second)
+		got := read(secondCtx, second)
 		if got.Type == "hello" {
 			continue
 		}
@@ -1022,16 +1033,29 @@ func TestIntegrationI95ConversationLiveUnreadHintRecoversFromUnreadableCursor(t 
 	}
 	awaitChatTest(t, observed.seen, "live message is persisted even when its unread marker cannot be computed")
 	i95ChatExec(t, m, "ALTER TABLE temporarily_unavailable_read_cursors RENAME TO session_read_cursors")
-	i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
-	if hint := read(unread); hint.Data["sessionId"] != owner {
+	positionOf := func(messageID string) map[string]any {
+		t.Helper()
+		var at, order int64
+		if err := m.store.QueryRow(t.Context(), "SELECT at, rowid FROM messages WHERE session_id=? AND id=?", owner, messageID).Scan(&at, &order); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"at": float64(at), "order": float64(order)}
+	}
+	_, second := i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
+	secondPosition := positionOf(second)
+	if hint := read(unread); hint.Data["sessionId"] != owner || !reflect.DeepEqual(hint.Data["position"], secondPosition) {
 		t.Fatal(hint)
 	}
-	fiveHTTP(t, mux, "POST", "/api/sessions/"+owner+"/read", nil, 200)
-	if readback := read(eventlog.TypeSessionRead); readback.Data["sessionId"] != owner {
+	readReceipt := fiveHTTP(t, mux, "POST", "/api/sessions/"+owner+"/read", nil, 200)
+	if !reflect.DeepEqual(readReceipt["position"], secondPosition) {
+		t.Fatalf("read acknowledgement must identify the consumed durable message: %v", readReceipt)
+	}
+	if readback := read(eventlog.TypeSessionRead); readback.Data["sessionId"] != owner ||
+		!reflect.DeepEqual(readback.Data["position"], secondPosition) {
 		t.Fatal(readback)
 	}
-	i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
-	if hint := read(unread); hint.Data["sessionId"] != owner {
+	_, third := i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
+	if hint := read(unread); hint.Data["sessionId"] != owner || !reflect.DeepEqual(hint.Data["position"], positionOf(third)) {
 		t.Fatal(hint)
 	}
 	list := fiveHTTP(t, mux, "GET", "/api/sessions?q=Live+read+marker", nil, 200)

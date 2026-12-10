@@ -142,15 +142,32 @@ function dedupeSessions(list: Session[]): Session[] {
   })
 }
 
-/** 本地清除单个会话的未读标记（服务端已读成功后的即时反馈）；刷新页面时仍以后端 hasUnread 为准。 */
-function clearUnread(roots: Session[], id: string): Session[] {
+type UnreadPosition = { at: number; order: number }
+type UnreadMark = { revision: number; hasUnread: boolean }
+type UnreadHistory = { unread?: UnreadPosition; read?: UnreadPosition; unreadRevision?: number }
+
+function unreadPosition(payload: unknown): UnreadPosition | undefined {
+  if (!payload || typeof payload !== 'object' || !('position' in payload)) return
+  const position = payload.position
+  if (!position || typeof position !== 'object' || !('at' in position) || !('order' in position)) return
+  const { at, order } = position
+  if (typeof at === 'number' && typeof order === 'number' && Number.isSafeInteger(at) && Number.isSafeInteger(order) && order > 0) {
+    return { at, order }
+  }
+}
+
+function compareUnreadPosition(left: UnreadPosition, right: UnreadPosition): number {
+  return left.at - right.at || left.order - right.order
+}
+
+function applyUnreadMarks(roots: Session[], marks: ReadonlyMap<string, UnreadMark>): Session[] {
   let changed = false
   const next = roots.map((session) => {
-    const children = session.children ? clearUnread(session.children, id) : session.children
-    const cleared = session.id === id && session.hasUnread === true ? { ...session, hasUnread: false } : session
-    const merged = children !== session.children ? { ...cleared, children } : cleared
-    if (merged !== session) changed = true
-    return merged
+    const children = session.children ? applyUnreadMarks(session.children, marks) : session.children
+    const hasUnread = marks.get(session.id)?.hasUnread ?? session.hasUnread
+    if (children === session.children && hasUnread === session.hasUnread) return session
+    changed = true
+    return { ...session, children, hasUnread }
   })
   return changed ? next : roots
 }
@@ -186,6 +203,9 @@ export default function App(): React.ReactNode {
   const pendingSessions = useRef(new Map<string, { session: Session; firstSendRead?: number }>())
   const storedSessionIds = useRef(new Set<string>())
   const sessionTreeRead = useRef(0)
+  const unreadRevision = useRef(0)
+  const unreadHistory = useRef(new Map<string, UnreadHistory>())
+  const [unreadMarks, setUnreadMarks] = useState(new Map<string, UnreadMark>())
   const sessionCreation = useRef(0)
   const sessionSelection = useRef(0)
   const [sessionsLoading, setSessionsLoading] = useState(true)
@@ -404,8 +424,42 @@ export default function App(): React.ReactNode {
     refreshStatsQuietly()
   }, [refreshStatsQuietly])
 
+  const showSessionUnread = useCallback((sessionId: string, hasUnread: boolean, revision: number, onlyHint = false): void => {
+    setUnreadMarks(current => {
+      if (onlyHint && current.get(sessionId)?.hasUnread !== true) return current
+      return new Map(current).set(sessionId, { revision, hasUnread })
+    })
+  }, [])
+
+  const receiveUnread = useCallback((sessionId: string, position: UnreadPosition | undefined): void => {
+    const history = unreadHistory.current.get(sessionId) ?? {}
+    if (position && ((history.read && compareUnreadPosition(position, history.read) <= 0) ||
+      (history.unread && compareUnreadPosition(position, history.unread) <= 0))) return
+    const revision = ++unreadRevision.current
+    unreadHistory.current.set(sessionId, { ...history, unread: position, unreadRevision: revision })
+    if (position && activeIdRef.current !== sessionId) showSessionUnread(sessionId, true, revision)
+  }, [showSessionUnread])
+
+  const receiveRead = useCallback((sessionId: string, position: UnreadPosition | undefined, requestRevision?: number): void => {
+    const history = unreadHistory.current.get(sessionId) ?? {}
+    if (position) {
+      if (history.read && compareUnreadPosition(position, history.read) < 0) return
+      unreadHistory.current.set(sessionId, { ...history, read: position })
+      if (history.unread && compareUnreadPosition(position, history.unread) < 0) return
+    }
+    // The read frame can clear a known unread message it covers. Without a
+    // position, only a local acknowledgement without any newer hint can clear.
+    if (requestRevision === undefined) {
+      if (!position || !history.unread) return
+    } else if ((!position || !history.unread) && (history.unreadRevision ?? 0) > requestRevision) {
+      return
+    }
+    showSessionUnread(sessionId, false, ++unreadRevision.current, requestRevision === undefined)
+  }, [showSessionUnread])
+
   const loadSessions = useCallback(async (): Promise<void> => {
     const read = ++sessionTreeRead.current
+    const markRevision = unreadRevision.current
     setSessionsLoading(true)
     setSessionsError('')
     try {
@@ -423,6 +477,11 @@ export default function App(): React.ReactNode {
         }
       }
       const local = Array.from(pendingSessions.current.values(), pending => pending.session).reverse()
+      // Only a snapshot requested after a realtime change can replace that change.
+      setUnreadMarks(current => {
+        const pending = [...current].filter(([, mark]) => mark.revision > markRevision)
+        return pending.length === current.size ? current : new Map(pending)
+      })
       setSessions([...local, ...roots])
       setSessionCount(flat.length)
       const restoring = restoringActiveRef.current
@@ -469,13 +528,14 @@ export default function App(): React.ReactNode {
 
   const markRead = useCallback(async (sessionId: string): Promise<void> => {
     lastMarkReadRef.current = { sessionId, at: Date.now() }
+    const requestRevision = unreadRevision.current
     try {
-      await markSessionRead(sessionId)
-      setSessions((current) => clearUnread(current, sessionId))
+      const receipt = await markSessionRead(sessionId)
+      receiveRead(sessionId, unreadPosition(receipt), requestRevision)
     } catch (err) {
       if (activeIdRef.current === sessionId) setOpError(`标记已读失败：${err instanceof Error ? err.message : '请稍后重试'}`)
     }
-  }, [])
+  }, [receiveRead])
 
   const loadMessages = useCallback(async (sessionId: string): Promise<void> => {
     const sequence = ++messageLoadSequence.current
@@ -1264,9 +1324,14 @@ export default function App(): React.ReactNode {
           }
           return
         }
-        if (type === 'session_read') { void loadSessions(); return }
-        // 未读广播可能连续到达（一个会话一条）：合并 300ms 刷新一次，且不动当前会话/搜索词
+        if (type === 'session_read') {
+          receiveRead(id, unreadPosition(data))
+          void loadSessions()
+          return
+        }
+        // Project committed hints immediately and coalesce the authoritative tree refresh.
         if (type === 'session_unread') {
+          receiveUnread(id, unreadPosition(data))
           if (unreadTimer.current !== null) window.clearTimeout(unreadTimer.current)
           unreadTimer.current = window.setTimeout(() => {
             unreadTimer.current = null
@@ -1345,7 +1410,7 @@ export default function App(): React.ReactNode {
       if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current)
       if (unreadTimer.current !== null) { window.clearTimeout(unreadTimer.current); unreadTimer.current = null }
     }
-  }, [activeId, applyTaskEvent, captureRightRefresh, loadMessages, loadSessions, refreshSessions, refreshTasksSoon, scheduleStatsRefresh])
+  }, [activeId, applyTaskEvent, captureRightRefresh, loadMessages, loadSessions, receiveRead, receiveUnread, refreshSessions, refreshTasksSoon, scheduleStatsRefresh])
 
   // 组件卸载时清掉统计节流窗口，避免定时器回调落在已卸载的组件上。
   useEffect(() => () => {
@@ -1685,13 +1750,13 @@ export default function App(): React.ReactNode {
   const flatAll = useMemo(() => flattenTree(sessions), [sessions])
   // 搜索决定显示哪些行，读点来自同一份会话树。迟到的标题搜索响应不应复活刚清除的未读点。
   const sidebarSessions = useMemo(() => {
-    if (!searchResults) return sessions
+    if (!searchResults) return unreadMarks.size ? applyUnreadMarks(sessions, unreadMarks) : sessions
     const live = new Map(flatAll.map((session) => [session.id, session.hasUnread]))
     return searchResults.map((session) => {
-      const hasUnread = live.get(session.id)
+      const hasUnread = unreadMarks.get(session.id)?.hasUnread ?? live.get(session.id)
       return hasUnread === undefined || hasUnread === session.hasUnread ? session : { ...session, hasUnread }
     })
-  }, [searchResults, sessions, flatAll])
+  }, [searchResults, sessions, flatAll, unreadMarks])
   const activeMeta = flatAll.find((session) => session.id === activeId) ?? null
   // PRD-TASK-005：父层右栏「含 N 个子会话」的展开列表。数量以投影为准，这里只补标题与 id。
   const childSessions = useMemo(

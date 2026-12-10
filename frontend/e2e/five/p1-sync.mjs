@@ -75,7 +75,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
   peer.setDefaultTimeout(5000)
   other.setDefaultTimeout(5000)
 
-  async function unreadCycle(label, crossTab, verify) {
+  async function unreadCycle(label) {
     // A separate source session starts the work. Neither the sender nor either observing tab has visited B.
     // Watching a reply finish after leaving B is insufficient: its assistant row may already be read.
     await select(other, second)
@@ -103,11 +103,9 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     assert.equal(await active(other, second).count(), 1)
     assert.equal(await unread(page, first).count(), 0, 'The unrelated foreground session should stay read')
     await snapshot('后台工作会话出现未读-' + label)
-    const reader = crossTab ? peer : page
-    await row(reader, background).waitFor()
-    const readWrite = verify==='cursor' ? reader.waitForResponse(response=>response.request().method()==='POST' && new URL(response.url()).pathname==='/api/sessions/'+background+'/read') : null
+    await row(peer, background).waitFor()
     const at = Date.now()
-    await select(reader, background)
+    await select(peer, background)
     await active(page, background).waitFor({ timeout: 500 })
     await unread(page, background).waitFor({ state: 'hidden', timeout: 500 })
     const readMs = Date.now() - at
@@ -115,22 +113,11 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       .filter({ hasText: /任务开始|任务结束/ }).first()
     await workMessage.waitFor()
     const observed = (await workMessage.innerText()).slice(0, 170)
-    let cursor
-    if(readWrite) {
-      assert.equal((await readWrite).status(),200)
-      const id=await workMessage.getAttribute('data-message-id')
-      const archive=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
-      try {
-        cursor=archive.prepare(`SELECT c.last_read_at AS readAt,m.at AS messageAt,c.last_read_message_id AS lastID
-          FROM session_read_cursors c JOIN messages m ON m.session_id=c.session_id WHERE c.session_id=? AND m.id=?`).get(background,id)
-      } finally { archive.close() }
-      assert(cursor?.lastID && cursor.readAt>=cursor.messageAt)
-    }
     await page.reload()
     await row(page, background).waitFor()
     assert.equal(await unread(page, background).count(), 0, 'The new child should remain read after reload')
     await snapshot('刷新后未读点仍已清除-'+label)
-    return { message: label, foreground: first, source: second, background, readMs, observed, cursor }
+    return { message: label, foreground: first, source: second, background, readMs, observed }
   }
 
   try {
@@ -416,8 +403,124 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       await snapshot('进入和刷新均保持同一会话已读')
       return {second,first,markedMs,clearMs}
     } })
-    await check({ id: 'AC-SYNC-004-02', title: '另一标签阅读后，本页未读点同步清除，刷新仍清除', scope: 'partial', run: () => unreadCycle(marker('后台未读消息二'), true) })
-    await check({ id: 'AC-SYNC-004-03', title: '点击后台未读会话后核对真实读游标前进到消息时间，刷新不反弹', scope: 'full', run: () => unreadCycle(marker('后台未读消息三'), false, 'cursor') })
+    await check({ id: 'AC-SYNC-004-02', title: '另一标签阅读后，本页未读点同步清除，刷新仍清除', scope: 'partial', run: () => unreadCycle(marker('后台未读消息二')) })
+    await check({ id: 'AC-SYNC-004-03', title: '进入后台会话标读同一条持久消息，刷新保持已读并显示随后到达的新消息', scope: 'full', run: async () => {
+      const background = await newSession(page, marker('你好，准备未读游标验收。'))
+      for (const tab of [page,peer,other]) await select(tab,first)
+      await row(page,background).waitFor()
+      assert.equal(await unread(page,background).count(),0)
+
+      async function visibleReply(text) {
+        const response=await page.request.post(baseURL+'/api/chat',{data:{sessionId:background,text}})
+        assert.equal(response.status(),202)
+        const {messageId}=await response.json()
+        assert(messageId,'The real chat request should return a durable user message ID')
+        const deadline=Date.now()+30000
+        while(Date.now()<deadline) {
+          const result=await page.request.get(baseURL+'/api/messages',{params:{sessionId:background,limit:50},timeout:Math.max(1,deadline-Date.now())})
+          assert.equal(result.status(),200)
+          const {messages}=await result.json()
+          const sent=messages.find(message=>message.id===messageId)
+          const agent=sent && messages.find(message=>message.role==='agent' && message.status==='done' &&
+            message.sessionId===background && message.sequence>sent.sequence && message.text.trim())
+          if(agent) return {userId:messageId,id:agent.id,at:agent.at}
+          await new Promise(resolve=>setTimeout(resolve,Math.min(100,Math.max(0,deadline-Date.now()))))
+        }
+        throw new Error('The real background reply must finish under the exact session and after its accepted user message: '+messageId)
+      }
+
+      function readState(target) {
+        const database=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+        try {
+          const message=database.prepare('SELECT id,at,rowid AS position FROM messages WHERE session_id=? AND id=? AND role=? AND internal=0').get(background,target.id,'agent')
+          const cursor=database.prepare(`SELECT last_read_message_id AS id,last_read_at AS at,updated_at AS committedAt,
+            (SELECT rowid FROM messages WHERE id=last_read_message_id) AS position FROM session_read_cursors WHERE session_id=?`).get(background)
+          assert.equal(message?.at,target.at,'The exact public history message must match its persisted creation time')
+          return {message,cursor}
+        } finally { database.close() }
+      }
+      async function treeUnread() {
+        const response=await page.request.get(baseURL+'/api/sessions/tree')
+        assert.equal(response.status(),200)
+        const {sessions}=await response.json()
+        const exact=sessions.find(session=>session.id===background)
+        assert(exact,'The real session tree should include the exact session')
+        return {hasUnread:exact.hasUnread===true,observedAt:Date.now()}
+      }
+      const covers=(cursor,message)=>Boolean(cursor?.id) &&
+        (cursor.at>message.at || (cursor.at===message.at && cursor.position>=message.position))
+      const target=await visibleReply(marker('你好，请给后台会话留一句已读验收用的问候。'))
+      await unread(page,background).waitFor({timeout:5000})
+      assert.equal(await unread(page,background).count(),1)
+      assert.equal(await active(page,first).count(),1)
+      const before={...readState(target),tree:await treeUnread()}
+      assert.equal(before.tree.hasUnread,true)
+      assert(!covers(before.cursor,before.message),'The durable cursor must still precede the exact unread target')
+      await snapshot('读游标验收：进入前的真实未读点')
+
+      const readResponse=page.waitForResponse(response=>response.request().method()==='POST' &&
+        new URL(response.url()).pathname==='/api/sessions/'+background+'/read',{timeout:5000})
+      await page.evaluate(id=>{
+        const target=document.querySelector('.session-row[data-session-id="'+id+'"]')
+        const dots=()=>target.parentElement.querySelectorAll('.session-row[data-session-id="'+id+'"] .session-unread').length
+        const trace={clickedAt:null,marks:[]}
+        window.cursorAcceptance=trace
+        const observer=new MutationObserver(()=>{
+          const value=dots()
+          if(trace.clickedAt!==null && trace.marks.at(-1)?.dots!==value) trace.marks.push({at:Date.now(),dots:value})
+        })
+        document.addEventListener('click',function onRead(event){
+          if(!event.isTrusted || event.target.closest('.session-row')?.dataset.sessionId!==id) return
+          document.removeEventListener('click',onRead,true)
+          trace.clickedAt=Date.now()
+          trace.marks.push({at:trace.clickedAt,dots:dots()})
+          setTimeout(()=>observer.disconnect(),500)
+        },true)
+        observer.observe(document.body,{childList:true,subtree:true,attributes:true})
+      },background)
+      const [response]=await Promise.all([readResponse,select(page,background)])
+      const readResponseAt=Date.now()
+      assert.equal(response.status(),200)
+      const receipt=await response.json()
+      assert.deepEqual({ok:receipt.ok,sessionId:receipt.sessionId,hasUnread:receipt.hasUnread},{ok:true,sessionId:background,hasUnread:false})
+      if(receipt.position) assert.deepEqual(receipt.position,{at:before.message.at,order:before.message.position})
+      await page.waitForFunction(()=>window.cursorAcceptance.clickedAt!==null && Date.now()>=window.cursorAcceptance.clickedAt+500)
+      const readWindow=await page.evaluate(()=>{
+        const {clickedAt,marks}=window.cursorAcceptance
+        return {clickedAt,marks,sampledAt:Date.now(),dotsAtDeadline:marks.filter(mark=>mark.at<=clickedAt+500).at(-1)?.dots}
+      })
+      assert.equal(readWindow.marks[0]?.dots,1,'There must be one marker at the trusted activation')
+      assert.equal(readWindow.dotsAtDeadline,0,'There must be zero markers 500 ms after the trusted activation')
+      const clearMs=readWindow.marks.find(mark=>mark.dots===0).at-readWindow.clickedAt
+      assert(clearMs>=0 && clearMs<=500)
+      const after={...readState(target),tree:await treeUnread()}
+      assert.equal(after.tree.hasUnread,false)
+      assert(covers(after.cursor,after.message),'The durable cursor must cover the same message identified before clicking')
+      assert.equal(after.cursor.id,target.id,'A completed single reply is the last visible message at the first explicit read')
+      await page.locator('.conversation-scroll .from-agent[data-message-id="'+target.id+'"]').waitFor()
+      assert.equal(await unread(page,background).count(),0)
+      await page.reload()
+      await row(page,background).waitFor()
+      assert.equal(await unread(page,background).count(),0)
+      const reloaded={...readState(target),tree:await treeUnread()}
+      assert.equal(reloaded.tree.hasUnread,false)
+      assert.equal(reloaded.cursor.id,target.id)
+      assert.equal(reloaded.cursor.at,target.at)
+      await snapshot('同一回复标读后刷新仍为零个未读点')
+
+      for (const tab of [page,peer,other]) await select(tab,first)
+      const later=await visibleReply(marker('你好，这是已读后另外到达的一句问候。'))
+      assert.notEqual(later.id,target.id)
+      const newUnread={...readState(later),tree:await treeUnread()}
+      assert.equal(newUnread.tree.hasUnread,true)
+      assert.equal(newUnread.cursor.id,target.id)
+      assert(!covers(newUnread.cursor,newUnread.message),'A distinct newer message must remain beyond the existing read cursor')
+      await unread(page,background).waitFor({timeout:5000})
+      assert.equal(await unread(page,background).count(),1)
+      await snapshot('同一会话收到独立新消息，保留一个未读点')
+      return {background,target,before,after,reloaded,later,newUnread,clearMs,readWindow,
+        readRequestAt:response.request().timing().startTime,readResponseAt,readStatus:response.status(),readPosition:receipt.position}
+    } })
 
     await check({ id: 'AC-CONV-007-01', title: '从实际派生的会话加载上级历史，另一标签同步显示同一条来源消息且没有重复', scope: 'partial', run: async () => {
       await select(page, first)

@@ -174,11 +174,12 @@ func TestUnitSol95UnreadHubDebouncesAndRecoversAfterRead(t *testing.T) {
 	other <- wsEnvelope{Type: "sentinel-2"}
 	primaryID := hub.register(primary)
 	hub.register(other)
-	if hub.broadcast("") || !hub.broadcast("older") || hub.broadcast("older") {
+	position := messagePosition{At: 42, Order: 1}
+	if hub.broadcast("", position) || !hub.broadcast("older", position) || hub.broadcast("older", position) {
 		t.Fatal("invalid/duplicate unread notification was not suppressed")
 	}
 	now = now.Add(unreadBroadcastWindow)
-	if !hub.broadcast("own") || len(primary) != 2 || len(other) != 2 {
+	if !hub.broadcast("own", position) || len(primary) != 2 || len(other) != 2 {
 		t.Fatal("slow connections blocked notifications")
 	}
 	if _, ok := hub.lastSent["older"]; ok {
@@ -191,12 +192,12 @@ func TestUnitSol95UnreadHubDebouncesAndRecoversAfterRead(t *testing.T) {
 		}
 	}
 
-	query := "SELECT EXISTS.*FROM messages m"
+	query := "SELECT m.at, m.rowid FROM messages m"
 	f.sql.ExpectQuery(query).WithArgs("failed", "own", RoleAgent).WillReturnError(errors.New("lookup failed"))
 	f.sql.ExpectQuery(query).WithArgs("seen", "own", RoleAgent).
-		WillReturnRows(sqlmock.NewRows([]string{"unread"}).AddRow(false))
+		WillReturnRows(sqlmock.NewRows([]string{"at", "rowid"}))
 	f.sql.ExpectQuery(query).WithArgs("new", "own", RoleAgent).
-		WillReturnRows(sqlmock.NewRows([]string{"unread"}).AddRow(true))
+		WillReturnRows(sqlmock.NewRows([]string{"at", "rowid"}).AddRow(42, 2))
 	in := make(chan eventlog.Event, 10)
 	for _, ev := range []eventlog.Event{
 		scriptedMessageEvent(eventlog.TypeTaskUpdated, `{}`),
@@ -214,12 +215,15 @@ func TestUnitSol95UnreadHubDebouncesAndRecoversAfterRead(t *testing.T) {
 	close(in)
 	f.m.eventWG.Add(1)
 	f.m.consumeUnreadEvents(in)
-	if len(primary) != 1 || (<-primary).Data.(sessionUnreadEvent).SessionID != "own" {
-		t.Fatal("reading during debounce did not allow next unread update")
+	if len(primary) != 1 {
+		t.Fatalf("reading during debounce did not allow exactly one new update, got %d", len(primary))
+	}
+	if got := (<-primary).Data.(sessionUnreadEvent); got.SessionID != "own" || got.Position != (messagePosition{At: 42, Order: 2}) {
+		t.Fatalf("unread hint does not identify the persisted position: %+v", got)
 	}
 	hub.unregister(primaryID)
 	now = now.Add(unreadBroadcastWindow)
-	hub.broadcast("own")
+	hub.broadcast("own", position)
 	if len(primary) != 0 {
 		t.Fatal("disconnected client received unread notification")
 	}
