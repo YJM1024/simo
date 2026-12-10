@@ -2787,6 +2787,9 @@ func (m *Module) triggerConvAttemptWithEvents(ctx context.Context, observed core
 	}
 	task.UpdatedAt = time.Now().UnixMilli()
 	entry := eventlog.Entry{Type: eventlog.TypeTaskUpdated, Payload: m.taskEventV2(ctx, task, changed)}
+	if m.executor != nil && task.WorkflowID == "" {
+		ctx = eventlog.WithSynchronousCommit(ctx)
+	}
 	_, err := events.AppendWith(ctx, []eventlog.Entry{entry}, func(tx *sql.Tx) error {
 		current, err := scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", observed.ID))
 		if err != nil {

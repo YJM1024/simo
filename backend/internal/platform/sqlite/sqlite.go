@@ -2,7 +2,7 @@
 //
 // 它不知道任何业务表，只负责：
 //  1. 打开数据库（modernc.org/sqlite，纯 Go，无 cgo）；
-//  2. 单写者：所有写必须经 Write()，内部串行化；
+//  2. 单写者：普通事务和同步提交共用同一内部串行写锁；
 //  3. 迁移：按模块命名空间记录在 migration_version(module, version)；
 //  4. Flush()：M1 三屏障检查点最小版，写后 checkpoint WAL，事件先落库再推送。
 package sqlite
@@ -10,6 +10,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -255,8 +256,18 @@ func (d *DB) ensureMeta(ctx context.Context) error {
 // Path 返回数据库绝对路径。
 func (d *DB) Path() string { return d.path }
 
-// Write 是唯一写入口：串行执行 fn 并在同一事务提交。
+// Write 串行执行 fn 并在同一事务提交。
 func (d *DB) Write(ctx context.Context, fn func(*sql.Tx) error) error {
+	return d.write(ctx, fn, false)
+}
+
+// WriteSynchronous commits to the WAL with SQLite synchronous=FULL before returning.
+// It shares the ordinary writer lease and restores the connection's previous mode.
+func (d *DB) WriteSynchronous(ctx context.Context, fn func(*sql.Tx) error) error {
+	return d.write(ctx, fn, true)
+}
+
+func (d *DB) write(ctx context.Context, fn func(*sql.Tx) error, synchronous bool) error {
 	if d == nil || d.db == nil {
 		return errors.New("数据库未打开")
 	}
@@ -266,7 +277,31 @@ func (d *DB) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	tx, err := d.db.BeginTx(ctx, nil)
+	begin := d.db.BeginTx
+	if synchronous {
+		conn, err := d.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		const full = 2 // SQLite PRAGMA synchronous assigns 2 to FULL and 3 to EXTRA.
+		var mode int
+		if err := conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&mode); err != nil {
+			return err
+		}
+		if mode < full {
+			if _, err := conn.ExecContext(ctx, "PRAGMA synchronous=FULL"); err != nil {
+				return err
+			}
+			defer func() {
+				if _, err := conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA synchronous="+strconv.Itoa(mode)); err != nil {
+					_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+				}
+			}()
+		}
+		begin = conn.BeginTx
+	}
+	tx, err := begin(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("开启事务失败: %w", err)
 	}

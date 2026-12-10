@@ -52,6 +52,11 @@ func newTaskSite(t *testing.T, executor coretask.Executor) *taskSite {
 }
 func newTaskSiteWithProvider(t *testing.T, executor coretask.Executor, provider llm.Provider) *taskSite {
 	t.Helper()
+	return newTaskSiteWithDatabase(t, executor, provider, sqlite.Open)
+}
+
+func newTaskSiteWithDatabase(t *testing.T, executor coretask.Executor, provider llm.Provider, open func(string) (*sqlite.DB, error)) *taskSite {
+	t.Helper()
 	ctx := context.Background()
 	dir, err := os.MkdirTemp("", "simo-p2-")
 	if err != nil {
@@ -62,7 +67,7 @@ func newTaskSiteWithProvider(t *testing.T, executor coretask.Executor, provider 
 			t.Error(err)
 		}
 	})
-	db, err := sqlite.Open(filepath.Join(dir, "simo.db"))
+	db, err := open(filepath.Join(dir, "simo.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

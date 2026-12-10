@@ -292,6 +292,77 @@ func TestUnitDatabaseWriterHoldsExclusiveGateAndFlushesOnlyAtExplicitBarrier(t *
 	}
 }
 
+func TestUnitDatabaseSynchronousWriterPreservesConnectionSettings(t *testing.T) {
+	fault := errors.New("cannot update connection")
+	for _, test := range []struct {
+		name  string
+		mode  int
+		fault string
+	}{
+		{name: "normal mode is restored", mode: 1},
+		{name: "stronger mode is preserved", mode: 3},
+		{name: "mode read failure", fault: "read"},
+		{name: "mode change failure", mode: 1, fault: "set"},
+		{name: "failed reset cannot invalidate a committed transaction", mode: 1, fault: "restore"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			raw, mock := sol95SQLMock(t)
+			db := &DB{db: raw}
+			read := mock.ExpectQuery("PRAGMA synchronous")
+			if test.fault == "read" {
+				read.WillReturnError(fault)
+			} else {
+				read.WillReturnRows(sqlmock.NewRows([]string{"synchronous"}).AddRow(test.mode))
+				if test.mode < 2 {
+					set := mock.ExpectExec("PRAGMA synchronous=FULL")
+					if test.fault == "set" {
+						set.WillReturnError(fault)
+					} else {
+						set.WillReturnResult(sqlmock.NewResult(0, 0))
+					}
+				}
+			}
+			written := test.fault == "" || test.fault == "restore"
+			if written {
+				mock.ExpectBegin()
+				mock.ExpectExec("UPDATE receipt SET status").WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
+				if test.mode < 2 {
+					restore := mock.ExpectExec("PRAGMA synchronous=1")
+					if test.fault == "restore" {
+						restore.WillReturnError(fault)
+						mock.ExpectClose()
+					} else {
+						restore.WillReturnResult(sqlmock.NewResult(0, 0))
+					}
+				}
+			}
+			called := false
+			err := db.WriteSynchronous(t.Context(), func(tx *sql.Tx) error {
+				called = true
+				if db.writeMu.TryLock() {
+					db.writeMu.Unlock()
+					t.Error("synchronous transaction bypassed the existing write lock")
+				}
+				_, err := tx.Exec("UPDATE receipt SET status='done'")
+				return err
+			})
+			if called != written || written && err != nil || !written && !errors.Is(err, fault) {
+				t.Fatalf("callback called=%v, err=%v", called, err)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	raw, _ := sol95SQLMock(t)
+	if err := (&DB{db: raw}).WriteSynchronous(ctx, func(*sql.Tx) error {
+		t.Fatal("canceled connection acquisition ran a transaction")
+		return nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled connection acquisition returned %v", err)
+	}
+}
+
 func TestUnitDatabaseTransactionAndReadFaultsReachCaller(t *testing.T) {
 	for _, stage := range []string{"begin", "callback", "commit", "flush", "ping", "version"} {
 		t.Run(stage, func(t *testing.T) {

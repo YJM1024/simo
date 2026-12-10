@@ -105,6 +105,9 @@ func (m *Module) beginQueuedTaskDispatchMode(ctx context.Context, observed *core
 	}
 
 	batched := m.events.(batchTaskEvents)
+	if candidate.WorkflowID == "" && candidate.TriggerCount > 0 {
+		ctx = eventlog.WithSynchronousCommit(ctx)
+	}
 	written, err := batched.AppendWith(ctx, entries, func(tx *sql.Tx) error {
 		current, err := scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", observed.ID))
 		if err != nil {

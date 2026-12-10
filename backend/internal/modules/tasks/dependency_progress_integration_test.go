@@ -3,19 +3,81 @@ package tasks_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"simo/internal/core/eventlog"
-	coretask "simo/internal/core/task"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	sqliteDriver "modernc.org/sqlite"
+	"simo/internal/core/eventlog"
+	coretask "simo/internal/core/task"
+	"simo/internal/platform/sqlite"
 )
 
 func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisite(t *testing.T) {
+	testAnyDependencyStart(t, nil)
+}
+
+func TestIntegrationAnyDependencyStartsWithin500msWithSlowCheckpoint(t *testing.T) {
+	testAnyDependencyStart(t, &slowTaskCheckpoint{})
+}
+
+type slowTaskCheckpoint struct {
+	dsn    string
+	active atomic.Bool
+	calls  atomic.Int32
+}
+
+func (s *slowTaskCheckpoint) open(path string) (*sqlite.DB, error) {
+	return sqlite.OpenWithConnector(path, func(_, dsn string) (*sql.DB, error) {
+		s.dsn = dsn
+		return sql.OpenDB(s), nil
+	})
+}
+
+func (s *slowTaskCheckpoint) Driver() driver.Driver { return &sqliteDriver.Driver{} }
+
+type taskSQLiteConnection interface {
+	driver.Conn
+	driver.ConnBeginTx
+	driver.ExecerContext
+	driver.QueryerContext
+}
+
+func (s *slowTaskCheckpoint) Connect(context.Context) (driver.Conn, error) {
+	connection, err := s.Driver().Open(s.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return &slowTaskCheckpointConnection{taskSQLiteConnection: connection.(taskSQLiteConnection), probe: s}, nil
+}
+
+type slowTaskCheckpointConnection struct {
+	taskSQLiteConnection
+	probe *slowTaskCheckpoint
+}
+
+func (c *slowTaskCheckpointConnection) ExecContext(ctx context.Context, sql string, args []driver.NamedValue) (driver.Result, error) {
+	if c.probe.active.Load() && sql == "PRAGMA wal_checkpoint(PASSIVE)" {
+		c.probe.calls.Add(1)
+		timer := time.NewTimer(225 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return c.taskSQLiteConnection.ExecContext(ctx, sql, args)
+}
+
+func testAnyDependencyStart(t *testing.T, checkpoint *slowTaskCheckpoint) {
+	t.Helper()
 	gates := map[string]chan struct{}{
 		"前置甲": make(chan struct{}),
 		"前置乙": make(chan struct{}),
@@ -28,7 +90,7 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	rootStarted := make(chan startedTask, len(gates))
 	joinedStarted := make(chan time.Time, 2)
 	joinedRelease := make(chan struct{})
-	s := newTaskSite(t, executionFunc(func(ctx context.Context, req coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
+	executor := executionFunc(func(ctx context.Context, req coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
 		if gate, ok := gates[req.Task.Title]; ok {
 			rootStarted <- startedTask{title: req.Task.Title, at: time.Now()}
 			select {
@@ -45,7 +107,12 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 			}
 		}
 		return coretask.ExecutionResult{Report: "完成", Steps: 1}, nil
-	}))
+	})
+	open := sqlite.Open
+	if checkpoint != nil {
+		open = checkpoint.open
+	}
+	s := newTaskSiteWithDatabase(t, executor, nil, open)
 	type eventObservation struct {
 		event      eventlog.Event
 		receivedAt time.Time
@@ -260,6 +327,10 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 	default:
 	}
 
+	if checkpoint != nil {
+		checkpoint.active.Store(true)
+		defer checkpoint.active.Store(false)
+	}
 	gateReleasedAt := time.Now()
 	close(gates["前置甲"])
 	completed = s.awaitTask(batch.Tasks[0].ID, func(task coretask.Task) bool {
@@ -300,6 +371,21 @@ func TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisit
 		t.Fatalf("any release state=%+v predecessor=%+v durableDelay=%s executorCallbackAt=%s callbackDelay=%s gateReleasedAt=%s completedObservedAt=%s",
 			joined, completed, delay, callbackAt.Format(time.RFC3339Nano), callbackDelay,
 			gateReleasedAt.Format(time.RFC3339Nano), completedObservedAt.Format(time.RFC3339Nano))
+	}
+	if checkpoint != nil {
+		checkpoint.active.Store(false)
+		if calls := checkpoint.calls.Load(); calls != 0 {
+			t.Fatalf("dependency execution still waited for %d whole-database checkpoints", calls)
+		}
+		checkpoint.active.Store(true)
+		if err := s.db.Flush(s.ctx); err != nil {
+			t.Fatal(err)
+		}
+		checkpoint.active.Store(false)
+		if calls := checkpoint.calls.Load(); calls != 1 {
+			t.Fatalf("checkpoint probe observed %d explicit checkpoints, want one", calls)
+		}
+		t.Log("no whole-database checkpoint before executor; explicit checkpoint still uses the real SQLite driver")
 	}
 	var checkpointCount, startMessageCount, runningSteps int
 	if err := s.db.QueryRow(s.ctx, `SELECT COUNT(*) FROM runtime_checkpoints WHERE scope='task' AND ref_id=? AND attempt=? AND reason='dispatch'`,

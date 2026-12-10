@@ -235,6 +235,14 @@ type eventStorage interface {
 	QueryRow(context.Context, string, ...any) *sql.Row
 }
 
+type synchronousCommitKey struct{}
+
+// WithSynchronousCommit synchronizes the event transaction at COMMIT. When
+// the storage supports it, publishing can proceed without a whole-database checkpoint.
+func WithSynchronousCommit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, synchronousCommitKey{}, true)
+}
+
 // New 创建事件日志器。
 func New(st *store.Store) *Logger {
 	l := &Logger{
@@ -264,7 +272,7 @@ func (l *Logger) Append(ctx context.Context, typ string, payload any) (Event, er
 
 // AppendWith commits the described state change and its public events together.
 // A post-commit checkpoint error returns the durable events so the caller can
-// finish an accepted operation. Subscribers receive only checkpointed events.
+// finish an accepted operation. Subscribers receive only synchronized events.
 func (l *Logger) AppendWith(ctx context.Context, entries []Entry, change func(*sql.Tx) error) ([]Event, error) {
 	payloads, err := marshalEntries(entries)
 	if err != nil {
@@ -310,7 +318,13 @@ func (l *Logger) appendPrepared(ctx context.Context, prepare func(*sql.Tx) ([]En
 	var events []Event
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if err := l.store.Write(ctx, func(tx *sql.Tx) error {
+	write, flush := l.store.Write, true
+	if durable, ok := l.store.(interface {
+		WriteSynchronous(context.Context, func(*sql.Tx) error) error
+	}); ok && ctx.Value(synchronousCommitKey{}) == true {
+		write, flush = durable.WriteSynchronous, false
+	}
+	if err := write(ctx, func(tx *sql.Tx) error {
 		if change != nil {
 			if err := change(tx); err != nil {
 				return err
@@ -338,8 +352,10 @@ func (l *Logger) appendPrepared(ctx context.Context, prepare func(*sql.Tx) ([]En
 	}); err != nil {
 		return nil, err
 	}
-	if err := l.store.Flush(ctx); err != nil {
-		return events, err
+	if flush {
+		if err := l.store.Flush(ctx); err != nil {
+			return events, err
+		}
 	}
 	for _, ev := range events {
 		l.broker.Publish(ev)

@@ -28,6 +28,11 @@ func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 	return s.db.Write(ctx, fn)
 }
 
+// WriteSynchronous returns after SQLite synchronizes the committing WAL transaction.
+func (s *Store) WriteSynchronous(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.db.WriteSynchronous(ctx, fn)
+}
+
 // Query 执行只读查询。
 func (s *Store) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	return s.db.Query(ctx, query, args...)

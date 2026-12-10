@@ -19,6 +19,17 @@ type sol95EventStorage struct {
 	checkpoint func(context.Context) error
 }
 
+type synchronousEventStorage struct {
+	sol95EventStorage
+	afterWrite func()
+}
+
+func (s synchronousEventStorage) WriteSynchronous(ctx context.Context, change func(*sql.Tx) error) error {
+	err := s.Write(ctx, change)
+	s.afterWrite()
+	return err
+}
+
 func (s sol95EventStorage) Write(ctx context.Context, change func(*sql.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -67,6 +78,51 @@ func sol95NoPublishedEvent(t *testing.T, stream <-chan Event) {
 	case got := <-stream:
 		t.Fatalf("published before durability barrier: %+v", got)
 	default:
+	}
+}
+
+func TestUnitSynchronousEventBatchPublishesOnlyAfterACommittedWrite(t *testing.T) {
+	log, mock := sol95Events(t, func(context.Context) error {
+		t.Fatal("synchronous commit ran a second durability barrier")
+		return nil
+	})
+	live, cancel := log.Subscribe(nil)
+	defer cancel()
+	writes := 0
+	log.store = synchronousEventStorage{log.store.(sol95EventStorage), func() {
+		sol95NoPublishedEvent(t, live)
+		writes++
+	}}
+	log.now = func() int64 { return 81 }
+	ctx := WithSynchronousCommit(t.Context())
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO events").WithArgs(81, TypeTaskUpdated, `"blocked"`).WillReturnResult(sqlmock.NewResult(11, 1))
+	fault := errors.New("cannot commit")
+	mock.ExpectCommit().WillReturnError(fault)
+	if events, err := log.AppendWith(ctx, []Entry{{Type: TypeTaskUpdated, Payload: "blocked"}}, nil); events != nil || !errors.Is(err, fault) {
+		t.Fatalf("uncommitted batch = %v, %v", events, err)
+	}
+	sol95NoPublishedEvent(t, live)
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO events").WithArgs(81, TypeTaskUpdated, `"queued"`).WillReturnResult(sqlmock.NewResult(11, 1))
+	mock.ExpectExec("INSERT INTO events").WithArgs(81, TypeTaskUpdated, `"running"`).WillReturnResult(sqlmock.NewResult(12, 1))
+	mock.ExpectCommit()
+	batch, err := log.AppendWith(ctx, []Entry{
+		{Type: TypeTaskUpdated, Payload: "queued"},
+		{Type: TypeTaskUpdated, Payload: "running"},
+	}, nil)
+	if err != nil || len(batch) != 2 || writes != 2 {
+		t.Fatalf("synchronous batch = %v, writes=%d, err=%v", batch, writes, err)
+	}
+	for _, want := range batch {
+		select {
+		case got := <-live:
+			if got.ID != want.ID || string(got.Payload) != string(want.Payload) {
+				t.Fatalf("published out of order: %+v instead of %+v", got, want)
+			}
+		default:
+			t.Fatalf("missing committed event %d", want.ID)
+		}
 	}
 }
 

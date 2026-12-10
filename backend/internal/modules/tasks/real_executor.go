@@ -204,6 +204,9 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 		task.Steps[i].Status = "done"
 	}
 	task.UpdatedAt = clock.NowUnixMilli()
+	if task.WorkflowID == "" {
+		ctx = eventlog.WithSynchronousCommit(ctx)
+	}
 	if !m.saveExecutionWithQueueWake(ctx, &task, 0, &result.Report, true, false) {
 		return
 	}
