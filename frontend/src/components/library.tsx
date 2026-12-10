@@ -1,7 +1,7 @@
 import { getMetrics, request } from '../api'
 import { MobileFiles, SessionFiles, UploadButton } from './SessionFiles'
 import type { UploadedAttachment } from '../fileApi'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { RefObject } from 'react'
 import type { Artifact, Card, DeliverableGroup, Message, Session, StatsBucket, Task, TaskCounts, TaskDetailPayload, TaskFile, TaskGraphPayload, TaskView } from '../types'
@@ -108,6 +108,26 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
   const [draft, setDraft] = useState('')
   // 展开/折叠沿用既有树的交互语义：默认全展开，折叠只影响后代行，不改变选中态和数据。
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  const renameInputState = useRef<{
+    focused: boolean
+    selection?: [start: number, end: number, direction: 'forward' | 'backward' | 'none']
+  }>({ focused: true })
+  const renameInputRef = useCallback((input: HTMLInputElement | null) => {
+    if (!input) return
+    const state = renameInputState.current
+    if (state.focused) {
+      input.focus()
+      if (state.selection) input.setSelectionRange(...state.selection)
+    }
+    // 会话树可能把编辑行移到另一个父节点。卸载前保存同一次编辑的焦点和选区。
+    return () => {
+      state.focused = document.activeElement === input
+      const { selectionStart, selectionEnd, selectionDirection } = input
+      if (state.focused && selectionStart !== null && selectionEnd !== null) {
+        state.selection = [selectionStart, selectionEnd, selectionDirection ?? 'none']
+      }
+    }
+  }, [])
 
   async function commit(id: string): Promise<void> {
     const value = draft.trim()
@@ -142,7 +162,11 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
       aria-current={activeId === session.id ? 'page' : undefined}
       data-depth={depth}
       style={depth > 0 ? { paddingLeft: `calc(var(--sp-8) + ${depth * 16}px)` } : undefined}
-      onDoubleClick={() => { setEditing(session.id); setDraft(session.title) }}
+      onDoubleClick={() => {
+        if (editing !== session.id) renameInputState.current = { focused: true }
+        setEditing(session.id)
+        setDraft(session.title)
+      }}
       onClick={() => onSelect(session.id)}
       role="button"
       tabIndex={0}
@@ -161,9 +185,8 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
       ) : <span className="session-toggle-spacer" aria-hidden="true" />}
       <span className="session-dot" aria-hidden="true" />
       {editing === session.id ? (
-        // 树同步可能把正在编辑的会话移到父节点下，输入框重新挂载后继续接收键盘输入。
         <input
-          autoFocus
+          ref={renameInputRef}
           className="session-rename"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}

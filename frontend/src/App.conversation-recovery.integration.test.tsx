@@ -229,8 +229,11 @@ it('新会话物化后同步到真实父节点，原地编辑的标题仍可用�
   await within(row(id)).findByRole('button', { name: '会话操作' })
 
   fireEvent.doubleClick(within(row(id)).getByText('新会话'))
-  const originalEditor = within(row(id)).getByRole('textbox', { name: '重命名会话' })
+  const originalEditor = within(row(id)).getByRole<HTMLInputElement>('textbox', { name: '重命名会话' })
   fireEvent.change(originalEditor, { target: { value: title } })
+  await user.keyboard('{Control>}a{/Control}')
+  expect(originalEditor.selectionStart).toBe(0)
+  expect(originalEditor.selectionEnd).toBe(title.length)
   frame('session_read', { sessionId: id })
   await waitFor(() => expect(row(id)).toHaveAttribute('data-depth', '1'))
   expect(originalEditor).not.toBeInTheDocument()
@@ -238,24 +241,26 @@ it('新会话物化后同步到真实父节点，原地编辑的标题仍可用�
   expect(currentEditor).toHaveValue(title)
   expect(currentEditor).toHaveFocus()
 
+  const replacement = 'Workbench verified'
+  await user.keyboard(replacement)
   await user.keyboard('{Enter}')
-  expect(await within(row(id)).findByText(title)).toBeVisible()
-  expect(snapshot.renameBodies).toEqual([{ id, title }])
+  expect(await within(row(id)).findByText(replacement)).toBeVisible()
+  expect(snapshot.renameBodies).toEqual([{ id, title: replacement }])
   expect(row(id)).toHaveAttribute('aria-current', 'page')
 
-  await user.dblClick(within(row(id)).getByText(title))
+  await user.dblClick(within(row(id)).getByText(replacement))
   fireEvent.change(within(row(id)).getByRole('textbox', { name: '重命名会话' }), { target: { value: '取消编辑' } })
   await user.keyboard('{Escape}')
-  expect(within(row(id)).getByText(title)).toBeVisible()
-  expect(snapshot.renameBodies).toEqual([{ id, title }])
+  expect(within(row(id)).getByText(replacement)).toBeVisible()
+  expect(snapshot.renameBodies).toEqual([{ id, title: replacement }])
 
-  await user.dblClick(within(row(id)).getByText(title))
+  await user.dblClick(within(row(id)).getByText(replacement))
   const blurTitle = '工作台复核'
   fireEvent.change(within(row(id)).getByRole('textbox', { name: '重命名会话' }), { target: { value: blurTitle } })
   await user.click(within(row('main')).getByText('主会话', { exact: true }))
   expect(await within(row(id)).findByText(blurTitle)).toBeVisible()
   expect(row('main')).toHaveAttribute('aria-current', 'page')
-  expect(snapshot.renameBodies).toEqual([{ id, title }, { id, title: blurTitle }])
+  expect(snapshot.renameBodies).toEqual([{ id, title: replacement }, { id, title: blurTitle }])
 })
 
 it('后台未读帧合并刷新树和统计，统计失败保留旧计数并在下一窗口恢复', async () => {
