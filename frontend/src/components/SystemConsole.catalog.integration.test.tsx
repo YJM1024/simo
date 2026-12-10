@@ -115,3 +115,44 @@ it('retries a failed scan with the selected scope, search and capability type in
   expect(requests.slice(firstScan + 1, secondScan).sort()).toEqual(reconciledReads)
   expect(requests.slice(secondScan + 1).sort()).toEqual(reconciledReads)
 })
+
+it('keeps the later connection check feedback after an earlier scan returns', async () => {
+  let finishScan!: () => void
+  const pendingScan = new Promise<void>(resolve => { finishScan = resolve })
+  let current = { id: 'acceptance-echo', name: echo.name, transport: 'stdio', enabled: true, available: false, toolCount: 0 }
+  const calls: string[] = []
+  server.use(
+    http.get('/api/capabilities', () => HttpResponse.json({ capabilities: [echo] })),
+    http.post('/api/capabilities/refresh', async () => {
+      calls.push('scan requested')
+      await pendingScan
+      calls.push('scan returned')
+      return HttpResponse.json({ capabilities: [echo] })
+    }),
+    http.get('/api/approvals', () => HttpResponse.json({ approvals: [] })),
+    http.get('/api/capabilities/mcp', () => HttpResponse.json({ servers: [current] })),
+    http.post('/api/capabilities/mcp/acceptance-echo/check', () => {
+      calls.push('check returned')
+      current = { ...current, available: true, toolCount: 1 }
+      return HttpResponse.json({ server: current })
+    }),
+  )
+
+  render(<ToolsCapabilities />)
+  await screen.findByText('stdio · 0 个工具')
+  fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
+  try {
+    await waitFor(() => expect(calls).toEqual(['scan requested']))
+    fireEvent.click(screen.getByRole('button', { name: '检查连接' }))
+    expect(await screen.findByText('连接检查已完成')).toBeVisible()
+    expect(await screen.findByText('stdio · 1 个工具')).toBeVisible()
+  } finally {
+    finishScan()
+  }
+
+  expect(await screen.findByRole('button', { name: '刷新能力目录' })).toBeEnabled()
+  expect(calls).toEqual(['scan requested', 'check returned', 'scan returned'])
+  expect(screen.getByText('连接检查已完成')).toBeVisible()
+  expect(screen.queryByText('能力清单已从本机服务刷新')).toBeNull()
+  expect(screen.getByText('stdio · 1 个工具')).toBeVisible()
+})

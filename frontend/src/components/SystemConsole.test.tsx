@@ -217,6 +217,29 @@ it('inspects capability schemas and uses the local MCP connector actions', async
   await waitFor(()=>expect(api.request).toHaveBeenCalledWith('/api/capabilities/mcp/echo',expect.objectContaining({method:'PUT',body:'{"enabled":true}'})))
 })
 
+it('keeps a later connection error when an earlier scan succeeds and reloads the catalog', async () => {
+  const service = { id: 'echo', name: 'Echo MCP', transport: 'stdio', enabled: true, available: true, toolCount: 1 }
+  let finishScan!: (value: { capabilities: typeof cap[] }) => void
+  const scan = new Promise<{ capabilities: typeof cap[] }>(resolve => { finishScan = resolve })
+  const defaultRequest = api.request.getMockImplementation()!
+  api.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/api/capabilities/refresh') return scan
+    if (path === '/api/capabilities/mcp') return { servers: [service] }
+    if (path === '/api/capabilities/mcp/echo/check') throw new Error('MCP connection check failed')
+    return defaultRequest(path, init)
+  })
+
+  render(<ToolsCapabilities />)
+  await screen.findByText('Echo MCP')
+  fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
+  fireEvent.click(screen.getByRole('button', { name: '检查连接' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('MCP connection check failed')
+  await act(async () => { finishScan({ capabilities: [cap] }) })
+  expect(await screen.findByText('联网搜索')).toBeVisible()
+  expect(screen.getByRole('alert')).toHaveTextContent('MCP connection check failed')
+  expect(screen.queryByText('能力清单已从本机服务刷新')).toBeNull()
+})
+
 it('lists and decides real pending approvals for the selected session', async () => {
   api.request.mockImplementation(async(path:string,init?:RequestInit)=>{
     if(path==='/api/capabilities')return {capabilities:[]}
@@ -627,11 +650,11 @@ it('keeps capability, detail, MCP, approval, and run failures recoverable', asyn
   fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('refresh failed')
   fireEvent.click(screen.getByRole('button', { name: '刷新能力目录' }))
-  expect(await screen.findByRole('status')).toHaveTextContent('能力清单已从本机服务刷新')
+  expect(await screen.findByText('能力清单已从本机服务刷新', { selector: '[role=status]' })).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: '检查连接' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('MCP handshake failed')
   fireEvent.click(screen.getByRole('button', { name: '检查连接' }))
-  expect(await screen.findByRole('status')).toHaveTextContent('连接检查已完成')
+  expect(await screen.findByText('连接检查已完成', { selector: '[role=status]' })).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'Echo启用' }))
   await waitFor(() => expect(api.request).toHaveBeenCalledWith('/api/capabilities/mcp/echo', expect.objectContaining({ method: 'PUT', body: '{"enabled":true}' })))
   fireEvent.click(screen.getByRole('button', { name: '拒绝' }))

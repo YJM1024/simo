@@ -897,6 +897,7 @@ export function ToolsCapabilities(): React.ReactNode {
   const [detail, setDetail] = useState<Capability | null>(null);
   const [scanning, setScanning] = useState(false);
   const catalogRead = useRef(0);
+  const feedbackSequence = useRef(0);
   const catalogView = useRef<{ english: boolean; sessionId: string; searchTerm: string } | null>(null);
   useLayoutEffect(() => {
     catalogView.current = { english, sessionId, searchTerm };
@@ -905,13 +906,13 @@ export function ToolsCapabilities(): React.ReactNode {
       catalogRead.current++;
     };
   }, [english, sessionId, searchTerm]);
-  const load = useCallback(async () => {
+  const load = useCallback(async (feedback = feedbackSequence.current) => {
     const view = catalogView.current;
     if (!view) return;
     const { english, searchTerm, sessionId } = view;
     const read = ++catalogRead.current;
     setLoading(true);
-    setError('');
+    if (feedback === feedbackSequence.current) setError('');
     setApprovalsKnown(false);
     setApprovals([]);
     setItems([]);
@@ -940,7 +941,7 @@ export function ToolsCapabilities(): React.ReactNode {
     }
       catch (e) {
       if (read !== catalogRead.current) return;
-      setError(apiMessage(e));
+      if (feedback === feedbackSequence.current) setError(apiMessage(e));
       setApprovals([]);
       setApprovalsKnown(false);
       setRegistryKnown(false);
@@ -965,27 +966,43 @@ export function ToolsCapabilities(): React.ReactNode {
   useEffect(() => {
     void load();
   }, [english, sessionId, searchTerm, load]);
+  function startFeedback() {
+    // Reconciliation can finish independently. Only the latest action owns the shared feedback.
+    const sequence = ++feedbackSequence.current;
+    setError('');
+    setNotice('');
+    return {
+      reload: () => load(sequence),
+      succeed(message: string) {
+        if (sequence === feedbackSequence.current) setNotice(message);
+      },
+      fail(cause: unknown) {
+        if (sequence === feedbackSequence.current) setError(apiMessage(cause));
+      },
+    };
+  }
   async function toggle(item: Capability) {
-    if (!item.available)
-      return; setBusy(item.id); setError(''); try {
+    if (!item.available) return;
+    const feedback = startFeedback();
+    setBusy(item.id); try {
         const r = await request<{
           capability?: Capability;
         }>(`/api/capabilities/${encodeURIComponent(item.id)}`, { method: 'PUT', body: JSON.stringify({ enabled: !item.enabled }) });
         if (r.capability)
           setItems(prev => prev.map(c => c.id === item.id ? r.capability! : c));
         else
-          await load();
-        setNotice(text(`${item.name} 已${item.enabled ? '停用' : '启用'}`, `${item.name} ${item.enabled ? 'disabled' : 'enabled'}.`));
+          await feedback.reload();
+        feedback.succeed(text(`${item.name} 已${item.enabled ? '停用' : '启用'}`, `${item.name} ${item.enabled ? 'disabled' : 'enabled'}.`));
       }
     catch (e) {
-      setError(apiMessage(e));
+      feedback.fail(e);
     }
     finally {
       setBusy('');
     }
   }
   async function refresh() {
-    setError('');
+    const feedback = startFeedback();
     setScanning(true);
     setItems([]);
     setCategories([]);
@@ -999,11 +1016,11 @@ export function ToolsCapabilities(): React.ReactNode {
       }>('/api/capabilities/refresh', { method: 'POST' });
       if (!Array.isArray(r.capabilities)) throw new Error(english ? 'The server returned an invalid capability catalog. Refresh to retry.' : '服务未返回有效能力清单；请刷新重试');
       // The scan response is unfiltered. Read the current search and scope after it finishes.
-      await load();
-      setNotice(text('能力清单已从本机服务刷新', 'Capability catalog refreshed from the local service.'));
+      await feedback.reload();
+      feedback.succeed(text('能力清单已从本机服务刷新', 'Capability catalog refreshed from the local service.'));
     }
     catch (e) {
-      setError(apiMessage(e));
+      feedback.fail(e);
     }
     finally {
       setScanning(false);
@@ -1047,44 +1064,47 @@ export function ToolsCapabilities(): React.ReactNode {
     }
   }
   async function mcpAction(server: McpServer, action: 'toggle' | 'check') {
-    setBusy(server.id); setError(''); try {
+    const feedback = startFeedback();
+    setBusy(server.id); try {
       const result = await request<{
         server?: McpServer;
       }>(action === 'check' ? `/api/capabilities/mcp/${encodeURIComponent(server.id)}/check` : `/api/capabilities/mcp/${encodeURIComponent(server.id)}`, { method: action === 'check' ? 'POST' : 'PUT', ...(action === 'toggle' ? { body: JSON.stringify({ enabled: !server.enabled }) } : {}) });
       if (result.server)
         setMcpServers(prev => prev.map(s => s.id === server.id ? result.server! : s));
       else
-        await load();
-      setNotice(action === 'check' ? text('连接检查已完成', 'Connection check completed.') : text(`MCP 服务已${server.enabled ? '停用' : '启用'}`, `MCP server ${server.enabled ? 'disabled' : 'enabled'}.`));
-      await load();
+        await feedback.reload();
+      feedback.succeed(action === 'check' ? text('连接检查已完成', 'Connection check completed.') : text(`MCP 服务已${server.enabled ? '停用' : '启用'}`, `MCP server ${server.enabled ? 'disabled' : 'enabled'}.`));
+      await feedback.reload();
     }
       catch (e) {
-        setError(apiMessage(e));
+        feedback.fail(e);
       }
       finally {
       setBusy('');
     }
   }
   async function decide(a: Approval, decision: string) {
-    setBusy(a.id); setError(''); try {
+    const feedback = startFeedback();
+    setBusy(a.id); try {
       const result = await request<{
         result?: string;
       }>(`/api/approvals/${encodeURIComponent(a.id)}?sessionId=${encodeURIComponent(sessionId)}`, { method: 'POST', body: JSON.stringify({ decision }) });
       if (decision !== 'deny' && result.result)
         setRunResult(result.result);
-      setNotice(decision === 'deny' ? text('已拒绝本次操作', 'This operation was denied.') : result.result ? text('审批通过，操作已完成', 'Approval granted and operation completed.') : text('审批已提交', 'Approval submitted.'));
-      await load();
+      feedback.succeed(decision === 'deny' ? text('已拒绝本次操作', 'This operation was denied.') : result.result ? text('审批通过，操作已完成', 'Approval granted and operation completed.') : text('审批已提交', 'Approval submitted.'));
+      await feedback.reload();
     }
       catch (e) {
-        setError(apiMessage(e));
+        feedback.fail(e);
       }
       finally {
       setBusy('');
     }
   }
   async function run() {
-    if (!runTarget)
-      return; setBusy(runTarget.id); setError(''); setRunResult(''); try {
+    if (!runTarget) return;
+    const feedback = startFeedback();
+    setBusy(runTarget.id); setRunResult(''); try {
         let parsed: unknown;
         try {
           parsed = JSON.parse(args);
@@ -1100,12 +1120,12 @@ export function ToolsCapabilities(): React.ReactNode {
           approvalId?: string;
         }>(`/api/capabilities/${encodeURIComponent(runTarget.id)}/run`, { method: 'POST', body: JSON.stringify({ sessionId, arguments: parsed }) });
         setRunResult(typeof r.result === 'string' ? r.result : JSON.stringify(r.result ?? { approvalId: r.approvalId ?? '' }, null, 2));
-        setNotice(r.approvalId ? text('操作已提交审批', 'Operation submitted for approval.') : text('能力已执行', 'Capability executed.'));
+        feedback.succeed(r.approvalId ? text('操作已提交审批', 'Operation submitted for approval.') : text('能力已执行', 'Capability executed.'));
         setRunTarget(null);
-        await load();
+        await feedback.reload();
       }
     catch (e) {
-      setError(apiMessage(e));
+      feedback.fail(e);
     }
     finally {
       setBusy('');
