@@ -1799,7 +1799,9 @@ func (m *Module) stopTaskWithOutcomePrepared(
 ) (coretask.Task, bool, error) {
 	var task coretask.Task
 	changed, progressChanged := false, false
-	persisted, err := events.AppendPrepared(ctx, func(tx *sql.Tx) ([]eventlog.Entry, error) {
+	// Synchronize the cancellation fence and its receipts when committing the
+	// WAL transaction so responding need not wait for a full database checkpoint.
+	persisted, err := events.AppendPrepared(eventlog.WithSynchronousCommit(ctx), func(tx *sql.Tx) ([]eventlog.Entry, error) {
 		var err error
 		task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", id))
 		if err != nil || task.Attempt != attempt || isTerminalStatus(task.Status) {
