@@ -42,7 +42,7 @@ jobs:
             repetitions = 4
             selector = $selector
           } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $output 'runner.json')
-          go test -count=4 -timeout=14m -p=2 -covermode=atomic -coverpkg=./internal/... -run $selector -json ./internal/modules/tasks ./internal/platform/sqlite 2>&1 | Tee-Object -FilePath (Join-Path $output 'go.jsonl')
+          go test -count=4 -timeout=14m -p=2 -covermode=atomic '-coverpkg=./internal/modules/tasks,./internal/platform/sqlite' -run $selector -json ./internal/modules/tasks ./internal/platform/sqlite 2>&1 | Tee-Object -FilePath (Join-Path $output 'go.jsonl')
           exit $LASTEXITCODE
       - name: Preserve all timing and failure evidence
         if: always()
