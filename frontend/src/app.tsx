@@ -182,6 +182,12 @@ export default function App(): React.ReactNode {
   const [page, setPage] = useState<Page>('chat')
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({})
   const [sessions, setSessions] = useState<Session[]>([])
+  // The server keeps empty drafts in memory and deliberately omits them from the persisted tree.
+  const pendingSessions = useRef(new Map<string, { session: Session; firstSendRead?: number }>())
+  const storedSessionIds = useRef(new Set<string>())
+  const sessionTreeRead = useRef(0)
+  const sessionCreation = useRef(0)
+  const sessionSelection = useRef(0)
   const [sessionsLoading, setSessionsLoading] = useState(true)
   const [sessionsError, setSessionsError] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
@@ -399,41 +405,43 @@ export default function App(): React.ReactNode {
   }, [refreshStatsQuietly])
 
   const loadSessions = useCallback(async (): Promise<void> => {
+    const read = ++sessionTreeRead.current
     setSessionsLoading(true)
     setSessionsError('')
     try {
-    const data = await listSessions()
-    // 304：服务端列表与上次一致，保留当前数组引用与选中态；不能走“清空再填充”，否则界面会闪空。
-    if (data.notModified) return
-    const roots = dedupeTree(data.tree ?? data.sessions ?? [])
-    const flat = flattenTree(roots)
-    setSessions(roots)
-    // 计数以去重后的整棵树为准（含深层子会话）；不采信 data.sessions 的平铺长度，避免同一会话计两次。
-    setSessionCount(flat.length)
-    if (restoringActiveRef.current) {
-      // 只在首次成功加载时校验“刷新恢复”的会话：它可能已被删除或归档，此时回落主会话。
-      restoringActiveRef.current = false
-      const restored = flat.find((session) => session.id === activeIdRef.current)
-      if (!restored || Boolean(restored.archived)) {
-        const fallback = flat.find((session) => session.id === MAIN_SESSION_ID && !session.archived)
-          ?? flat.find((session) => !session.archived)
-          ?? flat[0]
-        if (fallback) {
-          if (fallback.id !== activeIdRef.current) setActiveId(fallback.id)
-        } else {
-          setActiveId('')
+      const data = await listSessions()
+      if (read !== sessionTreeRead.current || data.notModified) return
+      const roots = dedupeTree(data.tree ?? data.sessions ?? [])
+      const flat = flattenTree(roots)
+      const ids = new Set(flat.map(session => session.id))
+      storedSessionIds.current = ids
+      for (const [id, pending] of pendingSessions.current) {
+        // A read started after the first accepted send can authoritatively
+        // report absence. A preceding read never displaces that local row.
+        if (ids.has(id) || (pending.firstSendRead !== undefined && read > pending.firstSendRead)) {
+          pendingSessions.current.delete(id)
         }
       }
-      return
-    }
-    if (!flat.some((session) => session.id === activeIdRef.current)) {
-      // 当前选中项不在树里：树非空时落到第一个会话，树为空时清空选中，避免继续加载旧的 main。
-      setActiveId(flat[0]?.id ?? '')
-    }
+      const local = Array.from(pendingSessions.current.values(), pending => pending.session).reverse()
+      setSessions([...local, ...roots])
+      setSessionCount(flat.length)
+      const restoring = restoringActiveRef.current
+      restoringActiveRef.current = false
+      const active = activeIdRef.current
+      if (pendingSessions.current.has(active)) return
+      const selected = flat.find(session => session.id === active)
+      if (!selected || (restoring && Boolean(selected.archived))) {
+        const fallback = restoring
+          ? flat.find(session => session.id === MAIN_SESSION_ID && !session.archived) ?? flat.find(session => !session.archived) ?? flat[0]
+          : flat[0]
+        const id = fallback?.id ?? ''
+        activeIdRef.current = id
+        setActiveId(id)
+      }
     } catch (err) {
-      setSessionsError(err instanceof Error ? err.message : '会话加载失败')
+      if (read === sessionTreeRead.current) setSessionsError(err instanceof Error ? err.message : '会话加载失败')
     } finally {
-      setSessionsLoading(false)
+      if (read === sessionTreeRead.current) setSessionsLoading(false)
     }
   }, [])
 
@@ -584,6 +592,8 @@ export default function App(): React.ReactNode {
       if (!newer || message.sessionId === activeIdRef.current) return
       lastActiveOpRef.current = { at: message.at, tabId: message.tabId }
       remoteActiveRef.current = true
+      sessionSelection.current++
+      activeIdRef.current = message.sessionId
       setActiveId(message.sessionId)
       setAncestorMessages([])
       setEmptyAncestorIds(new Set())
@@ -1490,6 +1500,11 @@ export default function App(): React.ReactNode {
       }
       pendingSendRef.current = null
       // 首条消息已送达 → 服务端把草稿物化成库记录（draft.go MaterializeDraft），侧栏菜单恢复可用。
+      const local = pendingSessions.current.get(sessionId)
+      if (local?.session.draft) {
+        local.session = { ...local.session, draft: false }
+        local.firstSendRead = sessionTreeRead.current
+      }
       setSessions((current) => current.map((session) => session.id === sessionId && session.draft ? { ...session, draft: false } : session))
       try {
         await loadMessages(sessionId)
@@ -1647,18 +1662,23 @@ export default function App(): React.ReactNode {
   }
 
   const createSession = async (): Promise<void> => {
-    const root = sessions.find((session) => session.parentId === '' || session.parentId === 'main') ?? sessions[0]
+    const available = sessions.filter(session => !session.draft)
+    const root = available.find(session => session.parentId === '' || session.parentId === 'main') ?? available[0]
+    const creation = ++sessionCreation.current
+    const selection = ++sessionSelection.current
     setOpError('')
     try {
       const created = await createSessionDraft(root?.id ?? 'main', '新会话')
       const id = extractSessionId(created)
-      if (id) {
-        setSessions((current) => [{ id, parentId: root?.id ?? 'main', title: '新会话', createdAt: Date.now(), archived: 0, pinned: false, draft: true }, ...current.filter((session) => session.id !== id)])
-        userActiveChangeRef.current = true
-        setActiveId(id)
+      if (!id || creation !== sessionCreation.current) return
+      if (!storedSessionIds.current.has(id) && !pendingSessions.current.has(id)) {
+        const session = { id, parentId: root?.id ?? 'main', title: '新会话', createdAt: Date.now(), archived: 0, pinned: false, draft: true }
+        pendingSessions.current.set(id, { session })
+        setSessions(current => [session, ...current])
       }
+      if (selection === sessionSelection.current) switchSession(id)
     } catch (err) {
-      setOpError(err instanceof Error ? err.message : '新建会话失败')
+      if (selection === sessionSelection.current) setOpError(err instanceof Error ? err.message : '新建会话失败')
     }
   }
 
@@ -1713,10 +1733,14 @@ export default function App(): React.ReactNode {
   }, [activeMeta, flatAll, loadedAncestorIds])
 
   const switchSession = useCallback((sessionId: string): void => {
+    sessionSelection.current++
+    if (activeIdRef.current === sessionId) return
     const scroller = scrollerRef.current
     if (scroller) scrollPositionsRef.current.set(activeIdRef.current, scroller.scrollTop)
     pinnedActiveRef.current = null
     userActiveChangeRef.current = true
+    restoringActiveRef.current = false
+    activeIdRef.current = sessionId
     setActiveId(sessionId)
   }, [])
 

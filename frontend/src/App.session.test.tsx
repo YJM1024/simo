@@ -457,6 +457,76 @@ it('草稿首次发送前无后台任务或投影，错误反馈展示且输入�
   )
 })
 
+it('同树重复创建复用草稿，迟到的创建确认尊重之后的主动会话切换', async () => {
+  let finishCreation!: (value: unknown) => void
+  const laterCreation = new Promise(resolve => { finishCreation = resolve })
+  vi.mocked(api.createSessionDraft).mockResolvedValueOnce({ id: 'draft' }).mockReturnValueOnce(laterCreation)
+  render(<App />)
+  await screen.findByTestId('intro')
+  fireEvent.click(screen.getByText('添加草稿'))
+  await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('draft'))
+  fireEvent.click(screen.getByText('添加草稿'))
+  expect(vi.mocked(api.createSessionDraft).mock.calls).toEqual([['main', '新会话'], ['main', '新会话']])
+  fireEvent.click(screen.getByText('选择子会话'))
+  await screen.findByTestId('work')
+  await act(async () => { finishCreation({ id: 'draft' }) })
+  expect(views.sidebar?.sessions.filter(session => session.id === 'draft')).toHaveLength(1)
+  expect(screen.getByTestId('selected')).toHaveTextContent('child')
+})
+
+it('新的草稿请求优先于迟到返回的创建确认', async () => {
+  let finishOlderCreation!: (value: unknown) => void
+  const olderCreation = new Promise(resolve => { finishOlderCreation = resolve })
+  vi.mocked(api.createSessionDraft).mockReturnValueOnce(olderCreation).mockResolvedValueOnce({ id: 'draft-current' })
+  render(<App />)
+  await screen.findByTestId('intro')
+  fireEvent.click(screen.getByText('添加草稿'))
+  fireEvent.click(screen.getByText('添加草稿'))
+  await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('draft-current'))
+  await act(async () => { finishOlderCreation({ id: 'draft-older' }) })
+  expect(views.sidebar?.sessions.some(session => session.id === 'draft-older')).toBe(false)
+  expect(screen.getByTestId('selected')).toHaveTextContent('draft-current')
+})
+
+it('首条已确认送达后，只有后来发起的树读取可以报告该会话不存在', async () => {
+  let finishOlderTree!: (value: api.SessionListPayload) => void
+  const olderResponse = new Promise<api.SessionListPayload>(resolve => { finishOlderTree = resolve })
+  vi.mocked(api.createSessionDraft).mockResolvedValue({ id: 'draft' })
+  vi.mocked(api.sendChat).mockResolvedValue({ messageId: 'sent' })
+  render(<App />)
+  await screen.findByTestId('intro')
+  fireEvent.click(screen.getByText('添加草稿'))
+  await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('draft'))
+  vi.mocked(api.listSessions).mockReturnValueOnce(olderResponse)
+  fireEvent.click(screen.getByText('更新树'))
+  fireEvent.click(screen.getByText('提交正文'))
+  await waitFor(() => expect(views.sidebar?.sessions.find(session => session.id === 'draft')?.draft).toBe(false))
+  await act(async () => { finishOlderTree({ tree }) })
+  expect(screen.getByTestId('selected')).toHaveTextContent('draft')
+  fireEvent.click(screen.getByText('更新树'))
+  await screen.findByTestId('intro')
+  expect(views.sidebar?.sessions.some(session => session.id === 'draft')).toBe(false)
+})
+
+it('更新的会话树确认选中会话已不存在，迟到的旧树不会将会话复活', async () => {
+  let finishOlderTree!: (value: api.SessionListPayload) => void
+  const olderResponse = new Promise<api.SessionListPayload>(resolve => { finishOlderTree = resolve })
+  render(<App />)
+  await screen.findByTestId('intro')
+  fireEvent.click(screen.getByText('选择子会话'))
+  await screen.findByTestId('work')
+  const earlierTree = tree
+  vi.mocked(api.listSessions).mockReturnValueOnce(olderResponse)
+  fireEvent.click(screen.getByText('更新树'))
+  tree = [{ ...root, children: [] }]
+  fireEvent.click(screen.getByText('更新树'))
+  await screen.findByTestId('intro')
+  expect(views.sidebar?.sessions[0].children).toEqual([])
+  await act(async () => { finishOlderTree({ tree: earlierTree }) })
+  expect(views.sidebar?.sessions[0].children).toEqual([])
+  expect(screen.getByTestId('selected')).toHaveTextContent('main')
+})
+
 it('侧栏写入失败保留当前会话，成功后拉新树；不允许对草稿和已归档行置顶', async () => {
   const ops = () => views.sidebar!
   vi.mocked(api.renameSession).mockRejectedValueOnce(new Error('同名')).mockResolvedValue({ ok: true })

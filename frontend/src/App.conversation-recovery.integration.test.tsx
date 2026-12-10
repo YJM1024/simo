@@ -18,6 +18,73 @@ beforeEach(() => {
   useSnapshot(snapshot, () => tasks)
 })
 
+it('旧会话树不能覆盖本页新草稿的选中态、输入和首条消息', async () => {
+  const id = 'held-tree-draft'
+  const message = '草稿在会话树同步后仍提交到原会话'
+  let hold = false
+  let treeBlocked = false
+  let releaseTree!: () => void
+  const olderResponse = new Promise<void>(resolve => { releaseTree = resolve })
+  const posted: string[] = []
+  server.use(
+    http.get('/api/sessions/tree', async () => {
+      if (hold && !treeBlocked) {
+        treeBlocked = true
+        const olderTree = [{ ...snapshot.tree[0], title: '同步完成的主会话' }]
+        await olderResponse
+        return HttpResponse.json({ tree: olderTree })
+      }
+      return HttpResponse.json({ tree: snapshot.tree })
+    }),
+    http.post('/api/sessions', async ({ request }) => {
+      const body = await request.json() as { parentId: string }
+      expect(body.parentId).toBe('main')
+      posted.push(id)
+      return HttpResponse.json({ draft: true, session: { id, title: '新会话', parentId: 'main' } }, { status: 201 })
+    }),
+    http.post('/api/chat', async ({ request }) => {
+      const body = await request.json() as { sessionId: string; text: string }
+      expect(body).toMatchObject({ sessionId: id, text: message })
+      snapshot.tree[0].children!.push({ id, title: '持久新会话', parentId: 'main', createdAt: at + 1, archived: 0, pinned: false })
+      snapshot.messages[id] = [{ id: 'first-held-tree-message', sessionId: id, role: 'user', text: body.text, at: at + 8, status: 'done' }]
+      return HttpResponse.json({ messageId: 'first-held-tree-message' }, { status: 202 })
+    }),
+  )
+  const app = await launch()
+  hold = true
+  fireEvent.click(sidebar().getByRole('button', { name: '刷新会话' }))
+  try {
+    await waitFor(() => expect(treeBlocked).toBe(true))
+    fireEvent.click(sidebar().getAllByRole('button', { name: '新建会话' })[0])
+    await waitFor(() => expect(row(id)).toHaveAttribute('aria-current', 'page'))
+    fireEvent.change(editor(), { target: { value: message } })
+    expect(within(row(id)).queryByRole('button', { name: '会话操作' })).toBeNull()
+    expect(posted).toEqual([id])
+  } finally {
+    releaseTree()
+  }
+  await sidebar().findByText('同步完成的主会话')
+  expect(row(id)).toHaveAttribute('aria-current', 'page')
+  expect(editor()).toHaveValue(message)
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  await screen.findByText(message)
+  fireEvent.click(sidebar().getByRole('button', { name: '刷新会话' }))
+  expect(await sidebar().findByText('持久新会话')).toBeVisible()
+  expect(row(id)).toHaveAttribute('data-depth', '1')
+  expect(row(id)).toHaveAttribute('aria-current', 'page')
+  expect(document.querySelectorAll(`.session-row[data-session-id="${id}"]`)).toHaveLength(1)
+
+  app.unmount()
+  render(<App />)
+  await screen.findByText(message)
+  expect(row(id)).toHaveAttribute('aria-current', 'page')
+
+  snapshot.tree[0].children = snapshot.tree[0].children!.filter(session => session.id !== id)
+  fireEvent.click(sidebar().getByRole('button', { name: '刷新会话' }))
+  await waitFor(() => expect(row('main')).toHaveAttribute('aria-current', 'page'))
+  expect(row(id)).toBeNull()
+})
+
 it('从新会话草稿发送首条带附件消息，失去上传响应可重试，服务端物化后菜单与投影接管', async () => {
   const writes: Array<{ path: string; body: Record<string, unknown> }> = []
   const uploaded: string[] = []
