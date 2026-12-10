@@ -108,9 +108,6 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
   const [draft, setDraft] = useState('')
   // 展开/折叠沿用既有树的交互语义：默认全展开，折叠只影响后代行，不改变选中态和数据。
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => { if (editing) inputRef.current?.focus() }, [editing])
 
   async function commit(id: string): Promise<void> {
     const value = draft.trim()
@@ -164,8 +161,9 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
       ) : <span className="session-toggle-spacer" aria-hidden="true" />}
       <span className="session-dot" aria-hidden="true" />
       {editing === session.id ? (
+        // 树同步可能把正在编辑的会话移到父节点下，输入框重新挂载后继续接收键盘输入。
         <input
-          ref={inputRef}
+          autoFocus
           className="session-rename"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}

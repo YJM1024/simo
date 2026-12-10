@@ -1,5 +1,6 @@
 import { BroadcastChannel as NativeChannel } from 'node:worker_threads'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, expect, it, vi } from 'vitest'
 import App from './app'
@@ -202,6 +203,59 @@ it('侧栏键盘选择与重命名贯通会话树，失败保留编辑稿，成�
   expect(findTree).toHaveBeenLastCalledWith(null)
   expect(row('child')).toHaveAttribute('aria-current', 'page')
   expect(screen.getByText('子会话消息')).toBeVisible()
+})
+
+it('新会话物化后同步到真实父节点，原地编辑的标题仍可用一次回车持久保存', async () => {
+  const user = userEvent.setup()
+  const id = 'new-workbench-session'
+  const title = '工作台核验'
+  server.use(
+    http.post('/api/sessions', () => HttpResponse.json({ session: { id, title: '新会话' } }, { status: 201 })),
+    http.post('/api/chat', async ({ request }) => {
+      const body = await request.json() as { sessionId: string; text: string }
+      expect(body.sessionId).toBe(id)
+      snapshot.tree[0].children!.push({ id, title: '新会话', parentId: 'main', createdAt: at + 1, archived: 0, pinned: false })
+      snapshot.messages[id] = [{ id: 'first-message', sessionId: id, role: 'user', text: body.text, at: at + 8, status: 'done' }]
+      return HttpResponse.json({ messageId: 'first-message' }, { status: 202 })
+    }),
+  )
+  await launch()
+  fireEvent.click(sidebar().getAllByRole('button', { name: '新建会话' })[0])
+  await waitFor(() => expect(row(id)).toHaveAttribute('aria-current', 'page'))
+  fireEvent.change(editor(), { target: { value: '工作台核验首条消息' } })
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  await screen.findByText('工作台核验首条消息')
+  expect(row(id)).toHaveAttribute('data-depth', '0')
+  await within(row(id)).findByRole('button', { name: '会话操作' })
+
+  fireEvent.doubleClick(within(row(id)).getByText('新会话'))
+  const originalEditor = within(row(id)).getByRole('textbox', { name: '重命名会话' })
+  fireEvent.change(originalEditor, { target: { value: title } })
+  frame('session_read', { sessionId: id })
+  await waitFor(() => expect(row(id)).toHaveAttribute('data-depth', '1'))
+  expect(originalEditor).not.toBeInTheDocument()
+  const currentEditor = within(row(id)).getByRole('textbox', { name: '重命名会话' })
+  expect(currentEditor).toHaveValue(title)
+  expect(currentEditor).toHaveFocus()
+
+  await user.keyboard('{Enter}')
+  expect(await within(row(id)).findByText(title)).toBeVisible()
+  expect(snapshot.renameBodies).toEqual([{ id, title }])
+  expect(row(id)).toHaveAttribute('aria-current', 'page')
+
+  await user.dblClick(within(row(id)).getByText(title))
+  fireEvent.change(within(row(id)).getByRole('textbox', { name: '重命名会话' }), { target: { value: '取消编辑' } })
+  await user.keyboard('{Escape}')
+  expect(within(row(id)).getByText(title)).toBeVisible()
+  expect(snapshot.renameBodies).toEqual([{ id, title }])
+
+  await user.dblClick(within(row(id)).getByText(title))
+  const blurTitle = '工作台复核'
+  fireEvent.change(within(row(id)).getByRole('textbox', { name: '重命名会话' }), { target: { value: blurTitle } })
+  await user.click(within(row('main')).getByText('主会话', { exact: true }))
+  expect(await within(row(id)).findByText(blurTitle)).toBeVisible()
+  expect(row('main')).toHaveAttribute('aria-current', 'page')
+  expect(snapshot.renameBodies).toEqual([{ id, title }, { id, title: blurTitle }])
 })
 
 it('后台未读帧合并刷新树和统计，统计失败保留旧计数并在下一窗口恢复', async () => {
