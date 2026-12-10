@@ -35,9 +35,14 @@ import (
 
 func generationSite(t *testing.T) (*Module, *http.ServeMux) {
 	t.Helper()
+	return generationSiteWithDatabase(t, sqlite.Open)
+}
+
+func generationSiteWithDatabase(t *testing.T, open func(string) (*sqlite.DB, error)) (*Module, *http.ServeMux) {
+	t.Helper()
 	ctx := t.Context()
 	home := t.TempDir()
-	db, err := sqlite.Open(filepath.Join(home, "simo.db"))
+	db, err := open(filepath.Join(home, "simo.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

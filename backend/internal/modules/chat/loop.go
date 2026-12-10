@@ -1189,6 +1189,10 @@ func (m *Module) emitDelta(ctx context.Context, active *activeTurn, delta string
 		// 只回了分类标记行也按空回复处理。
 		active.replyRunes.Add(int64(utf8.RuneCountInString(delta)))
 	}
+	// Keep the committed text readable if either notification fails. Sync
+	// each event in the WAL before publishing instead of checkpointing the
+	// entire database for every small piece of the reply.
+	ctx = eventlog.WithSynchronousCommit(ctx)
 	if _, err := m.events.Append(ctx, eventlog.TypeReplyDelta, deltaPayload{SessionID: active.SessionID, ID: active.ReplyID, Delta: delta}); err != nil {
 		return fmt.Errorf("写 reply.delta 失败: %w", err)
 	}
