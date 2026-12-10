@@ -1,0 +1,53 @@
+name: Windows WAL dispatch timing
+on:
+  push:
+    branches: [codex/qa-ec8-wal-slo]
+    paths: ['.github/workflows/qa-ec8-wal-slo.yml']
+permissions:
+  contents: read
+jobs:
+  timing:
+    name: Windows WAL dispatch and recovery
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact release source
+        uses: actions/checkout@v4
+        with:
+          ref: ec8dfd786af27efe4a635aa8c73882c98c21033c
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+      - name: Repeat hard timing and recovery cases
+        working-directory: backend
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'wal-dispatch'
+          New-Item -ItemType Directory -Path $output | Out-Null
+          $source = (git rev-parse HEAD).Trim()
+          if ($source -ne 'ec8dfd786af27efe4a635aa8c73882c98c21033c' -or (git status --porcelain)) {
+            throw 'A clean checkout of the exact release candidate is required'
+          }
+          $selector = '^(TestIntegrationAnyDependencyStartsWithin500msAfterFirstCompletedPrerequisite|TestIntegrationAnyDependencyStartsWithin500msWithSlowCheckpoint|TestIntegrationSynchronousSQLiteCommitSurvivesAnUnclosedProcessAndEntersSnapshots|TestIntegrationI95ContractConcurrentCancelDoesNotCancelANewerAttempt|TestIntegrationRequiredDispatchCheckpointFailureIsVisibleAndRetryable|TestIntegrationEachDependencyRetriggersOnceWithBothCompletionReceipts|TestIntegrationQueuedBatchRestartsWithAnUnobservedDependency)$'
+          [ordered]@{
+            source = $source
+            workflow = $env:GITHUB_SHA
+            imageOS = $env:ImageOS
+            imageVersion = $env:ImageVersion
+            runner = $env:RUNNER_OS
+            architecture = $env:RUNNER_ARCH
+            go = (go version)
+            repetitions = 4
+            selector = $selector
+          } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $output 'runner.json')
+          go test -count=4 -timeout=14m -p=2 -covermode=atomic -coverpkg=./internal/... -run $selector -json ./internal/modules/tasks ./internal/platform/sqlite 2>&1 | Tee-Object -FilePath (Join-Path $output 'go.jsonl')
+          exit $LASTEXITCODE
+      - name: Preserve all timing and failure evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-wal-dispatch-timing
+          path: ${{ runner.temp }}/wal-dispatch
+          if-no-files-found: error
