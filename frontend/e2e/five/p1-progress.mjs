@@ -42,12 +42,17 @@ export async function run({page,baseURL,check,snapshot}) {
     assert.deepEqual(await branches.evaluateAll(nodes=>nodes.map(n=>n.dataset.sessionId)),[branch])
     await detail.getByRole('button',{name:'关闭任务详情'}).click()
     await page.locator('.conversation-scroll .msg[data-session-id="'+branch+'"][data-task-id="'+childTask+'"]').filter({hasText:'凭证独立核查已完成'}).first().waitFor()
+    handoff={sourceSession:id,sourceInputId:inputId,parentTask,branch,childTask,relation:evidence,reason}
     await snapshot('下级的凭证核查结果')
-    const branchRelation=page.locator('aside.inspector [data-followup-id="'+evidence+'"]')
-    if (!await branchRelation.isVisible()) {
-      await page.locator('aside.inspector .insp-rail button[data-tab="overview"]').click()
+    const panel=page.locator('aside.inspector[data-session="'+branch+'"]')
+    const branchRelation=panel.locator('[data-followup-id="'+evidence+'"]')
+    const deadline=performance.now()+8000
+    const remaining=()=>Math.max(1,deadline-performance.now())
+    const before=await panel.evaluate(node=>({tab:node.dataset.tab,collapsed:node.dataset.collapsed}),undefined,{timeout:remaining()})
+    if (before.tab!=='overview' || before.collapsed==='true') {
+      await panel.locator('.insp-rail button[data-tab="overview"]').click({timeout:remaining()})
     }
-    await branchRelation.waitFor()
+    await branchRelation.waitFor({timeout:remaining()})
     assert((await branchRelation.innerText()).includes(reason))
     assert.equal(await branchRelation.getByRole('button',{name:'来源消息'}).count(),0)
     await snapshot('下级同一线索的来源任务入口')
@@ -59,9 +64,8 @@ export async function run({page,baseURL,check,snapshot}) {
     await detail.getByRole('button',{name:'关闭任务详情'}).click()
     await finished.first().waitFor()
     assert.equal(await localInput.count(),1)
-    handoff={sourceSession:id,sourceInputId:inputId,parentTask,branch,childTask,relation:evidence,reason}
     return {sourceSession:id,sourceInputId:inputId,sourceUserMessages:1,parentTask,branch,childTask,
-      relation:evidence,reason,backlinkTask:parentTask}
+      relation:evidence,reason,backlinkTask:parentTask,overviewBefore:before}
   }})
   await check({id:'AC-CONV-011-05',scope:'full',title:'实际子模型请求只包含批准的授权线索，负责人、源消息与任务回执各在正确会话',run:async()=>{
     assert(handoff)

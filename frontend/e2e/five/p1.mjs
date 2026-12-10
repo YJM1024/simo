@@ -295,11 +295,58 @@ export async function run({ page, baseURL, check, snapshot }) {
   await test('009-17','同一任务只在其拥有会话出现，回主会话任务图入口无可用节点','partial',async () => {
     await parentAndStatus(subject)
     await tasksBlock.getByText(/1 已完成/).waitFor()
-    await parentAndStatus('main')
-    assert.equal(await page.locator('.conversation-scroll [data-task-id="'+workId+'"]').count(),0)
-    assert.equal(await inspector.locator('button[data-tab="tasks"]').getAttribute('aria-disabled'),'true')
-    assert.equal(await page.getByRole('button',{name:'任务图',exact:true}).count(),0)
+    const sample = await row('main').evaluateHandle((element, taskId) => {
+      const read = () => {
+        const panel = document.querySelector('aside.inspector[data-session="main"]')
+        return {
+          taskDisabled: panel?.querySelector('button[data-tab="tasks"]')?.getAttribute('aria-disabled') ?? null,
+          counts: panel?.querySelector('.insp-foot')?.textContent ?? null,
+          graphButtons: document.querySelectorAll('button.topbar-task-graph').length,
+          foreignCards: document.querySelectorAll('.conversation-scroll [data-task-id="'+CSS.escape(taskId)+'"]').length,
+        }
+      }
+      const result = new Promise(resolve => element.addEventListener('click', event => {
+        const clickedAt = performance.now()
+        const initial = read()
+        let stableFrom = clickedAt
+        let latest = JSON.stringify(initial)
+        const observe = () => {
+          const state = read()
+          const key = JSON.stringify(state)
+          if (key !== latest) {
+            latest = key
+            stableFrom = performance.now()
+          }
+          return state
+        }
+        const observer = new MutationObserver(observe)
+        observer.observe(document, {subtree:true, childList:true, characterData:true,
+          attributes:true, attributeFilter:['aria-disabled','data-session','data-task-id','class']})
+        setTimeout(() => {
+          const state = observe()
+          observer.disconnect()
+          resolve({trusted:event.isTrusted, initial, state, elapsedMs:performance.now()-clickedAt,
+            stableSinceMs:stableFrom-clickedAt})
+        }, 1000)
+      }, {capture:true, once:true}))
+      return {result}
+    }, workId)
+    let observed
+    try {
+      await pick('main')
+      observed = await sample.evaluate(({result}) => result)
+    } finally {
+      await sample.dispose()
+    }
+    const evidence = JSON.stringify(observed)
+    assert(observed.trusted && observed.elapsedMs >= 1000 && observed.stableSinceMs <= 1000, evidence)
+    assert.equal(observed.state.foreignCards,0,evidence)
+    assert.equal(observed.state.taskDisabled,'true',evidence)
+    assert.match(observed.state.counts ?? '',/任务 0/,evidence)
+    assert.equal(observed.state.graphButtons,0,evidence)
+    await snapshot('切到主会话后一秒的任务与任务图')
     await pick(subject)
+    return observed
   })
 
   let followTarget, followTask
