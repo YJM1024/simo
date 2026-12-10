@@ -55,14 +55,28 @@ async function setMode(tab, useShift) {
 export async function run({ page, context, baseURL, check, snapshot }) {
   const stamp = Date.now().toString(36)
   const marker = label => label + ' ' + stamp
-  const firstUnreadFrame=new Map()
-  page.on('websocket',socket=>socket.on('framereceived',event=>{
-    let frame
-    try { frame=JSON.parse(String(event.payload)) } catch { return }
-    if(frame.type==='session_unread' && typeof frame.data?.sessionId==='string' && !firstUnreadFrame.has(frame.data.sessionId)) {
-      firstUnreadFrame.set(frame.data.sessionId,Date.now())
+  const installUnreadClock = () => {
+    const frames = new Map()
+    window.unreadAcceptance = { frames }
+    const NativeWebSocket = window.WebSocket
+    window.WebSocket = class extends NativeWebSocket {
+      constructor(...args) {
+        super(...args)
+        this.addEventListener('message', event => {
+          let frame
+          try { frame = JSON.parse(event.data) } catch { return }
+          const id = frame.data?.sessionId
+          if (frame.type === 'session_unread' && typeof id === 'string' && !frames.has(id)) {
+            frames.set(id, { frame, at: performance.now() })
+          }
+        })
+      }
     }
-  }))
+  }
+  // New session switches open a real socket on this page. Track browser events
+  // in the DOM clock too, including after any ordinary reload in this suite.
+  await page.addInitScript(installUnreadClock)
+  await page.evaluate(installUnreadClock)
   const first = await newSession(page, marker('午后问候'))
   const second = await newSession(page, marker('傍晚问候'))
   const peer = await context.newPage()
@@ -370,26 +384,29 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       for (const tab of [page,peer,other]) await select(tab,first)
       await unread(page,second).waitFor({state:'hidden'})
       await page.evaluate(id=>{
-        window.observedUnreadAt=undefined
+        const observation=window.unreadAcceptance
+        observation.frames.delete(id)
+        observation.markedAt=undefined
         const watch=new MutationObserver(()=>{
           if (document.querySelector('.session-row[data-session-id="'+id+'"] .session-unread')) {
-            window.observedUnreadAt=Date.now()
+            observation.markedAt=performance.now()
             watch.disconnect()
           }
         })
         watch.observe(document.body,{childList:true,subtree:true,attributes:true})
       },second)
-      firstUnreadFrame.delete(second)
       // A legitimate chat request leaves every visible participant in the foreground session.
       const response=await page.request.post(baseURL+'/api/chat',{data:{sessionId:second,text:marker('后台会话收到问候')}})
       assert(response.ok())
       await unread(page,second).waitFor({timeout:5000})
       assert.equal(await unread(page,second).count(),1)
       assert.equal(await unread(page,first).count(),0)
-      const markedAt=await page.evaluate(()=>window.observedUnreadAt)
-      const frameAt=firstUnreadFrame.get(second)
-      assert(Number.isFinite(markedAt)&&Number.isFinite(frameAt),'Recorded unread marker and its live WebSocket frame must both exist')
-      const markedMs=markedAt-frameAt
+      const timeline=await page.evaluate(id=>{
+        const observation=window.unreadAcceptance
+        return { frame:observation.frames.get(id),markedAt:observation.markedAt }
+      },second)
+      assert(Number.isFinite(timeline.markedAt)&&Number.isFinite(timeline.frame?.at),'Recorded unread marker and its live WebSocket frame must both exist')
+      const markedMs=timeline.markedAt-timeline.frame.at
       assert(markedMs>=0&&markedMs<=500,'Unread marker appeared '+markedMs+' ms after the live frame')
       await snapshot('后台会话实际收到未读帧')
       const start=Date.now()
@@ -401,7 +418,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       await row(page,second).waitFor()
       assert.equal(await unread(page,second).count(),0)
       await snapshot('进入和刷新均保持同一会话已读')
-      return {second,first,markedMs,clearMs}
+      return {second,first,markedMs,clearMs,timeline}
     } })
     await check({ id: 'AC-SYNC-004-02', title: '另一标签阅读后，本页未读点同步清除，刷新仍清除', scope: 'partial', run: () => unreadCycle(marker('后台未读消息二')) })
     await check({ id: 'AC-SYNC-004-03', title: '进入后台会话标读同一条持久消息，刷新保持已读并显示随后到达的新消息', scope: 'full', run: async () => {

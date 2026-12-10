@@ -5,8 +5,15 @@ export async function run({page,context,baseURL,check,snapshot}) {
   const panel=tab=>tab.locator('aside.inspector')
   const fresh=async(fn,viewport={width:1600,height:1000})=>{
     const separate=await context.browser().newContext({viewport,locale:'zh-CN'})
-    try { return await fn(await separate.newPage()) }
-    finally { await separate.close() }
+    const tab=await separate.newPage()
+    try { return await fn(tab) }
+    finally {
+      try {
+        // An assertion can fail while a projection route is still waiting for
+        // the response to be released. Drain it before closing the page.
+        await tab.unrouteAll({behavior:'wait'})
+      } finally { await separate.close() }
+    }
   }
   await check({id:'AC-CONV-008-01',scope:'full',title:'右栏目标、输入、任务各一组，修订与待确认数和真实投影一致；无投影时没有伪数字',run:async()=>{
     const creation=page.waitForResponse(r=>r.request().method()==='POST' &&
@@ -85,9 +92,11 @@ export async function run({page,context,baseURL,check,snapshot}) {
       assert.equal(await failed.count(),1)
       evidence.error=await failed.innerText()
       await snapshot('同一投影返回错误后可从右栏重试',tab)
-      const retried=tab.waitForResponse(response=>projection(new URL(response.url())) && response.status()===200)
-      await panel(tab).getByRole('button',{name:'重试',exact:true}).click()
-      const result=await (await retried).json()
+      const [retried]=await Promise.all([
+        tab.waitForResponse(response=>projection(new URL(response.url())) && response.status()===200),
+        panel(tab).getByRole('button',{name:'重试',exact:true}).click(),
+      ])
+      const result=await retried.json()
       const recovered=result.projection??result
       assert(attempts.some(attempt=>!attempt.clicked),'failure was requested before the user retried')
       assert(attempts.some(attempt=>attempt.clicked),'a real click released the intercepted fault')
