@@ -1,48 +1,61 @@
-# 交接（2026-11-28）
+# 交接：墨线框架 3.0 能力恢复与下一阶段
 
-## 当前状态
+- 交接时间：2026-12-12 00:30
+- 上一会话：框架能力清点、恢复与收口（2026-12-11 晚至 12 日凌晨）
+- 下一会话第一件事：先读本文件，再读 `docs/process/FRAMEWORK-TEST-LOOP.md`，然后按第五节的顺序开两条线
 
-框架 v2.1 的规则册（147 条现行、20 条废止）、七角色与角色提示词、四份域规范（306 条）、模板与产物白名单、可选自检脚本都已定稿并经三轮独立复核，第三轮结论「可以上传」；上传与远端核验已完成，无失败项；剩下的是 27 条来源链接待联网补、6 个不适用领域待后续评估，以及压缩保留量是否调整待用户拍板。
+## 一、当前状态
 
-已上传 `YJM1024/moxian-framework` 的 `moxian-v2/`，最终 `main` 为 `98460040f8cd2d5b8d5d94387cd1faf093c1864f`；两批推 61 个文件，另删 14 个旧文件；`VERSION` 为 v2.1.0，10 个抽样文件 sha 与本地一致。
+框架仓与项目仓都已有提交。框架仓 `moxian-framework` 的主分支已推送到 `e108557`，内容是这一程恢复的全部能力；项目仓 `simo` 的主分支没有合并，改动推在侧分支 `recovery/capabilities-20261212`，原因是远端主分支已经比本地多 242 个提交（十域交付与 WAL 相关改动），自动合并产生 800 多处冲突，需要人工决定取舍。
 
-## 已完成
+框架现在的形态是：核心流程不变（三阶段、八角色、固定产物），补回了 3.0 重建时丢掉的四类能力——spec 语言标准规范、标准设计流程、固定检查程序、治理条款；另外把长期 spec 里文件域的设计树补到可用水平，并建了变更总账。
 
-- **框架定稿**：版本 v2.1.0；七个角色（产品、设计、架构、前端、后端、测试、项目经理）；撤销验收角色，改 owner 自证；两份收口文书（变更级验收报告四节、需求级复盘不超过 40 行）；单元与集成覆盖率各不低于 95%；不设文档门禁。规则位 167、现行 147、废止 20（`moxian-framework\docs\framework\MOXIAN.md:7`、`:68`，与 `docs\framework\v2\CHANGELOG.md` 的 v2.1.0 条目一致）。
-- **三轮只读复核**：首轮列出 9 项阻断（`.tmp\final-review\REVIEW.md:7`），补入 R1 至 R3 三项后复验通过（`REVIEW-2.md:29`），第三轮判「可以上传」（`REVIEW-3.md:5`）。
-- **工作区规则切换**：`E:\dsh_home\workspaces\agent\AGENTS.md` 写入七角色、固定池与单层派单（SCH-18）、一任务一 owner、产物白名单；规则正文分文件放在 `docs\process\TASK-DISPATCH.md`、`TEAM-SCHEDULING.md`、`FLOW-POINTS.md`、`ARTIFACTS.md`、`SPEC-STANDARD.md`，七份角色提示词在 `docs\process\roles\`。
+## 二、这一程做了什么
 
-历史背景（三行，细节读报告）：
+- **语言标准规范**：全称「spec 标准规范语言标准规范」，简称 spec 语言规范，文件 `rules/SPEC-LANGUAGE.md`，38 条，引 13 种外部标准（EARS、Gherkin、RFC 2119、WCAG 2.2、DTCG、OpenAPI、JSON Schema、ISO 29119-3、POSIX、FIPS 180-4、CommonMark、GFM、ISO 24495-1）。其中 30 条可脚本判定，判定清单在文件第 9 节。
+- **标准设计流程**：文件 `rules/STANDARD-DESIGN-FLOW.md`，五步——定令牌、做组件与画廊、拼页面、按需出原型、设计评审。组件登记门四种触发（新增组件、新增变体、改动公开 API、视觉规范变更）命中即登记组件名、编号、变体、截图路径四项。
+- **固定检查程序**：`scripts/check-spec-product.ps1`（15 项，参数 `-SpecPath`、`-RequirementPath`、`-TemplatePath`、`-LogPath`、`-AcPrefix`，另有 `-Stage` 与 `-ExpectedAcCount`）与 `scripts/check-spec-design.ps1`（10 项，参数 `-SpecPath`、`-ProductPath`、`-TokensPath`、`-TemplatePath`、`-LogPath`、`-TmpDir`）。两份都支持分件，都必须运行，退出码 0 才算通过，日志作为证据。旧的 `product-selfcheck.ps1` 已移入隔离目录。
+- **长期 spec**：设计树文件域补到 176 行、33 KB，含六个功能点口径、22 条稳定事实、15 条待裁定；新增 `FP-F04-007 组件库与组件画廊`。会话域只做要点占位。
+- **组件画廊**：`frontend/gallery.html`，单文件 3,360 行、262 KB，离线可开，收录 35 个组件、280 行八态，标出 18 条清单与代码不一致（8 条清单有代码无、10 条代码有清单无），末尾附「清单待修」。
+- **治理简化**：出事只两种处理（停止或折中方案），原因写复盘，不建失败登记；变更总账 `specs/INDEX.md`（82 条）由验收维护；派活五项写进前端与后端 spec 的「派活信息」一节；交付证据固定四类。
+- **审计结论**：前端没有做到全量组件化。清单落后代码 14 天，页面壳层手写 52 个类名，页面级选择器 19 个寄生在组件样式表里。组件化需求即由此而来。
+- **仓库**：历史归档 283 个文件已在框架仓 `docs/framework/archive/`；框架主分支已推送。
 
-- 双流程试点结论：没有可复现的产出差异，报告 `.tmp\fw-pilot\COMPARE.md`。
-- P2 六点改判：4 implemented / 2 partial，报告 `.tmp\p2-status\P2-STATUS.md`。
-- 17 条调度条款：已进工作区文件，未并入全局 `E:\dsh_home\rules\team-mode.md`。
+## 三、已经改过的重要文件
 
-## 待办
+- 框架仓：`docs/framework/` 下的 `FRAMEWORK-FLOW.md`、`ARTIFACTS.md`、`CONCEPTS.md`、`README.md`、`domains/*`、`roles/*` 八份、`rules/SPEC-LANGUAGE.md`、`rules/STANDARD-DESIGN-FLOW.md`、`templates/*`、`scripts/check-spec-*.ps1`。
+- 工作区：`AGENTS.md`（新增写东西的口径、复杂任务先对齐、举一反三、推理档位、总账归属）、`docs/process/FRAMEWORK-TEST-LOOP.md`（清单条数、强制自检、盘点步骤、汇报加核对成本一段）、`specs/contract/*` 长期树、`frontend/gallery.html`、`GLOSSARY.md`。
+- 归档与隔离：旧布局 25 个目录移入 `specs/archive/pre-role-trees/`；旧脚本与取消的两份模板在 `E:\dsh_home\trash\pending-delete\`。
 
-1. 回填上传结果，并核远端 `moxian-v2/` 的文件条数与 14 个旧文件删除是否全部成功。
-2. 27 条来源待补：编号清单在 `.tmp\fw-norms\FIX.md` 第 11.7 节，草案标记在 `.tmp\fw-norms\ADDITIONS.md`。
-3. 6 个不适用领域的后续评估：RTL、打印与导出、定价与商业模式、权限与角色、多租户、支持与服务等级；裁决条件见 `.tmp\fw-norms\GAP.md` 的「待定与不适用」节。
-4. 压缩配置待决：保留量是否降到 1 万等用户拍板。
+## 四、未完成与待裁定
 
-## 已知问题
+- 项目仓主分支合并未做：侧分支 `recovery/capabilities-20261212` 需要与远端 main 人工合并，冲突集中在十域交付与前端测试文件。
+- 前端组件化需求未开始，具体范围与验收见第五节第二条。
+- 任务书的复盘条款只加了「盘点」与「核对成本单列」，逐请求归因表与「预期对账」还没写进去；统计工具 `role-metrics.ps1` 已可用。
+- 两处跨角色冲突待裁定：文件页是否提供预览与下载（产品要求提供、18 轮设计未做）；会话域文件页算不算右栏第四个标签（设计按四标签实现，产品与前端文档仍写三标签）。
+- 框架仓的 `docs/framework/README.md` 有几处模板份数与目录说明的数字过期，未逐条修。
+- 工作区 `docs/process/` 下 37 份旧流程文档仍按旧口径写，未归档、未标注。
 
-- 远端 14 个旧文件用 `DELETE contents` 逐个删，未做恢复演练；恢复路径是远端 git 历史 revert、本地仓保留同等内容，均未实测。
-- 历史 archive 未逐份复核：`moxian-v2/docs/framework/archive/` 100 份、`accept/` 24 份、`absorb/` 4 份；份数取自本地克隆同名目录，未与远端逐份比对。
-- 角色规范调研有 11 项来源未核实：15 项里离线确认 4 项，余 11 项因直连 GitHub 被网络策略拦截未能核（`.tmp\role-research\VERIFY-PLAN.md:1`、`:3`）。
-- 压缩配置：两份配置文件都未设置压缩参数（`C:\Users\YJM1024\.config\billion-context\billion-context.json` 只有 `{"providers": {}}`，`E:\dsh_home\profiles\desktop\cordis.patch.yml` 36 至 40 行无压缩键），当前走插件默认值。
-- `AGENTS.md` 的部署基线 `backend/simo-8787-final10.exe` 在磁盘上不存在，属部署状态路径失效，未计入复核阻断（`.tmp\final-review\REVIEW.md:42`）。
+## 五、下一会话怎么起
 
-## 关键路径
+两条线并行，互不抢文件。
 
-- 框架正文：`E:\dsh_home\workspaces\agent\moxian-framework\docs\framework\`（`VERSION` 为 v2.1.0），远端 `https://github.com/YJM1024/moxian-framework`
-- 第三轮复核：`E:\dsh_home\workspaces\agent\.tmp\final-review\REVIEW-3.md`
-- 角色提示词七份：`E:\dsh_home\workspaces\agent\docs\process\roles\`
-- 分派、流程点与调度：`docs\process\TASK-DISPATCH.md`、`docs\process\FLOW-POINTS.md`、`docs\process\TEAM-SCHEDULING.md`
-- 产物白名单与语言标准：`docs\process\ARTIFACTS.md`、`docs\process\SPEC-STANDARD.md`
-- 来源补齐材料：`.tmp\fw-norms\FIX.md`、`COMPLETE.md`、`GAP.md`、`ADDITIONS.md`
-- 试点与 P2 报告：`.tmp\fw-pilot\COMPARE.md`、`.tmp\p2-status\P2-STATUS.md`
+- **线一，测试循环**：按 `docs/process/FRAMEWORK-TEST-LOOP.md` 跑。每轮三个任务，产品与设计两步，检查程序强制运行。起轮前先建三个变更目录，`requirement.md` 用 `PRD-FILE-001` 片段逐字节复制。这一线只写变更目录里的规格文档，不回写长期树。
+- **线二，前端全量组件化**：当成一个真实需求走完三阶段。范围是四件事——清单与导出、页面导入三方一致（清 8 条死条目、补 10 条未登记）；六个只有 CSS 类的元素补成组件（Button、Input、Badge、Card、列表行、Toast）；`app.tsx` 壳层手写标签改成组件（52 个类名）；页面级选择器 19 个清理、组件内联视觉样式 10 处清零。验收按四档截图无回归。代码改动估一到两小时，加流程与验收一天内收口。这一线负责回写设计长期树。
+- 两线唯一交叉点是设计长期树，约定「测试循环只读、组件化需求回写」。
 
-## 建议的第一步
+## 六、不要再读的清单
 
-回填上传结果，再核远端 `moxian-v2/` 文件条数与 14 个删除是否全部成功；上传与远端核验是唯一未完成的动作。
+- `.tmp/analysis/` 下的诊断报告只看结论即可，不要全文读，它们是为这一程决策服务的，结论已并入本文件。
+- `.tmp/t17-report` 至 `.tmp/t22-report` 是历史轮次统计，新一轮不复用。
+- `docs/framework/archive/` 是只读历史，除追溯旧做法外不要作为执行依据。
+- 本会话里被否掉的方案：恢复 v2.5 整册、恢复八类任务判级、恢复失败登记与三出口长文、给设计 spec 设字数上限。这四条已明确不做。
+
+## 七、关键口径速查
+
+- 自检：产品与设计都必须跑固定脚本，退出码 0 才算通过，日志必须在 `.tmp/<CHG-ID>/`，缺日志判不通过。
+- 检查程序只调用不改写：执行角色不得现场写检查脚本，自造脚本不算交付物。
+- 阶段一禁止写任何脚本（框架检查程序除外），写了即判本次执行失败。
+- 设计 spec 不设字数上限，但必须写清设计决策与差异；长期树已有的内容只引用不抄写。
+- 原型与流程图按需，测试循环不出；截图归前端在实现后产出。
+- 复盘每轮必做，含逐请求归因表；汇报末尾单列核对会话与主会话的请求与费用。
