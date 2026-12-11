@@ -16,7 +16,7 @@
 - **标准设计流程**：文件 `rules/STANDARD-DESIGN-FLOW.md`，五步——定令牌、做组件与画廊、拼页面、按需出原型、设计评审。组件登记门四种触发（新增组件、新增变体、改动公开 API、视觉规范变更）命中即登记组件名、编号、变体、截图路径四项。
 - **固定检查程序**：`scripts/check-spec-product.ps1`（15 项，参数 `-SpecPath`、`-RequirementPath`、`-TemplatePath`、`-LogPath`、`-AcPrefix`，另有 `-Stage` 与 `-ExpectedAcCount`）与 `scripts/check-spec-design.ps1`（10 项，参数 `-SpecPath`、`-ProductPath`、`-TokensPath`、`-TemplatePath`、`-LogPath`、`-TmpDir`）。两份都支持分件，都必须运行，退出码 0 才算通过，日志作为证据。旧的 `product-selfcheck.ps1` 已移入隔离目录。
 - **长期 spec**：设计树文件域补到 176 行、33 KB，含六个功能点口径、22 条稳定事实、15 条待裁定；新增 `FP-F04-007 组件库与组件画廊`。会话域只做要点占位。
-- **组件画廊**：`frontend/gallery.html`，单文件 59,333 字节、417 行，离线可开。左栏 32 项固定导航，右栏独立滚动，点左栏跳到对应节并高亮，窄屏收成顶部横条。32 节覆盖 `manifest.json` 的 33 个条目（`StatusBar` 与 `Statusbar` 是大小写重复，合并为一节）。每节给真实渲染的组件样张，有状态差异的 10 个组件另给八态样张条（默认、悬停、聚焦、按下、禁用、加载、空、错误，不适用写「不适用」），不设文字八态表。样式引 `frontend/prototype/tokens.css` 与 `frontend/prototype/components.css`。原原型画廊 `frontend/prototype/gallery.html` 保留不动。
+- **组件画廊**：`frontend/gallery.html`，单文件 99,814 字节、994 行，离线可开，拷到任意位置都有样式（两份样式表内嵌，源文件是 `frontend/prototype/tokens.css` 与 `components.css`）。左栏 32 项固定导航，右栏独立滚动，点左栏跳到对应节并高亮，窄屏收成顶部横条。32 节覆盖 `manifest.json` 的 33 个条目（`StatusBar` 与 `Statusbar` 是大小写重复，合并为一节）。每节给真实渲染的组件样张，有状态差异的 10 个组件另给八态样张条（默认、悬停、聚焦、按下、禁用、加载、空、错误，不适用写「不适用」），不设文字八态表。原原型画廊 `frontend/prototype/gallery.html` 保留不动。
 - **治理简化**：出事只两种处理（停止或折中方案），原因写复盘，不建失败登记；变更总账 `specs/INDEX.md`（82 条）由验收维护；派活五项写进前端与后端 spec 的「派活信息」一节；交付证据固定四类。
 - **审计结论**：前端没有做到全量组件化。清单落后代码 14 天，页面壳层手写 52 个类名，页面级选择器 19 个寄生在组件样式表里。组件化需求即由此而来。
 - **仓库**：历史归档 283 个文件已在框架仓 `docs/framework/archive/`；框架主分支已推送。
