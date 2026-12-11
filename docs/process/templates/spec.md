@@ -46,3 +46,11 @@
 
 - proposal/design/tasks/test-plan/evidence
 - 角色/任务类型：[`ROLES.md`](https://github.com/YJM1024/moxian-framework/blob/main/docs/framework/ROLES.md)、[`TASK-MATRIX.md`](https://github.com/YJM1024/moxian-framework/blob/main/docs/framework/TASK-MATRIX.md)
+
+## 8. 长期 spec 回写（验收完成后）
+
+验收报告落盘后填写，回写完成才算收口。产品写 `product.md`，设计写 `design.md`，测试写 `test.md`，架构写 `frontend.md`、`backend.md` 与 `code-map.md`；验收不回写。
+
+| 文件 | 节 | 原文 | 新文 | 理由 | owner | 状态 |
+|---|---|---|---|---|---|---|
+| | | | | | | `未开始` |

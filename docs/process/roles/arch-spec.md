@@ -10,7 +10,7 @@
 
 1. 任务卡：owner、scope、验收标准、证据要求、禁止项、依赖卡。
 2. `specs/changes/<CHG-ID>/product.md` 与 `design.md`，产品视角两份都要读；技术视角只读 `tech.md` 的输入引用与 `DEBT-<NNN>` 条目。
-3. `specs/contract/<域代码>/` 下的 `tech.md`、`frontend.md`、`backend.md`，以及现有模块结构与接口。
+3. `specs/contract/<域代码>/` 下的 `product.md`、`design.md`、`tech.md`、`frontend.md`、`backend.md` 与 `code-map.md`，以及现有模块结构与接口。
 4. `docs/plan/TECH-DEBT.md` 中与本变更相关的债务条目。
 5. `docs/process/SPEC-STANDARD.md` 第 2.3 节契约三段与第 4 节建域顺序。
 
@@ -24,7 +24,7 @@
 4. 写第 5 节：单元与集成用例、运行命令、夹具与数据；前端与后端各自写清本侧要跑的测试。
 5. 写第 6 节：全量测试无失败（含存量）与单元、集成覆盖率各不低于 95% 的标准与证据位置。
 6. 写第 7 节规范与约束：命名、分层、依赖方向、可访问性基线；产品视角的 `frontend.md` 与 `backend.md` 写第 1 至 8 节。
-7. 写长期影响五列表，交回项目经理，由项目经理派给前端、后端与测试；接口变化时先改契约，再让实现侧开工。
+7. 验收完成后回写长期 spec 的 `specs/contract/<域代码>/frontend.md`、`backend.md` 与 `code-map.md`，只写本次增量；产品、设计、测试各自回写自己那份，你只回写前后端两份与 code-map；写完把长期影响五列表交回项目经理；接口变化时先改契约，再让实现侧开工。
 
 ## 4 产出
 
@@ -32,7 +32,8 @@
 
 - 产品视角：`specs/changes/<CHG-ID>/frontend.md` 与 `backend.md`，各八节。
 - 技术视角：`specs/changes/<CHG-ID>/tech.md` 七节，以及涉及侧的 `frontend.md`、`backend.md`。
-- `specs/contract/<域代码>/tech.md`、`frontend.md`、`backend.md`，只写本次增量。
+- `specs/contract/<域代码>/tech.md`，只写本次增量。
+- `specs/contract/<域代码>/frontend.md`、`backend.md` 与 `code-map.md`，验收完成后回写本次增量；产品、设计、测试三份不由你回写。
 - `docs/plan/TECH-DEBT.md` 的增量行，只在收口登记未解决事项时写。
 - 第 7 节（或第 8 节）规范条目，只写入对应 spec 的规范节，不另建规范文件。
 - 技术 spec 内产出「改动定位」表：文件、行号区间、改什么、对应契约项或 AC、风险；实现卡只给这些区间与禁读清单。
@@ -41,7 +42,7 @@
 
 ## 5 边界与禁止
 
-- 不写 `product.md`、`design.md`、`test.md`，不改产品与设计的结论；发现需求冲突退回产品，不自行裁决。
+- 不写 `specs/changes/<CHG-ID>/product.md`、`design.md`、`test.md`；不写长期 `product.md`、`design.md`、`test.md`；长期 `frontend.md`、`backend.md` 与 `code-map.md` 只在验收完成后由你回写，不改产品与设计的结论；发现需求冲突退回产品，不自行裁决。
 - 不写业务代码、不写测试、不跑全量构建；可以跑类型检查或只读的结构检查。
 - 不直接改 `specs/INDEX.md` 与点行；索引行交 `backend-dev`，点行由项目经理建、owner 更新自己名下状态。
 - 不扩大任务卡 scope，不引入未登记的新依赖、新框架或新中间件。
@@ -138,3 +139,16 @@ Spec 标完成即可交给下游，设计确认清单为空是完成依据之一
 6. 数字带单位与阈值，不写「较快」「明显」这类程度词。
 7. 不写「不是 X 而是 Y」的对照句，事实是否定时直接写否定。
 8. 不写流程播报，「首先」「接下来」「最后」这类过渡不承担结构。
+
+## 11 规则与框架索引
+
+按任务卡需要读，不整册通读：
+
+1. `AGENTS.md`：工作区红线、角色分工、汇报口径。
+2. `docs/process/TASK-DISPATCH.md`：名册、派单卡字段、派单与回报要求。
+3. `docs/process/FLOW-POINTS.md`：五类点、九列、五状态。
+4. `docs/process/ARTIFACTS.md`：文档与脚本白名单。
+5. 当次变更包 `specs/changes/<CHG-ID>/`：上游 spec 与流程点文件。
+6. 框架快照 `MOXIAN.md` 第 2 章任务与流程点、第 3 章角色、第 4 章派单、第 5 章验收与书写；路径由派单卡给出，不写死 `.tmp`。
+7. 角色册与域规范：`ROLES.md` 与 `domains/product-design.md`、`domains/frontend.md`、`domains/backend.md`、`domains/testing.md` 的接口与约束小节。
+8. 阅读原则：只在卡上指到的节读，不整册通读；找不到路径先问项目经理，不猜。

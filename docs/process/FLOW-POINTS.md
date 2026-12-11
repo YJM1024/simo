@@ -2,7 +2,7 @@
 
 本文件只留规则与模板；每次变更一份 `specs/changes/<CHG-ID>/flow-points.md`，只记这次变更的流程点（REQ/DES/ARC/DEV/TST）与任务子项，不记别的东西。
 
-- 版本：v1.5.0（2026-11-28）
+- 版本：v1.6.0（2026-11-29）
 - 适用：本工作区全部产品视角与技术视角变更
 - 依据：`AGENTS.md` 的「规格与流程」「任务拆分与 Agent 派发」「完成确认」「测试与覆盖率」四节，`docs/process/TASK-DISPATCH.md`，`.tmp/fw-v21/CONTRACT.md`，`docs/process/TEAM-SCHEDULING.md`
 - 维护：规则与模板由 `arch-spec` 修改；每个变更的 `flow-points.md` 由 `project-manager` 建出并维护首部汇总，行内状态与证据由各点 owner 维护
@@ -140,6 +140,17 @@ spec 首部状态只用 `草稿`、`完成` 两值；`完成` 表示作者已写
 
 变更收尾阶段不新建点行。最后一类点全部「已完成」后，由 `project-manager` 组织出验收报告与复盘报告，完成结论写在该变更最后完成的那一行的备注列，写清两份报告的路径与结论；不新增点编号，也不新增五类以外的类型。
 
+长期 spec 回写挂在收尾阶段，验收报告落盘后执行，不新增点类型、不单独建点行。回写任务项按 owner 分四组：`product-spec` 改 `product.md`，`design-spec` 改 `design.md`，`test-author` 改 `test.md`，`arch-spec` 改 `frontend.md`、`backend.md` 与 `code-map.md`；`acceptance` 不回写。每项写清文件、节、原文、新文与理由，状态用第 3 节五个词记在本节回写清单里；`project-manager` 只写 `未开始`、`阻塞`、`已取消`，owner 写 `进行中` 与 `已完成`；全部回写项「已完成」后变更才算收口。
+
+| 文件 | 节 | 原文 | 新文 | 理由 | owner | 状态 |
+|---|---|---|---|---|---|---|
+| `product.md` | | | | | `product-spec` | `未开始` |
+| `design.md` | | | | | `design-spec` | `未开始` |
+| `test.md` | | | | | `test-author` | `未开始` |
+| `frontend.md` | | | | | `arch-spec` | `未开始` |
+| `backend.md` | | | | | `arch-spec` | `未开始` |
+| `code-map.md` | | | | | `arch-spec` | `未开始` |
+
 ## 8. 与 specs/INDEX.md 的关系
 
 `specs/INDEX.md` 记变更级状态，一行一个变更，由 `backend-dev` 维护；变更包内的 `flow-points.md` 记点级状态，一行一个点。两级状态各记各的，索引不重复点级状态，流程点状态文件不改写索引里的变更级字段。
@@ -179,3 +190,4 @@ spec 首部状态只用 `草稿`、`完成` 两值；`完成` 表示作者已写
 | v1.4.0 | 2026-11-28 | 第 6 节补流程点与任务术语：任务挂在父点下、owner 与父点相同、不新增点类型与编号段、不单独占行；流程点状态文件加「子项」列，父点全部子项完成才算完成；写明 2 小时与两条独立验收标准的拆分判断线、任务证据路径与同会话规则；第 7 节完成条件补子项全部完成。 |
 | v1.4.1 | 2026-11-28 | 任务改为「记录单位，派单以消息为单位」，合并规则指向 `TASK-DISPATCH.md` 6.1；spec 首部状态只取 `草稿`、`完成`，下游点只在上游点 `已完成` 后开工。 |
 | v1.5.0 | 2026-11-28 | 文件改称「流程点状态文件」，第 2 行写明每变更一份 `flow-points.md`、只记本次变更的流程点与任务子项；第 7 节改为实现点开工前完成 spec 评审，结论不写入本文件。 |
+| v1.6.0 | 2026-11-29 | 第 7 节加「长期 spec 回写」收尾任务项：验收报告落盘后执行，产品改 `product.md`、设计改 `design.md`、测试改 `test.md`、架构改 `frontend.md`、`backend.md` 与 `code-map.md`，验收不回写；每项写文件、节、原文、新文、理由与状态，全部完成后才算收口。 |

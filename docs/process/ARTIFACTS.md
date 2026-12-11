@@ -42,7 +42,7 @@
 | `specs/changes/<CHG-ID>/test.md` | 测试点建立后 | `test-author` | 不可省 |
 | `docs/testing/ACCEPT-<CHG-ID>-<YYYYMMDD>.md` | 变更收尾阶段 | `project-manager` | 不可省，每次变更一份 |
 | `docs/plan/RETRO-<YYYYMMDD>-<REQ-ID>.md` | 收口后 | `product-spec`，项目经理可代写 | 不可省，每次变更一份 |
-| `specs/INDEX.md` 的增量行 | 受理登记与收口更新 | `backend-dev` 维护 | 不可省，只加行不新建文件 |
+| `specs/INDEX.md` 的增量行 | 阶段三验收回写后，更新本变更那一行的状态与日期 | `acceptance` 维护 | 不可省，只加行不新建文件 |
 | `docs/plan/TECH-DEBT.md` 的增量行 | 已建，收口时登记未解决事项，只加行 | `arch-spec` | 可省，没有技术债时不加行 |
 | `specs/changes/<CHG-ID>/flow-points.md` | 受理后建点、改状态、补证据路径时，每次变更一份 | `project-manager` 建行；各点 owner 更新自己名下状态 | 不可省，每个变更包一份 |
 | `specs/contract/<域代码>/code-map.md` | 首次变更触及该域且该域尚无 code-map 时，建一份 | `arch-spec` | 每域一份，不可省 |
@@ -76,13 +76,13 @@
 | `docs/product/ID-SPEC.md` | 项目建立时 | `product-spec` | 不可省 |
 | `docs/product/TRACEABILITY.md` | 需求追溯建立时 | `product-spec`，`test-author` 补 TEST 链接 | 不可省 |
 | `docs/product/SPEC-GAP.md` | 发现规格缺口时 | `product-spec` | 可省，无缺口时不更新 |
-| `specs/contract/<域代码>/product.md` | 建域时 | `product-spec` | 建域时不可省 |
-| `specs/contract/<域代码>/design.md` | 建域时 | `design-spec` | 建域时不可省 |
+| `specs/contract/<域代码>/product.md` | 建域时 | `product-spec` | 建域时不可省，验收完成后回写 |
+| `specs/contract/<域代码>/design.md` | 建域时 | `design-spec` | 建域时不可省，验收完成后回写 |
+| `specs/contract/<域代码>/test.md` | 建域时 | `test-author` | 建域时不可省，验收完成后回写 |
 | `specs/contract/<域代码>/tech.md` | 建域时 | `arch-spec` | 建域时不可省 |
-| `specs/contract/<域代码>/frontend.md` | 建域时 | `arch-spec` | 建域时不可省 |
-| `specs/contract/<域代码>/backend.md` | 建域时 | `arch-spec` | 建域时不可省 |
-| `specs/contract/<域代码>/test.md` | 建域时 | `test-author` | 建域时不可省 |
-| `specs/contract/<域代码>/code-map.md` | 建域时 | `arch-spec` | 建域时不可省，每域一份 |
+| `specs/contract/<域代码>/frontend.md` | 建域时 | `arch-spec` | 建域时不可省，验收完成后回写 |
+| `specs/contract/<域代码>/backend.md` | 建域时 | `arch-spec` | 建域时不可省，验收完成后回写 |
+| `specs/contract/<域代码>/code-map.md` | 建域时 | `arch-spec` | 建域时不可省，每域一份，验收完成后回写 |
 | `docs/process/TASK-DISPATCH.md` | 固定名册建立时 | `arch-spec` | 不可省 |
 | `docs/process/ARTIFACTS.md` | 本文件建立时 | `arch-spec` | 不可省 |
 | `docs/process/TEAM-SCHEDULING.md` | 调度条款建立时 | `arch-spec` | 不可省 |
@@ -94,7 +94,9 @@
 | `docs/plan/TECH-DEBT.md` | 已建，登记时只加行 | `arch-spec` | 不可省 |
 | `HANDOFF.md` | 跨会话、跨日或需要交接时 | 交接方 owner，项目经理组织 | 可省，同会话内嵌不需要 |
 
-`docs/process/FLOW-POINTS.md` 当前为 v1.3.0、163 行、10 节，模板在第 140–154 行；引用模板时以该区间为准。
+长期 spec 的 `product.md`、`design.md`、`test.md`、`frontend.md`、`backend.md` 五份与 `code-map.md` 都在验收完成后回写：产品写 `product.md`，设计写 `design.md`，测试写 `test.md`，架构写 `frontend.md`、`backend.md` 与 `code-map.md`；验收不回写，回写完成才算收口。
+
+`docs/process/FLOW-POINTS.md` 当前为 v1.6.0、193 行、10 节，模板在第 166–180 行；引用模板时以该区间为准。
 
 `arch-spec` 是 `TASK-DISPATCH.md` v1.2.0 固定池里的架构执行者，流程规则文件修订按该文件第 4 节归它；维护规则不改变它的执行者身份，也不新增执行者。新增项目级文档属于长期资产新增，按第 8 节登记复用场景并经用户确认，不在需求内直接创建。
 

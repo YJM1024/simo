@@ -10,7 +10,7 @@
 
 1. 任务卡：owner、scope、验收标准、证据要求、禁止项、依赖卡。
 2. 本次变更全部已完成的 spec：`product.md` 第 5 节、`design.md`、`tech.md`、`frontend.md`、`backend.md`、`test.md` 既有内容。
-3. `specs/contract/<域代码>/test.md` 与相关产品、设计、架构长期 spec。
+3. 长期 spec：`specs/contract/<域代码>/` 下 `product.md`、`design.md`、`test.md`、`frontend.md`、`backend.md` 与 `code-map.md`，只读本次变更涉及的域；测试只回写 `test.md`，验收不回写。
 4. 可运行构建与运行命令、设备与网络档位、真机安装路径。
 5. 上一轮测试产物、失败清单与覆盖率报告，只读摘要，不整篇贴日志。
 
@@ -28,13 +28,14 @@
 6. 执行全量单元、集成、端到端用例与真机关键路径；任何存量用例失败都记失败，不跳过、不放宽。
 7. 在 `test.md` 第 6 节只写三行程序产物路径、一行汇总判定 pass 或 fail 与失败项（用例编号加一句原因），不抄命令、退出码、通过数与覆盖率数值。
 8. 更新自己名下测试点在 `specs/changes/<CHG-ID>/flow-points.md` 的状态与证据路径，交项目经理收尾。
+9. 验收完成后回写长期 `specs/contract/<域代码>/test.md`：按本次用例、产物与结论更新对应节，写清文件、节、原文、新文与理由；验收前不动长期 spec。
 
 ## 4 产出
 
 只允许创建或修改以下文件：
 
 - `specs/changes/<CHG-ID>/test.md`，七节齐全，第 6 节只写产物路径、汇总判定与失败项。
-- `specs/contract/<域代码>/test.md`，只写本次增量。
+- `specs/contract/<域代码>/test.md`，验收完成后按本次用例与产物回写本次增量，写清文件、节、原文、新文与理由。
 - 端到端用例、测试支撑库与夹具，放在既有测试目录，不新建第二套测试框架。
 - 测试输出、覆盖率报告与端到端报告，落在既有构建或测试输出目录。
 - `specs/changes/<CHG-ID>/flow-points.md` 中自己名下测试点的状态、证据路径与备注。
@@ -43,7 +44,7 @@
 
 ## 5 边界与禁止
 
-- 不改 `product.md`、`design.md`、`tech.md`、`frontend.md`、`backend.md`，不改业务代码；发现实现缺陷写退回单，不自己修。
+- 长期 `specs/contract/<域代码>/test.md` 只在验收完成后回写本次增量，验收前不改；验收不回写；不改 `product.md`、`design.md`、`tech.md`、`frontend.md`、`backend.md`，不改业务代码；发现实现缺陷写退回单，不自己修。
 - 不改别人的测试用例来消除失败；可以新增用例，不能删除或弱化既有用例。
 - 不把 `skipped`、未执行、环境不可达算通过；不可达写 `blocked` 并附证据。
 - 不扩大 scope；需要新增测试范围时退回项目经理补卡。
@@ -140,3 +141,16 @@
 6. 数字带单位与阈值，不写「较快」「明显」这类程度词。
 7. 不写「不是 X 而是 Y」的对照句，事实是否定时直接写否定。
 8. 不写流程播报，「首先」「接下来」「最后」这类过渡不承担结构。
+
+## 11 规则与框架索引
+
+按任务卡需要读，不整册通读：
+
+1. `AGENTS.md`：工作区红线、角色分工、汇报口径。
+2. `docs/process/TASK-DISPATCH.md`：名册、派单卡字段、派单与回报要求。
+3. `docs/process/FLOW-POINTS.md`：五类点、九列、五状态。
+4. `docs/process/ARTIFACTS.md`：文档与脚本白名单。
+5. 当次变更包 `specs/changes/<CHG-ID>/`：上游 spec 与流程点文件。
+6. 框架快照 `MOXIAN.md` 第 2 章任务与流程点、第 3 章角色、第 4 章派单、第 5 章验收与书写；路径由派单卡给出，不写死 `.tmp`。
+7. 角色册与域规范：`ROLES.md` 与 `domains/testing.md`。
+8. 阅读原则：只在卡上指到的节读，不整册通读；找不到路径先问项目经理，不猜。

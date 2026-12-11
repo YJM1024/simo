@@ -1,6 +1,7 @@
 > 本文件已停止使用，执行以 [墨线框架](https://github.com/YJM1024/moxian-framework/blob/main/docs/framework/MOXIAN.md) 为准；历史内容保留供追溯。
 
 # 流程设计标准（SIX-DIM）
+> 本文件是历史流程文档，现行口径以 `moxian-framework\docs\framework\FRAMEWORK-FLOW.md` 为准；出事只停止或给折中方案，原因写进复盘，不再建失败登记文件。
 
 > 状态：`active`，2026-11-24。适用范围：本工作区全部流程文件的编写与修订，含 `PROCESS.md`、`RUNBOOK.md`、`SPEC-STANDARD.md`、`ROLES.md`、`FRAMEWORK.md` 与 `templates/` 下的模板。
 > 定位：六维基线约束流程怎么设计，不约束执行时怎么操作。本文件把六维写成六条可判定的流程质量要求，用于流程提案评审与流程文件修订。

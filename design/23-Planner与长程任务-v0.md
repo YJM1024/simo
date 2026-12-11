@@ -193,7 +193,7 @@
 
 ---
 
-## 4. 拆分算法与判据
+## 4. 拆分算法与判定标准
 
 ### 4.1 先判规模：BMAD 四档（借其思想，改我们的语义）
 
@@ -231,12 +231,12 @@ Step 7 覆盖检查 + 质量门（§4.4）；生成 Plan + Task；标 assumption
 Step 8 若覆盖不足/依赖循环/预算明显不匹配 → 回到 Step 3/4（最多 2 轮），仍不行 → 阻塞/问人
 ```
 
-### 4.3 判据：拆子 Spec 还是加 Task
+### 4.3 判定标准：拆子 Spec 还是加 Task
 
-| 判据（按优先级） | 倾向 | 说明 |
+| 判定标准（按优先级） | 倾向 | 说明 |
 |---|---|---|
 | **能否独立验收/发布/排期？** | **拆子 Spec** | 能单独说"这个交付了"、能独立验收/发布 → 子 Spec（18 §7.1） |
-| **能否独立 build / integrate / finish？（Shape Up Scope）** | 若同时能独立验收 → 子 Spec；否则 Task 组 | "可独立完成"是 Scope 的判据；只有执行独立、验收仍绑定父级 → 留同一 Spec 的 Task |
+| **能否独立 build / integrate / finish？（Shape Up Scope）** | 若同时能独立验收 → 子 Spec；否则 Task 组 | "可独立完成"是 Scope 的判定标准；只有执行独立、验收仍绑定父级 → 留同一 Spec 的 Task |
 | **术语/领域模型是否变化（DDD）** | **拆子 Spec** | 同一个词在两处含义不同 → 边界（相邻调研 §5.3） |
 | **是否有明确外部依赖/交接物？** | **拆子 Spec + `depends_on`** | 外部依赖会让验收边界独立 |
 | **只是细节/约束/验收补充？** | 留同一 Spec，作 Requirement | 不拆（18 §7.1） |
@@ -780,7 +780,7 @@ E5 追加的 Ledger kind（建议）：`plan_created / plan_revised / replan(loc
 |---|---|---|
 | 四档规模判定 | trivial/one-session/epic/project；默认下探；T0 不建 Plan/Task DAG | 18 Spec |
 | Spec→Plan→Task | 回链/版本锁；Plan 只写边界/接口/顺序/验证；Task 最小可测 6 条 | 18 |
-| 拆分算法 | 拆子 Spec 判据 + Task 拆分 + 覆盖/质量门 | 18 §7 |
+| 拆分算法 | 拆子 Spec 判定标准 + Task 拆分 + 覆盖/质量门 | 18 §7 |
 | 规划输入 | EARS/RFC、记忆、约束、non-goals、appetite；缺输入 clarify/spike/block | 12/18 |
 | DAG/并行 | dependsOn、ready 集、writeScope 冲突、≤2 实现/≤2 审查/≤3 Spec | 19/18 |
 | 重规划 | 局部 PlanRevision、全局 Spec delta+新 Plan；steer/queue 关系；防抖/预算 | 18/19 |
@@ -869,7 +869,7 @@ E5 追加的 Ledger kind（建议）：`plan_created / plan_revised / replan(loc
 | 本文 | 上游 |
 |---|---|
 | Spec/Plan/Task 层级、回链、状态 | 18 §3.1–§3.7、§4.2/§4.6、§8.4 |
-| 拆分判据、组织嵌套/执行平铺 | 18 §7、10 §30 |
+| 拆分判定标准、组织嵌套/执行平铺 | 18 §7、10 §30 |
 | EARS/RFC2119/验收可判定 | 18 §3.3、相邻调研 §1 |
 | appetite/circuit breaker/partial/hill chart | 18 §3.7、相邻调研 §5.1（Shape Up） |
 | 检查点/恢复/三态/unknown | 19 §7、§11.1 |
@@ -889,7 +889,7 @@ E5 追加的 Ledger kind（建议）：`plan_created / plan_revised / replan(loc
 | cc-sdd（`sdd-frameworks-survey` §2.7） | boundary-first（`_Boundary:_`/`_Depends:_`）、Implementation Notes | §3.2/§6.3/§14.1 |
 | Superpowers（`superpowers-mechanisms` §3/§4） | writing-plans 的 plan 回链/最小可测任务、双裁决、修复环、Ledger 恢复 | §3.4/§7/§10 |
 | Temporal（`adjacent-frameworks` §4.2） | 事件历史=真相、LLM 调用=Activity 先落库、恢复重放不重算 | §8.1–§8.2/§10.4 |
-| DDD（`adjacent-frameworks` §5.3） | Bounded Context/术语变化作为拆分判据 | §4.3 |
+| DDD（`adjacent-frameworks` §5.3） | Bounded Context/术语变化作为拆分判定标准 | §4.3 |
 | EARS + RFC 2119（`adjacent-frameworks` §1.1/§1.3） | Requirement 句型与 must/should/may 强度 | §5.2 |
 | 18/19/20/17 | Spec/Plan/Task、三屏障/预算/子代理、上下文预算、评测门禁 | 全文 |
 

@@ -1,6 +1,7 @@
 > 本文件已停止使用，执行以 [墨线框架](https://github.com/YJM1024/moxian-framework/blob/main/docs/framework/MOXIAN.md) 为准；历史内容保留供追溯。
 
 # SDD 规范总册（SDD-STANDARD）
+> 本文件是历史流程文档，现行口径以 `moxian-framework\docs\framework\FRAMEWORK-FLOW.md` 为准；出事只停止或给折中方案，原因写进复盘，不再建失败登记文件。
 
 > 状态：`active` v1，2026-11-24。适用范围：本工作区每一个变更包（`CHG-<主域>-<NNN>`）从进入需求到交付验收的全过程，含新增、迭代、修复与建域。
 > 定位：本册是可独立执行的规范性文件，规定每一步由谁做、做什么、产出什么文件、判据是什么、判据不成立时怎么处理。

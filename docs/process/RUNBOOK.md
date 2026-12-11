@@ -4,6 +4,7 @@
 > §10 的门禁脚本表不再维护，只作历史记录。
 
 # 变更执行手册（RUNBOOK）
+> 本文件是历史流程文档，现行口径以 `moxian-framework\docs\framework\FRAMEWORK-FLOW.md` 为准；出事只停止或给折中方案，原因写进复盘，不再建失败登记文件。
 
 > 状态：`superseded`（由独立仓 [MOXIAN.md](https://github.com/YJM1024/moxian-framework/blob/main/docs/framework/MOXIAN.md) 第 5、10、11、13 章取代，历史内容供追溯），2026-11-24。适用范围：本工作区每一个变更包（`CHG-<主域>-<NNN>`）从立项到关闭的全过程。
 > 用法：按七个阶段顺序走。每个阶段只做四件事，读入口条件、按编号步骤做、交产出物、过门禁，过了门禁才进下一阶段。

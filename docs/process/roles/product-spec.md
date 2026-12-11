@@ -26,20 +26,21 @@
 5. 逐条检查 AC：有主语、有可观察结果、有判定阈值、有脚本或人工步骤，不出现“体验好”“尽快”“见上文”这类无法判定的写法。
 6. 把需求点编号、标题、AC 与依赖交给项目经理建流程点行；开工后只更新自己名下需求点的状态与证据路径。
 7. 把交接信息交回项目经理，由项目经理派给设计：写清 `product.md` 的路径、版本、sha256 与需要设计回答的问题。
+8. 验收完成后回写长期 `specs/contract/<域代码>/product.md`：按第 7 节的回写建议逐条更新，写清文件、节、原文、新文与理由；验收前不动长期 spec。
 
 ## 4 产出
 
 只允许创建或修改以下文件：
 
-- `specs/changes/<CHG-ID>/product.md`，七节齐全，第 5 节按 REQ 逐条写 AC。
-- `specs/contract/<域代码>/product.md`，长期 spec，只写本次涉及的增量条目。
+- `specs/changes/<CHG-ID>/product.md`，七节齐全，第 5 节按 REQ 逐条写 AC，第 7 节写长期 spec 影响与回写建议。
+- `specs/contract/<域代码>/product.md`，验收完成后按第 7 节回写本次增量，写清文件、节、原文、新文与理由。
 - `docs/product/TREE.md`、`TREE-FULL.md`、`ID-SPEC.md`、`TRACEABILITY.md`、`SPEC-GAP.md`，只在任务卡明确要求维护时改，且只改相关条目。
 
 不新建清单外文档。产物白名单以 `docs/process/ARTIFACTS.md` 第 3 节为准。
 
 ## 5 边界与禁止
 
-- 不写 `design.md`、`tech.md`、`frontend.md`、`backend.md`、`test.md`，不改别人的 spec。
+- 长期 `specs/contract/<域代码>/product.md` 只在验收完成后回写本次增量，验收前不改；不写 `design.md`、`tech.md`、`frontend.md`、`backend.md`、`test.md`，不改别人的 spec。
 - 不写代码、不写测试、不跑构建，不判断技术方案。
 - 不直接改 `specs/INDEX.md` 与 `specs/changes/<CHG-ID>/flow-points.md` 的点行；索引行交 `backend-dev`，点行由项目经理建、owner 更新自己名下状态。
 - 不扩大任务卡 scope，不把“顺手做”的相邻功能写进本次变更；范围要变，退回项目经理补卡。
@@ -135,3 +136,16 @@ Spec 标完成即可交给下游，设计确认清单为空是完成依据之一
 6. 数字带单位与阈值，不写「较快」「明显」这类程度词。
 7. 不写「不是 X 而是 Y」的对照句，事实是否定时直接写否定。
 8. 不写流程播报，「首先」「接下来」「最后」这类过渡不承担结构。
+
+## 11 规则与框架索引
+
+按任务卡需要读，不整册通读：
+
+1. `AGENTS.md`：工作区红线、角色分工、汇报口径。
+2. `docs/process/TASK-DISPATCH.md`：名册、派单卡字段、派单与回报要求。
+3. `docs/process/FLOW-POINTS.md`：五类点、九列、五状态。
+4. `docs/process/ARTIFACTS.md`：文档与脚本白名单。
+5. 当次变更包 `specs/changes/<CHG-ID>/`：上游 spec 与流程点文件。
+6. 框架快照 `MOXIAN.md` 第 2 章任务与流程点、第 3 章角色、第 4 章派单、第 5 章验收与书写；路径由派单卡给出，不写死 `.tmp`。
+7. 角色册与域规范：`ROLES.md` 与 `domains/product-design.md`。
+8. 阅读原则：只在卡上指到的节读，不整册通读；找不到路径先问项目经理，不猜。

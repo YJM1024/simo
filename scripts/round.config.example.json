@@ -1,0 +1,60 @@
+{
+  "roundId": "R6",
+  "title": "第六轮双臂示例",
+  "source": "E:\\dsh_home\\workspaces\\agent\\.tmp\\pilot10\\arm",
+  "out": "E:\\dsh_home\\workspaces\\agent\\.tmp\\r6-example",
+  "arms": ["a", "b"],
+  "armLabels": {
+    "a": "A",
+    "b": "B"
+  },
+  "templateDir": "E:\\dsh_home\\workspaces\\agent\\scripts\\round-templates",
+  "expected": {
+    "files": 1258,
+    "bytes": 31799712,
+    "indexBytes": 129
+  },
+  "documents": [
+    { "key": "packet", "template": "PACKET.md.tpl", "name": "PACKET-{round}-{arm}.md", "scope": "arm" },
+    { "key": "commonPm", "template": "PM-COMMON.md.tpl", "name": "PM-COMMON-{round}-{arm}.md", "scope": "arm" },
+    { "key": "commonProduct", "template": "PRODUCT-COMMON.md.tpl", "name": "PRODUCT-COMMON-{round}-{arm}.md", "scope": "arm" },
+    { "key": "run", "template": "ROUND.md.tpl", "name": "ROUND-{round}-{arm}.md", "scope": "arm" },
+    { "key": "start", "template": "START.md.tpl", "name": "START-{round}-{arm}.md", "scope": "arm" },
+    { "key": "cardTemplate", "template": "CARD-TEMPLATE.md.tpl", "name": "CARD-TEMPLATE.md", "scope": "round" }
+  ],
+  "placeholders": {
+    "ROLE_PM": "E:\\dsh_home\\workspaces\\agent\\docs\\process\\roles\\project-manager.md",
+    "ROLE_PRODUCT": "E:\\dsh_home\\workspaces\\agent\\docs\\process\\roles\\product-spec.md",
+    "QUALITY_FILE": "E:\\dsh_home\\workspaces\\agent\\.tmp\\p13\\QUALITY.md",
+    "REQUEST_BUDGET_PM": "5",
+    "REQUEST_BUDGET_PRODUCT": "6",
+    "REASONING_LEVEL": "high",
+    "CARD_PATH": "{armRoot}\\.dispatch\\CARD-{round}-{arm}.md",
+    "STATUS_PATH": "{armRoot}\\.dispatch\\STATUS-{round}-{arm}.md",
+    "PRODUCT_PATH": "{armRoot}\\specs\\changes\\CHG-FILE-001\\product.md",
+    "SPEC_TEMPLATE": "{armRoot}\\docs\\process\\templates\\spec.md"
+  },
+  "paths": {
+    "materials": [
+      "{armRoot}\\docs\\process\\templates\\spec.md",
+      "E:\\dsh_home\\workspaces\\agent\\docs\\process\\roles\\project-manager.md",
+      "E:\\dsh_home\\workspaces\\agent\\docs\\process\\roles\\product-spec.md",
+      "E:\\dsh_home\\workspaces\\agent\\.tmp\\p13\\QUALITY.md"
+    ],
+    "deferred": [
+      "{out}\\arms\\{arm}\\.dispatch\\CARD-{round}-{arm}.md",
+      "{out}\\arms\\{arm}\\.dispatch\\STATUS-{round}-{arm}.md",
+      "{out}\\arms\\{arm}\\specs\\changes\\CHG-FILE-001\\product.md",
+      "{out}\\arms\\{arm}\\specs\\changes\\CHG-FILE-001\\quality-report.md",
+      "{out}\\PREP-REPORT.json"
+    ]
+  },
+  "entryFiles": ["{out}\\arms\\{arm}\\.dispatch\\CARD-{round}-{arm}.md"],
+  "statusFiles": ["{out}\\arms\\{arm}\\.dispatch\\STATUS-{round}-{arm}.md"],
+  "entryMarker": "^[-*]\\s*卡号[:：]",
+  "entryCount": 1,
+  "statusFields": ["卡号", "owner", "状态", "开工", "结束"],
+  "statusFieldCount": 1,
+  "statusExactFive": true,
+  "scanDocs": []
+}

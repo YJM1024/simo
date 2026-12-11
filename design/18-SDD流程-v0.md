@@ -138,7 +138,7 @@
 | A4 | **JSON Schema 同源**：Spec 结构由 schema 定义，LLM 输出与入库共用 | JSON Schema〔A/D〕 | Requirement/Scenario 校验（非 markdown+正则） | P0 |
 | A5 | **Shape Up：appetite**（时间预算=输入，非估算） | Shape Up〔A/B〕 | Spec 字段（§3.2）+ 拆分/止损（§7） | P0 |
 | A6 | **Shape Up：circuit breaker**（超预算默认砍范围/降级 partial，不默认延期） | Shape Up〔A〕 | 生命周期/收尾（§3.7/§4.6） | P0 |
-| A7 | **Shape Up：Scopes = 可独立 build/integrate/finish** | Shape Up〔A〕 | 子 Spec 拆分判据（§7.1） | P0 |
+| A7 | **Shape Up：Scopes = 可独立 build/integrate/finish** | Shape Up〔A〕 | 子 Spec 拆分判定标准（§7.1） | P0 |
 | A8 | **Shape Up：non-goals 一等字段**（防范围蔓延，父→子继承） | Shape Up / Google Design Docs〔A〕 | Spec 字段（§3.2）+ 拆分（§7） | P0 |
 | A9 | **Temporal：事件历史=真相；状态=投影；恢复=replay** | Temporal〔A〕 | 记账/恢复（§4/§5.7/§8） | P0 |
 | A10 | **Temporal：每次 LLM 调用当 Activity，先落库再推进状态机；重放复用结果不重算** | Temporal〔A〕 | 执行步/Activity 表（§4.3/§8.2） | P0 |
@@ -149,7 +149,7 @@
 | A15 | **statechart 语义**（层级态=子 Spec、并行态=实现/验收、守卫转换） | XState〔A〕 | 状态机（§3.7/§5.1） | P1（先扁平+并行维度） |
 | A16 | **对话=读模型**（同一事件流投影出会话/上下文/时间线） | Event Sourcing〔A〕 | 投影（§4.7/§5.7） | P1 |
 | A17 | **hill chart 语言**（上坡/下坡/完成替代百分比） | Shape Up〔A/B〕 | 对话投影（§4.7） | P2 |
-| A18 | **DDD 边界**（同一个词含义变了=拆 Spec 信号）+ 本地术语表 | Fowler〔A〕 | 拆分判据（§7.1） | P2 |
+| A18 | **DDD 边界**（同一个词含义变了=拆 Spec 信号）+ 本地术语表 | Fowler〔A〕 | 拆分判定标准（§7.1） | P2 |
 
 **明确不借（相邻领域）**：TLA+/Alloy/Dafny 工具链、Temporal server、Argo/Airflow、全量 CQRS、Pact broker、Gherkin step definitions、OpenAPI 代码生成、Protobuf 工具链、ADR 长散文、10–20 页 Design Docs、Shape Up 组织仪式、Kanban 度量、C4 图、DDD context map、全量变异测试进 CI、RTM 矩阵、MetaGPT 多角色表演、AutoGen/CrewAI 会话编排、LangChain 运行时依赖（见相邻报告 §9）。
 
@@ -223,7 +223,7 @@
 
 **规则**：
 - **一 Spec 一会话**（`sessionId` 唯一）；子会话各自有 Spec，用 `parentSpecId` + `SpecRelation` 表达组织关系。
-- **Spec 内部不嵌 Spec**：需求点在同一个 Spec 里是 Requirement；拆出去才是子 Spec（§7 判据）。
+- **Spec 内部不嵌 Spec**：需求点在同一个 Spec 里是 Requirement；拆出去才是子 Spec（§7 判定标准）。
 - **Spec 是记忆系统的内部 kind**：持久化复用 `memory_items`（`kind=spec`），但默认**不进用户可见记忆页**，也不直接覆盖普通记忆；收尾时只把结论/决策/经验作为候选提交（12 §5）。
 
 ### 3.3 Requirement / Scenario / Acceptance（v0.2：EARS + RFC 2119 + Gherkin）
@@ -655,11 +655,11 @@ Handoff {
 
 ---
 
-## 7. 拆分判据与"组织嵌套 / 执行平铺"
+## 7. 拆分判定标准与"组织嵌套 / 执行平铺"
 
 ### 7.1 什么时候拆子 Spec
 
-**判据（借鉴 OpenSpec `/work`）**：**新需求能否独立接受/排期/验证/发布**？
+**判定标准（借鉴 OpenSpec `/work`）**：**新需求能否独立接受/排期/验证/发布**？
 
 | 情况 | 处理 |
 |---|---|
@@ -671,7 +671,7 @@ Handoff {
 
 **v0.3（E5 规模四档，以 E5 为准）**：
 
-| tier | 判据（E5 §4.1/§5.4） | 形态 |
+| tier | 判定标准（E5 §4.1/§5.4） | 形态 |
 |---|---|---|
 | **trivial（T0）** | 一个可逆动作、无新未知、无需跨任务接口/验收 | **至多一个 Plan/Task，可无 DAG**；**Spec 按需创建**（可不建正式 Spec，或只建极简 Spec）；直接执行并落 Task/Activity |
 | **one-session** | 一次会话可完成，1–3 个 Task | Spec + 1 个 Plan + 少量 Task；完整七步剪裁版 |
@@ -1095,11 +1095,11 @@ Spec A (root)                           executor pool
 |---|---|---|---|---|---|
 | **Spec** | 内部 `kind=spec`；至多一个、按需创建；`tier` 四档 | 21 §2.2/§4 用 `specView` 片段（不整篇） | 22 §1.4 检索 `kind=spec`（内部）、用户侧排除；片段=Requirement/Scenario/Acceptance 原子句 | 23 §3.1/§12.3 三层 Spec→Plan→Task；trivial 档 | 21/22/23 已引用；18 v0.3 补 `tier`、按需创建 |
 | **Requirement** | `pattern/trigger/state/feature/response/strength/pre/post/acceptanceKeys[]` | 21 §2.2 L2 任务层含 `acceptanceKeys`；v0.1 更正说它并入 `specView`/`frame` | 22 片段单位（EARS 原子句） | 23 §5.2 EARS+RFC2119 规划用法 | **21 的措辞"并入 specView/frame"是渲染层归并，不是删除字段**；18 保留字段，E3 从 `specView` 读 |
-| **Scenario/Acceptance** | `then` 只认可观察输出；Acceptance 有 `strength` | 21 `acceptanceKeys` 用于契约完成判据 | 22 片段单位 | 23 §4.4 覆盖检查 | 21 §2.2 v0.1 更正已注明归并；无需改字段 |
+| **Scenario/Acceptance** | `then` 只认可观察输出；Acceptance 有 `strength` | 21 `acceptanceKeys` 用于契约完成判定标准 | 22 片段单位 | 23 §4.4 覆盖检查 | 21 §2.2 v0.1 更正已注明归并；无需改字段 |
 | **Plan** | `specVersion/planRevision/supersedesPlanId/boundary` | 21 用 `planView`（并入 `specView`/`frame`） | — | 23 §2.2/§7.2/§7.4 待 18 v0.3 并入 | **已对齐**（18 v0.3 吸收）；21 `planView` 改读 `specView.plan` |
 | **Task** | `dependsOn[]/acceptanceKeys[]/boundary/taskKind/implementationNotes` | 21 L2 任务层含 `acceptanceKeys`/`writeScope` | — | 23 §6 DAG/并行/writeScope；§2.2 待并入 | **已对齐**（18 v0.3 吸收）；21 的 `writeScope` = 18 `boundary.writeScope`（建议 21 用新名，标"待改"） |
 | **Task.boundary** | `{writeScope,readScopes,allowedTools,forbiddenActions}` | 21 专家角色"越 writeScope/白名单" | — | 23 §6.3 writeScope 冲突 | 21/23 的 writeScope 是子集；18 统一为 `boundary`（标"待改"） |
-| **acceptanceKeys** | Requirement + Task 均带；`canArchive` 判定单位 | 21 L2 任务层 + 契约完成判据 | — | 23 §4.4/§12.3 待 18 对齐 | **已对齐**；E0 grader 见 [`17-评测设计-v0.md`](17-评测设计-v0.md) |
+| **acceptanceKeys** | Requirement + Task 均带；`canArchive` 判定单位 | 21 L2 任务层 + 契约完成判定标准 | — | 23 §4.4/§12.3 待 18 对齐 | **已对齐**；E0 grader 见 [`17-评测设计-v0.md`](17-评测设计-v0.md) |
 | **tier** | Spec.trivial/one-session/epic/project | — | — | 23 §4.1 BMAD 四档 / §5.4 classifyIntent | **已对齐**；trivial 以 E5 为准 |
 | **canArchive** | 唯一归档入口；返回 blockers/warnings | 21 阶段规则引用 | 22 §1.4 写触发（Task done/Spec verified） | 23 §8.7 归档/reopen | 22 写触发需调 `canArchive`（标"待改"：22 若直接写状态需改） |
 | **event_log / status 投影** | `event_log` 真相；`status` 投影 | — | 22 版本/失效语义 | 23 §9.1 进度真源/§10.4 Ledger 对账 | 23 的"进度真源"= `tasks.status` 投影；与 18 一致 |

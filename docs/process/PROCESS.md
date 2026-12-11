@@ -1,6 +1,7 @@
 > 本文件已停止使用，执行以 [墨线框架](https://github.com/YJM1024/moxian-framework/blob/main/docs/framework/MOXIAN.md) 为准；历史内容保留供追溯。
 
 # 流程总纲（PROCESS）
+> 本文件是历史流程文档，现行口径以 `moxian-framework\docs\framework\FRAMEWORK-FLOW.md` 为准；出事只停止或给折中方案，原因写进复盘，不再建失败登记文件。
 
 > 状态：`active`，2026-11-22。适用范围：本工作区全部新增、迭代、修复与建域。
 > 依据：`docs/plan/RETRO-20261122.md` 的 P01–P18，以及用户 2026-11-22 定下的变更 spec 模型。
