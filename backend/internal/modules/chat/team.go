@@ -13,6 +13,7 @@ import (
 	coreagent "simo/internal/core/agent"
 	"simo/internal/core/eventlog"
 	coresession "simo/internal/core/session"
+	coretask "simo/internal/core/task"
 	"simo/internal/platform/httpserver"
 )
 
@@ -38,24 +39,29 @@ func (m *Module) teamForSession(ctx context.Context, sessionID string) (map[stri
 	if err != nil {
 		return nil, nil, err
 	}
-	members := m.teamMembers(ctx, teamID)
+	members, err := m.teamMembers(ctx, teamID)
+	if err != nil {
+		return nil, nil, err
+	}
 	return map[string]any{"id": teamID, "name": name, "leadSessionId": lead,
 		"status": statusValue, "createdAt": createdAt, "updatedAt": updatedAt}, members, nil
 }
 
-func (m *Module) teamMembers(ctx context.Context, teamID string) []map[string]any {
+func (m *Module) teamMembers(ctx context.Context, teamID string) ([]map[string]any, error) {
 	rows, err := m.store.Query(ctx, `SELECT m.id,m.session_id,m.role_key,m.role_type,m.agent_id,m.status,m.created_at,
 		COALESCE(s.title,'') FROM team_members m LEFT JOIN sessions s ON s.id=m.session_id
 		WHERE m.team_id=? ORDER BY m.created_at ASC`, teamID)
 	if err != nil {
-		return []map[string]any{}
+		return nil, err
 	}
 	defer rows.Close()
 	out := make([]map[string]any, 0, 8)
 	for rows.Next() {
 		var id, sessionID, roleKey, roleType, agentID, statusValue, title string
 		var createdAt int64
-		if rows.Scan(&id, &sessionID, &roleKey, &roleType, &agentID, &statusValue, &createdAt, &title) == nil {
+		if err := rows.Scan(&id, &sessionID, &roleKey, &roleType, &agentID, &statusValue, &createdAt, &title); err != nil {
+			return nil, err
+		} else {
 			name := title
 			if strings.TrimSpace(name) == "" {
 				if agent, ok := coreagent.Find(strings.TrimPrefix(agentID, "agent:")); ok {
@@ -67,7 +73,7 @@ func (m *Module) teamMembers(ctx context.Context, teamID string) []map[string]an
 				"createdAt": createdAt})
 		}
 	}
-	return out
+	return out, rows.Err()
 }
 
 func (m *Module) handleSessionTeam(w http.ResponseWriter, r *http.Request) {
@@ -91,27 +97,54 @@ func (m *Module) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteErrorCode(w, http.StatusNotFound, "team_not_found", "团队不存在")
 		return
 	}
-	members := m.teamMembers(r.Context(), teamID)
+	members, err := m.teamMembers(r.Context(), teamID)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队成员失败")
+		return
+	}
 	var template any
 	if templateID != "" {
 		template, _ = m.templateView(r.Context(), templateID)
+	}
+	deliverables, err := m.teamDeliverables(r.Context(), teamID)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队交付物失败")
+		return
+	}
+	triggers, err := m.teamTriggers(r.Context(), teamID)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队触发器失败")
+		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "team": map[string]any{
 		"id": teamID, "name": name, "leadSessionId": lead, "status": statusValue,
 		"templateId": templateID, "templateVersion": templateVersion,
 		"createdAt": createdAt, "updatedAt": updatedAt}, "template": template, "members": members,
-		"deliverables": m.teamDeliverables(r.Context(), teamID),
-		"triggers":     m.teamTriggers(r.Context(), teamID)})
+		"deliverables": deliverables, "triggers": triggers})
 }
 
 func (m *Module) handleTeamMembers(w http.ResponseWriter, r *http.Request) {
 	teamID := strings.TrimSpace(r.PathValue("id"))
-	members := m.teamMembers(r.Context(), teamID)
+	members, err := m.teamMembers(r.Context(), teamID)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队成员失败")
+		return
+	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "total": len(members)})
 }
 
 func (m *Module) handleTeamMessages(w http.ResponseWriter, r *http.Request) {
 	teamID := strings.TrimSpace(r.PathValue("id"))
+	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionId"))
+	if err := m.requireTeamReader(r.Context(), teamID, sessionID); err != nil {
+		var actionErr *actionError
+		if errors.As(err, &actionErr) {
+			httpserver.WriteErrorCode(w, actionErr.Status, actionErr.Code, actionErr.Message)
+		} else {
+			httpserver.WriteError(w, http.StatusInternalServerError, "读取团队消息权限失败")
+		}
+		return
+	}
 	rows, err := m.store.Query(r.Context(), `SELECT id,team_id,from_session_id,to_session_id,kind,
 		payload_json,status,correlation_id,created_at,delivered_at FROM team_messages
 		WHERE team_id=? ORDER BY created_at ASC LIMIT 200`, teamID)
@@ -134,6 +167,23 @@ func (m *Module) handleTeamMessages(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": out, "total": len(out)})
 }
 
+func (m *Module) requireTeamReader(ctx context.Context, teamID, sessionID string) error {
+	teamID, sessionID = strings.TrimSpace(teamID), strings.TrimSpace(sessionID)
+	if teamID == "" || sessionID == "" {
+		return &actionError{Code: "TEAM_ACCESS_DENIED", Message: "当前会话无权读取此团队消息", Status: http.StatusForbidden}
+	}
+	var allowed int
+	if err := m.store.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM teams t JOIN sessions caller ON caller.id=? WHERE t.id=? AND
+		(t.lead_session_id=caller.id OR EXISTS(SELECT 1 FROM team_members m WHERE m.team_id=t.id AND m.session_id=caller.id AND m.status='active')))`,
+		sessionID, teamID).Scan(&allowed); err != nil {
+		return err
+	}
+	if allowed == 0 {
+		return &actionError{Code: "TEAM_ACCESS_DENIED", Message: "当前会话无权读取此团队消息", Status: http.StatusForbidden}
+	}
+	return nil
+}
+
 func (m *Module) createTeam(ctx context.Context, leadSessionID, name string, members []map[string]any) (map[string]any, []map[string]any, error) {
 	leadSessionID = strings.TrimSpace(leadSessionID)
 	if leadSessionID == "" {
@@ -142,37 +192,140 @@ func (m *Module) createTeam(ctx context.Context, leadSessionID, name string, mem
 	if strings.TrimSpace(name) == "" {
 		name = "团队"
 	}
-	now := time.Now().UnixMilli()
-	teamID := newID("team")
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO teams(id,name,lead_session_id,status,created_at,updated_at)
-			VALUES (?,?,?, 'active', ?, ?)`, teamID, name, leadSessionID, now, now)
-		return err
-	}); err != nil {
+	if err := m.ensureTeamLead(ctx, leadSessionID); err != nil {
 		return nil, nil, err
 	}
+	type pendingMember struct {
+		id, roleKey, agentID, title string
+	}
+	prepared := make([]pendingMember, 0, len(members))
+	children := make([]coresession.ChildCreation, 0, len(members))
 	for _, member := range members {
 		memberName := firstNonEmptyString(stringArg(member, "name"), stringArg(member, "title"), "成员")
 		roleKey := firstNonEmptyString(stringArg(member, "roleKey"), stringArg(member, "role"), "member")
 		agentID := firstNonEmptyString(stringArg(member, "agentId"), coreagent.DefaultID)
-		child, err := m.sessions.Create(ctx, leadSessionID, memberName)
+		if !strings.HasPrefix(agentID, "agent:") {
+			agentID = "agent:" + agentID
+		}
+		prepared = append(prepared, pendingMember{id: newID("member"), roleKey: roleKey, agentID: agentID, title: memberName})
+		children = append(children, coresession.ChildCreation{Title: memberName, OwnerAgentID: strings.TrimPrefix(agentID, "agent:")})
+	}
+	creator, ok := m.sessions.(coresession.AtomicChildCreator)
+	if !ok {
+		return nil, nil, fmt.Errorf("会话服务不支持团队的原子创建")
+	}
+	now := time.Now().UnixMilli()
+	teamID := newID("team")
+	createdSessions, err := creator.CreateChildrenWith(ctx, leadSessionID, children, func(tx *sql.Tx, sessions []coresession.Session) error {
+		if len(sessions) != len(prepared) {
+			return fmt.Errorf("团队成员会话数量不匹配")
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO teams(id,name,lead_session_id,status,created_at,updated_at)
+			VALUES (?,?,?, 'active', ?, ?)`, teamID, name, leadSessionID, now, now)
 		if err != nil {
-			continue
-		}
-		if admin, ok := m.sessions.(sessionActionAdmin); ok {
-			_, _ = admin.SetOwner(ctx, child.ID, strings.TrimPrefix(agentID, "agent:"))
-		}
-		_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO team_members(id,team_id,session_id,role_key,role_type,agent_id,status,created_at)
-				VALUES (?,?,?,?, 'generic', ?, 'active', ?)`,
-				newID("member"), teamID, child.ID, roleKey, "agent:"+strings.TrimPrefix(agentID, "agent:"), now)
 			return err
-		})
-		m.emitInternal(ctx, "team.member.added", map[string]any{"teamId": teamID, "sessionId": child.ID, "agentId": agentID})
+		}
+		for i, member := range prepared {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO team_members(id,team_id,session_id,role_key,role_type,agent_id,status,created_at)
+				VALUES (?,?,?,?, 'generic', ?, 'active', ?)`, member.id, teamID, sessions[i].ID,
+				member.roleKey, member.agentID, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	teamMembers := make([]map[string]any, 0, len(prepared))
+	for i, member := range prepared {
+		teamMembers = append(teamMembers, map[string]any{"id": member.id, "sessionId": createdSessions[i].ID,
+			"roleKey": member.roleKey, "roleType": "generic", "agentId": member.agentID,
+			"name": member.title, "status": "active", "createdAt": now})
+		m.emitInternal(ctx, "team.member.added", map[string]any{"teamId": teamID, "sessionId": createdSessions[i].ID, "agentId": member.agentID})
 	}
 	m.emitInternal(ctx, "team.created", map[string]any{"teamId": teamID, "leadSessionId": leadSessionID, "sessionId": leadSessionID})
-	return map[string]any{"id": teamID, "name": name, "leadSessionId": leadSessionID, "status": "active", "createdAt": now, "updatedAt": now},
-		m.teamMembers(ctx, teamID), nil
+	return map[string]any{"id": teamID, "name": name, "leadSessionId": leadSessionID, "status": "active", "createdAt": now, "updatedAt": now}, teamMembers, nil
+}
+
+func (m *Module) ensureTeamLead(ctx context.Context, leadSessionID string) error {
+	// A freshly created UI conversation can still be a lazy session draft.
+	// Materialize it before creating the team so child sessions have a real
+	// persisted parent instead of silently failing and leaving an empty team.
+	if drafts, ok := m.sessions.(coresession.DraftService); ok {
+		if drafts.IsDraft(ctx, leadSessionID) {
+			if _, found, err := drafts.MaterializeDraft(ctx, leadSessionID); err != nil {
+				return fmt.Errorf("物化团队负责人会话失败: %w", err)
+			} else if !found {
+				return fmt.Errorf("团队负责人会话不存在")
+			}
+		} else if _, err := m.sessions.Get(ctx, leadSessionID); err != nil {
+			return fmt.Errorf("团队负责人会话不存在: %w", err)
+		}
+	}
+	return nil
+}
+
+func (m *Module) dispatchTeamTasks(ctx context.Context, callerSessionID, teamID, mutationID, goal string, rawAssignments []map[string]any) (any, error) {
+	teamID, callerSessionID = strings.TrimSpace(teamID), strings.TrimSpace(callerSessionID)
+	mutationID, goal = strings.TrimSpace(mutationID), strings.TrimSpace(goal)
+	if teamID == "" || callerSessionID == "" || mutationID == "" || goal == "" {
+		return nil, &actionError{Code: "INVALID_TEAM_TASK_BATCH", Message: "团队、目标与幂等编号均为必填项", Status: http.StatusBadRequest}
+	}
+	if len(rawAssignments) < 2 || len(rawAssignments) > 3 {
+		return nil, &actionError{Code: "INVALID_TEAM_TASK_BATCH", Message: "一次并行派发需要选择 2 到 3 名团队成员", Status: http.StatusBadRequest}
+	}
+	var leadSessionID, teamStatus string
+	if err := m.store.QueryRow(ctx, `SELECT lead_session_id,status FROM teams WHERE id=?`, teamID).Scan(&leadSessionID, &teamStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, &actionError{Code: "TEAM_NOT_FOUND", Message: "团队不存在", Status: http.StatusNotFound}
+		}
+		return nil, err
+	}
+	if teamStatus != "active" || leadSessionID != callerSessionID {
+		return nil, &actionError{Code: "TEAM_ACCESS_DENIED", Message: "只有当前团队负责人会话可以并行派发任务", Status: http.StatusForbidden}
+	}
+	creator, ok := m.taskSvc.(coretask.TeamBatchCreator)
+	if !ok {
+		return nil, &actionError{Code: "ACTION_UNSUPPORTED", Message: "当前任务服务不支持团队批量派发", Status: http.StatusNotImplemented}
+	}
+	assignments := make([]coretask.TeamTaskAssignment, 0, len(rawAssignments))
+	seen := make(map[string]bool, len(rawAssignments))
+	for _, raw := range rawAssignments {
+		memberID := strings.TrimSpace(stringArg(raw, "memberId"))
+		if memberID == "" || seen[memberID] {
+			return nil, &actionError{Code: "INVALID_TEAM_TASK_BATCH", Message: "团队成员选择无效或重复", Status: http.StatusBadRequest}
+		}
+		seen[memberID] = true
+		var sessionID, roleKey, memberTitle, executorAgentID string
+		var archived int
+		err := m.store.QueryRow(ctx, `SELECT m.session_id,m.role_key,COALESCE(s.title,''),s.archived,m.agent_id
+			FROM team_members m JOIN sessions s ON s.id=m.session_id JOIN teams t ON t.id=m.team_id
+			WHERE m.id=? AND m.team_id=? AND m.status='active' AND t.status='active'`, memberID, teamID).
+			Scan(&sessionID, &roleKey, &memberTitle, &archived, &executorAgentID)
+		if errors.Is(err, sql.ErrNoRows) || archived != 0 {
+			return nil, &actionError{Code: "TEAM_ACCESS_DENIED", Message: "任务只能分派给当前团队的有效成员会话", Status: http.StatusForbidden}
+		}
+		if err != nil {
+			return nil, err
+		}
+		title := firstNonEmptyString(stringArg(raw, "title"), memberTitle+"任务")
+		roleGoal := firstNonEmptyString(roleKey, memberTitle) + "：" + goal
+		assignments = append(assignments, coretask.TeamTaskAssignment{
+			MemberID: memberID, SessionID: sessionID, ExecutorAgentID: executorAgentID, Title: title, Goal: roleGoal,
+		})
+	}
+	result, err := creator.CreateTeamBatch(ctx, coretask.TeamBatchCreateInput{
+		TeamID: teamID, SessionID: callerSessionID, ClientMutationID: mutationID,
+		Goal: goal, Assignments: assignments,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"teamId": teamID, "batchId": result.BatchID, "messageId": result.MessageID,
+		"tasks": result.Tasks, "idempotent": result.Idempotent,
+	}, nil
 }
 
 func (m *Module) sendTeamMessage(ctx context.Context, teamID, fromSessionID, toSessionID, content, idempotencyKey string) (map[string]any, error) {
@@ -185,9 +338,9 @@ func (m *Module) sendTeamMessage(ctx context.Context, teamID, fromSessionID, toS
 	}
 	var memberCount int
 	_ = m.store.QueryRow(ctx, `SELECT COUNT(DISTINCT session_id) FROM team_members
-		WHERE team_id=? AND session_id IN (?,?)`, teamID, fromSessionID, toSessionID).Scan(&memberCount)
+		WHERE team_id=? AND status='active' AND session_id IN (?,?)`, teamID, fromSessionID, toSessionID).Scan(&memberCount)
 	if memberCount < 2 {
-		return nil, fmt.Errorf("内部消息仅允许团队成员之间发送")
+		return nil, &actionError{Code: "TEAM_ACCESS_DENIED", Message: "内部消息仅允许有效团队成员之间发送", Status: http.StatusForbidden}
 	}
 	if idempotencyKey == "" {
 		idempotencyKey = "teammsg:" + teamID + ":" + fromSessionID + ":" + toSessionID + ":" + contentHashString(content)
@@ -296,6 +449,9 @@ func (m *Module) upsertTeamTemplate(ctx context.Context, args map[string]any) (m
 		if inherits == templateID {
 			return nil, fmt.Errorf("模板继承环")
 		}
+		if _, err := m.templateViewDepth(ctx, inherits, 1); err != nil {
+			return nil, fmt.Errorf("父模板不能用于继承: %w", err)
+		}
 	}
 	roles := anyMapList(args["roles"])
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
@@ -351,39 +507,56 @@ func (m *Module) templateViewDepth(ctx context.Context, templateID string, depth
 	rows, err := m.store.Query(ctx, `SELECT role_key,title,role_type,agent_id,persona_override,tools_json,model,
 		responsibilities,inputs_json,outputs_json,inherits_from,order_index FROM team_template_roles
 		WHERE template_id=? ORDER BY order_index ASC`, templateID)
+	if err != nil {
+		return nil, err
+	}
 	roles := make([]map[string]any, 0, 8)
-	if err == nil {
-		for rows.Next() {
-			var roleKey, title, roleType, agentID, persona, tools, model, responsibilities, inputs, outputs, inheritsRole string
-			var orderIndex int
-			if rows.Scan(&roleKey, &title, &roleType, &agentID, &persona, &tools, &model,
-				&responsibilities, &inputs, &outputs, &inheritsRole, &orderIndex) == nil {
-				roles = append(roles, map[string]any{"roleKey": roleKey, "title": title, "roleType": roleType,
-					"agentId": agentID, "personaOverride": persona, "tools": json.RawMessage(tools), "model": model,
-					"responsibilities": responsibilities, "inputs": json.RawMessage(inputs),
-					"outputs": json.RawMessage(outputs), "inheritsFrom": inheritsRole, "orderIndex": orderIndex})
-			}
+	for rows.Next() {
+		var roleKey, title, roleType, agentID, persona, tools, model, responsibilities, inputs, outputs, inheritsRole string
+		var orderIndex int
+		if err := rows.Scan(&roleKey, &title, &roleType, &agentID, &persona, &tools, &model,
+			&responsibilities, &inputs, &outputs, &inheritsRole, &orderIndex); err != nil {
+			_ = rows.Close()
+			return nil, err
 		}
+		roles = append(roles, map[string]any{"roleKey": roleKey, "title": title, "roleType": roleType,
+			"agentId": agentID, "personaOverride": persona, "tools": json.RawMessage(tools), "model": model,
+			"responsibilities": responsibilities, "inputs": json.RawMessage(inputs),
+			"outputs": json.RawMessage(outputs), "inheritsFrom": inheritsRole, "orderIndex": orderIndex})
+	}
+	if err := rows.Err(); err != nil {
 		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	merged, incomplete, err := m.mergedTemplateRoles(ctx, inherits, roles, depth)
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{"id": id, "name": name, "version": version, "inheritsFrom": inherits,
 		"basePersona": basePersona, "status": statusValue, "createdAt": createdAt,
-		"updatedAt": updatedAt, "roles": m.mergedTemplateRoles(ctx, inherits, roles, depth)}, nil
+		"updatedAt": updatedAt, "roles": merged, "inheritanceIncomplete": incomplete}, nil
 }
 
-func (m *Module) mergedTemplateRoles(ctx context.Context, inherits string, own []map[string]any, depth int) []map[string]any {
+func (m *Module) mergedTemplateRoles(ctx context.Context, inherits string, own []map[string]any, depth int) ([]map[string]any, bool, error) {
 	ownKeys := map[string]bool{}
 	for _, role := range own {
 		ownKeys[stringArg(role, "roleKey")] = true
 	}
 	merged := append([]map[string]any{}, own...)
 	if strings.TrimSpace(inherits) == "" {
-		return merged
+		return merged, false, nil
 	}
 	parent, err := m.templateViewDepth(ctx, inherits, depth+1)
 	if err != nil {
-		return merged
+		if errors.Is(err, sql.ErrNoRows) {
+			return merged, true, nil
+		}
+		return nil, false, err
 	}
+	incomplete, _ := parent["inheritanceIncomplete"].(bool)
 	if parentRoles, ok := parent["roles"].([]map[string]any); ok {
 		for _, role := range parentRoles {
 			if ownKeys[stringArg(role, "roleKey")] {
@@ -393,7 +566,7 @@ func (m *Module) mergedTemplateRoles(ctx context.Context, inherits string, own [
 			merged = append(merged, role)
 		}
 	}
-	return merged
+	return merged, incomplete, nil
 }
 
 func (m *Module) createTeamFromTemplate(ctx context.Context, leadSessionID, templateID string) (map[string]any, []map[string]any, error) {
@@ -401,20 +574,24 @@ func (m *Module) createTeamFromTemplate(ctx context.Context, leadSessionID, temp
 	if err != nil {
 		return nil, nil, err
 	}
+	if incomplete, _ := template["inheritanceIncomplete"].(bool); incomplete {
+		return nil, nil, &actionError{Code: "TEAM_TEMPLATE_INCOMPLETE", Message: "团队模板继承不完整，请恢复父模板后重试", Status: http.StatusConflict}
+	}
 	roles, _ := template["roles"].([]map[string]any)
-	team, _, err := m.createTeam(ctx, leadSessionID, stringArg(template, "name"), nil)
-	if err != nil {
+	leadSessionID = strings.TrimSpace(leadSessionID)
+	if leadSessionID == "" {
+		leadSessionID = defaultSessionID
+	}
+	if err := m.ensureTeamLead(ctx, leadSessionID); err != nil {
 		return nil, nil, err
 	}
-	teamID, _ := team["id"].(string)
+	teamID := newID("team")
 	now := time.Now().UnixMilli()
-	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE teams SET template_id=?, template_version=? WHERE id=?`,
-			templateID, intArg(template, "version", 1), teamID)
-		return err
-	}); err != nil {
-		return nil, nil, err
+	type pendingMember struct {
+		id, roleKey, roleType, agentID, title string
 	}
+	prepared := make([]pendingMember, 0, len(roles))
+	children := make([]coresession.ChildCreation, 0, len(roles))
 	for _, role := range roles {
 		roleKey := stringArg(role, "roleKey")
 		title := firstNonEmptyString(stringArg(role, "title"), roleKey)
@@ -428,27 +605,62 @@ func (m *Module) createTeamFromTemplate(ctx context.Context, leadSessionID, temp
 		} else if !strings.HasPrefix(agentID, "agent:") {
 			agentID = "agent:" + agentID
 		}
-		child, err := m.sessions.Create(ctx, leadSessionID, title)
-		if err != nil {
-			continue
+		prepared = append(prepared, pendingMember{id: newID("member"), roleKey: roleKey,
+			roleType: roleType, agentID: agentID, title: title})
+		ownerAgentID := strings.TrimPrefix(agentID, "agent:")
+		if roleType == "template" {
+			ownerAgentID = agentID
 		}
-		if admin, ok := m.sessions.(sessionActionAdmin); ok {
-			_, _ = admin.SetOwner(ctx, child.ID, strings.TrimPrefix(agentID, "agent:"))
+		children = append(children, coresession.ChildCreation{Title: title, OwnerAgentID: ownerAgentID})
+	}
+	creator, ok := m.sessions.(coresession.AtomicChildCreator)
+	if !ok {
+		return nil, nil, fmt.Errorf("会话服务不支持团队模板的原子创建")
+	}
+	createdSessions, err := creator.CreateChildrenWith(ctx, leadSessionID, children, func(tx *sql.Tx, sessions []coresession.Session) error {
+		if len(sessions) != len(prepared) {
+			return fmt.Errorf("模板成员会话数量不匹配")
 		}
-		_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-			memberID := newID("member")
+		if _, err := tx.ExecContext(ctx, `INSERT INTO teams(id,name,lead_session_id,status,created_at,updated_at,template_id,template_version)
+			VALUES (?,?,?, 'active', ?, ?, ?, ?)`, teamID, stringArg(template, "name"), leadSessionID,
+			now, now, templateID, intArg(template, "version", 1)); err != nil {
+			return err
+		}
+		for i, member := range prepared {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO team_members(id,team_id,session_id,role_key,role_type,agent_id,status,created_at)
-				VALUES (?,?,?,?,?,?, 'active', ?)`, memberID, teamID, child.ID, roleKey, roleType, agentID, now); err != nil {
+				VALUES (?,?,?,?,?,?, 'active', ?)`, member.id, teamID, sessions[i].ID, member.roleKey,
+				member.roleType, member.agentID, now); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO team_member_roles(team_id,member_id,template_id,role_key,persona_version)
-				VALUES (?,?,?,?, 'v1')`, teamID, memberID, templateID, roleKey)
-			return err
-		})
-		m.emitInternal(ctx, "team.member.added", map[string]any{"teamId": teamID, "sessionId": child.ID,
-			"agentId": agentID, "roleType": roleType})
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO team_member_roles(team_id,member_id,template_id,role_key,persona_version)
+				VALUES (?,?,?,?, 'v1')`, teamID, member.id, templateID, member.roleKey); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("原子创建模板团队失败: %w", err)
 	}
-	return team, m.teamMembers(ctx, teamID), nil
+	team := map[string]any{"id": teamID, "name": stringArg(template, "name"), "leadSessionId": leadSessionID,
+		"status": "active", "createdAt": now, "updatedAt": now, "templateId": templateID,
+		"templateVersion": intArg(template, "version", 1)}
+	teamMembers := make([]map[string]any, 0, len(prepared))
+	m.emitInternal(ctx, "team.created", map[string]any{"teamId": teamID, "leadSessionId": leadSessionID, "sessionId": leadSessionID})
+	for i, member := range prepared {
+		name := member.title
+		if strings.TrimSpace(name) == "" {
+			if agent, ok := coreagent.Find(strings.TrimPrefix(member.agentID, "agent:")); ok {
+				name = agent.Name
+			}
+		}
+		teamMembers = append(teamMembers, map[string]any{"id": member.id, "sessionId": createdSessions[i].ID,
+			"roleKey": member.roleKey, "roleType": member.roleType, "agentId": member.agentID,
+			"name": name, "status": "active", "createdAt": now})
+		m.emitInternal(ctx, "team.member.added", map[string]any{"teamId": teamID, "sessionId": createdSessions[i].ID,
+			"agentId": member.agentID, "roleType": member.roleType})
+	}
+	return team, teamMembers, nil
 }
 
 func (m *Module) setTeamOwner(ctx context.Context, teamID, sessionID, agentID string) error {
@@ -670,54 +882,66 @@ func replayTeamTrigger(id string) map[string]any {
 }
 
 func (m *Module) handleTeamDeliverables(w http.ResponseWriter, r *http.Request) {
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true,
-		"deliverables": m.teamDeliverables(r.Context(), strings.TrimSpace(r.PathValue("id")))})
+	deliverables, err := m.teamDeliverables(r.Context(), strings.TrimSpace(r.PathValue("id")))
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队交付物失败")
+		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deliverables": deliverables})
 }
 
 func (m *Module) handleTeamTriggers(w http.ResponseWriter, r *http.Request) {
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true,
-		"triggers": m.teamTriggers(r.Context(), strings.TrimSpace(r.PathValue("id")))})
+	triggers, err := m.teamTriggers(r.Context(), strings.TrimSpace(r.PathValue("id")))
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队触发器失败")
+		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "triggers": triggers})
 }
 
-func (m *Module) teamDeliverables(ctx context.Context, teamID string) []map[string]any {
+func (m *Module) teamDeliverables(ctx context.Context, teamID string) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, 8)
 	rows, err := m.store.Query(ctx, `SELECT id,from_member_id,to_member_id,kind,artifact_id,ref_path,summary,status,created_at
 		FROM team_deliverables WHERE team_id=? ORDER BY created_at DESC LIMIT 100`, teamID)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, from, to, kind, artifactID, refPath, summary, statusValue string
 		var createdAt int64
-		if rows.Scan(&id, &from, &to, &kind, &artifactID, &refPath, &summary, &statusValue, &createdAt) == nil {
+		if err := rows.Scan(&id, &from, &to, &kind, &artifactID, &refPath, &summary, &statusValue, &createdAt); err != nil {
+			return nil, err
+		} else {
 			out = append(out, map[string]any{"id": id, "fromMemberId": from, "toMemberId": to,
 				"kind": kind, "artifactId": artifactID, "refPath": refPath, "summary": summary,
 				"status": statusValue, "createdAt": createdAt})
 		}
 	}
-	return out
+	return out, rows.Err()
 }
 
-func (m *Module) teamTriggers(ctx context.Context, teamID string) []map[string]any {
+func (m *Module) teamTriggers(ctx context.Context, teamID string) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, 8)
 	rows, err := m.store.Query(ctx, `SELECT id,from_member_id,to_member_id,on_event,status,retry_count,max_retries,idempotency_key,created_at
 		FROM team_triggers WHERE team_id=? ORDER BY created_at DESC LIMIT 100`, teamID)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, from, to, onEvent, statusValue, idempotencyKey string
 		var retryCount, maxRetries int
 		var createdAt int64
-		if rows.Scan(&id, &from, &to, &onEvent, &statusValue, &retryCount, &maxRetries, &idempotencyKey, &createdAt) == nil {
+		if err := rows.Scan(&id, &from, &to, &onEvent, &statusValue, &retryCount, &maxRetries, &idempotencyKey, &createdAt); err != nil {
+			return nil, err
+		} else {
 			out = append(out, map[string]any{"id": id, "fromMemberId": from, "toMemberId": to,
 				"onEvent": onEvent, "status": statusValue, "retryCount": retryCount,
 				"maxRetries": maxRetries, "idempotencyKey": idempotencyKey, "createdAt": createdAt})
 		}
 	}
-	return out
+	return out, rows.Err()
 }
 
 var _ coresession.Session

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,7 +20,13 @@ import (
 )
 
 func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testing.T) {
-	for _, fault := range []string{"blocked report directory", "existing named directory", "metadata insert", "end receipt identity", "end notice"} {
+	waitLimit := 8 * time.Second
+	if runtime.GOOS == "windows" {
+		// Hosted Windows runners can spend longer in durable SQLite startup
+		// or claim writes under concurrent I/O. Keep the same bounded barrier.
+		waitLimit = 45 * time.Second
+	}
+	for _, fault := range []string{"blocked report directory", "blocked task directory", "metadata insert", "end receipt identity", "end notice"} {
 		t.Run(fault, func(t *testing.T) {
 			started, finish := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
@@ -35,29 +43,48 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 				i95ModelEvents(w, `{"choices":[{"delta":{"content":"已核准 C-42 对账结果"}}]}`, "[DONE]")
 			}))
 			i95WorkflowService(t, site).StartDelay = 0
+			requested := time.Now()
 			item := i95StartTask(t, site, "读取已核准对账记录")
 			select {
 			case <-started:
-			case <-time.After(8 * time.Second):
-				t.Fatal("worker did not open actual model stream")
+				t.Logf("native model handshake after %s for %s (calls=%d)", time.Since(requested), item.ID, calls.Load())
+			case <-time.After(waitLimit):
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				var status, waiting, failure string
+				var attempt int
+				err := site.db.QueryRow(ctx, "SELECT status,attempt,waiting_reason,fail_reason FROM tasks WHERE id=?", item.ID).
+					Scan(&status, &attempt, &waiting, &failure)
+				t.Fatalf("no native model handshake after %s: task=%s status=%q attempt=%d waiting=%q failure=%q modelCalls=%d lookup=%v",
+					time.Since(requested), item.ID, status, attempt, waiting, failure, calls.Load(), err)
 			}
-			dir, err := site.sandbox.TaskArea([]string{"main"}, item.ID, "_internal")
-			if err != nil {
-				t.Fatal(err)
+			path := "/api/sessions/main/tasks/" + item.ID
+			awaitReport := func(transition string, since time.Time, ready func(coretask.Task) bool) coretask.Task {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), waitLimit)
+				defer cancel()
+				var last coretask.Task
+				defer func() {
+					t.Logf("%s after %s: task=%s status=%q attempt=%d waiting=%q failure=%q endMessageId=%q modelCalls=%d",
+						transition, time.Since(since), item.ID, last.Status, last.Attempt, last.WaitingReason, last.FailReason, last.EndMessageID, calls.Load())
+				}()
+				i95AwaitWithin(t, transition, waitLimit, func() bool {
+					code, body, err := i95HTTPCall(ctx, site, http.MethodGet, path, nil)
+					if err != nil || code != http.StatusOK {
+						t.Fatalf("reading task during %s returned %d (%v): %s", transition, code, err, body)
+					}
+					last = i95Decode[struct{ Task coretask.Task }](t, body).Task
+					return ready(last)
+				})
+				return last
 			}
-			firstPath := filepath.Join(dir, "report-attempt-1.md")
+			dir := i95TaskArtifactArea(t, site, []string{"main"}, item.ID, "_internal")
 			original := ""
 			switch fault {
 			case "blocked report directory":
-				if err := os.Remove(dir); err != nil {
-					t.Fatal(err)
-				}
 				original = dir
-			case "existing named directory":
-				if err := os.Mkdir(firstPath, 0755); err != nil {
-					t.Fatal(err)
-				}
-				original = filepath.Join(firstPath, "existing.txt")
+			case "blocked task directory":
+				original = filepath.Dir(dir)
 			case "metadata insert":
 				i95ExecSQL(t, site.db, `CREATE TRIGGER reject_report_publication BEFORE INSERT ON task_artifacts
 					WHEN NEW.name LIKE 'report-attempt-%' BEGIN SELECT RAISE(ABORT, 'report index unavailable'); END`)
@@ -71,12 +98,16 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 					BEGIN SELECT RAISE(ABORT, 'success receipt unavailable'); END`)
 			}
 			if original != "" {
+				if err := os.MkdirAll(filepath.Dir(original), 0700); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.WriteFile(original, []byte("保留原凭证"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
+			released := time.Now()
 			close(finish)
-			failed := i95ReadTask(t, site, item.ID, func(task coretask.Task) bool {
+			failed := awaitReport("durable publication failure", released, func(task coretask.Task) bool {
 				return task.Status == coretask.StatusFailed && task.EndMessageID != ""
 			})
 			if failed.Attempt != 1 || !strings.Contains(failed.FailReason, "保存任务报告失败") || calls.Load() != 1 {
@@ -86,11 +117,8 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 				if data, err := os.ReadFile(original); err != nil || string(data) != "保留原凭证" {
 					t.Fatalf("publication overwrote the conflict: %q / %v", data, err)
 				}
-			} else if _, err := os.Stat(firstPath); !os.IsNotExist(err) {
-				t.Fatalf("failed SQLite publication left a physical report: %v", err)
-			}
-			if temporaries, err := filepath.Glob(filepath.Join(dir, ".report-*")); err != nil || len(temporaries) != 0 {
-				t.Fatalf("failed publication left staging files: %v / %v", temporaries, err)
+			} else {
+				i95RequireNoTaskArtifactFiles(t, dir)
 			}
 			for _, query := range []string{
 				"SELECT count(*) FROM task_artifacts WHERE task_id=?",
@@ -106,22 +134,39 @@ func TestIntegrationReportPublicationRecoversFromDiskAndReceiptFailures(t *testi
 				if err := os.Remove(original); err != nil {
 					t.Fatal(err)
 				}
-				if fault == "existing named directory" {
-					if err := os.Remove(firstPath); err != nil {
-						t.Fatal(err)
-					}
-				}
 			} else {
 				i95ExecSQL(t, site.db, "DROP TRIGGER reject_report_publication")
 			}
-			path := "/api/sessions/main/tasks/" + item.ID
-			i95HTTP(t, site, "POST", path+"/retry", nil, 200)
-			done := i95ReadTask(t, site, item.ID, func(task coretask.Task) bool { return task.Status == coretask.StatusDone && task.EndMessageID != "" })
+			orphan := filepath.Join(dir, "art-abrupt-stop.md")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(orphan, []byte("未登记的上次写入"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			retriedAt := time.Now()
+			retryCtx, cancelRetry := context.WithTimeout(t.Context(), waitLimit)
+			code, body, err := i95HTTPCall(retryCtx, site, http.MethodPost, path+"/retry", nil)
+			cancelRetry()
+			if err != nil || code != http.StatusOK {
+				t.Fatalf("retry failed after %s on %s: HTTP %d (%v): %s", time.Since(retriedAt), item.ID, code, err, body)
+			}
+			retried := i95Decode[struct{ Task coretask.Task }](t, body).Task
+			t.Logf("accepted retry after %s: task=%s status=%q attempt=%d", time.Since(retriedAt), retried.ID, retried.Status, retried.Attempt)
+			if retried.ID != item.ID || retried.Attempt != 2 || retried.Status != coretask.StatusQueued {
+				t.Fatalf("retry did not admit the next attempt for the same task: %+v", retried)
+			}
+			done := awaitReport("durable retry completion", retriedAt, func(task coretask.Task) bool {
+				return task.Status == coretask.StatusDone && task.EndMessageID != ""
+			})
 			if done.Attempt != 2 || done.EndMessageID == failed.EndMessageID || calls.Load() != 2 {
 				t.Fatalf("repaired report did not commit in a new attempt: %+v / %d", done, calls.Load())
 			}
-			if report, err := os.ReadFile(filepath.Join(dir, "report-attempt-2.md")); err != nil || !strings.Contains(string(report), "C-42") {
-				t.Fatalf("committed report = %q / %v", report, err)
+			if report := i95ReadTaskArtifactReport(t, site, dir, item.ID, 2); !strings.Contains(report, "C-42") {
+				t.Fatalf("committed report = %q", report)
+			}
+			if prior, err := os.ReadFile(orphan); err != nil || string(prior) != "未登记的上次写入" {
+				t.Fatalf("retry altered the prior unregistered report = %q (%v)", prior, err)
 			}
 			var name string
 			if err := site.db.QueryRow(t.Context(), "SELECT name FROM task_artifacts WHERE task_id=?", item.ID).Scan(&name); err != nil || name != "report-attempt-2.md" {

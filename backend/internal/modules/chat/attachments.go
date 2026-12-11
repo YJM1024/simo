@@ -29,6 +29,9 @@ const (
 	uploadsRoot                 = "uploads"
 )
 
+// MaxUploadFileBytes is the size limit for a single file on the upload route.
+const MaxUploadFileBytes = maxUploadFileBytes
+
 var (
 	errUploadTooLarge     = newRequestError("file_too_large", "单文件超过 20 MiB")
 	errTooManyAttachments = newRequestError("too_many_attachments", "单条消息最多 5 个附件")

@@ -2,7 +2,11 @@
 // tasks 模块实现它；两个业务模块互不 import（契约 §9）。
 package task
 
-import "context"
+import (
+	"context"
+	"database/sql"
+	"errors"
+)
 
 // 任务状态。
 const (
@@ -81,6 +85,7 @@ const (
 
 	ArtifactStorageLegacy    = "legacy_artifacts"
 	ArtifactStorageWorkspace = "workspace"
+	ArtifactStorageArtifacts = "artifacts"
 )
 
 // Artifact 是任务产物元数据（M5）。
@@ -169,6 +174,20 @@ type Service interface {
 	Get(ctx context.Context, id string) (Task, error)
 }
 
+var ErrToolConfirmationChanged = errors.New("任务审批已失效或该执行尝试已变化")
+
+// ToolConfirmation records an approval decision together with its owning
+// task transition. Record runs in the task writer transaction.
+type ToolConfirmation struct {
+	TaskID, SessionID string
+	Attempt           int
+	Record            func(*sql.Tx) error
+}
+
+type ToolConfirmationService interface {
+	ResolveToolConfirmation(context.Context, ToolConfirmation) error
+}
+
 // ExecutionRequest 是真实任务执行器输入（M10.1）。
 type ExecutionRequest struct {
 	Task         Task
@@ -240,6 +259,43 @@ type BatchCreateResult struct {
 // BatchCreator 是任务批量创建端口；chat 的 DELEGATE 通过它建批次，不依赖 tasks 模块类型。
 type BatchCreator interface {
 	CreateBatch(ctx context.Context, sessionID string, input BatchCreateInput) (BatchCreateResult, error)
+}
+
+// TeamTaskAssignment binds one real task to an existing team member session.
+// The task service keeps the member session as the task owner/execution scope.
+type TeamTaskAssignment struct {
+	MemberID        string
+	SessionID       string
+	ExecutorAgentID string
+	Title           string
+	Goal            string
+	Inputs          []string
+	Constraints     []string
+	Steps           []string
+}
+
+// TeamBatchCreateInput is one idempotent, bounded dispatch from a team lead.
+type TeamBatchCreateInput struct {
+	TeamID           string
+	SessionID        string
+	ClientMutationID string
+	Goal             string
+	Inputs           []string
+	Constraints      []string
+	Assignments      []TeamTaskAssignment
+}
+
+type TeamBatchCreateResult struct {
+	BatchID    string
+	Tasks      []Task
+	MessageID  string
+	Idempotent bool
+}
+
+// TeamBatchCreator persists all member tasks in one batch before starting any
+// execution attempts. Chat validates team membership before invoking it.
+type TeamBatchCreator interface {
+	CreateTeamBatch(ctx context.Context, input TeamBatchCreateInput) (TeamBatchCreateResult, error)
 }
 
 // Executor 由 chat 模块实现（LLM + 工具 + M9 审批），tasks 模块调用。

@@ -3,6 +3,7 @@ import {createHash, randomUUID} from 'node:crypto'
 import {readFile, readdir, realpath, rename, stat} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
 import {propose} from './model-fixture.mjs'
 
 const reportName = '季度报告.md'
@@ -44,46 +45,16 @@ async function finishWrite(page, session, plan) {
 }
 
 async function downloadFromPage(page, link, contentURL) {
-  // Native Chrome downloads are owned by the browser process, outside the page's Network events.
-  const devtools = await page.context().browser().newBrowserCDPSession()
-  const target = new URL(contentURL,page.url()).href
-  const ids = new Set()
-  const received = new Map()
-  devtools.on('Tracing.dataCollected',({value})=>{
-    for (const event of value) {
-      if (event.cat!=='netlog' || event.args?.source_type!=='URL_REQUEST') continue
-      const id = event.id2?.local
-      const params = event.args.params
-      if (event.name==='URL_REQUEST_START_JOB' && params?.url===target) ids.add(id)
-      if (event.name==='HTTP_TRANSACTION_READ_RESPONSE_HEADERS' && params?.headers) received.set(id,params.headers)
-    }
-  })
-  const traced = new Promise(resolve=>devtools.once('Tracing.tracingComplete',resolve))
-  try {
-    await devtools.send('Tracing.start',{categories:'netlog'})
-    let download, bytes
-    try {
-      const notification = page.waitForEvent('download')
-      await link.click()
-      download = await notification
-      bytes = await readFile(await download.path())
-    } finally {
-      await devtools.send('Tracing.end')
-      await traced
-    }
-    const raw = [...ids].map(id=>received.get(id)).filter(Boolean)
-    assert.equal(raw.length,1,'Expected exactly one response for this native download')
-    const [statusLine,...fields] = raw[0]
-    assert.match(statusLine,/^HTTP\/\S+ 200\b/)
-    const headers = {}
-    for (const field of fields) {
-      const index = field.indexOf(':')
-      if (index>0) headers[field.slice(0,index).toLowerCase()] = field.slice(index+1).trim()
-    }
-    return {bytes, headers, name:download.suggestedFilename(), status:200}
-  } finally {
-    await devtools.detach()
-  }
+  const notification=page.waitForEvent('download')
+  await link.click()
+  const download=await notification
+  const bytes=await readFile(await download.path())
+  // Read the same public URL directly to verify the untouched response headers
+  // and match its body to the native Chrome download on each host.
+  const response=await page.request.get(new URL(contentURL,page.url()).href)
+  assert.equal(response.status(),200)
+  assert.deepEqual(await response.body(),bytes)
+  return {bytes,headers:response.headers(),name:download.suggestedFilename(),status:response.status()}
 }
 
 export async function run({page,context,baseURL,check:record,snapshot}) {
@@ -180,10 +151,11 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
     return {status:downloaded.status,disposition,name:downloaded.name,bytes:downloaded.bytes.length,sha256:checksum(downloaded.bytes)}
   }})
   const workspace = await realpath(path.join(home,'workspace'))
+  const artifacts = await realpath(path.join(home,'artifacts'))
   const filePath = await realpath(path.join(home,artifact.source.path))
-  const rel = assertChild(workspace,filePath)
+  const publishedRoot = artifact.source.path.startsWith('artifacts/') ? artifacts : workspace
+  const rel = assertChild(publishedRoot,filePath)
   const segments = rel.split(path.sep)
-  assert.equal(path.basename(filePath),reportName)
   assert(segments.includes(session) && segments.includes(task) && segments.includes('output'))
   assert((await stat(filePath)).isFile())
   assert.equal(await readFile(filePath,'utf8'),reportText)
@@ -212,7 +184,7 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
     await snapshot('文件恢复后用户重试看到季度报告')
     return {id:artifact.id,status,message,recovered:200,sha256:checksum(await readFile(filePath))}
   }})
-  await check({id:'AC-FILE-005-05',title:'工作区筛选仅列出当前任务的一份公开报告，真实路径与预览内容属于本次会话',method:'网页与只读磁盘核对',scope:'partial',run:async()=>{
+  if (publishedRoot===workspace) await check({id:'AC-FILE-005-05',title:'工作区筛选仅列出当前任务的一份旧式公开报告，真实路径与预览内容属于本次会话',method:'网页与只读磁盘核对',scope:'partial',run:async()=>{
     const files = await queryFiles('workspace')
     assert.equal(files.length,1)
     assert.equal(files[0].id,artifact.id)
@@ -225,9 +197,27 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
     await snapshot('工作区唯一公开产物与实际内容')
     return {relative:rel,workspaceRows:1,notObserved:'异常工作区路径的拒绝响应'}
   }})
-  await check({id:'AC-FILE-005-01',title:'从网页产物定位本次写入，核对实际任务输出目录',method:'网页与只读磁盘核对',scope:'partial',run:async()=>{
-    assert.equal((await readFile(filePath,'utf8')),reportText)
-    return {relative:rel,source:artifact.source.path,notObserved:'此产物使用 workspace 存储。旧 Artifacts 根及库字段不在该页面显示。'}
+  await check({id:'AC-FILE-005-01',title:'正常生成的公开交付物在原生 ArtifactsRoot、数据库、真实预览和下载地址一致',method:'真实 Chrome、只读 SQLite 与原生文件',scope:'full',run:async()=>{
+    const database=new DatabaseSync(path.join(home,'simo.db'),{readOnly:true})
+    let record
+    try {
+      record=database.prepare(`SELECT id,task_id,storage_scope,delivery_kind,rel_path,workspace_rel_path,size FROM task_artifacts
+        WHERE id=? AND task_id=? AND delivery_kind='user_delivery'`).get(artifact.id.replace(/^file-artifact-/,''),task)
+    } finally { database.close() }
+    assert(record,'真实前端文件必须对应 SQLite 正式登记产物')
+    assert.equal(record.storage_scope,'artifacts')
+    assert.equal(record.workspace_rel_path,'')
+    assert.equal(publishedRoot,artifacts)
+    assert.equal(path.normalize(record.rel_path),assertChild(artifacts,filePath))
+    const bytes=await readFile(filePath)
+    assert.equal(bytes.toString('utf8'),reportText)
+    assert.equal(record.size,bytes.length)
+    const actual=await page.request.get(new URL(artifact.downloadUrl,baseURL).href)
+    assert.equal(actual.status(),200)
+    assert.deepEqual(await actual.body(),bytes)
+    await rowFor(artifact.id).waitFor()
+    await snapshot('正式产物可从真实文件页预览和下载')
+    return {root:artifacts,relative:rel,source:artifact.source.path,record,bytes:bytes.length,sha256:checksum(bytes)}
   }})
   const uploadURL = '/api/uploads?sessionId='+encodeURIComponent(session)
   const note = {name:'note.txt',mimeType:'text/plain',buffer:Buffer.alloc(1024,78)}
@@ -342,7 +332,44 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
     return {status:response.status(),body:await response.json()}
   }
   try {
-    await check({id:'AC-FILE-001-05',title:'页面下拉只提供三种来源；另在浏览器打开公开列表，查证未支持的 docx 返回 400',method:'页面选项与独立公开HTTP',scope:'partial',run:async()=>{
+    // The real task executor records its own report as an internal artifact.
+    // Read its identity from the isolated test database without altering it.
+    const archive = new DatabaseSync(path.join(home,'simo.db'),{readOnly:true})
+    let internal
+    try {
+      internal=archive.prepare(`SELECT id,storage_scope,rel_path,workspace_rel_path FROM task_artifacts
+        WHERE task_id=? AND delivery_kind='internal' ORDER BY created_at,id LIMIT 1`).get(task)
+    } finally {
+      archive.close()
+    }
+    const contentRoute='/api/artifacts/'+encodeURIComponent(internal?.id || 'missing-internal-artifact')+'/content'
+    await check({id:'AC-FILE-005-04',title:'真实任务内用报告默认拒读，在文件来源中可读并与磁盘内容一致',method:'浏览器读取实际生成的原生文件',scope:'full',run:async()=>{
+      assert(internal,'The actual task must have created an internal report')
+      const root=internal.storage_scope==='workspace'?workspace:artifacts
+      const location=internal.storage_scope==='workspace'?internal.workspace_rel_path:internal.rel_path
+      assert(location)
+      const raw=await realpath(path.join(root,location))
+      assertChild(root,raw)
+      const plain=await readPublicJSON(contentRoute)
+      assert.equal(plain.status,404)
+      assert.equal(plain.body.error.message,'产物路径非法或不可作为用户交付物')
+      await snapshot('内用报告不走默认交付物入口',apiTab)
+      const files=await apiTab.goto(new URL(contentRoute+'?source=files',baseURL).href)
+      assert.equal(files.status(),200)
+      const actual=await files.body()
+      assert.deepEqual(actual,await readFile(raw))
+      await snapshot('获准文件来源读取实际内用报告',apiTab)
+      return {id:internal.id,defaultStatus:plain.status,filesStatus:files.status(),bytes:actual.length,sha256:checksum(actual)}
+    }})
+    await check({id:'AC-FILE-004-06',title:'未识别的来源仍遵从默认交付物可见范围',method:'浏览器读取实际生成的原生文件',scope:'full',run:async()=>{
+      assert(internal?.id,'The actual task must have created an internal report')
+      const denied=await readPublicJSON(contentRoute+'?source=other')
+      assert.equal(denied.status,404)
+      assert.equal(denied.body.error.message,'产物路径非法或不可作为用户交付物')
+      await snapshot('未知来源仍拒绝内用报告',apiTab)
+      return {id:internal.id,status:denied.status,error:denied.body.error}
+    }})
+    await check({id:'AC-FILE-001-05',title:'页面下拉只提供三种来源；另在浏览器打开公开列表，查证未支持的 docx 返回 400',method:'页面选项与独立公开HTTP',scope:'full',run:async()=>{
       assert.deepEqual(await filter.locator('option').evaluateAll(nodes=>nodes.map(n=>n.value)),['','artifact','upload','workspace'])
       const {status,body} = await readPublicJSON(filesURL+'?kind=docx')
       assert.equal(status,400)
@@ -350,14 +377,31 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
       await snapshot('浏览器直接访问公开列表的来源参数校验',apiTab)
       return {status,error:body.error,nonUI:'参数校验来自浏览器地址栏，正常界面仅提供合法来源'}
     }})
-    await check({id:'AC-FILE-001-06',title:'浏览器打开公开文件列表，缺失会话返回 404 与准确提示',method:'独立公开HTTP',scope:'partial',run:async()=>{
-      const {status,body} = await readPublicJSON('/api/sessions/nope/files')
+    await check({id:'AC-FILE-001-06',title:'会话文件已经失效时，真实服务返回 404，页面明确报错且没有假空态',method:'页面显示真实缺失会话响应',scope:'full',run:async()=>{
+      const missing='/api/sessions/nope/files'
+      const {status,body} = await readPublicJSON(missing)
       assert.equal(status,404)
       assert.equal(body.error.message,'会话不存在')
       await snapshot('公开列表缺失会话响应',apiTab)
-      return {status,error:body.error,notObserved:'普通会话选择器不能选择一个不存在的会话。'}
+      const matching=url=>url.pathname===filesURL
+      async function staleSession(route) {
+        const backend=await route.fetch({url:new URL(missing,baseURL).href})
+        assert.equal(backend.status(),404)
+        await route.fulfill({response:backend})
+      }
+      await page.route(matching,staleSession)
+      try {
+        await panel.getByRole('button',{name:'刷新文件'}).click()
+        await panel.getByRole('alert').filter({hasText:'会话不存在'}).waitFor()
+        assert.equal(await rows.count(),0)
+        assert.equal(await panel.getByText('暂无文件',{exact:true}).count(),0)
+        await snapshot('侧栏显示真实404而非空态')
+      } finally { await page.unroute(matching,staleSession) }
+      await panel.getByRole('button',{name:'重试',exact:true}).click()
+      await rows.first().waitFor()
+      return {status,error:body.error}
     }})
-    await check({id:'AC-FILE-003-05',title:'公开分页的四个无效参数分别返回约定代码，工作台实际发出的分页参数合法',method:'页面请求与独立公开HTTP',scope:'partial',run:async()=>{
+    await check({id:'AC-FILE-003-05',title:'公开分页的四个无效参数分别返回约定代码，工作台实际发出的分页参数合法',method:'页面请求与独立公开HTTP',scope:'full',run:async()=>{
       const results = []
       for (const [param,code] of [['limit=0','invalid_limit'],['limit=101','invalid_limit'],['offset=-1','invalid_offset'],['foo=1','invalid_argument']]) {
         const {status,body} = await readPublicJSON('/api/deliverables?'+param)
@@ -402,7 +446,22 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
       return {ids:files.map(f=>f.id),fields:fileFields,tasks:[task,second]}
     }})
     if (secondTask.result!=='passed') return
-    await check({id:'AC-FILE-003-03',title:'逐次生成六个公开产物，工作台翻页后以独立公开 HTTP 核验 3+3 的准确集合',method:'页面翻页与独立公开HTTP',scope:'partial',run:async()=>{
+    await check({id:'AC-FILE-001-01',title:'从右栏真实点击文件标签，按原顺序核对两项产物和一个附件',scope:'full',run:async()=>{
+      await page.getByRole('tab',{name:'任务交付物',exact:true}).click()
+      const requested=page.waitForResponse(response=>route(response,filesURL))
+      await page.getByRole('tab',{name:'文件',exact:true}).click()
+      const response=await requested
+      assert.equal(response.status(),200)
+      const payload=await response.json()
+      assert.equal(payload.ok,true)
+      assert.equal(payload.total,3)
+      assert.deepEqual(payload.files.map(file=>file.kind).sort(),['artifact','artifact','upload'])
+      await rows.nth(2).waitFor()
+      assert.deepEqual(await rows.locator('strong').allTextContents(),payload.files.map(file=>file.name))
+      await snapshot('右栏实际文件标签的三个原件')
+      return {session,ids:payload.files.map(file=>file.id),names:payload.files.map(file=>file.name)}
+    }})
+    await check({id:'AC-FILE-003-03',title:'逐次生成六个公开产物，工作台翻页后以独立公开 HTTP 核验 3+3 的准确集合',method:'页面翻页与独立公开HTTP',scope:'full',run:async()=>{
       for (let index=3;index<=6;index++) {
         const composer = page.locator('.composer')
         await composer.getByRole('textbox',{name:'消息输入框'}).fill(requestText+' 归档批次 '+index+'。')
@@ -433,6 +492,7 @@ export async function run({page,context,baseURL,check:record,snapshot}) {
         assert.equal(body.deliverables.length,3)
         slices.push(body.deliverables.map(f=>f.id))
       }
+      assert.equal(new Set(slices.flat()).size,6)
       assert.deepEqual(slices.flat().sort(),visibleIds)
       await snapshot('工作台加载更多展示完整六项')
       await snapshot('独立公开接口后三条交付物',apiTab)

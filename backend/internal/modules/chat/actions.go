@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -167,6 +168,10 @@ func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
 			"error": map[string]any{"code": "edit_disabled", "message": "消息编辑/修改已禁用"}})
 		return
 	}
+	if !m.capabilityActionEnabled(def.Name) {
+		httpserver.WriteErrorCode(w, http.StatusForbidden, "capability_disabled", "动作能力已禁用")
+		return
+	}
 	args := map[string]any{}
 	if r.Body != nil {
 		raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -295,7 +300,7 @@ func (m *Module) writeActionError(w http.ResponseWriter, err error) {
 type localDecisionKey struct{}
 
 func localDecisionContext(r *http.Request) context.Context {
-	return context.WithValue(r.Context(), localDecisionKey{}, httpserver.IsLoopbackRequest(r))
+	return context.WithValue(r.Context(), localDecisionKey{}, (httpserver.IsLoopbackRequest(r) || httpserver.IsOperator(r)))
 }
 
 func (m *Module) executeAction(ctx context.Context, sessionID, name string, args map[string]any) (any, error) {
@@ -363,7 +368,23 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 		}
 		return item, nil
 	case "task.list":
-		list, err := m.taskSvc.List(ctx, stringArg(args, "sessionId"))
+		status, valid := args["status"].(string)
+		if value := args["status"]; value != nil && !valid {
+			return nil, &actionError{Code: "invalid_task_status", Message: "status 必须是任务状态字符串", Status: http.StatusBadRequest}
+		}
+		status = strings.TrimSpace(status)
+		switch status {
+		case "", coretask.StatusPending, coretask.StatusBlocked, coretask.StatusQueued, coretask.StatusRunning,
+			coretask.StatusDone, coretask.StatusFailed, coretask.StatusCancelled, coretask.StatusInterrupted:
+		default:
+			return nil, &actionError{Code: "invalid_task_status", Message: "status 取值非法", Status: http.StatusBadRequest}
+		}
+		list, err := m.taskSvc.List(ctx, firstNonEmpty(stringArg(args, "sessionId"), stringArg(args, "session")))
+		if err == nil && status != "" {
+			list = slices.DeleteFunc(slices.Clone(list), func(task coretask.Task) bool {
+				return task.Status != status && task.DisplayStatus != status
+			})
+		}
 		return list, err
 	case "task.get":
 		task, err := m.taskSvc.Get(ctx, stringArg(args, "id"))
@@ -379,6 +400,21 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 			return admin.Retry(ctx, stringArg(args, "id"))
 		}
 		return nil, &actionError{Code: "ACTION_UNSUPPORTED", Message: "任务操作不可用", Status: http.StatusNotImplemented}
+	case "schedule.create":
+		input, err := scheduleInputForAction(sessionID, args)
+		if err != nil {
+			return nil, &actionError{Code: "INVALID_ACTION_ARGS", Message: err.Error(), Status: http.StatusBadRequest}
+		}
+		schedule, err := m.createSchedule(ctx, input)
+		switch {
+		case errors.Is(err, errScheduleInvalid):
+			return nil, &actionError{Code: "INVALID_ACTION_ARGS", Message: err.Error(), Status: http.StatusBadRequest}
+		case errors.Is(err, coresession.ErrNotFound):
+			return nil, &actionError{Code: "session_not_found", Message: "会话不存在", Status: http.StatusNotFound}
+		case errors.Is(err, coresession.ErrArchived):
+			return nil, &actionError{Code: "session_archived", Message: "会话已归档（只读）", Status: http.StatusConflict}
+		}
+		return schedule, err
 	case "schedule.list":
 		rows, err := m.store.Query(ctx, `SELECT id, session_id, title, trigger_type, trigger_expr, timezone,
 			prompt, enabled, next_run_at, last_run_at, last_status, run_count, created_at, updated_at
@@ -423,14 +459,11 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 		if svc == nil {
 			return nil, &actionError{Code: "ACTION_UNSUPPORTED", Message: "工作流不可用", Status: http.StatusNotImplemented}
 		}
-		title := stringArg(args, "title")
-		if title == "" {
-			title = "动作启动的工作流"
+		input, err := workflowActionInput(sessionID, args)
+		if err != nil {
+			return nil, &actionError{Code: "INVALID_ACTION_ARGS", Message: err.Error(), Status: http.StatusBadRequest}
 		}
-		return svc.CreateWorkflow(ctx, coretask.NewWorkflow{
-			SessionID: sessionID, Title: title,
-			Tasks: []coretask.NewWorkflowTask{{Key: "main", Title: title}},
-		})
+		return svc.CreateWorkflow(ctx, input)
 	case "workflow.list":
 		if svc, ok := m.workflowService(), true; ok && svc != nil {
 			return svc.ListWorkflows(ctx, sessionID)
@@ -537,6 +570,9 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 			return nil, err
 		}
 		return map[string]any{"team": team, "members": teamMembers}, nil
+	case "team.tasks.dispatch":
+		return m.dispatchTeamTasks(ctx, sessionID, stringArg(args, "teamId"), stringArg(args, "clientMutationId"),
+			stringArg(args, "goal"), mapSliceArg(args, "assignments"))
 	case "team.template.upsert":
 		return m.upsertTeamTemplate(ctx, args)
 	case "team.template.get":
@@ -552,15 +588,26 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 	case "team.trigger.fire":
 		return m.fireTeamTrigger(ctx, stringArg(args, "id"), stringArg(args, "artifactId"), stringArg(args, "summary"))
 	case "team.deliverables":
-		return m.teamDeliverables(ctx, stringArg(args, "id")), nil
+		return m.teamDeliverables(ctx, stringArg(args, "id"))
 	case "team.triggers":
-		return m.teamTriggers(ctx, stringArg(args, "id")), nil
+		return m.teamTriggers(ctx, stringArg(args, "id"))
 	case "team.message.send":
+		fromSessionID := stringArg(args, "fromSessionId")
+		// MCP/session tools execute with a server-established session context.
+		// Only the authenticated single operator may orchestrate messages on
+		// behalf of another team member from the UI/API.
+		if ctx.Value(localDecisionKey{}) != true && fromSessionID != sessionID {
+			return nil, &actionError{Code: "TEAM_ACCESS_DENIED", Message: "会话工具只能以当前会话身份发送团队消息", Status: http.StatusForbidden}
+		}
 		return m.sendTeamMessage(ctx, stringArg(args, "teamId"), stringArg(args, "fromSessionId"),
 			stringArg(args, "toSessionId"), stringArg(args, "content"), stringArg(args, "idempotencyKey"))
 	case "team.messages":
+		teamID := stringArg(args, "id")
+		if err := m.requireTeamReader(ctx, teamID, sessionID); err != nil {
+			return nil, err
+		}
 		rows, err := m.store.Query(ctx, `SELECT id,from_session_id,to_session_id,kind,payload_json,status,created_at
-			FROM team_messages WHERE team_id=? ORDER BY created_at ASC LIMIT 200`, stringArg(args, "id"))
+			FROM team_messages WHERE team_id=? ORDER BY created_at ASC LIMIT 200`, teamID)
 		if err != nil {
 			return nil, err
 		}
@@ -578,7 +625,9 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 	case "permission.get":
 		return m.permissionPayload(sessionID), nil
 	case "permission.set":
-		m.permissionSet(sessionID, args)
+		if err := m.permissionSet(sessionID, args); err != nil {
+			return nil, err
+		}
 		return m.permissionPayload(sessionID), nil
 	case "permission.approve", "permission.deny":
 		decision := "allow_once"
@@ -656,6 +705,8 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 		return m.statsAction(ctx, sessionID, args)
 	case "system.runtime":
 		return m.runtimeStatusPayload(ctx), nil
+	case "file.upload":
+		return nil, &actionError{Code: "UPLOAD_REQUIRES_MULTIPART", Message: "请通过 /api/uploads 提交文件内容", Status: http.StatusUnsupportedMediaType}
 	case "file.list", "file.session-list":
 		if name == "file.list" && stringArg(args, "sessionId") == "" {
 			return m.listWorkspaceFiles(ctx), nil
@@ -716,15 +767,25 @@ func (m *Module) permissionPayload(sessionID string) map[string]any {
 	return map[string]any{"sessionId": sessionID, "sandbox": settings.Sandbox, "approval": settings.Approval}
 }
 
-func (m *Module) permissionSet(sessionID string, args map[string]any) {
+func (m *Module) permissionSet(sessionID string, args map[string]any) error {
 	settings := m.currentPermissions(sessionID)
 	if value := stringArg(args, "sandbox"); value != "" {
+		if !validSandboxMode(value) {
+			return &actionError{Code: "invalid_sandbox", Status: http.StatusBadRequest, Message: "沙盒模式无效"}
+		}
+		if value == sandboxFullAccess && settings.Sandbox != value && !boolArg(args, "confirm") && !boolArg(args, "ack") {
+			return &actionError{Code: "confirmation_required", Status: http.StatusBadRequest, Message: "完整访问需要用户确认"}
+		}
 		settings.Sandbox = value
 	}
 	if value := stringArg(args, "approval"); value != "" {
+		if !validApprovalMode(value) {
+			return &actionError{Code: "invalid_approval", Status: http.StatusBadRequest, Message: "审批策略无效"}
+		}
 		settings.Approval = value
 	}
 	m.perms.set(sessionID, settings)
+	return nil
 }
 
 func (m *Module) statsAction(ctx context.Context, sessionID string, args map[string]any) (any, error) {

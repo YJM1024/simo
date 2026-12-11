@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 package chat
 
@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,14 +20,29 @@ import (
 )
 
 func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveries(t *testing.T) {
+	const (
+		pdfBody    = `"markdown":"# Original approved receipt\n\n` + "```" + `text\nTotal 52\n` + "```" + `\n"`
+		pdfArgs    = `{"filename":"复核.pdf",` + pdfBody + `}`
+		pdfDefault = `{"filename":"...",` + pdfBody + `}`
+		officeArgs = `{"filename":"...","markdown":"# Original approved receipt\n\nTotal 52"}`
+	)
 	for _, test := range []struct {
-		name, tool, args, original, recovered, mime, detail string
+		name, tool, args, original, recovered, mime, fault, detail string
 	}{
-		{"PDF temporary directory", "make_pdf", `{"filename":"复核.pdf","markdown":"# Original approved receipt\n\n` + "```" + `text\nTotal 52\n` + "```" + `\n"}`,
-			"复核.pdf", "复核-2.pdf", "application/pdf", "创建临时目录失败"},
-		{"Office helper response", "make_docx", `{"filename":"...","markdown":"# Original approved receipt\n\nTotal 52"}`,
-			"document.docx", "document-2.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "Python helper 输出非法"},
+		{"PDF temporary directory", "make_pdf", pdfArgs,
+			"复核.pdf", "复核-2.pdf", "application/pdf", "app temp", "创建临时目录失败"},
+		{"PDF browser scratch directory", "make_pdf", pdfDefault,
+			"document.pdf", "document-2.pdf", "application/pdf", "browser temp", "创建 Chrome 临时目录失败"},
+		{"Office staging directory", "make_docx", officeArgs,
+			"document.docx", "document-2.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "app temp", "创建临时目录失败"},
+		{"Office helper response", "make_docx", officeArgs,
+			"document.docx", "document-2.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "helper response", "Python helper 输出非法"},
 	} {
+		// The app-directory and helper-wrapper faults below use Unix file modes
+		// and a shell launcher. Browser scratch isolation uses native Chrome on both platforms.
+		if runtime.GOOS == "windows" && test.fault != "browser temp" {
+			continue
+		}
 		t.Run(test.name, func(t *testing.T) {
 			document := llm.MockScript{ToolCalls: []llm.ToolCall{{ID: "approved-document", Type: "function", Function: llm.FunctionCall{
 				Name: test.tool, Arguments: test.args,
@@ -41,13 +57,28 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 				t.Fatal(err)
 			}
 			var breakGenerator, restoreGenerator func()
+			var chromeTempRoot, python string
 			if test.tool == "make_pdf" {
 				if site.chat.chromeExecutable() == "" {
+					if site.chat.chromePath != "" {
+						t.Fatalf("configured native Chrome cannot be launched: %q", site.chat.chromePath)
+					}
 					t.Skip("native PDF recovery requires Chrome")
 				}
-				breakGenerator, restoreGenerator = i95BreakNativePDFTemp(t, parent)
+				// Keep the real Linux Chrome singleton socket within the Unix path limit.
+				tempParent := "/tmp"
+				if runtime.GOOS == "windows" {
+					tempParent = ""
+				}
+				var err error
+				chromeTempRoot, err = os.MkdirTemp(tempParent, "simo-native-chrome-")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.RemoveAll(chromeTempRoot) })
+				setI95NativeDocumentTemp(t, chromeTempRoot)
 			} else {
-				python := site.chat.pythonExecutable()
+				python = site.chat.pythonExecutable()
 				if python == "" {
 					t.Skip("native document recovery requires Python")
 				}
@@ -57,7 +88,33 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 					}
 					t.Skip("native document recovery requires the installed docx adapter")
 				}
+			}
+			switch test.fault {
+			case "app temp":
+				breakGenerator, restoreGenerator = i95BlockNativeDocumentTemp(t, parent)
+			case "browser temp":
+				const note = "existing operator file outside document staging"
+				obstruction := filepath.Join(site.chat.sandbox.Home, "operator-scratch-note")
+				if err := os.WriteFile(obstruction, []byte(note), 0600); err != nil {
+					t.Fatal(err)
+				}
+				breakGenerator = func() { setI95NativeDocumentTemp(t, obstruction) }
+				restoreGenerator = func() {
+					if saved, err := os.ReadFile(obstruction); err != nil || string(saved) != note {
+						t.Fatalf("failed renderer modified an unrelated file: %q (%v)", saved, err)
+					}
+					setI95NativeDocumentTemp(t, chromeTempRoot)
+				}
+			case "helper response":
 				breakGenerator, restoreGenerator = i95WrapOfficeHelper(t, site, python)
+			}
+			assertChromeTempClean := func() {
+				t.Helper()
+				if chromeTempRoot != "" {
+					if entries, err := os.ReadDir(chromeTempRoot); err != nil || len(entries) != 0 {
+						t.Fatalf("native Chrome scratch root was not cleaned: %v (%v)", entries, err)
+					}
+				}
 			}
 			site.tasks.StartDelay = 0
 			site.tasks.SetExecutor(site.chat)
@@ -76,11 +133,12 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 			originalTask := submit(report)
 			waiting := i95WaitNativeDocumentTask(t, site, originalTask, func(task coretask.Task) bool { return task.WaitingReason == "confirmation" })
 			approval := i95ApprovalIDForTaskAttempt(t, site, originalTask, waiting.Attempt)
-			approved := fiveHTTP(t, mux, "POST", "/api/approvals/"+approval+"?sessionId="+site.work, map[string]string{"decision": "allow_session"}, http.StatusOK)
-			if approved["status"] != "approved" || !strings.Contains(stringArg(approved, "result"), `"artifact"`) {
-				t.Fatalf("native user approval did not generate the first actual delivery: %v", approved)
+			approvalPath := "/api/approvals/" + approval + "?sessionId=" + site.work
+			decision := fiveHTTP(t, mux, "POST", approvalPath, map[string]string{"decision": "allow_session"}, http.StatusOK)
+			if result := waitI95ApprovalResult(t, mux, approvalPath); decision["status"] != "approved" ||
+				result["status"] != "approved" || !strings.Contains(stringArg(result, "result"), `"artifact"`) {
+				t.Fatalf("native user approval did not generate the first actual delivery: %v", result)
 			}
-			fiveHTTP(t, mux, "POST", base+"/"+originalTask+"/confirmation", map[string]string{"decision": "confirm"}, http.StatusOK)
 			originalDone := i95WaitNativeDocumentTask(t, site, originalTask, func(task coretask.Task) bool { return task.EndMessageID != "" })
 			if originalDone.Status != coretask.StatusDone || originalDone.Summary != "原始凭证已生成。" {
 				t.Fatalf("original document task did not complete: %+v", originalDone)
@@ -103,6 +161,7 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 			originalURL := stringArg(original, "downloadUrl")
 			prior := generationHTTP(t, mux, originalURL).Body.Bytes()
 			i95VerifyNativeDocument(t, test.tool, prior)
+			assertChromeTempClean()
 			breakGenerator()
 			failedTask := submit(report + "再次生成")
 			failed := i95WaitNativeDocumentTask(t, site, failedTask, func(task coretask.Task) bool { return task.EndMessageID != "" })
@@ -113,6 +172,7 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 				t.Fatalf("native generator failure replaced original document: %v", still)
 			}
 			assertDeliveryCount(t, site.chat, "SELECT COUNT(*) FROM task_artifacts WHERE task_id=? AND delivery_kind='user_delivery'", 0, failedTask)
+			assertChromeTempClean()
 			restoreGenerator()
 			fiveHTTP(t, mux, "POST", base+"/"+failedTask+"/retry", nil, http.StatusOK)
 			done := i95WaitNativeDocumentTask(t, site, failedTask, func(task coretask.Task) bool { return task.Attempt > failed.Attempt && task.EndMessageID != "" })
@@ -128,11 +188,21 @@ func TestIntegrationI95ProjectionNativeDocumentRecoveryPreservesPreviousDeliveri
 			if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
 				t.Fatalf("native document stage was not cleaned: %v (%v)", entries, err)
 			}
+			assertChromeTempClean()
 		})
 	}
 }
 
-func i95BreakNativePDFTemp(t *testing.T, dir string) (func(), func()) {
+func setI95NativeDocumentTemp(t *testing.T, path string) {
+	t.Helper()
+	t.Setenv("TMPDIR", path)
+	if runtime.GOOS == "windows" {
+		t.Setenv("TMP", path)
+		t.Setenv("TEMP", path)
+	}
+}
+
+func i95BlockNativeDocumentTemp(t *testing.T, dir string) (func(), func()) {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		breakRoot := func() {

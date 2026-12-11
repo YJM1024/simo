@@ -1,12 +1,7 @@
 # P9 · 工具与能力 测试计划
 
-状态：**active（2026-11-21 边界契约补充；用例 2 pass / 5 partial / 3 missing）** — 覆盖口径见 §1、§4；pass 只表示该用例的断言已执行，不表示 PRD 的 AC 全覆盖。
-> 产品域 spec：[`../../product/P9-TOOL/spec.md`](../../product/P9-TOOL/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
-
-<!-- EVIDENCE-SUMMARY-20261120 -->
-> **2026-11-20 证据汇总**：本域 10 个用例，**pass 2 / partial 3 / missing 5**；PRD 覆盖仍 **0 covered / 4 partial / 3 gap**。后端 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0；日志 `.tmp/backend-fulltest-20261120.jsonl`）；前端证据不适用于本域或未覆盖本域。
->
-> **2026-11-21 补充**：新增 `TestP9ActionsUnknownContract`（`backend/cmd/simo/contract_edges_test.go`），覆盖动作清单、未知动作 describe/execute 404 `UNKNOWN_ACTION`；E1/E2 由 missing 升为 partial。不覆盖前端能力目录、真实执行/权限矩阵，不升级 PRD covered。
+状态：**active（2026-12-04：冻结候选 P9 的 7 个 PRD / 14 条 AC 同 SHA 跨平台 14/14 full）** — 产品实现、AC 执行与产物追溯分别核对。
+> 产品域 spec：[`../../product/P9-TOOL/spec.md`](../../product/P9-TOOL/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)；独立验收索引：[`../ten-domain-acceptance.md`](../ten-domain-acceptance.md)。
 
 ## 1. 范围与证据口径
 
@@ -28,9 +23,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TOOL-001-01` 主路径通过；`AC-TOOL-001-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**pass** — 2026-11-20 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0；日志 `.tmp/backend-fulltest-20261120.jsonl`）中的 `TestM20ActionRegistryAndExecute`、`TestM20NativeActionTools`、`TestM20ToolNamesValidForProvider` + M17/M12；直接覆盖主路径。未覆盖：无前端能力目录、schema 校验/恶意参数矩阵。PRD 覆盖仍 partial。
-- 实现状态：`partial`
+- 自动化层级：Vitest unit + integration；isolated Chrome E2E；本地服务/SQLite/真实无害工具运行证明。
+- 当前证据：**full** — AC-TOOL-001-01/02 full。注册、启停、同 capability ID 执行、approval ID、持久回执/审计关联，以及空/加载/500/403、真实权限拒绝、重试和唯一副作用均通过。独立报告见 [`p9-runtime-header-refresh.k8B0P9`](../../../../验收记录/司墨后五域-20261203/qa/p9-runtime-header-refresh.k8B0P9/browser/p9/report.json)。
+- 实现状态：`implemented`
 
 <a id="tc-p9-002"></a>
 #### TC-P9-002 · PRD-TOOL-002 权限·审批·沙盒
@@ -42,9 +37,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TOOL-002-01` 主路径通过；`AC-TOOL-002-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**pass** — 2026-11-20 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0；日志 `.tmp/backend-fulltest-20261120.jsonl`）中的 `TestDefaultPolicy`、`TestCanUseToolOnlyWhenNotAutoApproved`、`TestHookDenyAndAskRule`、`TestM5MockWriteDeletePermissionFlow`、`TestM5WriteAskApprovalExecutes`、`TestM9PermissionsDefaultAndFullConfirmation`、`TestM9PwshApprovalAndExitCode`、`TestM9EscalationWritesOutsideAndNeverRejects`、`TestM9AllowSessionGrant`、`TestM9ApprovalResultReportMessage`、`TestM9PwshEnvTimeoutAndSpill`；直接覆盖主路径。未覆盖：无真实外部工具越权、无并发审批。PRD 覆盖仍 partial。
-- 实现状态：`partial`
+- 自动化层级：Vitest unit + integration；isolated Chrome E2E；本地服务/SQLite/真实无害工具运行证明。
+- 当前证据：**full** — AC-TOOL-002-01 full; AC-TOOL-002-02 full。真实授权执行与拒绝、重试读回及权限拒绝路径已验。 同候选 Chrome 与本机 API/原生链路的复验命令见 [`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
+- 实现状态：`implemented`
 
 <a id="tc-p9-003"></a>
 #### TC-P9-003 · PRD-TOOL-003 Skills 发现与加载
@@ -56,9 +51,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TOOL-003-01` 主路径通过；`AC-TOOL-003-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**missing** — 后端无 skills 代码/测试；产品 spec 原 partial 为文档不一致，按 backend 口径为 unimplemented。
-- 实现状态：`unimplemented`
+- 自动化层级：Vitest unit + integration；isolated Chrome E2E；本地服务/SQLite/真实无害工具运行证明。
+- 当前证据：**full** — AC-TOOL-003-01 full; AC-TOOL-003-02 full。本机 Skills 扫描、启用、详情内容、缺文件禁用原因与恢复已验。 同候选 Chrome 与本机 API/原生链路的复验命令见 [`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
+- 实现状态：`implemented`
 
 <a id="tc-p9-004"></a>
 #### TC-P9-004 · PRD-TOOL-005 CLI 工具白名单
@@ -70,9 +65,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TOOL-005-01` 主路径通过；`AC-TOOL-005-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**partial** — 2026-11-20 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0）中的 `TestM9PwshApprovalAndExitCode`、`TestM9PwshEnvTimeoutAndSpill`；仅覆盖部分路径。未覆盖：只测 blocklist，不是白名单；无路径/参数注入矩阵；保持 partial。
-- 实现状态：`partial`
+- 自动化层级：Vitest unit + integration；isolated Chrome E2E；本地服务/SQLite/真实无害工具运行证明。
+- 当前证据：**full** — AC-TOOL-005-01 full; AC-TOOL-005-02 full。已注册无害 CLI 的真实执行、审批与拒绝边界已验证。 同候选 Chrome 与本机 API/原生链路的复验命令见 [`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
+- 实现状态：`implemented`
 
 <a id="tc-p9-005"></a>
 #### TC-P9-005 · PRD-TOOL-004 MCP 接入
@@ -84,9 +79,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TOOL-004-01` 主路径通过；`AC-TOOL-004-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**missing** — `PRD-TOOL-004` MCP 接入未实现；无测试。
-- 实现状态：`unimplemented`（unimplemented，不得当通过）
+- 自动化层级：Vitest unit + integration；isolated Chrome E2E；本地服务/SQLite/真实无害工具运行证明。
+- 当前证据：**full** — AC-TOOL-004-01 full; AC-TOOL-004-02 full。可信本机 MCP stdio 握手/工具发现/审批执行及连接失败、重试已验。 同候选 Chrome 与本机 API/原生链路的复验命令见 [`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
+- 实现状态：`implemented`
 
 <a id="tc-p9-006"></a>
 #### TC-P9-006 · PRD-TOOL-006 联网搜索与抓取
@@ -98,9 +93,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TOOL-006-01` 主路径通过；`AC-TOOL-006-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**partial** — 2026-11-20 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0）中的 `TestM12WebSearchAndFetchMock`、`TestM12WebFetchSSRFDenied`；仅覆盖部分路径。未覆盖：真实网络、配额、超时、内容安全未测；保持 partial。
-- 实现状态：`partial`
+- 自动化层级：Vitest unit + integration；isolated Chrome E2E；本地服务/SQLite/真实无害工具运行证明。
+- 当前证据：**full** — AC-TOOL-006-01 full; AC-TOOL-006-02 full。已执行真实授权公网搜索与抓取样本，包含失败/权限拒绝后恢复路径。 同候选 Chrome 与本机 API/原生链路的复验命令见 [`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
+- 实现状态：`implemented`
 
 <a id="tc-p9-007"></a>
 #### TC-P9-007 · PRD-TOOL-007 能力目录 L0–L3
@@ -112,9 +107,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TOOL-007-01` 主路径通过；`AC-TOOL-007-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**missing** — `PRD-TOOL-007` 能力目录未实现；无测试。
-- 实现状态：`unimplemented`（unimplemented，不得当通过）
+- 自动化层级：Vitest unit + integration；isolated Chrome E2E；本地服务/SQLite/真实无害工具运行证明。
+- 当前证据：**full** — AC-TOOL-007-01 full; AC-TOOL-007-02 full。L0–L3、分页、空节点/禁用态和 L3 schema/content 已验证。 同候选 Chrome 与本机 API/原生链路的复验命令见 [`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
+- 实现状态：`implemented`
 
 
 ### 2.x 域级边界用例
@@ -126,8 +121,8 @@
 - 前置：空数据与加载中状态 的隔离 fixture。
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：空态可见，加载不闪烁；加载结束进入正确状态；不展示假 0。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**partial** — 2026-11-21 `go test ./cmd/simo -run TestP9ActionsUnknownContract` PASS（`backend/cmd/simo/contract_edges_test.go`）：`/api/actions` 返回 `ok:true` + actions + count，清单可读。未覆盖：前端能力目录加载/空态渲染，保持 partial。
+- 自动化层级：isolated Chrome + 本机服务
+- 当前证据：**full（补充边界）** — AC-TOOL-001-02 在 Chrome 中实际搜索到空目录、保持目录请求在途并观察 loading；首轮结果和截图见其独立报告。旧 action registry contract 仅作为历史 API 证据。
 
 <a id="tc-p9-e2"></a>
 #### TC-P9-E2 · 错误/恢复
@@ -136,8 +131,8 @@
 - 前置：接口失败、超时或权限不足 的隔离 fixture。
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：错误提示可见，重试/返回可用；失败不写脏数据、不重复提交。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**partial** — 2026-11-21 `go test ./cmd/simo -run TestP9ActionsUnknownContract` PASS：未知动作 GET/POST 均返回 404 `UNKNOWN_ACTION`，不 panic/500。未覆盖：前端错误提示、真实动作执行失败/权限拒绝、超时，保持 partial。
+- 自动化层级：isolated Chrome + 本机服务
+- 当前证据：**full（补充边界）** — AC-TOOL-001-02 在 Chrome 中覆盖目录 HTTP 500/403、真实 echo 工具权限拒绝、恢复重试与唯一审批/审计副作用；与 TOOL-002/005/006 的失败/拒绝场景共同构成错误/权限反馈证据。
 
 <a id="tc-p9-e3"></a>
 #### TC-P9-E3 · 响应式/键盘/权限
@@ -147,7 +142,7 @@
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：无横向溢出；键盘可完成主路径；越权被默认拒绝。
 - 自动化层级：integration（API 级，未接线）
-- 当前证据：**partial** — 2026-11-20 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0）中的 `TestM9PermissionsDefaultAndFullConfirmation`、`TestM9PwshApprovalAndExitCode`、`TestM9EscalationWritesOutsideAndNeverRejects`、`TestM9AllowSessionGrant`、`TestM9ApprovalResultReportMessage`、`TestM9PwshEnvTimeoutAndSpill`、`TestDefaultPolicy`、`TestCanUseToolOnlyWhenNotAutoApproved`、`TestHookDenyAndAskRule`；仅覆盖部分路径。未覆盖：无前端权限提示、无 375/键盘；仅后端默认拒绝路径；保持 partial。
+- 当前证据：**partial（组件级补充项）** — P9 的 14 条产品 AC 均通过；本域 E2E 使用桌面视口，没有单独以 P9 页面执行 375px/键盘检查。工具控制台的组件要求见 [COMP-system-console R8](../../COMP-system-console/spec.md#2-需求)，此补充项不计入 14 条 PRD AC。旧 2026-11-20 后端权限测试仅是历史证据。
 
 
 ## 3. 验收映射（A1–A8）
@@ -165,16 +160,15 @@
 
 ## 4. 未实现与缺口
 
-- **unimplemented**：`PRD-TOOL-003` Skills/CLI、`PRD-TOOL-004` MCP 接入、`PRD-TOOL-007` 能力目录 L0–L3。
-- **用例级证据**：10 个用例 **pass 2 / partial 5 / missing 3**；pass 只表示该用例的断言已执行，不等于 PRD 覆盖。
-- **PRD 覆盖**：**0 covered / 4 partial / 3 gap**；本轮没有因局部证据升级任何 PRD 为 covered。
-- **未覆盖**：`TC-P9-003/005/007` 仍 missing；E1/E2 仅 API 边界 partial，Skills、MCP、能力目录、白名单、真实网络与权限边界只部分覆盖；TOOL-003 后端口径为 unimplemented。
-- **证据命令/入口**：后端 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0；日志 `.tmp/backend-fulltest-20261120.jsonl`）；前端证据不适用于本域或未覆盖本域。
-- **限制**：本域 E2E/前端证据只覆盖既有 UI 路径；后端 223 PASS 只证明既有测试通过，不证明产品 AC 完成。Playwright Test 普通路径受沙箱限制，CI 未实跑。
-- **不得宣称**：在 AC 全量、权限/异常/真实数据补齐前，不能标记 `covered`，也不能对外说“测试通过”。
+- **unimplemented**：无；7 个 PRD 均为 `implemented`，14 条 PRD AC 均为 `full`。
+- **精确 Chrome 证据**：冻结源 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c` 的 P9 同 SHA 跨平台场景 14/14 full；AC-TOOL-001-02 有 8 张截图。最终证据路径和复跑入口见 [`ten-domain-acceptance.md`](../ten-domain-acceptance.md)。早期 QA overlay [`p9-runtime-header-refresh.k8B0P9`](../../../../验收记录/司墨后五域-20261203/qa/p9-runtime-header-refresh.k8B0P9/browser/p9/report.json) 保留为历史验证记录。
+- **六类产物追溯**：产品 spec、CHANGE、FE/BE 契约、适用 COMP、任务卡按每个 PRD 分列；test-plan 与独立执行证据另列，详见产品 spec §8。P9 为 7 covered / 0 partial / 0 gap。
+- **形式覆盖历史快照（2026-12-03，source `4e6ba48`）**：Vitest unit 237/237，4060/4266 行（95.17%）；integration 121/121，4058/4266 行（95.12%）。这是历史统计，不代表当前 source。
+- **复现入口**：`node frontend/e2e/five/build.mjs <out>/build` 后运行 `node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p9`；runner 在独立 SIMO_HOME 中使用真实本机服务与无害 MCP/Skill/CLI fixture。
+- **附加组件边界**：E3 的 375px/键盘检查未计入 14 条产品 AC；组件级要求见 [COMP-system-console R8](../../COMP-system-console/spec.md#2-需求)。
 
 ## 5. 执行后的回写
 
 1. 每个用例记录命令、环境、时间、结果（pass/fail/skip+原因）。
-2. 结果写回本文件“当前证据”，并在 `../../../docs/product/TRACEABILITY.md` 更新覆盖状态。
+2. 冻结候选同 SHA Windows 与 Chrome 结果已由独立 QA 验证；公共 TREE/TRACEABILITY 由总协调依正式验收索引统一更新。
 3. 失败必须开缺陷/变更包；不得只改测试断言来“通过”。

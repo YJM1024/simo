@@ -1,5 +1,7 @@
 # BACKEND · CHG-LEGACY-P8-SET
 
+> 历史基线（2026-11-20）：本文中的“无设置 UI/未实现”仅描述当日归档范围。当前状态以 [P8 产品规格](../../product/P8-SET/spec.md)、[P8 测试计划](../../test/P8-SET/test-plan.md) 和 [十域验收索引](../../test/ten-domain-acceptance.md) 为准。
+
 - Scope：`platform/config`、`platform/httpserver`、`platform/permission`、`platform/sqlite`、`chat/permissions.go`、`core/eventlog`
 - 状态：历史归档，无新增实现
 

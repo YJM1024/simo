@@ -75,3 +75,11 @@
 - [tasks.md](tasks.md)
 - [test-plan.md](test-plan.md)
 - [evidence.md](evidence.md)
+
+## 2026-12-04 当前交付补充（不改写 2026-11-20 历史）
+
+当前实现与独立浏览器验收已覆盖旧提案之后新增的质量真实样本、p50/p90、CSV 导出、周期比较、阈值告警与持久配置。源码候选包括 `2bc1a2b2aec471394359bbd4ed21c37e8ec69904`、`ef40a4c28ec55cca3b9900130a15d2273bc37e5e`、`e25e69480ae6fa7ed1df86c54447dbfa39c07473`、`10d0bc3d47093e9e1bdd02bbb1aeec43fd123d6c`。独立双平台浏览器验收快照 `7a8a16dadd99c0f118372377fd7d5ecc55c2fc67` 的 12 条 AC 结果见本文件新增 evidence 段和 [十域验收记录](../../test/ten-domain-acceptance.md)。
+
+当前交付不表示历史 `2026-11-20` 已执行这些场景。METRIC-006 是后来补出的实际能力，故本补充追记其当前产品契约、代码、任务和测试映射；不声称存在早期审批或早期执行记录。
+
+最终冻结候选 `1a8c67c2` 的独立 QA 正在执行；其最终同 SHA 结果和正式证据锚点待填入 `specs/test/ten-domain-acceptance.md`，不得把上述 v11 双平台历史证据误称为冻结候选验收。

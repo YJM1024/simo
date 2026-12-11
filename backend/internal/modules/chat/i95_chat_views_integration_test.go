@@ -389,12 +389,16 @@ func TestIntegrationI95ViewRenderRechecksServerVersionAndRejectsUnreliableEventS
 	resume()
 	assertCurrent(read(result, 200))
 	result, resume = start()
-	i95ChatExec(t, m, "INSERT INTO events(at,type,payload) VALUES(?,?,?)", time.Now().UnixMilli(), eventlog.TypeTaskProgress, "{")
+	// An ordinary update can make the first binding stale before the journal
+	// encounters a damaged event. The retry must still report that damage.
+	at := time.Now().UnixMilli()
+	i95ChatExec(t, m, `INSERT INTO events(at,type,payload) VALUES(?,?,json_object('sessionId',?,'fixture','render-recheck')),(?,?,?)`,
+		at, eventlog.TypeTaskProgress, owner, at, eventlog.TypeTaskProgress, "{")
 	resume()
 	if failed := read(result, 500); failed["bindings"] != nil || !strings.Contains(stringArg(failed, "error"), "核对渲染版本") {
 		t.Fatal(failed)
 	}
-	i95ChatExec(t, m, "DELETE FROM events WHERE type=? AND payload='{'", eventlog.TypeTaskProgress)
+	i95ChatExec(t, m, "DELETE FROM events WHERE type=? AND (payload='{' OR payload=json_object('sessionId',?,'fixture','render-recheck'))", eventlog.TypeTaskProgress, owner)
 	assertCurrent(fiveHTTP(t, mux, "GET", path, nil, 200))
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM view_versions WHERE page_id=?", 2, page)
 }

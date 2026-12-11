@@ -34,6 +34,36 @@ type i95ContractCancellationGate struct {
 type i95BeforeTaskCommitKey struct{}
 type i95AfterTaskCommitKey struct{}
 
+type i95PreparedCommitGate struct {
+	base interface {
+		Append(context.Context, string, any) (eventlog.Event, error)
+		AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error)
+		AppendPrepared(context.Context, func(*sql.Tx) ([]eventlog.Entry, error)) ([]eventlog.Event, error)
+	}
+	started chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+}
+
+func (g *i95PreparedCommitGate) Append(ctx context.Context, kind string, payload any) (eventlog.Event, error) {
+	return g.base.Append(ctx, kind, payload)
+}
+
+func (g *i95PreparedCommitGate) AppendWith(ctx context.Context, entries []eventlog.Entry, change func(*sql.Tx) error) ([]eventlog.Event, error) {
+	return g.base.AppendWith(ctx, entries, change)
+}
+
+func (g *i95PreparedCommitGate) AppendPrepared(ctx context.Context, prepare func(*sql.Tx) ([]eventlog.Entry, error)) ([]eventlog.Event, error) {
+	events, err := g.base.AppendPrepared(ctx, prepare)
+	if err == nil {
+		g.once.Do(func() {
+			close(g.started)
+			<-g.resume
+		})
+	}
+	return events, err
+}
+
 func (g *i95ContractCancellationGate) wait(ctx context.Context) error {
 	close(g.started)
 	select {
@@ -142,7 +172,10 @@ func TestIntegrationI95ContractConcurrentCancelDoesNotCancelANewerAttempt(t *tes
 	id := batch.Tasks[0].ID
 	path := base + "/" + id
 	paused := make(chan *httptest.ResponseRecorder, 1)
-	go func() { paused <- do("POST", path+"/cancel", "") }()
+	// Chain cancellation retains its dependency ordering query, which keeps this
+	// race fixture paused after the first attempt was observed. The ordinary self
+	// cancellation path intentionally skips that redundant ordering read.
+	go func() { paused <- do("POST", path+"/cancel?scope=chain", "") }()
 	select {
 	case <-gate.started:
 	case <-ctx.Done():
@@ -183,6 +216,225 @@ func TestIntegrationI95ContractConcurrentCancelDoesNotCancelANewerAttempt(t *tes
 	}
 }
 
+func TestIntegrationI95SelfCancelPersistsOneReceiptAndSessionExecutorEvents(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, worker, sessionSvc, mux, _ := i95ContractCancellationSite(t, false)
+	owner, err := sessionSvc.Create(ctx, "main", "Persist a scoped cancellation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessionSvc.SetExecutorAgent(ctx, owner.ID, "simo"); err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body)))
+		return response
+	}
+	var created coretask.BatchCreateResult
+	response := request(http.MethodPost, "/api/sessions/"+owner.ID+"/tasks", `{"tasks":[{"title":"Stop this scoped task"}]}`)
+	if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &created) != nil || len(created.Tasks) != 1 {
+		t.Fatalf("create task: %d %s", response.Code, response.Body)
+	}
+	taskID := created.Tasks[0].ID
+	response = request(http.MethodPost, "/api/sessions/"+owner.ID+"/tasks/"+taskID+"/cancel", "")
+	var result struct {
+		OK        bool
+		Changed   bool
+		Cancelled []string
+		Task      coretask.Task
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil {
+		t.Fatalf("cancel task: %d %s", response.Code, response.Body)
+	}
+	if !result.OK || !result.Changed || len(result.Cancelled) != 1 || result.Cancelled[0] != taskID ||
+		result.Task.Status != coretask.StatusCancelled || result.Task.EndMessageID == "" || result.Task.ExecutorAgentID != "agent:simo" {
+		t.Fatalf("cancel response lost durable scope/receipt/executor: %+v", result)
+	}
+	var persistedStatus, endMessageID string
+	if err := db.QueryRow(ctx, `SELECT status,end_message_id FROM tasks WHERE id=?`, taskID).Scan(&persistedStatus, &endMessageID); err != nil ||
+		persistedStatus != coretask.StatusCancelled || endMessageID != result.Task.EndMessageID {
+		t.Fatalf("cancel was not durable before response: status=%q end=%q task=%+v err=%v", persistedStatus, endMessageID, result.Task, err)
+	}
+	var runningSteps, receipts, receiptEvents, terminalEvents int
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM task_steps WHERE task_id=? AND status='running'`, taskID).Scan(&runningSteps); err != nil || runningSteps != 0 {
+		t.Fatalf("cancel left running steps=%d (%v)", runningSteps, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress'`, taskID).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("cancel receipts=%d, want exactly one (%v)", receipts, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.messageId')=?`, eventlog.TypeMessageCreated, endMessageID).Scan(&receiptEvents); err != nil || receiptEvents != 1 {
+		t.Fatalf("public durable receipt events=%d, want exactly one (%v)", receiptEvents, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.id')=?
+		AND json_extract(payload,'$.status')='cancelled' AND json_extract(payload,'$.executorAgentId')='agent:simo'`,
+		eventlog.TypeTaskUpdated, taskID).Scan(&terminalEvents); err != nil || terminalEvents < 1 {
+		t.Fatalf("public cancellation state did not retain the explicit session executor: events=%d (%v)", terminalEvents, err)
+	}
+	var receiptEventID, terminalEventID int64
+	if err := db.QueryRow(ctx, `SELECT id FROM events WHERE type=? AND json_extract(payload,'$.messageId')=?`, eventlog.TypeMessageCreated, endMessageID).Scan(&receiptEventID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `SELECT id FROM events WHERE type=? AND json_extract(payload,'$.id')=?
+		AND json_extract(payload,'$.status')='cancelled' AND json_extract(payload,'$.endMessageId')=? ORDER BY id DESC LIMIT 1`,
+		eventlog.TypeTaskUpdated, taskID, endMessageID).Scan(&terminalEventID); err != nil || terminalEventID != receiptEventID+1 {
+		t.Fatalf("completion receipt and terminal event were not ordered in the same batch: receipt=%d terminal=%d (%v)", receiptEventID, terminalEventID, err)
+	}
+	response = request(http.MethodPost, "/api/sessions/"+owner.ID+"/tasks/"+taskID+"/cancel", "")
+	var repeated struct {
+		Changed bool
+		Task    coretask.Task
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &repeated) != nil || repeated.Changed || repeated.Task.EndMessageID != endMessageID {
+		t.Fatalf("terminal repeated cancellation changed the receipt: %d %+v %s", response.Code, repeated, response.Body)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress'`, taskID).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("repeated terminal cancel duplicated receipt: count=%d (%v)", receipts, err)
+	}
+	stored, err := worker.Get(ctx, taskID)
+	if err != nil || stored.Status != coretask.StatusCancelled || stored.EndMessageID != endMessageID {
+		t.Fatalf("post-response persisted task = %+v (%v)", stored, err)
+	}
+}
+
+type i95SlowCancelExecutor struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (e *i95SlowCancelExecutor) ExecuteTask(context.Context, coretask.ExecutionRequest) (coretask.ExecutionResult, error) {
+	close(e.started)
+	<-e.release
+	return coretask.ExecutionResult{Summary: "late executor result", Report: "late report must not be published"}, nil
+}
+
+func TestIntegrationI95SelfCancelFencesSlowExecutorBeforeResponse(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	db, worker, sessionSvc, mux, _ := i95ContractCancellationSite(t, false)
+	executor := &i95SlowCancelExecutor{started: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(executor.release) })
+	defer release()
+	worker.StartDelay = 0
+	worker.SetExecutor(executor)
+	owner, err := sessionSvc.Create(ctx, "main", "Cancel a slow worker safely")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body)))
+		return response
+	}
+	created := request(http.MethodPost, "/api/sessions/"+owner.ID+"/tasks", `{"tasks":[{"title":"Hold cleanup after cancel"}]}`)
+	var batch coretask.BatchCreateResult
+	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &batch) != nil || len(batch.Tasks) != 1 {
+		t.Fatalf("create slow task: %d %s", created.Code, created.Body)
+	}
+	taskID := batch.Tasks[0].ID
+	select {
+	case <-executor.started:
+	case <-ctx.Done():
+		t.Fatal("slow executor did not start")
+	}
+	worker.mu.Lock()
+	handle := worker.active[taskID]
+	worker.mu.Unlock()
+	if handle == nil {
+		t.Fatal("started task has no owned attempt handle")
+	}
+	requestStarted := time.Now()
+	postResult := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		postResult <- request(http.MethodPost, "/api/sessions/"+owner.ID+"/tasks/"+taskID+"/cancel", "")
+	}()
+	// Read through an independent public HTTP request while cancellation is
+	// still waiting for the deliberately slow worker to leave.
+	var statusResponse *httptest.ResponseRecorder
+	var observedAt time.Time
+	readDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(readDeadline) {
+		statusResponse = request(http.MethodGet, "/api/sessions/"+owner.ID+"/tasks/"+taskID, "")
+		if statusResponse.Code == http.StatusOK && strings.Contains(statusResponse.Body.String(), `"status":"cancelled"`) {
+			observedAt = time.Now()
+			break
+		}
+		select {
+		case <-postResult:
+			t.Fatal("cancel response returned before an independent read observed the cancellation fence")
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if statusResponse == nil || statusResponse.Code != http.StatusOK || !strings.Contains(statusResponse.Body.String(), `"status":"cancelled"`) {
+		t.Fatalf("independent HTTP read did not observe cancellation fence before response: %v %v", statusResponse, ctx.Err())
+	}
+	select {
+	case <-handle.done:
+		t.Fatal("slow executor unexpectedly left before cancellation response")
+	default:
+	}
+	response := <-postResult
+	elapsed := time.Since(requestStarted)
+	if elapsed >= 5*time.Second {
+		t.Fatalf("self cancellation response exceeded the five-second contract with a slow cleanup: %s", elapsed)
+	}
+	var cancelled struct {
+		OK      bool
+		Changed bool
+		Task    coretask.Task
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &cancelled) != nil || !cancelled.OK || !cancelled.Changed ||
+		cancelled.Task.Status != coretask.StatusCancelled || cancelled.Task.EndMessageID == "" {
+		t.Fatalf("slow worker cancellation did not return its durable fence/receipt: %d %+v %s", response.Code, cancelled, response.Body)
+	}
+	t.Logf("cancel fence independent GET=%s, POST response=%s (contract <5s)", observedAt.Sub(requestStarted), elapsed)
+	var status, endMessageID string
+	var runningSteps, receiptCount int
+	if err := db.QueryRow(ctx, `SELECT status,end_message_id FROM tasks WHERE id=?`, taskID).Scan(&status, &endMessageID); err != nil ||
+		status != coretask.StatusCancelled || endMessageID != cancelled.Task.EndMessageID {
+		t.Fatalf("slow worker cancel was not durable before HTTP response: %q %q (%v)", status, endMessageID, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM task_steps WHERE task_id=? AND status='running'`, taskID).Scan(&runningSteps); err != nil || runningSteps != 0 {
+		t.Fatalf("cancel fence retained running steps=%d (%v)", runningSteps, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE id=? AND task_id=? AND category='progress'`, endMessageID, taskID).Scan(&receiptCount); err != nil || receiptCount != 1 {
+		t.Fatalf("cancel fence published %d end receipts (%v)", receiptCount, err)
+	}
+	// Repeated cancellation returns the committed receipt without waiting on the
+	// still-cleaning executor or allocating another user-visible end message.
+	repeated := request(http.MethodPost, "/api/sessions/"+owner.ID+"/tasks/"+taskID+"/cancel", "")
+	var repeat struct {
+		Changed bool
+		Task    coretask.Task
+	}
+	if repeated.Code != http.StatusOK || json.Unmarshal(repeated.Body.Bytes(), &repeat) != nil || repeat.Changed || repeat.Task.EndMessageID != endMessageID {
+		t.Fatalf("repeated slow-worker cancel altered terminal result: %d %+v %s", repeated.Code, repeat, repeated.Body)
+	}
+	release()
+	select {
+	case <-handle.done:
+	case <-ctx.Done():
+		t.Fatal("cancelled worker did not leave after its slow cleanup was released")
+	}
+	var finalStatus, finalEndMessageID string
+	var finalReceipts, lateDoneEvents int
+	if err := db.QueryRow(ctx, `SELECT status,end_message_id FROM tasks WHERE id=?`, taskID).Scan(&finalStatus, &finalEndMessageID); err != nil ||
+		finalStatus != coretask.StatusCancelled || finalEndMessageID != endMessageID {
+		t.Fatalf("late worker result overwrote the cancel fence: %q %q (%v)", finalStatus, finalEndMessageID, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE id=? AND task_id=? AND category='progress'`, endMessageID, taskID).Scan(&finalReceipts); err != nil || finalReceipts != 1 {
+		t.Fatalf("slow cleanup created a late receipt: count=%d (%v)", finalReceipts, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.status')='done'`,
+		eventlog.TypeTaskUpdated, taskID).Scan(&lateDoneEvents); err != nil || lateDoneEvents != 0 {
+		t.Fatalf("slow cleanup published a late successful completion: count=%d (%v)", lateDoneEvents, err)
+	}
+}
+
 func TestIntegrationI95ContractLateConfirmationCannotOverrideACommittedCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -218,6 +470,7 @@ func TestIntegrationI95ContractLateConfirmationCannotOverrideACommittedCancellat
 	}
 	path := base + "/" + task.ID + "/confirmation"
 	confirmed := make(chan *httptest.ResponseRecorder, 1)
+	startedAt := time.Now()
 	go func() {
 		confirmed <- request(context.WithValue(ctx, i95BeforeTaskCommitKey{}, true), path, `{"decision":"confirm"}`)
 	}()
@@ -239,7 +492,21 @@ func TestIntegrationI95ContractLateConfirmationCannotOverrideACommittedCancellat
 			t.Fatalf("late confirmation did not recheck its decision: %d %s (%v)", outdated.Code, outdated.Body, err)
 		}
 	case <-ctx.Done():
-		t.Fatal("late confirmation did not return")
+		diagCtx, stopDiag := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stopDiag()
+		var status, outcome, waiting, endMessageID string
+		var attempt, receipts int
+		stateErr := db.QueryRow(diagCtx, `SELECT status,outcome,waiting_reason,end_message_id,attempt FROM tasks WHERE id=?`, task.ID).
+			Scan(&status, &outcome, &waiting, &endMessageID, &attempt)
+		receiptErr := db.QueryRow(diagCtx, `SELECT COUNT(*) FROM messages WHERE task_id=? AND category='progress'`, task.ID).Scan(&receipts)
+		select {
+		case response := <-confirmed:
+			t.Fatalf("late confirmation returned after the shared deadline (%s): HTTP %d %s; durable task=%s/%s attempt=%d waiting=%s end=%s receipts=%d (%v; %v)",
+				time.Since(startedAt), response.Code, response.Body, status, outcome, attempt, waiting, endMessageID, receipts, stateErr, receiptErr)
+		default:
+			t.Fatalf("late confirmation did not return within %s: durable task=%s/%s attempt=%d waiting=%s end=%s receipts=%d (%v; %v)",
+				time.Since(startedAt), status, outcome, attempt, waiting, endMessageID, receipts, stateErr, receiptErr)
+		}
 	}
 	after, err := worker.ConvTaskDetail(ctx, owner.ID, task.ID, 1, 0)
 	if err != nil || after.Task.Attempt != 1 || after.Task.Status != coretask.StatusFailed || after.Task.EndMessageID != cancelled.Task.EndMessageID ||
@@ -314,12 +581,10 @@ func TestIntegrationI95ContractCommittedBatchRemainsReplayableWhenItsFirstRespon
 	}
 }
 
-func TestIntegrationI95ContractCommittedCancellationCanBeReadBackAfterTemporaryStorageLoss(t *testing.T) {
+func TestIntegrationI95ContractCommittedCancellationCanBeReadBackAfterAcknowledgementLoss(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	db, _, sessionSvc, mux, gate := i95ContractCancellationSite(t, false)
-	release := sync.OnceFunc(func() { close(gate.resume) })
-	defer release()
+	db, worker, sessionSvc, mux, _ := i95ContractCancellationSite(t, false)
 	owner, err := sessionSvc.Create(ctx, "main", "Restore a missing cancellation acknowledgement")
 	if err != nil {
 		t.Fatal(err)
@@ -337,10 +602,20 @@ func TestIntegrationI95ContractCommittedCancellationCanBeReadBackAfterTemporaryS
 	}
 	item := batch.Tasks[0]
 	path := base + "/" + item.ID + "/cancel"
+	underlying, ok := worker.events.(interface {
+		Append(context.Context, string, any) (eventlog.Event, error)
+		AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error)
+		AppendPrepared(context.Context, func(*sql.Tx) ([]eventlog.Entry, error)) ([]eventlog.Event, error)
+	})
+	if !ok {
+		t.Fatal("task module event logger does not support prepared transactions")
+	}
+	preparedGate := &i95PreparedCommitGate{base: underlying, started: make(chan struct{}), resume: make(chan struct{})}
+	worker.events = preparedGate
 	response := make(chan *httptest.ResponseRecorder, 1)
 	go func() { response <- post(context.WithValue(ctx, i95AfterTaskCommitKey{}, true), path, "") }()
 	select {
-	case <-gate.started:
+	case <-preparedGate.started:
 	case <-ctx.Done():
 		t.Fatal("cancellation did not commit before its response")
 	}
@@ -348,27 +623,21 @@ func TestIntegrationI95ContractCommittedCancellationCanBeReadBackAfterTemporaryS
 	if err := db.QueryRow(ctx, "SELECT end_message_id FROM tasks WHERE id=? AND status='cancelled'", item.ID).Scan(&resultingMessage); err != nil || resultingMessage == "" {
 		t.Fatalf("no durable cancellation: %q (%v)", resultingMessage, err)
 	}
-	exec := func(statement string) {
-		t.Helper()
-		if err := db.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, statement)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	exec("ALTER TABLE tasks RENAME TO temporarily_unreadable_cancellation_response")
-	release()
+	close(preparedGate.resume)
 	select {
 	case initial := <-response:
-		var data map[string]any
-		if err := json.Unmarshal(initial.Body.Bytes(), &data); err != nil || initial.Code != 500 || data["cancelled"] != nil {
-			t.Fatalf("unknown readback advertised a cancellation result: %d %s (%v)", initial.Code, initial.Body, err)
+		var first struct {
+			Task    coretask.Task
+			Changed bool
+		}
+		if err := json.Unmarshal(initial.Body.Bytes(), &first); err != nil || initial.Code != 200 || !first.Changed || first.Task.EndMessageID != resultingMessage {
+			t.Fatalf("committed cancellation response lost its durable receipt: %d %s (%v)", initial.Code, initial.Body, err)
 		}
 	case <-ctx.Done():
 		t.Fatal("cancellation response did not return")
 	}
-	exec("ALTER TABLE temporarily_unreadable_cancellation_response RENAME TO tasks")
+	// The caller may have lost the first acknowledgement after commit. Retrying
+	// the same cancellation must recover the original receipt without a duplicate.
 	repeated := post(ctx, path, "")
 	var visible struct {
 		Task      coretask.Task

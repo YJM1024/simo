@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -324,14 +325,52 @@ func (m *Module) appendTrace(ctx context.Context, task coretask.Task, stepID, ca
 
 // emitStepEvent 发一条 task.step，step 只带展示需要的字段。
 func (m *Module) emitStepEvent(ctx context.Context, task coretask.Task, step ConvStep) {
-	m.emit(ctx, eventlog.TypeTaskStep, map[string]any{
+	entry := taskStepEventEntry(task, step)
+	m.emit(ctx, entry.Type, entry.Payload)
+}
+
+// emitStepEvents persists a completion's presentation-only step updates in one
+// event transaction. Dependency release runs first, so step fanout cannot make
+// an eligible child wait through one SQLite flush per finished step.
+func (m *Module) emitStepEvents(ctx context.Context, task coretask.Task, steps []ConvStep) {
+	if len(steps) == 0 {
+		return
+	}
+	entries := make([]eventlog.Entry, 0, len(steps))
+	for _, step := range steps {
+		entries = append(entries, taskStepEventEntry(task, step))
+	}
+	if batched, ok := m.events.(batchTaskEvents); ok {
+		persisted, err := batched.AppendWith(ctx, entries, nil)
+		if err != nil {
+			m.log.Error("写任务步骤完成事件失败", "err", err, "taskId", task.ID)
+			// A nil event slice means the transaction failed before committing.
+			// Preserve the legacy best-effort event path for transient batch
+			// failures. A non-nil slice means the DB commit succeeded (for
+			// example Flush failed), so replay owns delivery and we must not
+			// create duplicate durable events.
+			if persisted == nil {
+				for _, step := range steps {
+					m.emitStepEvent(ctx, task, step)
+				}
+			}
+		}
+		return
+	}
+	for _, step := range steps {
+		m.emitStepEvent(ctx, task, step)
+	}
+}
+
+func taskStepEventEntry(task coretask.Task, step ConvStep) eventlog.Entry {
+	return eventlog.Entry{Type: eventlog.TypeTaskStep, Payload: map[string]any{
 		"taskId": task.ID, "sessionId": task.SessionID, "stepId": step.ID,
-		"seq": step.Seq, "title": step.Title, "status": step.Status,
+		"seq": step.Seq, "attempt": task.Attempt, "title": step.Title, "status": step.Status,
 		"summary": step.Summary, "failReason": step.FailReason,
 		"startedAt": step.StartedAt, "finishedAt": step.FinishedAt,
 		"traceCount":    step.TraceCount,
 		"displayStatus": displayStatus(task.Status),
-	})
+	}}
 }
 
 // recordPermissionDenied 记一条 403 轨迹（路径越界/工具白名单/禁网/禁子进程）。
@@ -690,7 +729,7 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 				}
 			}
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO messages
+		_, err = tx.ExecContext(ctx, `INSERT INTO messages
 			(id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id, finished_at, internal, batch_id)
 			VALUES (?, ?, 'agent', ?, ?, 'done', ?, '', '', '', 'task', '', ?, 0, ?)`,
 			messageID, sessionID, messageText, now, built[0].ID, now, batchID)
@@ -738,6 +777,151 @@ func (m *Module) CreateBatch(ctx context.Context, sessionID string, input BatchC
 	counts, _ := m.sessionTaskCounts(ctx, sessionID)
 	return BatchCreateResult{BatchID: batchID, Tasks: tasks, MessageID: messageID,
 		Counts: counts, Total: len(tasks)}, nil
+}
+
+// CreateTeamBatch creates one task per member session in a single durable
+// transaction. It intentionally reuses the task table, workspace provisioning,
+// event contract, executor selection, and attempt runner used by CreateBatch.
+func (m *Module) CreateTeamBatch(ctx context.Context, input coretask.TeamBatchCreateInput) (coretask.TeamBatchCreateResult, error) {
+	input.TeamID = strings.TrimSpace(input.TeamID)
+	input.SessionID = strings.TrimSpace(input.SessionID)
+	input.ClientMutationID = strings.TrimSpace(input.ClientMutationID)
+	input.Goal = strings.TrimSpace(input.Goal)
+	if input.TeamID == "" || input.SessionID == "" || input.ClientMutationID == "" || len(input.ClientMutationID) > 64 {
+		return coretask.TeamBatchCreateResult{}, newConvError(400, "invalid_team_batch", "团队任务批次缺少 team、session 或幂等编号")
+	}
+	if len(input.Assignments) < 2 || len(input.Assignments) > 3 {
+		return coretask.TeamBatchCreateResult{}, newConvError(400, "invalid_team_batch", "并行团队任务需要 2 到 3 个成员")
+	}
+	if len([]rune(input.Goal)) == 0 || len([]rune(input.Goal)) > maxGoalLen {
+		return coretask.TeamBatchCreateResult{}, newConvError(400, "invalid_team_batch", "团队任务目标不能为空或超过 2000 字")
+	}
+	seenSessions := make(map[string]bool, len(input.Assignments))
+	seenMembers := make(map[string]bool, len(input.Assignments))
+	for i := range input.Assignments {
+		a := &input.Assignments[i]
+		a.MemberID = strings.TrimSpace(a.MemberID)
+		a.SessionID = strings.TrimSpace(a.SessionID)
+		a.Title = strings.TrimSpace(a.Title)
+		a.Goal = strings.TrimSpace(firstNonEmptyWorkflow(a.Goal, input.Goal))
+		if a.MemberID == "" || a.SessionID == "" || a.Title == "" || seenMembers[a.MemberID] || seenSessions[a.SessionID] {
+			return coretask.TeamBatchCreateResult{}, newConvError(400, "invalid_team_batch", "团队任务必须分配给不同且有效的成员会话")
+		}
+		if len([]rune(a.Title)) > maxTitleLen || len([]rune(a.Goal)) > maxGoalLen {
+			return coretask.TeamBatchCreateResult{}, newConvError(400, "invalid_team_batch", "团队任务标题或目标过长")
+		}
+		seenMembers[a.MemberID], seenSessions[a.SessionID] = true, true
+	}
+
+	now := time.Now().UnixMilli()
+	batchID := "batch-" + randomHex(8)
+	messageID := "msg-" + randomHex(8)
+	built := make([]coretask.Task, 0, len(input.Assignments))
+	for index, assignment := range input.Assignments {
+		steps := defaultSteps()
+		if len(assignment.Steps) > 0 {
+			steps = make([]coretask.Step, 0, len(assignment.Steps))
+			for _, title := range assignment.Steps {
+				title = strings.TrimSpace(title)
+				if title != "" {
+					steps = append(steps, coretask.Step{ID: "step-" + randomHex(8), Title: title, Status: "pending"})
+				}
+			}
+		}
+		built = append(built, coretask.Task{
+			ID: "task-" + randomHex(8), SessionID: assignment.SessionID,
+			ExecutorAgentID: assignment.ExecutorAgentID,
+			Title:           assignment.Title, Kind: "team", Status: coretask.StatusQueued,
+			Payload: firstNonEmptyWorkflow(assignment.Goal, input.Goal), Phases: defaultPhases(), Steps: steps,
+			Progress: 0, Attempt: 1, Mode: "plan", BatchID: batchID, Goal: firstNonEmptyWorkflow(assignment.Goal, input.Goal),
+			Inputs: append([]string(nil), assignment.Inputs...), Constraints: append([]string(nil), assignment.Constraints...),
+			OrderIndex: index, BudgetJSON: m.newBudgetJSON(), CreatedAt: now, UpdatedAt: now,
+		})
+	}
+
+	messageText := fmt.Sprintf("已为团队 %s 的 %d 位成员并行分派任务", input.TeamID, len(built))
+	replay := false
+	err := m.createTasksWithDirs(ctx, func(tx *sql.Tx) ([]coretask.Task, error) {
+		err := tx.QueryRowContext(ctx, `SELECT id,message_id FROM task_batches WHERE session_id=? AND client_mutation_id=?`,
+			input.SessionID, input.ClientMutationID).Scan(&batchID, &messageID)
+		if err == nil {
+			replay = true
+			return nil, nil
+		}
+		if err != sql.ErrNoRows {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO task_batches
+			(id, session_id, client_mutation_id, task_count, message_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			batchID, input.SessionID, input.ClientMutationID, len(built), messageID, now); err != nil {
+			return nil, err
+		}
+		for _, task := range built {
+			if err := insertTaskAndSteps(ctx, tx, task); err != nil {
+				return nil, err
+			}
+			if task.ExecutorAgentID != "" {
+				if _, err := tx.ExecContext(ctx, `UPDATE tasks SET executor_agent_id=? WHERE id=?`, task.ExecutorAgentID, task.ID); err != nil {
+					return nil, err
+				}
+			}
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO messages
+			(id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category, reply_to_id, finished_at, internal, batch_id)
+			VALUES (?, ?, 'agent', ?, ?, 'done', ?, '', '', '', 'task', '', ?, 0, ?)`,
+			messageID, input.SessionID, messageText, now, built[0].ID, now, batchID)
+		return built, err
+	})
+	if err != nil {
+		return coretask.TeamBatchCreateResult{}, fmt.Errorf("创建团队并行任务失败: %w", err)
+	}
+	if replay {
+		saved, err := m.tasksByBatch(ctx, batchID)
+		if err != nil {
+			return coretask.TeamBatchCreateResult{}, err
+		}
+		if !sameTeamAssignments(saved, input.Assignments) {
+			return coretask.TeamBatchCreateResult{}, newConvError(409, "team_batch_conflict", "幂等编号已用于不同的团队任务")
+		}
+		m.assignTaskExecutors(ctx, saved)
+		return coretask.TeamBatchCreateResult{BatchID: batchID, Tasks: saved, MessageID: messageID, Idempotent: true}, nil
+	}
+	for i := range built {
+		m.emit(ctx, eventlog.TypeTaskCreated, m.taskEventV2(ctx, built[i], nil))
+	}
+	m.emit(ctx, eventlog.TypeMessageCreated, map[string]any{
+		"id": messageID, "messageId": messageID, "sessionId": input.SessionID,
+		"role": "agent", "text": messageText, "category": "task",
+		"taskId": built[0].ID, "batchId": batchID, "taskCount": len(built), "at": now, "status": "done",
+	})
+	for _, task := range built {
+		m.afterCreate(ctx, task)
+	}
+	saved, err := m.tasksByBatch(ctx, batchID)
+	if err != nil {
+		return coretask.TeamBatchCreateResult{}, err
+	}
+	m.assignTaskExecutors(ctx, saved)
+	return coretask.TeamBatchCreateResult{BatchID: batchID, Tasks: saved, MessageID: messageID}, nil
+}
+
+func sameTeamAssignments(tasks []coretask.Task, assignments []coretask.TeamTaskAssignment) bool {
+	if len(tasks) != len(assignments) {
+		return false
+	}
+	type expected struct{ title, goal string }
+	want := make(map[string]expected, len(assignments))
+	for _, assignment := range assignments {
+		want[assignment.SessionID] = expected{title: assignment.Title, goal: firstNonEmptyWorkflow(assignment.Goal)}
+	}
+	for _, task := range tasks {
+		expected, ok := want[task.SessionID]
+		if !ok || expected.title != task.Title || expected.goal != task.Goal {
+			return false
+		}
+		delete(want, task.SessionID)
+	}
+	return len(want) == 0
 }
 
 func (m *Module) afterCreate(ctx context.Context, task coretask.Task) {
@@ -1317,6 +1501,14 @@ func (m *Module) Transition(ctx context.Context, taskID, to string, touch func(*
 // 已完成的下游保留结果，未开始的下游保持依赖等待，进行中的下游中断并落一条中断轨迹。
 // 取消不会级联到上游，也不会把等待中的下游标成失败。
 func (m *Module) CancelScope(ctx context.Context, taskID, scope string) (coretask.Task, []string, bool, error) {
+	return m.cancelScope(ctx, "", taskID, scope, time.Now().Add(5*time.Second))
+}
+
+func (m *Module) cancelScopeForSession(ctx context.Context, sessionID, taskID, scope string, deadline time.Time) (coretask.Task, []string, bool, error) {
+	return m.cancelScope(ctx, sessionID, taskID, scope, deadline)
+}
+
+func (m *Module) cancelScope(ctx context.Context, sessionID, taskID, scope string, deadline time.Time) (coretask.Task, []string, bool, error) {
 	if scope == "" {
 		scope = "self"
 	}
@@ -1330,25 +1522,53 @@ func (m *Module) CancelScope(ctx context.Context, taskID, scope string) (coretas
 	if err != nil {
 		return coretask.Task{}, nil, false, err
 	}
+	if sessionID != "" && task.SessionID != sessionID {
+		return coretask.Task{}, nil, false, errTaskNotFound()
+	}
 	if isTerminalStatus(task.Status) {
 		m.decorateTask(ctx, &task)
 		return task, nil, false, nil
 	}
-	targets := []string{task.ID}
-	if scope == "chain" {
-		downstream, err := m.transitiveDependents(ctx, task.ID)
+	// The common self-cancel path needs no dependency graph lookup, ordering
+	// query, or task reread after the terminal transaction returns its row.
+	if scope == "self" {
+		executor, err := m.resolveTaskExecutor(ctx, task)
 		if err != nil {
 			return coretask.Task{}, nil, false, err
 		}
-		targets = append(targets, downstream...)
+		task.ExecutorAgentID = executor
+		decorateTask(&task)
+		ctx = context.WithValue(ctx, taskExecutorSelectionKey{}, taskExecutorSelection{
+			taskID: task.ID, executor: task.ExecutorAgentID,
+		})
+		done := m.signalAttemptStop(task.ID, task.Attempt)
+		updated, changed, err := m.stopTaskState(ctx, task.ID, task.Attempt, coretask.StatusCancelled, "已取消")
+		if err != nil {
+			return coretask.Task{}, nil, false, err
+		}
+		// Commit the durable fence before waiting for worker cleanup. The worker
+		// has already received cancellation; its context and attempt CAS prevent
+		// any late report, artifact or status write after this transaction.
+		waitAttemptUntil(done, deadline.Add(-100*time.Millisecond))
+		updated.ExecutorAgentID = task.ExecutorAgentID
+		decorateTask(&updated)
+		if changed {
+			return updated, []string{task.ID}, true, nil
+		}
+		return updated, nil, false, nil
 	}
+	targets := []string{task.ID}
+	downstream, err := m.transitiveDependents(ctx, task.ID)
+	if err != nil {
+		return coretask.Task{}, nil, false, err
+	}
+	targets = append(targets, downstream...)
 	ordered, err := m.orderTaskIDs(ctx, targets)
 	if err != nil {
 		return coretask.Task{}, nil, false, err
 	}
 	cancelled := make([]string, 0, len(ordered))
 	interrupted := 0
-	deadline := time.Now().Add(5 * time.Second)
 	for _, id := range ordered {
 		current, err := m.getTask(ctx, id)
 		if err != nil {
@@ -1387,20 +1607,41 @@ func (m *Module) CancelScope(ctx context.Context, taskID, scope string) (coretas
 // stopAttemptWithin 把等待上限压到同一个截止时间：整链取消时多个执行器共享 5 秒预算，
 // 不会按目标数线性放大接口耗时。
 func (m *Module) stopAttemptWithin(id string, attempt int, deadline time.Time) {
+	done := m.signalAttemptStop(id, attempt)
+	waitAttemptUntil(done, deadline)
+}
+
+func (m *Module) signalAttemptStop(id string, attempt int) <-chan struct{} {
 	m.mu.Lock()
 	handle := m.active[id]
 	m.mu.Unlock()
 	if handle == nil || handle.attempt != attempt {
-		return
+		return nil
 	}
 	handle.cancel()
+	return handle.done
+}
+
+func waitAttemptUntil(done <-chan struct{}, deadline time.Time) bool {
+	if done == nil {
+		return true
+	}
 	wait := time.Until(deadline)
 	if wait <= 0 {
-		return
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
 	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	select {
-	case <-handle.done:
-	case <-time.After(wait):
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 
@@ -1475,6 +1716,13 @@ func (m *Module) dropPendingTask(ctx context.Context, observed coretask.Task, su
 }
 
 func (m *Module) stopTaskWithOutcome(ctx context.Context, id string, attempt int, status, outcome, reason string) (coretask.Task, bool, error) {
+	if selection, ok := ctx.Value(taskExecutorSelectionKey{}).(taskExecutorSelection); ok && selection.taskID == id && status == coretask.StatusCancelled && outcome == coretask.StatusCancelled {
+		if prepared, ok := m.events.(interface {
+			AppendPrepared(context.Context, func(*sql.Tx) ([]eventlog.Entry, error)) ([]eventlog.Event, error)
+		}); ok {
+			return m.stopTaskWithOutcomePrepared(ctx, prepared, id, attempt, reason)
+		}
+	}
 	var task coretask.Task
 	changed := false
 	var stepID, notice string
@@ -1536,6 +1784,94 @@ func (m *Module) stopTaskWithOutcome(ctx context.Context, id string, attempt int
 	m.emitProgress(ctx, task)
 	m.publishTaskCompletion(ctx, task, notice)
 	return task, true, nil
+}
+
+// stopTaskWithOutcomePrepared commits a self-cancel row, its single end notice,
+// and the public cancellation events through one event-log transaction/flush.
+func (m *Module) stopTaskWithOutcomePrepared(
+	ctx context.Context,
+	events interface {
+		AppendPrepared(context.Context, func(*sql.Tx) ([]eventlog.Entry, error)) ([]eventlog.Event, error)
+	},
+	id string,
+	attempt int,
+	reason string,
+) (coretask.Task, bool, error) {
+	var task coretask.Task
+	changed, progressChanged := false, false
+	// Synchronize the cancellation fence and its receipts when committing the
+	// WAL transaction so responding need not wait for a full database checkpoint.
+	persisted, err := events.AppendPrepared(eventlog.WithSynchronousCommit(ctx), func(tx *sql.Tx) ([]eventlog.Entry, error) {
+		var err error
+		task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", id))
+		if err != nil || task.Attempt != attempt || isTerminalStatus(task.Status) {
+			return nil, err
+		}
+		for i := range task.Steps {
+			if task.Steps[i].Status == "running" {
+				task.Steps[i].Status = "pending"
+			}
+		}
+		for i := range task.Phases {
+			if task.Phases[i].Status == "running" {
+				task.Phases[i].Status = "pending"
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE task_steps SET status='pending',started_at=0,finished_at=0
+			WHERE task_id=? AND status='running'`, id); err != nil {
+			return nil, err
+		}
+		task.Status, task.Outcome, task.Summary = coretask.StatusCancelled, coretask.StatusCancelled, reason
+		task.WaitingReason, task.WaitingSince = "", 0
+		task.FinishedAt = time.Now().UnixMilli()
+		task.UpdatedAt = task.FinishedAt
+		task.Progress = 0
+		if err := saveTaskConvTx(ctx, tx, task); err != nil {
+			return nil, err
+		}
+		text, err := finishTaskNoticeTx(ctx, tx, &task)
+		if err != nil || task.EndMessageID == "" {
+			return nil, err
+		}
+		changed = true
+		m.progressMu.Lock()
+		previous, seen := m.lastProgress[task.ID]
+		m.progressMu.Unlock()
+		progressChanged = !seen || previous != task.Progress
+		return taskCancellationEntries(m, ctx, task, text, progressChanged), nil
+	})
+	if err != nil && len(persisted) == 0 {
+		return task, false, err
+	}
+	if err != nil {
+		m.log.Error("取消已持久化，但事件检查点失败", "err", err, "taskId", id)
+	}
+	if !changed {
+		return task, false, nil
+	}
+	if progressChanged {
+		m.progressMu.Lock()
+		m.lastProgress[task.ID] = task.Progress
+		m.progressMu.Unlock()
+	}
+	// Cancellation frees a global dispatch slot for standalone as well as
+	// workflow-owned tasks, so wake the scheduler even when WorkflowID is empty.
+	m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
+	return task, true, nil
+}
+
+func taskCancellationEntries(m *Module, ctx context.Context, task coretask.Task, text string, includeProgress bool) []eventlog.Entry {
+	entries := []eventlog.Entry{
+		{Type: eventlog.TypeTaskUpdated, Payload: m.taskEventV2(ctx, task, []string{"status"})},
+		{Type: eventlog.TypeTaskReport, Payload: m.taskEventV2(ctx, task, nil)},
+	}
+	if includeProgress {
+		entries = append(entries, eventlog.Entry{Type: eventlog.TypeTaskProgress, Payload: map[string]any{
+			"id": task.ID, "taskId": task.ID, "sessionId": task.SessionID,
+			"progress": task.Progress, "updatedAtMs": task.UpdatedAt,
+		}})
+	}
+	return append(entries, taskCompletionEntries(m, ctx, task, text)...)
 }
 
 func (m *Module) transitiveDeps(ctx context.Context, taskID string) ([]string, error) {
@@ -1674,6 +2010,18 @@ func (m *Module) ConfirmConv(ctx context.Context, taskID string, input Confirmat
 }
 
 func (m *Module) confirmConv(ctx context.Context, taskID string, input ConfirmationInput, allowToolDecision bool) (coretask.Task, string, error) {
+	return m.confirmTask(ctx, taskID, input, allowToolDecision, nil)
+}
+
+func (m *Module) ResolveToolConfirmation(ctx context.Context, resolution coretask.ToolConfirmation) error {
+	if resolution.Record == nil {
+		return coretask.ErrToolConfirmationChanged
+	}
+	_, _, err := m.confirmTask(ctx, resolution.TaskID, ConfirmationInput{Decision: "confirm"}, true, &resolution)
+	return err
+}
+
+func (m *Module) confirmTask(ctx context.Context, taskID string, input ConfirmationInput, allowToolDecision bool, resolution *coretask.ToolConfirmation) (coretask.Task, string, error) {
 	if input.Decision != "confirm" && input.Decision != "cancel" {
 		return coretask.Task{}, "", newConvError(400, "invalid_argument", "decision 只能是 confirm 或 cancel")
 	}
@@ -1682,10 +2030,17 @@ func (m *Module) confirmConv(ctx context.Context, taskID string, input Confirmat
 	}
 	task, err := m.getTask(ctx, taskID)
 	if err == ErrNotFound {
+		if resolution != nil {
+			return coretask.Task{}, "", coretask.ErrToolConfirmationChanged
+		}
 		return coretask.Task{}, "", errTaskNotFound()
 	}
 	if err != nil {
 		return coretask.Task{}, "", err
+	}
+	if resolution != nil && (task.SessionID != resolution.SessionID || task.Attempt != resolution.Attempt ||
+		task.Status != coretask.StatusRunning || task.WaitingReason != WaitingConfirmation) {
+		return coretask.Task{}, "", coretask.ErrToolConfirmationChanged
 	}
 	if task.WaitingReason != WaitingConfirmation {
 		return coretask.Task{}, "", errStateConflict(task.Status)
@@ -1720,12 +2075,15 @@ func (m *Module) confirmConv(ctx context.Context, taskID string, input Confirmat
 		task.WaitingSince = 0
 		task.FinishedAt = now
 		task.UpdatedAt = now
-		if err := m.commitTaskConfirmation(ctx, &task, steps, false, allowToolDecision); err != nil {
+		if err := m.commitTaskConfirmation(ctx, &task, steps, false, allowToolDecision, resolution); err != nil {
 			return coretask.Task{}, "", err
 		}
 		_ = m.mirrorSteps(ctx, task.ID)
 		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "waitingReason"}))
 		m.emit(ctx, eventlog.TypeTaskReport, m.taskEventV2(ctx, task, nil))
+		if task.WorkflowID != "" {
+			m.onWorkflowTaskFinished(task)
+		}
 		return task, currentStepID, nil
 	}
 	// confirm：清等待，继续执行。trigger_count 只记依赖放行与资源恢复，
@@ -1733,10 +2091,15 @@ func (m *Module) confirmConv(ctx context.Context, taskID string, input Confirmat
 	task.WaitingReason = ""
 	task.WaitingSince = 0
 	task.UpdatedAt = now
-	if task.Status != coretask.StatusRunning {
+	if resolution != nil {
+		// Persist work queued so startup can dispatch this same attempt if the
+		// service stops between recording the decision and launching its worker.
+		task.Status = coretask.StatusQueued
+		task.Outcome = ""
+	} else if task.Status != coretask.StatusRunning {
 		task.Status = coretask.StatusRunning
 	}
-	if err := m.commitTaskConfirmation(ctx, &task, nil, true, allowToolDecision); err != nil {
+	if err := m.commitTaskConfirmation(ctx, &task, nil, true, allowToolDecision, resolution); err != nil {
 		return coretask.Task{}, "", err
 	}
 	for _, step := range steps {
@@ -1745,28 +2108,58 @@ func (m *Module) confirmConv(ctx context.Context, taskID string, input Confirmat
 		}
 	}
 	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"status", "waitingReason"}))
+	if resolution != nil {
+		m.startAttempt(task.ID, task.Attempt)
+		if task.WorkflowID != "" {
+			m.startReadyTasks(task.WorkflowID)
+		}
+		return task, currentStepID, nil
+	}
 	m.mu.Lock()
 	active := m.active[task.ID]
 	m.mu.Unlock()
 	if active == nil || m.executor != nil {
 		m.startAttempt(task.ID, task.Attempt)
 	}
+	if task.WorkflowID != "" {
+		m.startReadyTasks(task.WorkflowID)
+	}
 	return task, currentStepID, nil
 }
 
 // Persist the user's choice and the one pending tool decision in the same writer transaction.
-func (m *Module) commitTaskConfirmation(ctx context.Context, task *coretask.Task, steps []ConvStep, confirm, allowToolDecision bool) error {
+func (m *Module) commitTaskConfirmation(ctx context.Context, task *coretask.Task, steps []ConvStep, confirm, allowToolDecision bool, resolution *coretask.ToolConfirmation) error {
 	var notice string
+	var resumed bool
 	err := m.store.Write(ctx, func(tx *sql.Tx) error {
 		var waiting, status string
 		var attempt int
-		if err := tx.QueryRowContext(ctx, "SELECT waiting_reason, status, attempt FROM tasks WHERE id=?", task.ID).Scan(&waiting, &status, &attempt); err != nil {
+		query := "SELECT waiting_reason, status, attempt FROM tasks WHERE id=?"
+		args := []any{task.ID}
+		if resolution != nil {
+			query += " AND session_id=?"
+			args = append(args, resolution.SessionID)
+		}
+		if err := tx.QueryRowContext(ctx, query, args...).Scan(&waiting, &status, &attempt); err != nil {
+			if err == sql.ErrNoRows && resolution != nil {
+				return coretask.ErrToolConfirmationChanged
+			}
 			return err
 		}
 		if waiting != WaitingConfirmation || attempt != task.Attempt {
+			if resolution != nil {
+				return coretask.ErrToolConfirmationChanged
+			}
 			return errStateConflict(status)
 		}
-		if approvals, ok := m.executor.(taskApprovalReleaser); ok {
+		if resolution != nil {
+			if status != coretask.StatusRunning {
+				return coretask.ErrToolConfirmationChanged
+			}
+			if err := resolution.Record(tx); err != nil {
+				return err
+			}
+		} else if approvals, ok := m.executor.(taskApprovalReleaser); ok {
 			settled, err := approvals.DecideTaskApproval(ctx, tx, *task, confirm, allowToolDecision)
 			if err != nil {
 				return err
@@ -1786,6 +2179,20 @@ func (m *Module) commitTaskConfirmation(ctx context.Context, task *coretask.Task
 		if err := saveTaskConvTx(ctx, tx, *task); err != nil {
 			return err
 		}
+		if task.WorkflowID != "" {
+			result, err := tx.ExecContext(ctx, `UPDATE workflows SET status='running', summary='', updated_at=?
+				WHERE id=? AND status='paused' AND summary=? AND NOT EXISTS(
+					SELECT 1 FROM tasks WHERE workflow_id=? AND waiting_reason IN ('confirmation','resource'))`,
+				task.UpdatedAt, task.WorkflowID, workflowToolConfirmationSummary, task.WorkflowID)
+			if err != nil {
+				return err
+			}
+			rows, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			resumed = rows == 1
+		}
 		if !confirm {
 			var err error
 			notice, err = finishTaskNoticeTx(ctx, tx, task)
@@ -1795,6 +2202,11 @@ func (m *Module) commitTaskConfirmation(ctx context.Context, task *coretask.Task
 	})
 	if err == nil {
 		m.publishTaskCompletion(ctx, *task, notice)
+		if resumed {
+			if workflow, err := m.GetWorkflow(ctx, task.WorkflowID); err == nil {
+				m.emitWorkflow(workflow, eventlog.TypeWorkflowUpdated)
+			}
+		}
 	}
 	return err
 }
@@ -2297,17 +2709,21 @@ func (m *Module) markDependencyReady(ctx context.Context, taskID string) {
 		if done == 0 {
 			return
 		}
-		m.triggerConvAttempt(ctx, task, false, 1, []string{"waitingReason", "triggerCount"})
+		m.triggerConvAttempt(ctx, task, false, 1, []string{"status", "waitingReason", "triggerCount"})
 	default: // all
 		if done != len(deps) {
 			return
 		}
-		m.triggerConvAttempt(ctx, task, false, 1, []string{"waitingReason", "triggerCount"})
+		m.triggerConvAttempt(ctx, task, false, 1, []string{"status", "waitingReason", "triggerCount"})
 	}
 }
 
 // triggerConvAttempt 清等待后启动一次执行；reset=true 表示 each 的下一轮（attempt 加一、步骤重置）。
 func (m *Module) triggerConvAttempt(ctx context.Context, observed coretask.Task, reset bool, triggerDelta int, changed []string) {
+	if batched, ok := m.events.(batchTaskEvents); ok {
+		m.triggerConvAttemptWithEvents(ctx, observed, reset, triggerDelta, changed, batched)
+		return
+	}
 	var task coretask.Task
 	claimed := false
 	err := m.store.Write(ctx, func(tx *sql.Tx) error {
@@ -2335,6 +2751,8 @@ func (m *Module) triggerConvAttempt(ctx context.Context, observed coretask.Task,
 				started_at=0,finished_at=0 WHERE task_id=?`, task.ID); err != nil {
 				return err
 			}
+		} else {
+			task.Status = coretask.StatusQueued
 		}
 		task.UpdatedAt = time.Now().UnixMilli()
 		claimed = true
@@ -2346,8 +2764,60 @@ func (m *Module) triggerConvAttempt(ctx context.Context, observed coretask.Task,
 	}
 	if claimed {
 		m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, changed))
-		m.startAttempt(task.ID, task.Attempt)
+		m.startDependencyAttempt(task.ID, task.Attempt)
 	}
+}
+
+var errDependencyAttemptAdvanced = errors.New("dependency attempt already advanced")
+
+func (m *Module) triggerConvAttemptWithEvents(ctx context.Context, observed coretask.Task, reset bool, triggerDelta int,
+	changed []string, events batchTaskEvents) {
+	task := observed
+	task.WaitingReason, task.WaitingSince = "", 0
+	task.TriggerCount += triggerDelta
+	if reset {
+		task.Attempt++
+		task.Status = coretask.StatusQueued
+		task.Progress = 0
+		task.Summary, task.Outcome, task.FailReason = "", "", ""
+		task.ReportMessageID, task.EndMessageID = "", ""
+		task.StartedAt, task.FinishedAt = 0, 0
+		task.Phases, task.Steps = resetPhases(task.Phases), resetSteps(task.Steps)
+		m.resetBudgetUsage(&task, false)
+	} else {
+		task.Status = coretask.StatusQueued
+	}
+	task.UpdatedAt = time.Now().UnixMilli()
+	entry := eventlog.Entry{Type: eventlog.TypeTaskUpdated, Payload: m.taskEventV2(ctx, task, changed)}
+	if m.executor != nil && task.WorkflowID == "" {
+		ctx = eventlog.WithSynchronousCommit(ctx)
+	}
+	_, err := events.AppendWith(ctx, []eventlog.Entry{entry}, func(tx *sql.Tx) error {
+		current, err := scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", observed.ID))
+		if err != nil {
+			return err
+		}
+		if current.Attempt != observed.Attempt || current.TriggerCount != observed.TriggerCount ||
+			current.Status != observed.Status || current.WaitingReason != observed.WaitingReason ||
+			current.UpdatedAt != observed.UpdatedAt {
+			return errDependencyAttemptAdvanced
+		}
+		if reset {
+			if _, err := tx.ExecContext(ctx, `UPDATE task_steps SET status='pending',summary='',fail_reason='',
+				started_at=0,finished_at=0 WHERE task_id=?`, task.ID); err != nil {
+				return err
+			}
+		}
+		return saveTaskConvTx(ctx, tx, task)
+	})
+	if errors.Is(err, errDependencyAttemptAdvanced) {
+		return
+	}
+	if err != nil {
+		m.log.Error("保存依赖唤醒状态失败", "err", err, "taskId", observed.ID)
+		return
+	}
+	m.startDependencyAttempt(task.ID, task.Attempt)
 }
 
 // retriggerEach 在 each 任务完成后再看是否还有未消费的前置完成事件。

@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -94,10 +95,18 @@ func TestIntegrationI95ApprovedPublicReportsKeepNetworkFailuresSeparatedFromSear
 	fetch := []llm.ToolCall{i95ToolScriptCall(t, "download-filing", "web_fetch", map[string]any{"url": "https://" + reportHost + "/filing-0"})}
 	search := []llm.ToolCall{i95ToolScriptCall(t, "catalogue", "web_search", map[string]any{"query": " " + query + " ", "count": 0})}
 	blank := []llm.ToolCall{i95ToolScriptCall(t, "blank-catalogue", "web_search", map[string]any{"query": " "})}
-	invalidURLs := []struct{ url, explanation string }{{" ", "url 不能为空"}, {"/latest-report", "url 非法"}, {"ftp://" + reportHost + "/latest-report", "只允许 http/https"}}
+	const private = "fixture-not-for-audit"
+	invalidURLs := []struct{ url, explanation string }{
+		{" ", "url 不能为空"}, {"/latest-report", "url 非法"}, {"ftp://" + reportHost + "/latest-report", "只允许 http/https"},
+		{"https://viewer:" + private + "@" + reportHost + "/access-token/" + private + "?api_key=" + private, "url 不允许携带认证信息"},
+	}
 	rounds := [][]llm.ToolCall{fetch, fetch, fetch, fetch, search, blank}
 	for _, invalid := range invalidURLs {
-		rounds = append(rounds, []llm.ToolCall{i95ToolScriptCall(t, "invalid-filing-url", "web_fetch", map[string]any{"url": invalid.url})})
+		args := map[string]any{"url": invalid.url}
+		if strings.Contains(invalid.url, private) {
+			args["credential"] = private
+		}
+		rounds = append(rounds, []llm.ToolCall{i95ToolScriptCall(t, "invalid-filing-url", "web_fetch", args)})
 	}
 	model := i95ToolTurnScripts(rounds...)
 	m.provider = model
@@ -163,6 +172,17 @@ func TestIntegrationI95ApprovedPublicReportsKeepNetworkFailuresSeparatedFromSear
 		if failure := approve(message, "invalid-filing-url", "web_fetch"); !strings.Contains(failure, invalid.explanation) || count() != 8 || resolutions.Load() != beforeInvalid {
 			t.Fatalf("invalid filing address %q read a network source or returned %q", invalid.url, failure)
 		}
+	}
+	var loggedArgs string
+	if err := m.store.QueryRow(t.Context(), `SELECT json_extract(payload, '$.args') FROM events WHERE type=?
+		AND json_extract(payload,'$.sessionId')=? AND json_extract(payload,'$.decision')='ask'
+		AND json_extract(payload,'$.tool')='web_fetch' ORDER BY id DESC LIMIT 1`, eventlog.TypeToolCall, owner).Scan(&loggedArgs); err != nil {
+		t.Fatal(err)
+	}
+	var logged map[string]string
+	if err := json.Unmarshal([]byte(loggedArgs), &logged); err != nil || logged["url"] != "https://"+reportHost ||
+		logged["credential"] != "[redacted]" || strings.Contains(loggedArgs, private) {
+		t.Fatalf("user's private URL or credential reached the durable audit: %q (%v)", loggedArgs, err)
 	}
 	assertDeliveryCount(t, m, `SELECT COUNT(*) FROM approvals WHERE session_id=? AND status='approved' AND dispatch_state='done'`, len(rounds), owner)
 	assertDeliveryCount(t, m, `SELECT COUNT(*) FROM messages WHERE session_id=? AND approval_id<>'' AND category='progress'`, len(rounds), owner)

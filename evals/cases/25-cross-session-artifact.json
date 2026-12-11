@@ -4,7 +4,7 @@
   "tier": "normal",
   "vars": {
     "marker": "evals-cross-{{runId}}",
-    "amsg": "mock:make-docx 生成跨会话报告 {{marker}}"
+    "amsg": "mock:make-pdf 生成跨会话报告 {{marker}}"
   },
   "steps": [
     {
@@ -84,7 +84,7 @@
       "until": {
         "path": "json.approvals",
         "matchSome": {
-          "tool": "make_docx",
+          "tool": "make_pdf",
           "status": "pending"
         }
       }
@@ -93,7 +93,7 @@
       "type": "capture",
       "from": "approvals.json.approvals",
       "where": {
-        "tool": "make_docx",
+        "tool": "make_pdf",
         "status": "pending"
       },
       "pick": "id",

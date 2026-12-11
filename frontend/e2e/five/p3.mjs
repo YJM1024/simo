@@ -17,18 +17,32 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     scope: 'full',
     title: '从新会话进入工作台再返回原会话',
     run: async () => {
+      const created=page.waitForResponse(response=>response.request().method()==='POST' &&
+        new URL(response.url()).pathname==='/api/sessions')
       await button('新建会话').first().click()
-      const selected = page.locator('.session-row.is-active:not([data-session-id="main"])')
+      const session=await created
+      assert.equal(session.status(),201)
+      id=(await session.json()).session.id
+      const selected = page.locator('.session-row.is-active[data-session-id="'+id+'"]')
       await selected.waitFor()
-      id = await selected.getAttribute('data-session-id')
+      await page.locator('aside.inspector[data-session="'+id+'"]').waitFor()
       const composer = page.getByRole('textbox', { name: '消息输入框' })
+      const sent=page.waitForResponse(response=>response.request().method()==='POST' &&
+        new URL(response.url()).pathname==='/api/chat' &&
+        response.request().postDataJSON().sessionId===id,{timeout:30000})
       await composer.fill(marker)
       await button('发送').click()
+      const response=await sent
+      assert.equal(response.status(),202)
       await page.locator('.conversation-scroll .from-user').filter({ hasText: marker }).waitFor()
+      await selected.getByRole('button',{name:'会话操作'}).waitFor({timeout:30000})
       await selected.locator('.session-title').dblclick()
       const rename = page.getByRole('textbox', { name: '重命名会话' })
+      const renamed=page.waitForResponse(response=>response.request().method()==='PATCH' &&
+        new URL(response.url()).pathname==='/api/sessions/'+id)
       await rename.fill('工作台核验-' + stamp)
       await rename.press('Enter')
+      assert.equal((await renamed).status(),200)
       await selected.getByText('工作台核验-' + stamp, { exact: true }).waitFor()
       await work()
       await page.getByRole('heading', { name: '工作台', exact: true }).waitFor()
@@ -120,8 +134,12 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       await page.getByRole('button', { name: '移除 ' + receipt, exact: true }).waitFor()
       const task = '请分三步核对这张凭证。1. 检查附件 2. 核对日期 3. 汇总核对结果。'
       await page.getByRole('textbox', { name: '消息输入框' }).fill(task)
+      const accepted = page.waitForResponse(response => response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === '/api/chat', {timeout:30000})
       await button('发送').click()
-      await button('确认执行').click()
+      assert.equal((await accepted).status(), 202, '附件和任务请求必须先由服务端接收')
+      const plan = page.locator('.msg-plan-card[data-complexity="C2"][data-status="pending"]')
+      await plan.getByRole('button', {name:'确认执行', exact:true}).click({timeout:30000})
       await page.locator('button[data-tab="tasks"]').click()
       await page
         .locator('button.task-card .task-status[data-status="done"]')

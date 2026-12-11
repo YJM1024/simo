@@ -8,16 +8,82 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"simo/internal/platform/clock"
 )
 
 const (
-	maxFetchBytes = 2 << 20
-	webTimeout    = 15 * time.Second
+	maxFetchBytes        = 2 << 20
+	webTimeout           = 15 * time.Second
+	webSessionQuota      = 30
+	webGlobalConcurrency = 6
 )
+
+type webQuota struct {
+	mu      sync.Mutex
+	windows map[string]webWindow
+	active  int
+}
+
+type webWindow struct {
+	started int64
+	count   int
+}
+
+func newWebQuota() *webQuota { return &webQuota{windows: map[string]webWindow{}} }
+
+func (q *webQuota) begin(sessionID string, now int64) (func(), bool) {
+	if q == nil {
+		return func() {}, true
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.active >= webGlobalConcurrency {
+		return nil, false
+	}
+	window, exists := q.windows[sessionID]
+	span := time.Minute.Milliseconds()
+	if !exists || now-window.started >= span || now < window.started {
+		for key, item := range q.windows {
+			if now-item.started >= span || now < item.started {
+				delete(q.windows, key)
+			}
+		}
+		if len(q.windows) >= 1024 {
+			return nil, false
+		}
+		window = webWindow{started: now}
+	}
+	if window.count >= webSessionQuota {
+		return nil, false
+	}
+	window.count++
+	q.windows[sessionID] = window
+	q.active++
+	return func() {
+		q.mu.Lock()
+		q.active--
+		q.mu.Unlock()
+	}, true
+}
+
+func (m *Module) runPublicWebTool(ctx context.Context, sessionID, tool string, args map[string]any) string {
+	release, allowed := m.webLimits.begin(sessionID, clock.NowUnixMilli())
+	if !allowed {
+		return "Error: 联网请求达到频率或并发上限，请稍后重试 (code=rate_limited)"
+	}
+	defer release()
+	if tool == "web_search" {
+		return m.toolWebSearch(ctx, args)
+	}
+	return m.toolWebFetch(ctx, args)
+}
 
 var (
 	htmlScriptRE = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
@@ -46,7 +112,7 @@ func urlHostKey(raw string) string {
 }
 
 func isForbiddenWebHost(host string) bool {
-	host = strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	host = strings.TrimSuffix(strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]"), ".")
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
 		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return true
@@ -91,7 +157,7 @@ func (m *Module) resolveFetchURL(ctx context.Context, raw string) (*url.URL, err
 	if isForbiddenWebHost(host) {
 		return nil, fmt.Errorf("拒绝环回/内网地址 (code=ssrf_denied)")
 	}
-	if ip := net.ParseIP(host); ip == nil {
+	if ip := net.ParseIP(host); ip == nil && (!m.mockMode || m.webResolver != nil) {
 		lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		resolver := m.webResolver
@@ -99,7 +165,7 @@ func (m *Module) resolveFetchURL(ctx context.Context, raw string) (*url.URL, err
 			resolver = net.DefaultResolver
 		}
 		addrs, err := resolver.LookupIPAddr(lookupCtx, host)
-		if err != nil {
+		if err != nil || len(addrs) == 0 {
 			return nil, fmt.Errorf("域名解析失败 (code=network_error)")
 		}
 		for _, addr := range addrs {
@@ -130,18 +196,8 @@ func (m *Module) toolWebFetch(ctx context.Context, args map[string]any) string {
 	if value := intArg(args, "max_bytes", 0); value > 0 && value < maxBytes {
 		maxBytes = value
 	}
-	client := &http.Client{
-		Timeout: webTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return fmt.Errorf("重定向过多")
-			}
-			if _, err := m.resolveFetchURL(req.Context(), req.URL.String()); err != nil {
-				return err
-			}
-			return nil
-		},
-	}
+	client := m.publicWebClient()
+	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return "Error: 构造请求失败 (code=bad_arguments)"
@@ -153,6 +209,18 @@ func (m *Module) toolWebFetch(ctx context.Context, args map[string]any) string {
 		return fmt.Sprintf("Error: 抓取失败: %v (code=network_error)", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return "Error: 上游限制请求频率 (code=rate_limited)"
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Sprintf("Error: 网页返回 HTTP %d (code=upstream_error)", resp.StatusCode)
+	}
+	contentType := resp.Header.Get("Content-Type")
+	contentTypeLower := strings.ToLower(contentType)
+	if contentType != "" && !strings.HasPrefix(contentTypeLower, "text/") &&
+		!strings.HasPrefix(contentTypeLower, "application/xhtml+xml") && !strings.HasPrefix(contentTypeLower, "application/json") {
+		return "Error: 网页不是可抓取的文本内容 (code=unsupported_content)"
+	}
 	limited := io.LimitReader(resp.Body, int64(maxBytes)+1)
 	data, readErr := io.ReadAll(limited)
 	truncated := len(data) > maxBytes
@@ -162,10 +230,9 @@ func (m *Module) toolWebFetch(ctx context.Context, args map[string]any) string {
 	if readErr != nil && !truncated {
 		return fmt.Sprintf("Error: 读取正文失败: %v (code=network_error)", readErr)
 	}
-	contentType := resp.Header.Get("Content-Type")
-	text := htmlToText(string(data))
-	if strings.Contains(strings.ToLower(contentType), "text/plain") {
-		text = string(data)
+	text := string(data)
+	if contentType == "" || strings.Contains(contentTypeLower, "html") {
+		text = htmlToText(text)
 	}
 	if int64(len(text)) > int64(maxBytes) {
 		text = text[:maxBytes]
@@ -194,9 +261,11 @@ func htmlToText(source string) string {
 
 func (m *Module) toolWebSearch(ctx context.Context, args map[string]any) string {
 	query := strings.TrimSpace(stringArg(args, "query"))
-	if query == "" {
-		return "Error: query 不能为空 (code=bad_arguments)"
+	if query == "" || len(query) > 1024 {
+		return "Error: query 必须为 1 至 1024 字节 (code=bad_arguments)"
 	}
+	ctx, cancel := context.WithTimeout(ctx, webTimeout)
+	defer cancel()
 	count := intArg(args, "count", 5)
 	if count <= 0 {
 		count = 5
@@ -229,7 +298,8 @@ func (m *Module) toolWebSearch(ctx context.Context, args map[string]any) string 
 }
 
 func (m *Module) fetchSearchPage(ctx context.Context, rawURL string) (string, error) {
-	client := &http.Client{Timeout: webTimeout}
+	client := m.publicWebClient()
+	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", err
@@ -241,10 +311,13 @@ func (m *Module) fetchSearchPage(ctx context.Context, rawURL string) (string, er
 		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
+	if len(body) > maxFetchBytes {
+		return "", fmt.Errorf("搜索响应超过大小上限")
+	}
 	return string(body), err
 }
 
@@ -270,7 +343,7 @@ func (m *Module) searchDuckDuckGo(ctx context.Context, query string, count int) 
 				}
 			}
 		}
-		if target == "" || strings.Contains(target, "duckduckgo.com/y.js") {
+		if !validPublicLink(target) || strings.Contains(target, "duckduckgo.com/y.js") {
 			continue
 		}
 		snippet := ""
@@ -296,7 +369,7 @@ func (m *Module) searchBing(ctx context.Context, query string, count int) ([]web
 			break
 		}
 		link := linkRE.FindStringSubmatch(item)
-		if len(link) < 3 {
+		if len(link) < 3 || !validPublicLink(html.UnescapeString(link[1])) {
 			continue
 		}
 		snippet := ""
@@ -308,4 +381,94 @@ func (m *Module) searchBing(ctx context.Context, query string, count int) ([]web
 		})
 	}
 	return out, "bing", nil
+}
+
+func validPublicLink(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") &&
+		parsed.User == nil && !isForbiddenWebHost(parsed.Hostname())
+}
+
+var disallowedRoutedNets = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
+}
+
+func isForbiddenRoutedIP(ip net.IP) bool {
+	if isForbiddenIP(ip) || !ip.IsGlobalUnicast() {
+		return true
+	}
+	addr, valid := netip.AddrFromSlice(ip)
+	if !valid {
+		return true
+	}
+	for _, blocked := range disallowedRoutedNets {
+		if blocked.Contains(addr.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Module) publicWebClient() *http.Client {
+	transport := http.DefaultTransport
+	// An injected RoundTripper can provide isolated fixtures without doing DNS or opening sockets.
+	if base, ok := transport.(*http.Transport); ok {
+		clone := base.Clone()
+		clone.Proxy = nil
+		clone.DialTLSContext = nil
+		clone.DialContext = m.dialPublicWeb
+		clone.MaxResponseHeaderBytes = 64 << 10
+		clone.DisableKeepAlives = true
+		transport = clone
+	}
+	return &http.Client{Timeout: webTimeout, Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("重定向过多 (code=redirect_limit)")
+		}
+		if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return fmt.Errorf("拒绝重定向到明文地址 (code=ssrf_denied)")
+		}
+		_, err := m.resolveFetchURL(req.Context(), req.URL.String())
+		return err
+	}}
+}
+
+func (m *Module) dialPublicWeb(ctx context.Context, network, endpoint string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil || isForbiddenWebHost(host) || port != "80" && port != "443" {
+		return nil, fmt.Errorf("拒绝内网地址或非公开 HTTP 端口 (code=ssrf_denied)")
+	}
+	resolver := m.webResolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addresses, err := resolver.LookupIPAddr(ctx, host)
+	if err != nil || len(addresses) == 0 {
+		return nil, fmt.Errorf("域名解析失败 (code=network_error)")
+	}
+	for _, address := range addresses {
+		if isForbiddenRoutedIP(address.IP) {
+			return nil, fmt.Errorf("拒绝内网或非公开解析结果 (code=ssrf_denied)")
+		}
+	}
+	dial := m.webDial
+	if dial == nil {
+		dialer := net.Dialer{Timeout: 5 * time.Second}
+		dial = dialer.DialContext
+	}
+	for _, address := range addresses {
+		// Dial an IP from the validated DNS set. No second resolver lookup occurs.
+		connection, err := dial(ctx, network, net.JoinHostPort(address.IP.String(), port))
+		if err == nil {
+			return connection, nil
+		}
+	}
+	return nil, fmt.Errorf("连接公开网页失败 (code=network_error)")
 }

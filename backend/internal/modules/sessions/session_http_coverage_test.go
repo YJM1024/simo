@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	coresession "simo/internal/core/session"
 )
 
 type sessionHTTPViews struct {
@@ -178,6 +180,118 @@ func TestUnitImmediateSessionCreationWritesSessionAndSpecAtomically(t *testing.T
 	got := sol30Decode[sessionHTTPMutation](t, f.request(t, "POST", "/api/sessions", `{"parentId":" ","title":" ","draft":false}`, ""), 201)
 	if !got.OK || got.Draft || id.id == "" || got.Session.ID != id.id || got.Session.ParentID != root.ID || got.Session.Title != "子会话" || f.IsDraft(t.Context(), id.id) {
 		t.Fatalf("immediate creation returned wrong session: %+v", got)
+	}
+}
+
+func TestUnitSessionAtomicChildBatchIncludesOwnerSpecsAndCallerRows(t *testing.T) {
+	t.Run("commit", func(t *testing.T) {
+		f := newSessionUnit(t, Options{})
+		parent, _ := rootAndChild()
+		id := &newSessionArg{}
+		f.mock.ExpectBegin()
+		f.query("SELECT archived FROM sessions WHERE id=?", parent.ID).
+			WillReturnRows(sqlmock.NewRows([]string{"archived"}).AddRow(0))
+		f.exec("INSERT INTO sessions(id, parent_id, title, created_at, archived, pinned, owner_agent_id)",
+			id, parent.ID, "Analyst", sqlmock.AnyArg(), "agent:analyst-team-7").WillReturnResult(sqlmock.NewResult(0, 1))
+		f.exec("INSERT OR IGNORE INTO specs(", linkedSpecArg{id}, id, "draft", 1, "[]", "[]", sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		f.exec("INSERT INTO team_members(session_id)", id).WillReturnResult(sqlmock.NewResult(0, 1))
+		f.mock.ExpectCommit()
+		created, err := f.CreateChildrenWith(t.Context(), parent.ID,
+			[]coresession.ChildCreation{{Title: "Analyst", OwnerAgentID: "agent:analyst-team-7"}},
+			func(tx *sql.Tx, sessions []coresession.Session) error {
+				if len(sessions) != 1 || sessions[0].OwnerAgentID != "agent:analyst-team-7" {
+					t.Fatalf("transaction callback received wrong session owner: %+v", sessions)
+				}
+				_, err := tx.ExecContext(t.Context(), "INSERT INTO team_members(session_id) VALUES (?)", sessions[0].ID)
+				return err
+			})
+		if err != nil || len(created) != 1 || created[0].ID != id.id || created[0].OwnerAgentID != "agent:analyst-team-7" {
+			t.Fatalf("atomic child batch result=%+v err=%v", created, err)
+		}
+	})
+	t.Run("callback rollback", func(t *testing.T) {
+		f := newSessionUnit(t, Options{})
+		parent, _ := rootAndChild()
+		id := &newSessionArg{}
+		f.mock.ExpectBegin()
+		f.query("SELECT archived FROM sessions WHERE id=?", parent.ID).
+			WillReturnRows(sqlmock.NewRows([]string{"archived"}).AddRow(0))
+		f.exec("INSERT INTO sessions(id, parent_id, title, created_at, archived, pinned, owner_agent_id)",
+			id, parent.ID, "Reviewer", sqlmock.AnyArg(), "agent:reviewer").WillReturnResult(sqlmock.NewResult(0, 1))
+		f.exec("INSERT OR IGNORE INTO specs(", linkedSpecArg{id}, id, "draft", 1, "[]", "[]", sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		f.exec("INSERT INTO teams").WillReturnError(errors.New("team row rejected"))
+		f.mock.ExpectRollback()
+		created, err := f.CreateChildrenWith(t.Context(), parent.ID,
+			[]coresession.ChildCreation{{Title: "Reviewer", OwnerAgentID: "agent:reviewer"}},
+			func(tx *sql.Tx, _ []coresession.Session) error {
+				_, err := tx.ExecContext(t.Context(), "INSERT INTO teams(id) VALUES ('team-failed')")
+				return err
+			})
+		if err == nil || created != nil {
+			t.Fatalf("failed callback returned committed children: %+v, %v", created, err)
+		}
+	})
+}
+
+func TestUnitSessionAtomicChildBatchRejectsInvalidOwnerParentAndWriteFailures(t *testing.T) {
+	t.Run("invalid owner", func(t *testing.T) {
+		f := newSessionUnit(t, Options{})
+		created, err := f.CreateChildrenWith(t.Context(), "main",
+			[]coresession.ChildCreation{{Title: "Bad owner", OwnerAgentID: "not-a-known-agent"}}, nil)
+		if err == nil || created != nil || !errors.Is(err, ErrInvalid) {
+			t.Fatalf("invalid owner result=%+v err=%v", created, err)
+		}
+	})
+	t.Run("missing parent", func(t *testing.T) {
+		f := newSessionUnit(t, Options{})
+		f.mock.ExpectBegin()
+		f.query("SELECT archived FROM sessions WHERE id=?", "missing").
+			WillReturnRows(sqlmock.NewRows([]string{"archived"}))
+		f.mock.ExpectRollback()
+		created, err := f.CreateChildrenWith(t.Context(), "missing",
+			[]coresession.ChildCreation{{Title: "Reviewer", OwnerAgentID: "reviewer"}}, nil)
+		if err == nil || created != nil || !errors.Is(err, ErrNotFound) {
+			t.Fatalf("missing parent result=%+v err=%v", created, err)
+		}
+	})
+	t.Run("archived parent", func(t *testing.T) {
+		f := newSessionUnit(t, Options{})
+		f.mock.ExpectBegin()
+		f.query("SELECT archived FROM sessions WHERE id=?", "main").
+			WillReturnRows(sqlmock.NewRows([]string{"archived"}).AddRow(1))
+		f.mock.ExpectRollback()
+		created, err := f.CreateChildrenWith(t.Context(), "main",
+			[]coresession.ChildCreation{{Title: "Reviewer", OwnerAgentID: "reviewer"}}, nil)
+		if err == nil || created != nil || !errors.Is(err, ErrArchived) {
+			t.Fatalf("archived parent result=%+v err=%v", created, err)
+		}
+	})
+	for _, tc := range []struct{ name, failAt string }{{"session insert", "session"}, {"spec insert", "spec"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSessionUnit(t, Options{})
+			id := &newSessionArg{}
+			f.mock.ExpectBegin()
+			f.query("SELECT archived FROM sessions WHERE id=?", "main").
+				WillReturnRows(sqlmock.NewRows([]string{"archived"}).AddRow(0))
+			if tc.failAt == "session" {
+				f.exec("INSERT INTO sessions(id, parent_id, title, created_at, archived, pinned, owner_agent_id)",
+					id, "main", "Reviewer", sqlmock.AnyArg(), "reviewer").
+					WillReturnError(errors.New("session write unavailable"))
+			} else {
+				f.exec("INSERT INTO sessions(id, parent_id, title, created_at, archived, pinned, owner_agent_id)",
+					id, "main", "Reviewer", sqlmock.AnyArg(), "reviewer").WillReturnResult(sqlmock.NewResult(0, 1))
+				f.exec("INSERT OR IGNORE INTO specs(", linkedSpecArg{id}, id, "draft", 1, "[]", "[]", sqlmock.AnyArg(), sqlmock.AnyArg()).
+					WillReturnError(errors.New("spec write unavailable"))
+			}
+			f.mock.ExpectRollback()
+			created, err := f.CreateChildrenWith(t.Context(), "main",
+				[]coresession.ChildCreation{{Title: "Reviewer", OwnerAgentID: "reviewer"}}, nil)
+			if err == nil || created != nil {
+				t.Fatalf("failed %s returned committed child rows: %+v, %v", tc.failAt, created, err)
+			}
+		})
 	}
 }
 

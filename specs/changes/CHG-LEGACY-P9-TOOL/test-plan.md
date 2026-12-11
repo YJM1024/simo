@@ -1,5 +1,23 @@
 # TEST PLAN · CHG-LEGACY-P9-TOOL
 
+> 历史基线（2026-11-20）：本计划中的“不测试/未实现”只适用于该归档包当日范围。当前 P9 工具、MCP、Skills、CLI 与目录测试见 [P9 测试计划](../../test/P9-TOOL/test-plan.md) 和 [十域验收索引](../../../docs/product/TRACEABILITY.md)。
+
+## 2026-12-04 当前 PRD-AC-E2E 映射
+
+下面的两段式 AC-P9 表和执行日志继续作为 2026-11-20 后端归档快照；当前产品 AC 使用 P9-TOOL 三段式 ID，并由下表覆盖。
+
+| PRD | AC | 当前前端/后端场景 | 当前结果 |
+|---|---|---|---|
+| `PRD-TOOL-001` | `AC-TOOL-001-01/02` | `p9.mjs`; `capabilities_http.go`; real MCP echo; approval/audit API | 2/2 full |
+| `PRD-TOOL-002` | `AC-TOOL-002-01/02` | `p9.mjs`; `permissions.go`; approvals API | 2/2 full |
+| `PRD-TOOL-003` | `AC-TOOL-003-01/02` | `p9.mjs`; local Skill fixture; catalog handlers | 2/2 full |
+| `PRD-TOOL-004` | `AC-TOOL-004-01/02` | `p9.mjs`; trusted stdio MCP fixture/handshake | 2/2 full |
+| `PRD-TOOL-005` | `AC-TOOL-005-01/02` | `p9.mjs`; trusted CLI fixture and sandbox/approval controls | 2/2 full |
+| `PRD-TOOL-006` | `AC-TOOL-006-01/02` | `p9.mjs`; approved live fetch/search and fail-closed path | 2/2 full |
+| `PRD-TOOL-007` | `AC-TOOL-007-01/02` | `p9.mjs`; catalog pagination and L0–L3 details | 2/2 full |
+
+独立 Chrome 报告为 [`p9-runtime-header-refresh.k8B0P9`](../../../../验收记录/司墨后五域-20261203/qa/p9-runtime-header-refresh.k8B0P9/browser/p9/report.json)，14/14 full。当前 runner commit `1a8c67c2fab14108fa708358ed0d0d02a5739f9c` 的 P9 内容在 QA 独立候选 `ec2a429f2d6375a556831676b1521904ec9b054f` 验收；最终同 SHA Windows 结果待 QA 冻结后附入。当前复跑命令见 [`specs/test/P9-TOOL/test-plan.md`](../../test/P9-TOOL/test-plan.md)。
+
 Covers: AC-P9-01…AC-P9-07（共 7 条，逐条见下表）
 
 ## 1. 范围与策略

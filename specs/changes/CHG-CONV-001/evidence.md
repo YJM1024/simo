@@ -42,12 +42,12 @@ Implements: PRD-CONV-001、PRD-CONV-002、PRD-CONV-003
 
 | AC | 证据 | 状态 |
 |---|---|---|
-| `AC-CONV-001-01` | Sidebar 9/9（渲染+选中）；`TestTreeCreateRenameAndDescendants`；`TestM4SessionTreeAndRenamePersistAcrossRestart`；`TestM14SessionPathMultiLevel`；E2E 01a | 有证据（缺"切换后中栏内容"断言） |
-| `AC-CONV-001-02` | Sidebar empty/loading/error/retry + stats 不造假 0 | 部分（主会话不可归档无断言） |
-| `AC-CONV-002-01` | Sidebar 重命名/归档恢复；`TestM6ArchiveReadonlyAndUnarchive`；`TestM70*` 3 个 | 有证据 |
-| `AC-CONV-002-02` | 无失败注入用例；`rename`/`toggleArchive` 无 catch | **missing** |
-| `AC-CONV-003-01` | Sidebar 搜索/无匹配/服务端 ids/搜索中；`TestUI1SessionSearchAndPin` | 部分（前端未走标题搜索） |
-| `AC-CONV-003-02` | 无未读/游标测试；实现仅内存态 | **missing** |
+| `AC-CONV-001-01` | Sidebar 9/9（渲染+选中）；`TestTreeCreateRenameAndDescendants`；`TestM4SessionTreeAndRenamePersistAcrossRestart`；`TestM14SessionPathMultiLevel`；E2E 01a；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 有证据（缺"切换后中栏内容"断言） |
+| `AC-CONV-001-02` | Sidebar empty/loading/error/retry + stats 不造假 0；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 部分（主会话不可归档无断言） |
+| `AC-CONV-002-01` | Sidebar 重命名/归档恢复；`TestM6ArchiveReadonlyAndUnarchive`；`TestM70*` 3 个；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 有证据 |
+| `AC-CONV-002-02` | 无失败注入用例；`rename`/`toggleArchive` 无 catch；缺口及映射记录：`specs/test/P1-CONV/test-plan.md` | **missing** |
+| `AC-CONV-003-01` | Sidebar 搜索/无匹配/服务端 ids/搜索中；`TestUI1SessionSearchAndPin`；详细用例索引：`specs/test/P1-CONV/test-plan.md` | 部分（前端未走标题搜索） |
+| `AC-CONV-003-02` | 无未读/游标测试；实现仅内存态；缺口及映射记录：`specs/test/P1-CONV/test-plan.md` | **missing** |
 
 ## 4. 2026-11-21 只读核对（本次实际动作）
 

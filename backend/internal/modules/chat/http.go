@@ -50,6 +50,7 @@ type errorPayload struct {
 type subscribePayload struct {
 	SessionID string `json:"sessionId"`
 	Since     *int64 `json:"since,omitempty"`
+	Ack       bool   `json:"ack,omitempty"`
 }
 
 type chatPayload struct {
@@ -319,7 +320,8 @@ func (m *Module) serveWS(r *http.Request, conn chatSocket) {
 			return
 		}
 		subscribed = true
-		go m.wsPump(ctx, since, replay, scope, out)
+		pump := m.subscribeWS(ctx, since, replay, scope, out)
+		go pump()
 	}
 	if hasQuerySince {
 		startSubscription(querySince, true)
@@ -359,6 +361,10 @@ func (m *Module) serveWS(r *http.Request, conn chatSocket) {
 				// 未带 since：只订阅"连接之后"的事件，避免把历史 delta 重放给 onDelta 型客户端。
 				// 需要历史回放请显式传 since=0 或查询参数 ?since=。
 				startSubscription(0, false)
+			}
+			if payload.Ack {
+				// Registration is synchronous. A subsequent HTTP snapshot covers all writes before this boundary.
+				_ = m.wsSend(ctx, out, wsEnvelope{Type: "subscribed", Data: subscribePayload{SessionID: scope}})
 			}
 		case "chat":
 			var payload chatPayload
@@ -437,18 +443,19 @@ func (m *Module) writeWSFrames(ctx context.Context, cancel context.CancelFunc, c
 	}
 }
 
-// wsPump 先订阅再回放，保证 subscribe 与实时事件之间没有窗口。
-// replay=false 时只订阅连接之后的事件（用 LatestID 跳过历史；需要历史请显式给 since）。
-func (m *Module) wsPump(ctx context.Context, since int64, replay bool, scope string, out chan<- wsEnvelope) {
+// subscribeWS registers the live queue before the caller can publish a reply.
+// When a cursor is provided, the pump replays history before draining that queue.
+func (m *Module) subscribeWS(ctx context.Context, since int64, replay bool, scope string, out chan<- wsEnvelope) func() {
 	sub, unsubscribe := m.events.Subscribe(ctx)
-	defer unsubscribe()
+	return func() {
+		defer unsubscribe()
+		m.pumpWSEvents(ctx, since, replay, scope, out, sub)
+	}
+}
 
+func (m *Module) pumpWSEvents(ctx context.Context, since int64, replay bool, scope string, out chan<- wsEnvelope, sub <-chan eventlog.Event) {
 	last := since
-	if !replay {
-		if latest, err := m.events.LatestID(ctx); err == nil && latest > last {
-			last = latest
-		}
-	} else {
+	if replay {
 		events, err := m.events.Replay(ctx, since)
 		if err != nil {
 			m.log.Error("WebSocket 回放事件失败", "err", err)

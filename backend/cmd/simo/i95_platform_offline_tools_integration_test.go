@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"simo/internal/core/eventlog"
 	"simo/internal/modules/chat"
 )
 
@@ -229,6 +230,82 @@ func TestIntegrationOfflineModelDocumentsFollowRealApprovalPublishAndDownload(t 
 	}
 }
 
+func i95SendOfflinePythonTurn(t *testing.T, site i95LiveSite, prompt string) {
+	t.Helper()
+	feed, unsubscribe := site.events.Subscribe(t.Context())
+	defer unsubscribe()
+	submittedAt := time.Now()
+	data := i95HTTP(t, site, "POST", "/api/chat", map[string]string{"sessionId": "main", "text": prompt}, 202)
+	userID := i95Decode[struct{ MessageID string }](t, data).MessageID
+	acceptedAt := time.Now()
+	if userID == "" {
+		t.Fatalf("Python chat admission omitted the user's message ID: %s", data)
+	}
+	t.Logf("Python turn accepted user=%s elapsed=%s", userID, acceptedAt.Sub(submittedAt))
+	// Keep the existing eight-second reply window without polling the complete
+	// conversation history while the asynchronous turn is writing to SQLite.
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	var userEventID int64
+	var replyID string
+	var replyDeltas int
+	for {
+		select {
+		case <-ctx.Done():
+			diagnostic, stop := context.WithTimeout(t.Context(), 2*time.Second)
+			defer stop()
+			var status string
+			var finishedAt int64
+			var length int
+			err := site.db.QueryRow(diagnostic, `SELECT status,finished_at,length(text) FROM messages WHERE id=? AND session_id='main'`, replyID).
+				Scan(&status, &finishedAt, &length)
+			t.Fatalf("offline Python reply missed the 8s window: user=%s userEvent=%d reply=%q deltas=%d persistedStatus=%q finishedAt=%d length=%d readError=%v",
+				userID, userEventID, replyID, replyDeltas, status, finishedAt, length, err)
+		case event, open := <-feed:
+			if !open {
+				t.Fatalf("event stream closed waiting for Python reply: user=%s reply=%q", userID, replyID)
+			}
+			switch event.Type {
+			case eventlog.TypeMessageCreated, eventlog.TypeReplyCreated, eventlog.TypeReplyDelta,
+				eventlog.TypeReplyDone, eventlog.TypeMessageDone, eventlog.TypeReplyRetracted:
+			default:
+				continue
+			}
+			payload := i95Decode[struct{ ID, SessionID, Status string }](t, event.Payload)
+			if payload.SessionID != "main" || payload.ID == "" {
+				continue
+			}
+			switch {
+			case event.Type == eventlog.TypeMessageCreated && payload.ID == userID:
+				userEventID = event.ID
+			case event.Type == eventlog.TypeReplyCreated && userEventID != 0 && event.ID == userEventID+1:
+				// The admission transaction stores the paired public creation events consecutively.
+				replyID = payload.ID
+			case payload.ID != replyID:
+				continue
+			case event.Type == eventlog.TypeReplyDelta:
+				replyDeltas++
+			case event.Type == eventlog.TypeReplyDone || event.Type == eventlog.TypeMessageDone || event.Type == eventlog.TypeReplyRetracted:
+				if payload.Status != chat.StatusDone || event.Type == eventlog.TypeReplyRetracted {
+					t.Fatalf("Python reply %s reached %s with status %q", replyID, event.Type, payload.Status)
+				}
+				status, body, err := i95HTTPCall(ctx, site, "GET", "/api/messages?sessionId=main", nil)
+				if err != nil || status != 200 {
+					t.Fatalf("Python reply %s settled but public readback returned %d: %v", replyID, status, err)
+				}
+				messages := i95Decode[struct{ Messages []chat.Message }](t, body).Messages
+				for _, reply := range messages {
+					if reply.ID == replyID && reply.SessionID == "main" && reply.Status == chat.StatusDone && reply.Role == chat.RoleAgent {
+						t.Logf("Python reply persisted user=%s reply=%s acceptedToReadback=%s deltas=%d", userID, replyID, time.Since(acceptedAt), replyDeltas)
+						return
+					}
+				}
+				t.Fatalf("Python reply %s was not durably readable in the public conversation", replyID)
+			}
+		}
+	}
+}
+
 func TestIntegrationOfflinePythonApprovalsUseNativeProcessAndOutputStorage(t *testing.T) {
 	cfg := i95IsolatedConfig(t)
 	if cfg.Tools.Python == "" {
@@ -238,6 +315,7 @@ func TestIntegrationOfflinePythonApprovalsUseNativeProcessAndOutputStorage(t *te
 	if err := os.WriteFile(filepath.Join(site.sandbox.Workspace, "local_receipt.py"), []byte("print('receipt 451')\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	output := filepath.Join(site.sandbox.Workspace, "python-written.txt")
 	for _, tc := range []struct{ prompt, expected string }{
 		{"mock:python: print('inline receipt')", "inline receipt"},
 		{"mock:run-python path=local_receipt.py", "receipt 451"},
@@ -249,12 +327,23 @@ func TestIntegrationOfflinePythonApprovalsUseNativeProcessAndOutputStorage(t *te
 		{"mock:python-sleep", "code=TIMEOUT"},
 	} {
 		t.Run(tc.prompt, func(t *testing.T) {
-			i95SendOfflineTurn(t, site, tc.prompt)
+			i95SendOfflinePythonTurn(t, site, tc.prompt)
+			listedAt := time.Now()
 			approval := i95Approval(t, site, "run_python")
+			if approval.Result != "" {
+				t.Fatalf("native Python already had results before approval: %s", approval.ID)
+			}
+			if tc.prompt == "mock:python-file" {
+				if _, err := os.Stat(output); !os.IsNotExist(err) {
+					t.Fatalf("native file appeared before its explicit Python approval: %v", err)
+				}
+			}
+			t.Logf("Python approval pending id=%s lookup=%s", approval.ID, time.Since(listedAt))
+			decidingAt := time.Now()
 			result := i95Decode[struct {
 				Approval chat.Approval
 			}](t, i95HTTP(t, site, "POST", "/api/approvals/"+approval.ID+"?sessionId=main", map[string]string{"decision": "allow_once"}, 200)).Approval
-			if result.Status != "approved" || !strings.Contains(result.Result, tc.expected) {
+			if result.ID != approval.ID || result.Status != "approved" || result.Decision != "allow_once" || !strings.Contains(result.Result, tc.expected) {
 				preview := result.Result
 				if len(preview) > 240 {
 					preview = preview[:240]
@@ -268,11 +357,20 @@ func TestIntegrationOfflinePythonApprovalsUseNativeProcessAndOutputStorage(t *te
 			if !strings.Contains(result.Result, code) {
 				t.Fatalf("native tool did not keep exit status %q", code)
 			}
+			var stored string
+			if err := site.db.QueryRow(t.Context(), `SELECT result FROM approvals WHERE id=? AND session_id='main' AND decision='allow_once'`, approval.ID).
+				Scan(&stored); err != nil || stored != result.Result {
+				t.Fatalf("native Python result differs from the persisted approval %s: %v", approval.ID, err)
+			}
+			t.Logf("Python approval applied id=%s elapsed=%s receiptBytes=%d", approval.ID, time.Since(decidingAt), len(stored))
+			if tc.prompt == "mock:python-file" {
+				written, err := os.ReadFile(output)
+				if err != nil || string(written) != "hello" {
+					t.Fatalf("approved native script did not persist workspace output: %q / %v", written, err)
+				}
+				t.Logf("Python workspace output verified id=%s name=%s byteCount=%d", approval.ID, filepath.Base(output), len(written))
+			}
 		})
-	}
-	written, err := os.ReadFile(filepath.Join(site.sandbox.Workspace, "python-written.txt"))
-	if err != nil || string(written) != "hello" {
-		t.Fatalf("approved native script did not persist workspace output: %q / %v", written, err)
 	}
 	spillDir := filepath.Join(site.sandbox.Artifacts, "spill")
 	files, err := os.ReadDir(spillDir)
@@ -286,7 +384,10 @@ func TestIntegrationOfflinePythonApprovalsUseNativeProcessAndOutputStorage(t *te
 
 func TestIntegrationOfflinePowerShellApprovalReportsNativeExitOrMissingRuntime(t *testing.T) {
 	site := i95OpenSite(t, i95IsolatedConfig(t))
-	_, lookupErr := exec.LookPath("powershell.exe")
+	_, lookupErr := exec.LookPath("pwsh")
+	if lookupErr != nil {
+		_, lookupErr = exec.LookPath("powershell.exe")
+	}
 	run := func(prompt string) string {
 		t.Helper()
 		i95SendOfflineTurn(t, site, prompt)

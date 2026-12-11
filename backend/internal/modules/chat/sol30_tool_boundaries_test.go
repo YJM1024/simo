@@ -30,8 +30,9 @@ func TestUnitSol30ToolApprovedWriteKeepsTaskOwnershipAndCleansFailedCopy(t *test
 			f.sql.ExpectBegin()
 			f.sql.ExpectQuery("SELECT EXISTS").WithArgs(delivery, coreTask.ArtifactDeliveryKindUser,
 				suffix, task, "session:"+session, session).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-			insert := f.sql.ExpectExec("INSERT INTO task_artifacts").WithArgs(sqlmock.AnyArg(), task, suffix, "text/plain; charset=utf-8",
-				len(content), sqlmock.AnyArg(), coreTask.ArtifactDeliveryKindUser, delivery)
+			id := &sol30GeneratedID{prefix: "artifact-"}
+			insert := f.sql.ExpectExec("INSERT INTO task_artifacts").WithArgs(id, task, suffix, sqlmock.AnyArg(), "text/plain; charset=utf-8",
+				len(content), sqlmock.AnyArg(), coreTask.ArtifactDeliveryKindUser, coreTask.ArtifactStorageArtifacts)
 			if rollback {
 				insert.WillReturnError(errors.New("delivery registration failed"))
 				f.sql.ExpectRollback()
@@ -47,7 +48,7 @@ func TestUnitSol30ToolApprovedWriteKeepsTaskOwnershipAndCleansFailedCopy(t *test
 			if err != nil || string(data) != content {
 				t.Fatalf("source file did not retain the approved content: %q (%v)", data, err)
 			}
-			copyPath := filepath.Join(f.m.sandbox.Workspace, filepath.FromSlash(delivery))
+			copyPath := filepath.Join(f.m.sandbox.Artifacts, filepath.Dir(filepath.FromSlash(delivery)), id.id)
 			if rollback {
 				if !strings.Contains(result, "code=artifact_failed") || !strings.Contains(result, "delivery registration failed") {
 					t.Fatalf("delivery failure hidden from tool caller: %s", result)

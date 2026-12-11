@@ -29,12 +29,13 @@ const head = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: root, encoding: 'u
 const domains = (option('--domains') || 'p1,p2,p3,p4,p5').split(',')
 const onlySuite = option('--suite')
 const fileSHA=file=>createHash('sha256').update(readFileSync(file)).digest('hex')
-assert(domains.length && domains.every(d => /^p[1-5]$/.test(d)))
+assert(domains.length && domains.every(d => Object.hasOwn(standardSuites, d)), 'Unknown product domain')
 const report = { startedAt: new Date().toISOString(), base: base.href, sourceHead: head,
   sourceStatus: execFileSync('git', ['status', '--porcelain'], {cwd: root, encoding:'utf8'}).trimEnd(),
   build: manifest ? JSON.parse(readFileSync(manifest, 'utf8')) : null,
   model: process.env.SIMO_TEST_MODEL || 'unspecified', host: process.platform,
   runnerSHA256:fileSHA(fileURLToPath(import.meta.url)), suites:{}, checks: [], screenshots: [], issues: [] }
+if (report.build?.sourceHead) assert.equal(report.build.sourceHead, head, 'Browser checks are running against a different source revision')
 const save = () => writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n')
 const browser = await playwright.chromium.launch({headless:true, ...(process.env.CHROME_BIN ? {executablePath: process.env.CHROME_BIN} : {channel:'chrome'})})
 report.browserVersion = browser.version()

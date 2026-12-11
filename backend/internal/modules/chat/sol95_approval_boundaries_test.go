@@ -9,6 +9,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	coreAction "simo/internal/core/action"
 	coreSession "simo/internal/core/session"
+	coretask "simo/internal/core/task"
 )
 
 func TestUnitSol95ApprovalCannotExecuteBeforeDurableClaimOrGrant(t *testing.T) {
@@ -28,29 +29,31 @@ func TestUnitSol95ApprovalCannotExecuteBeforeDurableClaimOrGrant(t *testing.T) {
 			f.sql.ExpectQuery("FROM approvals WHERE id =").WithArgs("appr-unit").
 				WillReturnRows(sol30ApprovalRows(tool, args, "owner", task, attempt))
 			decision := "allow_once"
-			if failure != "stored parameters malformed" {
+			switch failure {
+			case "task authority unavailable":
+				f.m.taskSvc = unitTaskConfirmationPort{resolve: func(context.Context, coretask.ToolConfirmation) error {
+					return errors.New("task authority storage unavailable")
+				}}
+			case "stored parameters malformed":
+			default:
 				f.sql.ExpectBegin()
 				fault := errors.New("approval storage unavailable")
-				if failure == "task authority unavailable" {
-					f.sql.ExpectQuery("SELECT EXISTS").WithArgs(task, "owner", attempt).WillReturnError(fault)
-				} else {
-					if failure == "grant write failed" {
-						decision = "allow_session"
-					}
-					claim := f.sql.ExpectExec("UPDATE approvals SET status=").WithArgs("approved", "", decision,
-						sqlmock.AnyArg(), "action", "executing", "appr-unit", sqlmock.AnyArg())
-					switch failure {
-					case "claim write failed":
-						claim.WillReturnError(fault)
-					case "claim count unavailable":
-						claim.WillReturnResult(sqlmock.NewErrorResult(fault))
-					default:
-						claim.WillReturnResult(sqlmock.NewResult(1, 1))
-					}
-					if failure == "grant write failed" {
-						f.sql.ExpectExec("INSERT OR IGNORE INTO approval_grants").
-							WithArgs(sqlmock.AnyArg(), "owner", tool, "args:"+args, sqlmock.AnyArg()).WillReturnError(fault)
-					}
+				if failure == "grant write failed" {
+					decision = "allow_session"
+				}
+				claim := f.sql.ExpectExec("UPDATE approvals SET status=").WithArgs("approved", "", decision,
+					sqlmock.AnyArg(), "action", "executing", "appr-unit", sqlmock.AnyArg())
+				switch failure {
+				case "claim write failed":
+					claim.WillReturnError(fault)
+				case "claim count unavailable":
+					claim.WillReturnResult(sqlmock.NewErrorResult(fault))
+				default:
+					claim.WillReturnResult(sqlmock.NewResult(1, 1))
+				}
+				if failure == "grant write failed" {
+					f.sql.ExpectExec("INSERT OR IGNORE INTO approval_grants").
+						WithArgs(sqlmock.AnyArg(), "owner", tool, "args:"+args, sqlmock.AnyArg()).WillReturnError(fault)
 				}
 				if failure == "claim commit failed" {
 					f.sql.ExpectCommit().WillReturnError(fault)

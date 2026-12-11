@@ -61,11 +61,12 @@ func TestUnitP1UnreadHubCoalescesPerSessionAndSlowTab(t *testing.T) {
 	slow := make(chan wsEnvelope, 1)
 	h.register(normal)
 	id := h.register(slow)
-	if h.broadcast("") || !h.broadcast("a") || h.broadcast("a") || !h.broadcast("b") {
+	position := messagePosition{At: 42, Order: 1}
+	if h.broadcast("", position) || !h.broadcast("a", position) || h.broadcast("a", position) || !h.broadcast("b", position) {
 		t.Fatal("duplicate, empty or unrelated session debounce incorrect")
 	}
 	now = now.Add(h.window)
-	if !h.broadcast("a") {
+	if !h.broadcast("a", position) {
 		t.Fatal("did not notify at debounce deadline")
 	}
 	for _, want := range []string{"a", "b", "a"} {
@@ -80,7 +81,7 @@ func TestUnitP1UnreadHubCoalescesPerSessionAndSlowTab(t *testing.T) {
 	}
 	h.unregister(id)
 	<-slow
-	h.broadcast("c")
+	h.broadcast("c", position)
 	if len(slow) != 0 {
 		t.Fatal("closed tab still received broadcast")
 	}

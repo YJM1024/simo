@@ -16,6 +16,10 @@
       "sessionId": "{{@sessionId}}",
       "collectAfterText": "{{title}}",
       "chat": { "text": "{{tmsg}}" },
+      "afterChat": [
+        { "type": "http", "method": "POST", "path": "/api/sessions/{{@sessionId}}/task-plans", "body": { "requestText": "{{title}} archive gate", "title": "{{title}} archive gate", "steps": ["整理季度资料", "生成报告草稿", "核对并提交"] }, "expectStatus": 201, "saveAs": "taskPlan" },
+        { "type": "http", "method": "POST", "path": "/api/sessions/{{@sessionId}}/task-plans/{{@taskPlan.json.plan.id}}/confirm", "body": {}, "expectStatus": 200, "saveAs": "planConfirmation" }
+      ],
       "saveAs": "stream",
       "until": { "type": "task.created", "timeoutMs": 25000 },
       "drainMs": 500

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -504,14 +505,12 @@ func TestIntegrationI95ConversationWebSocketResumesAfterLastFrameAndResolvesLega
 	_, acknowledged := i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
 	type frame struct {
 		ID   int64          `json:"id"`
 		Type string         `json:"type"`
 		Data map[string]any `json:"data"`
 	}
-	connect := func(since int64) *websocket.Conn {
+	connect := func(ctx context.Context, since int64) *websocket.Conn {
 		t.Helper()
 		sock, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/api/ws?sessionId="+owner+"&since="+strconv.FormatInt(since, 10), nil)
 		if err != nil {
@@ -520,7 +519,7 @@ func TestIntegrationI95ConversationWebSocketResumesAfterLastFrameAndResolvesLega
 		t.Cleanup(func() { _ = sock.CloseNow() })
 		return sock
 	}
-	read := func(sock *websocket.Conn) frame {
+	read := func(ctx context.Context, sock *websocket.Conn) frame {
 		t.Helper()
 		var got frame
 		if err := wsjson.Read(ctx, sock, &got); err != nil {
@@ -528,15 +527,17 @@ func TestIntegrationI95ConversationWebSocketResumesAfterLastFrameAndResolvesLega
 		}
 		return got
 	}
-	first := connect(0)
+	firstCtx, cancelFirst := context.WithTimeout(t.Context(), 5*time.Second)
+	first := connect(firstCtx, 0)
 	var last int64
 	for last == 0 {
-		got := read(first)
+		got := read(firstCtx, first)
 		if got.Type == eventlog.TypeMessageCreated && got.Data["id"] == acknowledged {
 			last = got.ID
 		}
 	}
 	_ = first.CloseNow()
+	cancelFirst()
 	send := func(scope, text string) string {
 		t.Helper()
 		receipt := fiveHTTP(t, mux, "POST", "/api/chat", map[string]any{"sessionId": scope, "text": text}, 202)
@@ -555,9 +556,17 @@ func TestIntegrationI95ConversationWebSocketResumesAfterLastFrameAndResolvesLega
 		i95ChatExec(t, m, `UPDATE events SET payload=json_set(json_remove(payload,'$.id','$.sessionId','$.at','$.sequence'),'$.messageId',?)
 			WHERE type=? AND json_extract(payload,'$.id')=?`, id, eventlog.TypeMessageCreated, id)
 	}
-	if _, err := m.events.Append(ctx, eventlog.TypeMessageDelta, map[string]any{"messageId": "historical-purged-message", "delta": "Former transcript"}); err != nil {
-		t.Fatal(err)
+	appendFixtureEvent := func(kind string, payload any) eventlog.Event {
+		t.Helper()
+		opCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		row, err := m.events.Append(opCtx, kind, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row
 	}
+	appendFixtureEvent(eventlog.TypeMessageDelta, map[string]any{"messageId": "historical-purged-message", "delta": "Former transcript"})
 	badFrames := map[int64]bool{}
 	for _, imported := range []struct {
 		kind string
@@ -567,21 +576,23 @@ func TestIntegrationI95ConversationWebSocketResumesAfterLastFrameAndResolvesLega
 		{eventlog.TypeMessageDelta, []string{"Former transcript segment"}},
 		{eventlog.TypeStatus, "legacy opaque status"},
 	} {
-		row, err := m.events.Append(ctx, imported.kind, imported.data)
-		if err != nil {
-			t.Fatal(err)
-		}
+		row := appendFixtureEvent(imported.kind, imported.data)
 		badFrames[row.ID] = true
 	}
 	terminal := send(owner, "Review the second missed report")
 	var at, sequence int64
-	if err := m.store.QueryRow(ctx, "SELECT at,sequence FROM messages WHERE id=? AND session_id=?", note, owner).Scan(&at, &sequence); err != nil {
+	queryCtx, cancelQuery := context.WithTimeout(t.Context(), 5*time.Second)
+	if err := m.store.QueryRow(queryCtx, "SELECT at,sequence FROM messages WHERE id=? AND session_id=?", note, owner).Scan(&at, &sequence); err != nil {
+		cancelQuery()
 		t.Fatal(err)
 	}
-	second := connect(last)
+	cancelQuery()
+	secondCtx, cancelSecond := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelSecond()
+	second := connect(secondCtx, last)
 	var notes int
 	for {
-		got := read(second)
+		got := read(secondCtx, second)
 		if got.Type == "hello" {
 			continue
 		}
@@ -760,7 +771,7 @@ func TestIntegrationI95SocketTransportLossCancelsWriterAndRetainsDurableReplay(t
 				pumpDone, writerDone := make(chan struct{}), make(chan struct{})
 				go func() {
 					defer close(pumpDone)
-					m.wsPump(lifetime, 0, true, owner, out)
+					m.subscribeWS(lifetime, 0, true, owner, out)()
 				}()
 				go func() {
 					defer close(writerDone)
@@ -831,18 +842,25 @@ func TestIntegrationI95SocketTransportLossCancelsWriterAndRetainsDurableReplay(t
 	}
 }
 
-type i95LatestEventProbe struct {
+type i95LiveSubscriptionProbe struct {
 	chatEvents
-	once  sync.Once
-	ready chan struct{}
+	once         sync.Once
+	ready        chan struct{}
+	armed        atomic.Bool
+	onRegistered func(context.Context)
 }
 
-func (p *i95LatestEventProbe) LatestID(ctx context.Context) (int64, error) {
-	latest, err := p.chatEvents.LatestID(ctx)
-	if err == nil {
-		p.once.Do(func() { close(p.ready) })
+func (p *i95LiveSubscriptionProbe) Subscribe(ctx context.Context) (<-chan eventlog.Event, func()) {
+	sub, unsubscribe := p.chatEvents.Subscribe(ctx)
+	if p.armed.Load() {
+		p.once.Do(func() {
+			if p.onRegistered != nil {
+				p.onRegistered(ctx)
+			}
+			close(p.ready)
+		})
 	}
-	return latest, err
+	return sub, unsubscribe
 }
 
 func TestIntegrationI95WebSocketWithoutReplayOnlyDeliversLiveScopedMessages(t *testing.T) {
@@ -850,7 +868,17 @@ func TestIntegrationI95WebSocketWithoutReplayOnlyDeliversLiveScopedMessages(t *t
 	owner := i95ChatSession(t, mux, "main", "Live notifications")
 	other := i95ChatSession(t, mux, "main", "Other notifications")
 	_, history := i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
-	probe := &i95LatestEventProbe{chatEvents: m.events, ready: make(chan struct{})}
+	type publication struct {
+		event eventlog.Event
+		err   error
+	}
+	admitted := make(chan publication, 1)
+	probe := &i95LiveSubscriptionProbe{chatEvents: m.events, ready: make(chan struct{})}
+	probe.onRegistered = func(ctx context.Context) {
+		event, err := probe.chatEvents.Append(ctx, eventlog.TypeStatus, statusPayload{State: "thinking", SessionID: owner})
+		admitted <- publication{event, err}
+	}
+	probe.armed.Store(true)
 	m.events = probe
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -864,6 +892,7 @@ func TestIntegrationI95WebSocketWithoutReplayOnlyDeliversLiveScopedMessages(t *t
 	type frame struct {
 		Type string         `json:"type"`
 		Data map[string]any `json:"data"`
+		ID   int64          `json:"id"`
 	}
 	var hello frame
 	if err := wsjson.Read(ctx, client, &hello); err != nil || hello.Type != "hello" {
@@ -873,6 +902,14 @@ func TestIntegrationI95WebSocketWithoutReplayOnlyDeliversLiveScopedMessages(t *t
 		t.Fatal(err)
 	}
 	awaitChatTest(t, probe.ready, "real event journal has captured the live subscription boundary")
+	first := awaitChatTest(t, admitted, "a durable event published before the queue starts draining")
+	if first.err != nil || first.event.ID <= 0 {
+		t.Fatalf("fixture could not admit an event while the socket registered: %+v", first)
+	}
+	var firstFrame frame
+	if err := wsjson.Read(ctx, client, &firstFrame); err != nil || firstFrame.Type != eventlog.TypeStatus || firstFrame.ID != first.event.ID {
+		t.Fatalf("socket lost the first queued live event: %+v expected=%d (%v)", firstFrame, first.event.ID, err)
+	}
 	_, unrelated := i95ChatActionCard(t, mux, other, fiveCardSchema(""))
 	_, current := i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
 	for {
@@ -890,12 +927,58 @@ func TestIntegrationI95WebSocketWithoutReplayOnlyDeliversLiveScopedMessages(t *t
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM events WHERE type=? AND json_extract(payload,'$.id') IN (?,?,?)", 3, eventlog.TypeMessageCreated, history, unrelated, current)
 }
 
+func TestIntegrationWebSocketSubscriptionAcknowledgementCoversTheNextTaskEvent(t *testing.T) {
+	m, mux := generationSite(t)
+	owner := i95ChatSession(t, mux, "main", "Reconcile live tasks")
+	probe := &i95LiveSubscriptionProbe{chatEvents: m.events, ready: make(chan struct{})}
+	probe.armed.Store(true)
+	m.events = probe
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/api/ws?sessionId="+owner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.CloseNow() })
+	type frame struct {
+		Type string         `json:"type"`
+		Data map[string]any `json:"data"`
+		ID   int64          `json:"id"`
+	}
+	var hello frame
+	if err := wsjson.Read(ctx, client, &hello); err != nil || hello.Type != "hello" {
+		t.Fatalf("socket greeting %+v (%v)", hello, err)
+	}
+	if err := wsjson.Write(ctx, client, map[string]any{"type": "subscribe", "data": map[string]any{"sessionId": owner, "ack": true}}); err != nil {
+		t.Fatal(err)
+	}
+	var ack frame
+	if err := wsjson.Read(ctx, client, &ack); err != nil || ack.Type != "subscribed" || ack.ID != 0 || ack.Data["sessionId"] != owner {
+		t.Fatalf("socket acknowledgement %+v (%v)", ack, err)
+	}
+	select {
+	case <-probe.ready:
+	default:
+		t.Fatal("socket acknowledged before registering its live queue")
+	}
+	created, err := m.events.Append(ctx, eventlog.TypeTaskCreated, map[string]string{"id": "own-task", "sessionId": owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delivered frame
+	if err := wsjson.Read(ctx, client, &delivered); err != nil || delivered.Type != eventlog.TypeTaskCreated || delivered.ID != created.ID || delivered.Data["id"] != "own-task" {
+		t.Fatalf("expected the first live task after acknowledgement, got %+v (%v)", delivered, err)
+	}
+}
+
 func TestIntegrationI95ConversationLiveUnreadHintRecoversFromUnreadableCursor(t *testing.T) {
 	m, mux := generationSite(t)
 	m.sessions.(*sessions.Module).SetUnreadSource(m)
 	owner := i95ChatSession(t, mux, "main", "Live read marker")
 	const unread = "session_unread"
-	probe := &i95LatestEventProbe{chatEvents: m.events, ready: make(chan struct{})}
+	probe := &i95LiveSubscriptionProbe{chatEvents: m.events, ready: make(chan struct{})}
 	m.events = probe
 	observed := &i95LogObserver{match: "判定会话未读失败", seen: make(chan struct{})}
 	m.log = slog.New(slog.NewTextHandler(observed, nil))
@@ -904,6 +987,7 @@ func TestIntegrationI95ConversationLiveUnreadHintRecoversFromUnreadableCursor(t 
 	if err := m.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	probe.armed.Store(true)
 	t.Cleanup(func() {
 		if err := m.Stop(context.Background()); err != nil {
 			t.Error(err)
@@ -949,16 +1033,29 @@ func TestIntegrationI95ConversationLiveUnreadHintRecoversFromUnreadableCursor(t 
 	}
 	awaitChatTest(t, observed.seen, "live message is persisted even when its unread marker cannot be computed")
 	i95ChatExec(t, m, "ALTER TABLE temporarily_unavailable_read_cursors RENAME TO session_read_cursors")
-	i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
-	if hint := read(unread); hint.Data["sessionId"] != owner {
+	positionOf := func(messageID string) map[string]any {
+		t.Helper()
+		var at, order int64
+		if err := m.store.QueryRow(t.Context(), "SELECT at, rowid FROM messages WHERE session_id=? AND id=?", owner, messageID).Scan(&at, &order); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"at": float64(at), "order": float64(order)}
+	}
+	_, second := i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
+	secondPosition := positionOf(second)
+	if hint := read(unread); hint.Data["sessionId"] != owner || !reflect.DeepEqual(hint.Data["position"], secondPosition) {
 		t.Fatal(hint)
 	}
-	fiveHTTP(t, mux, "POST", "/api/sessions/"+owner+"/read", nil, 200)
-	if readback := read(eventlog.TypeSessionRead); readback.Data["sessionId"] != owner {
+	readReceipt := fiveHTTP(t, mux, "POST", "/api/sessions/"+owner+"/read", nil, 200)
+	if !reflect.DeepEqual(readReceipt["position"], secondPosition) {
+		t.Fatalf("read acknowledgement must identify the consumed durable message: %v", readReceipt)
+	}
+	if readback := read(eventlog.TypeSessionRead); readback.Data["sessionId"] != owner ||
+		!reflect.DeepEqual(readback.Data["position"], secondPosition) {
 		t.Fatal(readback)
 	}
-	i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
-	if hint := read(unread); hint.Data["sessionId"] != owner {
+	_, third := i95ChatActionCard(t, mux, owner, fiveCardSchema(""))
+	if hint := read(unread); hint.Data["sessionId"] != owner || !reflect.DeepEqual(hint.Data["position"], positionOf(third)) {
 		t.Fatal(hint)
 	}
 	list := fiveHTTP(t, mux, "GET", "/api/sessions?q=Live+read+marker", nil, 200)

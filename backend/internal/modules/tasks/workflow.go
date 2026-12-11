@@ -232,12 +232,14 @@ func (m *Module) workflowTasks(ctx context.Context, workflowID string) ([]coreta
 	return out, nil
 }
 
+const workflowToolConfirmationSummary = "等待任务工具审批"
+
 func (m *Module) PauseWorkflow(ctx context.Context, id string) (coretask.Workflow, error) {
 	wf, err := m.GetWorkflow(ctx, id)
 	if err != nil {
 		return coretask.Workflow{}, err
 	}
-	if workflowTerminal(wf.Status) || wf.Status == workflowPaused {
+	if workflowTerminal(wf.Status) || wf.Status == workflowPaused && wf.Summary != workflowToolConfirmationSummary {
 		return wf, nil
 	}
 	if err := m.updateWorkflow(ctx, wf.ID, workflowPaused, ""); err != nil {
@@ -249,6 +251,14 @@ func (m *Module) PauseWorkflow(ctx context.Context, id string) (coretask.Workflo
 	m.reportWorkflowNotice(wf.ID, "工作流已暂停：运行中的任务会跑完，不再启动新任务。")
 	m.scheduleWaitingWorkflows(ctx, wf.ID)
 	return m.GetWorkflow(ctx, wf.ID)
+}
+
+func (m *Module) pauseWorkflowForToolConfirmation(ctx context.Context, task coretask.Task) {
+	if err := m.changeWorkflow(ctx, task.WorkflowID, workflowPaused, workflowToolConfirmationSummary, &task); err != nil {
+		return
+	}
+	m.reportWorkflowNotice(task.WorkflowID, "工作流等待工具审批，已启动的其它任务可以完成。")
+	m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
 }
 
 func (m *Module) ResumeWorkflow(ctx context.Context, id string) (coretask.Workflow, error) {
@@ -338,6 +348,10 @@ func (m *Module) closeWorkflow(ctx context.Context, observed coretask.Workflow, 
 }
 
 func (m *Module) updateWorkflow(ctx context.Context, id, status, summary string) error {
+	return m.changeWorkflow(ctx, id, status, summary, nil)
+}
+
+func (m *Module) changeWorkflow(ctx context.Context, id, status, summary string, waiting *coretask.Task) error {
 	if status == workflowPaused {
 		// A resumed scheduler may register a new timer for the same attempt.
 		// Finish parking and cancelling the old timers before that is possible.
@@ -351,9 +365,15 @@ func (m *Module) updateWorkflow(ctx context.Context, id, status, summary string)
 	var parked []queuedAttempt
 	now := time.Now().UnixMilli()
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE workflows SET status = ?, summary = ?, updated_at = ?
-			WHERE id = ? AND status NOT IN ('done','failed','cancelled','partial')`,
-			status, summary, now, id)
+		query := `UPDATE workflows SET status = ?, summary = ?, updated_at = ?
+			WHERE id = ? AND status NOT IN ('done','failed','cancelled','partial')`
+		args := []any{status, summary, now, id}
+		if waiting != nil {
+			query += ` AND status='running' AND EXISTS(
+				SELECT 1 FROM tasks WHERE id=? AND attempt=? AND workflow_id=workflows.id AND waiting_reason='confirmation')`
+			args = append(args, waiting.ID, waiting.Attempt)
+		}
+		result, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -524,7 +544,11 @@ func (m *Module) startReadyTasks(workflowID string) {
 		if previousStatus == coretask.StatusPending {
 			m.emit(context.Background(), eventlog.TypeTaskUpdated, m.taskEvent(context.Background(), task, "", ""))
 		}
-		m.startAttempt(task.ID, task.Attempt)
+		if len(task.DependsOn) > 0 {
+			m.startDependencyAttempt(task.ID, task.Attempt)
+		} else {
+			m.startAttempt(task.ID, task.Attempt)
+		}
 		started++
 	}
 	m.maybeFinishWorkflow(workflowID)

@@ -236,17 +236,20 @@ func (m *Module) handleViewRenderState(w http.ResponseWriter, r *http.Request) {
 			block, _ := raw.(map[string]any)
 			bindings = append(bindings, m.resolveViewBinding(r.Context(), sessionID, id, block))
 		}
-		var stable bool
-		err = m.store.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM view_pages WHERE id=? AND current_version=? AND status='active')
-			AND NOT EXISTS(SELECT 1 FROM events WHERE id>? AND type NOT IN (?,?,?,?,?)
-				AND COALESCE(NULLIF(json_extract(payload,'$.sessionId'),''),?)=?)`,
-			id, version, asOfSeq, eventlog.TypeViewRender, eventlog.TypeViewBindingFailed, eventlog.TypeViewBindingDenied,
-			eventlog.TypeViewRendererError, eventlog.TypeActionExecuted, sessionID, sessionID).Scan(&stable)
+		// Read all events within the snapshot window so a valid update cannot
+		// short-circuit before damaged data would be checked.
+		var currentVersion bool
+		var updates int
+		err = m.store.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM view_pages WHERE id=? AND current_version=? AND status='active'),
+			COUNT(*) FILTER (WHERE COALESCE(NULLIF(json_extract(payload,'$.sessionId'),''),?)=?)
+			FROM events WHERE id>? AND type NOT IN (?,?,?,?,?)`,
+			id, version, sessionID, sessionID, asOfSeq, eventlog.TypeViewRender, eventlog.TypeViewBindingFailed,
+			eventlog.TypeViewBindingDenied, eventlog.TypeViewRendererError, eventlog.TypeActionExecuted).Scan(&currentVersion, &updates)
 		if err != nil {
 			httpserver.WriteError(w, 500, "核对渲染版本失败")
 			return
 		}
-		if stable {
+		if currentVersion && updates == 0 {
 			httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "pageId": id, "sessionId": sessionID,
 				"version": version, "asOfSeq": asOfSeq, "bindings": bindings, "warnings": []string{}})
 			return

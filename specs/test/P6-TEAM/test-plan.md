@@ -1,12 +1,11 @@
 # P6 · 团队与智能体 测试计划
 
-状态：**active（2026-11-21 边界契约补充；用例 4 pass / 2 partial / 3 missing）** — 覆盖口径见 §1、§4；pass 只表示该用例的断言已执行，不表示 PRD 的 AC 全覆盖。
+状态：**已验收（2026-12-04；12/12 AC full）** — 每项 AC 均有独立真实浏览器场景与截图；Go / 前端单测和集成证据另列。
 > 产品域 spec：[`../../product/P6-TEAM/spec.md`](../../product/P6-TEAM/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
 
-<!-- EVIDENCE-SUMMARY-20261120 -->
-> **2026-11-20 证据汇总**：本域 9 个用例，**pass 4 / partial 0 / missing 5**；PRD 覆盖仍 **0 covered / 4 partial / 2 gap**。后端 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0；日志 `.tmp/backend-fulltest-20261120.jsonl`）；前端证据不适用于本域或未覆盖本域。
+> **2026-12-04 验收证据**：精确候选 `7900ecf` 的真实 Chrome 158 报告 12/12 `full`、28 张截图，结果已录入[十域验收记录](../ten-domain-acceptance.md)。关键路径包含两次独立非主会话建队及模板角色重载、真实对话创建及投影、触发器失败重试和实际交接、成员/外部读写隔离、两个成员任务并行终态和真实取消/权限拒绝，以及空态、离线恢复、375px 和键盘焦点。可按下方 runner 命令重跑 P6。
 >
-> **2026-11-21 补充**：新增 `TestP6TeamEmptyAndUnknownContract`（`backend/cmd/simo/contract_edges_test.go`），覆盖普通会话 `/api/sessions/main/team` 返回 `team:null` + 空成员、未知团队 404 `team_not_found`；E1、E2 由 missing 升为 partial。不覆盖前端空/错误态与权限，不升级 PRD covered。
+> **自动化回归**：后端 `TestIntegrationP6TeamRosterMembersIsolationTriggersAndBoardReload`、`TestIntegrationP6TeamTasksExecuteInParallelPersistProgressAndCancelByMemberScope`、`TestIntegrationP6TeamBatchPersistsReplaysAndScopesMemberTasks`、`TestIntegrationP6TeamBatchTransactionFailuresRollBack`、`TestIntegrationP6TeamBatchRejectsInvalidAssignmentsWithoutSideEffects` 及 `TestUnitP6TeamDispatchRejectsMissingScopeAndReturnsStorageErrors`；前端 `TeamHub.test.tsx`、`TeamHub.integration.test.tsx`。浏览器候选由独立 QA 构建，不把 fixture-only 测试计入用户流程。
 
 ## 1. 范围与证据口径
 
@@ -28,9 +27,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TEAM-001-01` 主路径通过；`AC-TEAM-001-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**pass** — 2026-11-20 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0；日志 `.tmp/backend-fulltest-20261120.jsonl`）中的 `TestM23TeamV0View`；直接覆盖主路径。未覆盖：无前端团队视图、成员列表分页与权限测试。PRD 覆盖仍 partial。
-- 实现状态：`partial`
+- 自动化层级：component / HTTP integration / real-browser E2E
+- 当前证据：**pass** — `TeamHub.test.tsx` 覆盖真实 roster、空态、加载失败和重试；浏览器 `AC-TEAM-001-01/02` 在精确候选 `7900ecf` full，通过真实 roster/model 读取、注入请求失败并恢复，截图 `p6-001` 至 `p6-003`。报告见本节顶部链接。
+- 实现状态：`implemented`
 
 <a id="tc-p6-002"></a>
 #### TC-P6-002 · PRD-TEAM-002 团队成员=子会话+负责人
@@ -42,9 +41,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TEAM-002-01` 主路径通过；`AC-TEAM-002-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**pass** — 2026-11-20 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0；日志 `.tmp/backend-fulltest-20261120.jsonl`）中的 `TestM24TeamV1InternalRouting`；直接覆盖主路径。未覆盖：无跨会话隔离/越权 E2E。PRD 覆盖仍 partial。
-- 实现状态：`partial`
+- 自动化层级：unit / integration / real-browser E2E
+- 当前证据：**pass** — `TestIntegrationP6TeamRosterMembersIsolationTriggersAndBoardReload`、`TestIntegrationI95TeamTemplateInheritanceAndOwnerRoundTrip` 覆盖负责人、成员子会话和重载；浏览器 `AC-TEAM-002-01/02` full，使用两次新建独立会话，核实 canonical agent IDs、不同子会话 ID、持久投影和主会话空隔离。
+- 实现状态：`implemented`
 
 <a id="tc-p6-003"></a>
 #### TC-P6-003 · PRD-TEAM-005 团队内部消息隔离
@@ -56,9 +55,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TEAM-005-01` 主路径通过；`AC-TEAM-005-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**pass** — 2026-11-20 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0；日志 `.tmp/backend-fulltest-20261120.jsonl`）中的 `TestM24TeamV1InternalRouting`、`TestM31TeamEventsBroadcastOnWS`、`TestTeamInternalEventTypesRegistered`；直接覆盖主路径。未覆盖：无前端广播消费、无重连/replay。PRD 覆盖仍 partial。
-- 实现状态：`partial`
+- 自动化层级：unit / integration / real-browser E2E
+- 当前证据：**pass** — `TestUnitSol95TeamMessageChecksMembershipAndBroadcastsOnlyOnce`、`TestIntegrationI95TeamDeliveryRechecksTargetAndClaimAtAdmission` 和 `TestIntegrationI95TeamDeliveryArchiveRefusalRecoveryAndPublicReadbacks` 覆盖成员授权、持久投递、拒绝和恢复；浏览器 `AC-TEAM-005-01/02` full，成员子会话读取成功，main/外部读写拒绝，刷新后只保留一条真实消息。
+- 实现状态：`implemented`
 
 <a id="tc-p6-004"></a>
 #### TC-P6-004 · PRD-TEAM-003 团队模板·角色·触发器
@@ -70,9 +69,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TEAM-003-01` 主路径通过；`AC-TEAM-003-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**pass** — 2026-11-20 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0；日志 `.tmp/backend-fulltest-20261120.jsonl`）中的 `TestM25TeamV2TemplateAndTrigger`；直接覆盖主路径。未覆盖：无前端模板管理、无真实触发器全链路。PRD 覆盖仍 partial。
-- 实现状态：`partial`
+- 自动化层级：component / HTTP integration / real-browser E2E
+- 当前证据：**pass** — `TeamHub.test.tsx`、`TeamHub.integration.test.tsx` 覆盖角色模板写入/应用和触发器请求；`TestIntegrationP6TeamRosterMembersIsolationTriggersAndBoardReload`、`TestIntegrationFixTeamTriggerConcurrentDeliveryCommitsOneTargetTurn` 覆盖持久化和并发幂等；浏览器 `AC-TEAM-003-01/02` full，包含两种成员选择、刷新重载、故障重试及真实 fired 状态。
+- 实现状态：`implemented`
 
 <a id="tc-p6-005"></a>
 #### TC-P6-005 · PRD-TEAM-004 团队只读投影与对话创建
@@ -84,9 +83,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TEAM-004-01` 主路径通过；`AC-TEAM-004-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**missing** — 无测试落点；成员 CRUD/隔离无测试。
-- 实现状态：`unimplemented`（unimplemented，不得当通过）
+- 自动化层级：HTTP integration / real-browser E2E
+- 当前证据：**pass** — `TestIntegrationP6TeamRosterMembersIsolationTriggersAndBoardReload` 验证持久团队投影；浏览器 `AC-TEAM-004-01/02` full，真实对话 POST 回执绑定精确新会话，读取已保存投影，并验证 offline 错误恢复、375px 无横溢和键盘焦点。
+- 实现状态：`implemented`
 
 <a id="tc-p6-006"></a>
 #### TC-P6-006 · PRD-TEAM-006 子代理并行与团队任务板
@@ -98,9 +97,9 @@
   2. 执行主路径并观察状态、数据与提示；
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-TEAM-006-01` 主路径通过；`AC-TEAM-006-02` 空/错误/边界有可见反馈；状态与关联数据一致。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**missing** — 无测试落点；团队投影/任务板缺少测试。
-- 实现状态：`unimplemented`（unimplemented，不得当通过）
+- 自动化层级：unit / integration / real-browser E2E
+- 当前证据：**pass** — `TestIntegrationP6TeamTasksExecuteInParallelPersistProgressAndCancelByMemberScope` 证明两个不同成员任务可并发进入执行并持久进度，验证取消和成员范围；`TestIntegrationP6TeamBatchPersistsReplaysAndScopesMemberTasks`、回滚/非法分派测试覆盖幂等与失败一致性；浏览器 `AC-TEAM-006-01/02` full，两个任务真实到达终态，权限拒绝可见并能重试真实取消。
+- 实现状态：`implemented`
 
 
 ### 2.x 域级边界用例
@@ -112,8 +111,8 @@
 - 前置：空数据与加载中状态 的隔离 fixture。
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：空态可见，加载不闪烁；加载结束进入正确状态；不展示假 0。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**partial** — 2026-11-21 `go test ./cmd/simo -run TestP6TeamEmptyAndUnknownContract` PASS（`backend/cmd/simo/contract_edges_test.go`）：普通会话无团队时返回 `ok:true`、`team:null`、`members:[]`，不展示假团队。未覆盖：前端空态渲染与加载闪烁，保持 partial。
+- 自动化层级：unit + real-browser E2E
+- 当前证据：**pass** — `TeamHub.test.tsx` 验证空 roster/空团队；浏览器 `AC-TEAM-006-02` 验证真实空任务板无虚构行，`AC-TEAM-002-02` 验证 main 返回空成员隔离投影。
 
 <a id="tc-p6-e2"></a>
 #### TC-P6-E2 · 错误/恢复
@@ -122,8 +121,8 @@
 - 前置：接口失败、超时或权限不足 的隔离 fixture。
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：错误提示可见，重试/返回可用；失败不写脏数据、不重复提交。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**partial** — 2026-11-21 `go test ./cmd/simo -run TestP6TeamEmptyAndUnknownContract` PASS：未知团队 `/api/teams/does-not-exist` 返回 404 + `ok:false` + `team_not_found`。未覆盖：前端错误提示/重试、成员 CRUD 失败、权限失败，保持 partial。
+- 自动化层级：component / real-browser E2E
+- 当前证据：**pass** — 浏览器注入 roster、团队板、消息、触发器写入及触发投递错误，验证可见错误/重试；`AC-TEAM-006-02` 另核验取消权限拒绝后真实取消恢复。截图列在候选报告中。
 
 <a id="tc-p6-e3"></a>
 #### TC-P6-E3 · 响应式/键盘/权限
@@ -132,8 +131,8 @@
 - 前置：375px、键盘与权限边界 的隔离 fixture。
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：无横向溢出；键盘可完成主路径；越权被默认拒绝。
-- 自动化层级：integration（API 级，未接线）
-- 当前证据：**missing** — 无测试落点；团队权限/375/键盘无测试。
+- 自动化层级：component / real-browser E2E
+- 当前证据：**pass** — 浏览器 `AC-TEAM-004-02` 证明 375px 无横向溢出、键盘焦点可见；`AC-TEAM-002-02`、`AC-TEAM-005-01/02` 与 `AC-TEAM-006-02` 覆盖外部投影/消息/取消拒绝。
 
 
 ## 3. 验收映射（A1–A8）
@@ -151,13 +150,12 @@
 
 ## 4. 未实现与缺口
 
-- **unimplemented**：`PRD-TEAM-004`、`PRD-TEAM-006`。
-- **用例级证据**：9 个用例 **pass 4 / partial 2 / missing 3**；pass 只表示该用例的断言已执行，不等于 PRD 覆盖。
-- **PRD 覆盖**：**0 covered / 4 partial / 2 gap**；本轮没有因局部证据升级任何 PRD 为 covered。
-- **未覆盖**：`TC-P6-005/006` 与 **E3** 仍 missing（E1/E2 已升 partial）；团队 UI、成员 CRUD、触发器执行、权限/375 无测试。
-- **证据命令/入口**：后端 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0；日志 `.tmp/backend-fulltest-20261120.jsonl`）；前端证据不适用于本域或未覆盖本域。
-- **限制**：本域 E2E/前端证据只覆盖既有 UI 路径；后端 223 PASS 只证明既有测试通过，不证明产品 AC 完成。Playwright Test 普通路径受沙箱限制，CI 未实跑。
-- **不得宣称**：在 AC 全量、权限/异常/真实数据补齐前，不能标记 `covered`，也不能对外说“测试通过”。
+- **unimplemented**：无。
+- **用例级证据**：9 个用例 **pass 9 / partial 0 / missing 0**；12 条 AC 真实浏览器 12/12 full。
+- **PRD 覆盖**：**6 covered / 0 partial / 0 gap**。
+- **未覆盖**：无本 spec 所列 AC 缺口；完整性以本页关联报告和所列自动化用例为准。
+- **证据命令/入口**：`cd backend && GOCACHE=/tmp/simo-p6-gocache go test ./internal/modules/chat -run '^(TestIntegrationP6Team|TestUnitP6TeamDispatch|TestIntegrationI95Team|TestIntegrationFixTeamTrigger)' -count=1`；任务服务与批量分派测试见各 PRD 条目。前端 `npm test -- --run src/components/TeamHub.test.tsx src/components/TeamHub.integration.test.tsx`、`npm run typecheck`。浏览器重跑：`node frontend/e2e/five/build.mjs <out>/build`，随后 `node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p6`；结果归档到[十域验收记录](../ten-domain-acceptance.md)。
+- **限制**：Chrome UI 流程使用 mock 模型；团队持久化、成员权限、触发投递和并行任务通过真实后端/SQLite 集成路径验证。Windows 与 Linux 独立运行结果由统一验收记录汇总；本页只列出实际通过的案例，不把单平台输出视为跨平台签收。
 
 ## 5. 执行后的回写
 

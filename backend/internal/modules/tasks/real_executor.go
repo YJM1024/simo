@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -13,6 +12,12 @@ import (
 	coretask "simo/internal/core/task"
 	"simo/internal/platform/clock"
 )
+
+type preparedTaskEvents interface {
+	AppendPrepared(context.Context, func(*sql.Tx) ([]eventlog.Entry, error)) ([]eventlog.Event, error)
+}
+
+var errTaskExecutionOwnershipLost = errors.New("任务执行 attempt 已不再拥有状态")
 
 // taskApprovalReleaser 是 chat 执行器的可选能力：任务确认后放行会话内等待中的审批。
 type taskApprovalReleaser interface {
@@ -24,10 +29,17 @@ type tracedTaskExecutor interface {
 	ExecuteTaskWithTrace(ctx context.Context, request coretask.ExecutionRequest, onAction func(tool, text string)) (coretask.ExecutionResult, error)
 }
 
-// runRealAttempt 是 M10.1 真实执行分支；Mock 模式不设置 executor，仍走 runAttempt 的 Mock 逻辑。
-func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
+// runRealAttemptWithDelay 是 M10.1 真实执行分支；Mock 模式不设置 executor，仍走 runAttempt 的 Mock 逻辑。
+func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt int, delay time.Duration) {
+	if delay <= 0 {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+	}
 	select {
-	case <-time.After(m.StartDelay):
+	case <-time.After(delay):
 	case <-ctx.Done():
 		return
 	}
@@ -37,15 +49,20 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 	}
 	executor, executorErr := m.resolveTaskExecutor(ctx, task)
 	ctx = context.WithValue(ctx, taskExecutorSelectionKey{}, taskExecutorSelection{task.ID, executor, executorErr})
-	if !m.beginTaskNotice(ctx, &task, 5) {
+	stepEvent, dispatchReady, startEventsWritten, dispatchErr := m.beginTaskDispatch(ctx, &task, 5)
+	if dispatchErr != nil {
+		if errors.Is(dispatchErr, errTaskDispatchStartReceipt) {
+			// Keep the original queued attempt recoverable. The transaction rolled
+			// back, so restart can retry the missing receipt before any model call.
+			m.log.Warn("写任务开始消息失败", "err", dispatchErr, "taskId", task.ID)
+			return
+		}
+		m.failTaskStartDispatch(ctx, &task, dispatchErr)
 		return
 	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
-	m.emitProgress(ctx, task)
-	m.insertTaskCheckpoint(task, "dispatch")
-	// 真实执行分支同时维护 task_steps：执行期间有且只有当前步是 running，
-	// 确认后续跑时复用原来的 running 步，不再新建。
-	m.startRunningStep(ctx, &task)
+	if !dispatchReady {
+		return
+	}
 
 	budget := m.budgetFor(task)
 	request := coretask.ExecutionRequest{
@@ -70,6 +87,10 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 	}
 	if artifacts, err := m.ListArtifacts(ctx, task.ID); err == nil {
 		request.Artifacts = artifacts
+	}
+	if !startEventsWritten && !m.emitTaskStartEvents(ctx, task, stepEvent) {
+		m.failTaskStartDispatch(ctx, &task, nil)
+		return
 	}
 
 	onAction := func(tool, text string) {
@@ -159,7 +180,7 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 		m.emitProgress(ctx, task)
 		if task.WorkflowID != "" {
 			m.publishWorkflowTaskReport(ctx, task, coretask.StatusBlocked, task.Summary, result.Report)
-			_, _ = m.PauseWorkflow(ctx, task.WorkflowID)
+			m.pauseWorkflowForToolConfirmation(ctx, task)
 		}
 		return
 	}
@@ -183,17 +204,23 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 		task.Steps[i].Status = "done"
 	}
 	task.UpdatedAt = clock.NowUnixMilli()
-	if !m.saveExecution(ctx, &task, 0, &result.Report, true) {
+	if task.WorkflowID == "" {
+		ctx = eventlog.WithSynchronousCommit(ctx)
+	}
+	if !m.saveExecutionWithQueueWake(ctx, &task, 0, &result.Report, true, false) {
 		return
 	}
-	if steps, err := m.loadSteps(ctx, task.ID); err == nil {
-		for _, step := range steps {
-			m.emitStepEvent(ctx, task, step)
-		}
-	}
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
-	m.emitProgress(ctx, task)
+	// Release dependencies after the durable completion receipt is published.
+	// Do this before scanning unrelated workflow queues or writing presentation
+	// fanout so those writes cannot hold the shared SQLite writer ahead of a
+	// dependency that is already eligible to execute.
 	m.notifyDependents(ctx, task.ID)
+	m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
+	if steps, err := m.loadSteps(ctx, task.ID); err == nil {
+		m.emitTaskCompletionTail(ctx, task, steps)
+	} else {
+		m.emitTaskCompletionTail(ctx, task, nil)
+	}
 	m.retriggerEach(ctx, task)
 	if task.WorkflowID != "" {
 		m.publishWorkflowTaskReport(ctx, task, coretask.StatusDone, task.Summary, result.Report)
@@ -201,73 +228,157 @@ func (m *Module) runRealAttempt(ctx context.Context, id string, attempt int) {
 	}
 }
 
+func (m *Module) failTaskStartDispatch(ctx context.Context, task *coretask.Task, cause error) {
+	if ctx.Err() != nil {
+		return
+	}
+	wasRunning := task.Status == coretask.StatusRunning
+	expectedUpdatedAt := task.UpdatedAt
+	task.Status, task.Outcome = coretask.StatusFailed, "failed"
+	task.FailReason = "任务启动状态未能持久化，执行未开始"
+	if errors.Is(cause, errTaskDispatchCheckpoint) {
+		task.FailReason = errTaskDispatchCheckpoint.Error() + "，任务未执行"
+	}
+	task.Summary = task.FailReason
+	task.FinishedAt = clock.NowUnixMilli()
+	task.UpdatedAt = task.FinishedAt
+	if !wasRunning {
+		// Dispatch failures before the running transition have no ownership receipt
+		// to pass through saveExecution's running-only CAS. Fail the same queued
+		// attempt explicitly, with a durable end receipt and replayable completion.
+		if err := m.failQueuedTaskStartDispatch(ctx, task, expectedUpdatedAt); err == nil {
+			return
+		}
+		return
+	}
+	if !m.saveExecution(ctx, task, 0, nil, true) {
+		return
+	}
+	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, *task, "", ""))
+	m.emitProgress(ctx, *task)
+	if task.WorkflowID != "" {
+		m.publishWorkflowTaskReport(ctx, *task, coretask.StatusFailed, task.Summary, "")
+		m.onWorkflowTaskFinished(*task)
+	}
+}
+
+func (m *Module) failQueuedTaskStartDispatch(ctx context.Context, task *coretask.Task, expectedUpdatedAt int64) error {
+	if task == nil || (task.Status != coretask.StatusFailed) {
+		return nil
+	}
+	// A start-write error leaves the database row queued. Capture that ownership
+	// and transition only the same attempt; a concurrent cancel/retry wins safely.
+	status, attempt, waiting, updatedAt, receipt := "", 0, "", int64(0), ""
+	notice := ""
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT status,attempt,waiting_reason,updated_at,report_message_id
+			FROM tasks WHERE id=?`, task.ID).Scan(&status, &attempt, &waiting, &updatedAt, &receipt); err != nil {
+			return err
+		}
+		if attempt != task.Attempt || (status != string(coretask.StatusQueued) && status != string(coretask.StatusPending)) ||
+			waiting != "" || updatedAt != expectedUpdatedAt || receipt != task.ReportMessageID {
+			return errTaskStartClaimLost
+		}
+		if err := saveTaskConvTx(ctx, tx, *task); err != nil {
+			return err
+		}
+		text, err := finishTaskNoticeTx(ctx, tx, task)
+		notice = text
+		return err
+	})
+	if err != nil {
+		if !errors.Is(err, errTaskStartClaimLost) {
+			m.log.Error("保存任务启动失败回执失败", "taskId", task.ID, "err", err)
+		}
+		return err
+	}
+	m.publishTaskCompletion(ctx, *task, notice)
+	m.emitProgress(ctx, *task)
+	if task.WorkflowID != "" {
+		m.publishWorkflowTaskReport(ctx, *task, coretask.StatusFailed, task.Summary, "")
+		m.onWorkflowTaskFinished(*task)
+	}
+	return nil
+}
+
 // saveExecution claims this transition in the writer transaction before any
 // report, artifact or dependent task is published. A late result from a cancelled
 // or superseded attempt cannot change the new owner's state.
 func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq int, report *string, final bool) bool {
+	return m.saveExecutionWithQueueWake(ctx, task, stepSeq, report, final, true)
+}
+
+func (m *Module) saveExecutionWithQueueWake(ctx context.Context, task *coretask.Task, stepSeq int, report *string, final, wakeQueues bool) bool {
 	saved := false
 	var notice string
-	var reportPath string
-	// After ownership is established, finish the short commit even if a cancellation
-	// arrives while the report is being written. Cancellation then sees the terminal row.
+	var finishArtifact func(bool)
+	atomicCompletionEvents := false
+	var err error
+	var preparedEvents preparedTaskEvents
+	if final && report != nil {
+		preparedEvents, _ = m.events.(preparedTaskEvents)
+		if preparedEvents != nil {
+			atomicCompletionEvents = true
+			// Completion payload construction runs inside AppendPrepared's writer
+			// transaction. Resolve the display executor before entering that
+			// transaction so legacy tasks with an empty executor ID do not query
+			// the sessions store while SQLite's single connection is held.
+			if selection, ok := ctx.Value(taskExecutorSelectionKey{}).(taskExecutorSelection); !ok || selection.taskID != task.ID {
+				executor, executorErr := m.resolveTaskExecutor(ctx, *task)
+				ctx = context.WithValue(ctx, taskExecutorSelectionKey{}, taskExecutorSelection{task.ID, executor, executorErr})
+			}
+		}
+	}
 	commitCtx := context.WithoutCancel(ctx)
-	err := m.store.Write(commitCtx, func(tx *sql.Tx) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var status, waiting string
-		var attempt int
-		err := tx.QueryRowContext(commitCtx, "SELECT status, attempt, waiting_reason FROM tasks WHERE id = ?", task.ID).Scan(&status, &attempt, &waiting)
-		if err != nil || attempt != task.Attempt || status != coretask.StatusRunning || waiting != "" {
-			return err
-		}
-		if stepSeq > 0 {
-			step := task.Steps[stepSeq-1]
-			// Older task rows and normalized steps can have different IDs. Their
-			// stable sequence identifies the same step in both representations.
-			if _, err := tx.ExecContext(commitCtx, `UPDATE task_steps SET status=?,
-				started_at=CASE WHEN ?='running' AND started_at=0 THEN ? ELSE started_at END,
-				finished_at=CASE WHEN ?='done' AND finished_at=0 THEN ? ELSE finished_at END
-				WHERE task_id=? AND seq=? AND status<>?`, step.Status, step.Status, task.UpdatedAt,
-				step.Status, task.UpdatedAt, task.ID, stepSeq, step.Status); err != nil {
-				return err
+	if preparedEvents != nil {
+		var committedEvents []eventlog.Event
+		committedEvents, err = preparedEvents.AppendPrepared(commitCtx, func(tx *sql.Tx) ([]eventlog.Entry, error) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
+			var owned bool
+			notice, finishArtifact, owned, err = m.persistExecutionTx(commitCtx, tx, task, stepSeq, report, final)
+			if err != nil {
+				return nil, err
+			}
+			if !owned {
+				return nil, errTaskExecutionOwnershipLost
+			}
+			return taskCompletionEntries(m, commitCtx, *task, notice), nil
+		})
+		saved = len(committedEvents) == 2
+		if finishArtifact != nil {
+			finishArtifact(saved)
 		}
-		if task.Status == coretask.StatusFailed {
-			if _, err := tx.ExecContext(commitCtx, `UPDATE task_steps SET status='failed',fail_reason=?,finished_at=?
-				WHERE task_id=? AND status='running'`, task.FailReason, task.FinishedAt, task.ID); err != nil {
-				return err
-			}
-			for i := range task.Steps {
-				if task.Steps[i].Status == "running" {
-					task.Steps[i].Status = "failed"
-					markPhase(task.Phases, task.Steps[i].PhaseID, "failed")
-				}
-			}
+		if err != nil && saved {
+			// AppendPrepared returns event rows when the transaction committed
+			// but its post-commit Flush failed. State and receipt are durable;
+			// Replay owns event delivery, so do not retry or execute the model.
+			m.log.Error("完成状态已持久化，但事件 Flush 失败", "taskId", task.ID, "err", err)
+			err = nil
 		}
-		if report != nil {
-			if _, err := tx.ExecContext(commitCtx, `UPDATE task_steps SET status='done',fail_reason='',finished_at=? WHERE task_id=? AND status!='done'`, task.FinishedAt, task.ID); err != nil {
-				return err
-			}
-			reportPath, err = m.writeArtifactReportTx(commitCtx, tx, *task, *report)
+	}
+	if !atomicCompletionEvents {
+		// After ownership is established, finish the short commit even if a cancellation
+		// arrives while the report is being written. Cancellation then sees the terminal row.
+		err = m.store.Write(commitCtx, func(tx *sql.Tx) error {
+			var owned bool
+			notice, finishArtifact, owned, err = m.persistExecutionTx(commitCtx, tx, task, stepSeq, report, final)
 			if err != nil {
 				return err
 			}
+			if !owned {
+				return nil
+			}
+			saved = owned
+			return nil
+		})
+		if finishArtifact != nil {
+			finishArtifact(err == nil && saved)
 		}
-		if err := saveTaskConvTx(commitCtx, tx, *task); err != nil {
-			return err
-		}
-		if final {
-			notice, err = finishTaskNoticeTx(commitCtx, tx, task)
-		}
-		saved = err == nil
-		return err
-	})
+	}
 	if err != nil {
-		if reportPath != "" {
-			_ = os.Remove(reportPath)
-		}
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !errors.Is(err, errTaskExecutionOwnershipLost) {
 			m.log.Error("保存任务执行状态失败", "taskId", task.ID, "err", err)
 			if report != nil {
 				// The model may already have performed external work. Leave the
@@ -293,18 +404,90 @@ func (m *Module) saveExecution(ctx context.Context, task *coretask.Task, stepSeq
 		}
 	}
 	if err == nil && saved {
-		m.publishTaskCompletion(commitCtx, *task, notice)
+		if !atomicCompletionEvents {
+			m.publishTaskCompletionMode(commitCtx, *task, notice, wakeQueues)
+		} else if wakeQueues {
+			m.scheduleWaitingWorkflows(commitCtx, task.WorkflowID)
+		}
 		return true
 	}
 	return false
 }
 
+func (m *Module) persistExecutionTx(ctx context.Context, tx *sql.Tx, task *coretask.Task, stepSeq int,
+	report *string, final bool) (string, func(bool), bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, false, err
+	}
+	var status, waiting string
+	var attempt int
+	if err := tx.QueryRowContext(ctx, "SELECT status, attempt, waiting_reason FROM tasks WHERE id = ?", task.ID).Scan(&status, &attempt, &waiting); err != nil {
+		return "", nil, false, err
+	}
+	if attempt != task.Attempt || status != coretask.StatusRunning || waiting != "" {
+		return "", nil, false, nil
+	}
+	if stepSeq > 0 {
+		step := task.Steps[stepSeq-1]
+		// Older task rows and normalized steps can have different IDs. Their
+		// stable sequence identifies the same step in both representations.
+		if _, err := tx.ExecContext(ctx, `UPDATE task_steps SET status=?,
+			started_at=CASE WHEN ?='running' AND started_at=0 THEN ? ELSE started_at END,
+			finished_at=CASE WHEN ?='done' AND finished_at=0 THEN ? ELSE finished_at END
+			WHERE task_id=? AND seq=? AND status<>?`, step.Status, step.Status, task.UpdatedAt,
+			step.Status, task.UpdatedAt, task.ID, stepSeq, step.Status); err != nil {
+			return "", nil, false, err
+		}
+	}
+	if task.Status == coretask.StatusFailed {
+		if _, err := tx.ExecContext(ctx, `UPDATE task_steps SET status='failed',fail_reason=?,finished_at=?
+			WHERE task_id=? AND status='running'`, task.FailReason, task.FinishedAt, task.ID); err != nil {
+			return "", nil, false, err
+		}
+		for i := range task.Steps {
+			if task.Steps[i].Status == "running" {
+				task.Steps[i].Status = "failed"
+				markPhase(task.Phases, task.Steps[i].PhaseID, "failed")
+			}
+		}
+	}
+	var finishArtifact func(bool)
+	if report != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE task_steps SET status='done',fail_reason='',finished_at=? WHERE task_id=? AND status!='done'`, task.FinishedAt, task.ID); err != nil {
+			return "", nil, false, err
+		}
+		var err error
+		finishArtifact, err = m.writeArtifactReportTx(ctx, tx, *task, *report)
+		if err != nil {
+			return "", finishArtifact, false, err
+		}
+	}
+	if err := saveTaskConvTx(ctx, tx, *task); err != nil {
+		return "", finishArtifact, false, err
+	}
+	var notice string
+	if final {
+		var err error
+		notice, err = finishTaskNoticeTx(ctx, tx, task)
+		if err != nil {
+			return "", finishArtifact, false, err
+		}
+	}
+	return notice, finishArtifact, true, nil
+}
+
 // startRunningStep 保证执行期间有且只有当前步是 running：已有 running 步（确认后续跑）
 // 保持不动，否则把第一个 pending 步置为 running。
 func (m *Module) startRunningStep(ctx context.Context, task *coretask.Task) {
+	if step := m.prepareRunningStep(ctx, task); step != nil {
+		m.emitStepEvent(ctx, *task, *step)
+	}
+}
+
+func (m *Module) prepareRunningStep(ctx context.Context, task *coretask.Task) *ConvStep {
 	steps, err := m.loadSteps(ctx, task.ID)
 	if err != nil {
-		return
+		return nil
 	}
 	current := -1
 	for i, step := range steps {
@@ -317,19 +500,21 @@ func (m *Module) startRunningStep(ctx context.Context, task *coretask.Task) {
 		}
 	}
 	if current < 0 {
-		return
+		return nil
 	}
 	step := &steps[current]
+	var event *ConvStep
 	if step.Status != "running" {
 		step.Status = "running"
 		step.StartedAt = clock.NowUnixMilli()
 		if err := m.saveSteps(ctx, task.ID, steps); err != nil {
-			return
+			return nil
 		}
 		if err := m.mirrorSteps(ctx, task.ID); err != nil {
-			return
+			return nil
 		}
-		m.emitStepEvent(ctx, *task, *step)
+		copy := *step
+		event = &copy
 	}
 	// Subsequent budget, confirmation and failure saves use this same snapshot.
 	for i := range task.Steps {
@@ -339,6 +524,7 @@ func (m *Module) startRunningStep(ctx context.Context, task *coretask.Task) {
 			break
 		}
 	}
+	return event
 }
 
 // recordToolAction 把成功的工具调用写进当前 running 步的 action 轨迹。

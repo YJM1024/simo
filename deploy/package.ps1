@@ -94,7 +94,7 @@ if (-not $SkipBuild) {
   Write-Step "building simo.exe from source ..."
   Push-Location (Join-Path $repo 'backend')
   try {
-    $ldflags = '-s -w'
+    $ldflags = "-s -w -X simo/internal/platform/system.Version=$Version"
     $goArgs = @('build', '-trimpath', '-buildvcs=false', '-ldflags', $ldflags, '-o', $exeDst, './cmd/simo')
     if (Test-Path $goPs1) { & $goPs1 @goArgs } elseif (Test-Path $goBin) { & $goBin @goArgs } else { & 'go' @goArgs }
     if ($LASTEXITCODE -ne 0) { Fail "go build failed (exit $LASTEXITCODE)" }
@@ -161,14 +161,15 @@ Set-Content -Path (Join-Path $stage 'README.md') -Value $readme -Encoding UTF8
 
 $startCmd = @"
 @echo off
-rem Simo portable launcher (double-click). Starts in mock mode so it works without an API key.
+rem Simo portable launcher (double-click). Reads the saved model preference.
 cd /d "%~dp0"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0start.ps1" -Model mock %*
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0start.ps1" %*
 "@
 Set-Content -Path (Join-Path $stage 'start.cmd') -Value $startCmd -Encoding ASCII
 
 $configExample = @'
 {
+  "modelMode": "mock",
   "provider": "deepseek",
   "baseURL": "https://api.deepseek.com",
   "model": "deepseek-flash",

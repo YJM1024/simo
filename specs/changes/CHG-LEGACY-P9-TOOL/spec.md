@@ -1,5 +1,23 @@
 # SPEC · CHG-LEGACY-P9-TOOL
 
+> 历史基线（2026-11-20）：本文关于 MCP/Skills/能力目录/CLI 白名单的未实现结论仅适用于当日。当前 PRD/AC 状态与未覆盖边界见 [P9 产品规格](../../product/P9-TOOL/spec.md)、[P9 测试计划](../../test/P9-TOOL/test-plan.md) 和 [十域验收索引](../../../docs/product/TRACEABILITY.md)。
+
+## 2026-12-04 当前交付覆盖
+
+本包下面原始内容保留 2026-11-20 的历史归档事实，不再表示当前实现状态。当前实现状态为 7/7 PRD implemented；P9 独立 Chrome 验收为 14/14 AC full。实现与追溯分开核对：每个 PRD 均对应产品 spec、当前 CHANGE、前端/后端契约、适用 COMP、任务卡；test-plan 和执行证据独立列出。
+
+| 当前 PRD | 当前 AC | 当前实现落点 | 当前 TEST/执行结果 |
+|---|---|---|---|
+| `PRD-TOOL-001` | `AC-TOOL-001-01/02` | `frontend/src/components/SystemConsole.tsx` · `ToolsCapabilities`; `backend/internal/modules/chat/{capabilities.go,capabilities_http.go,approval.go,tools.go}` | `TC-P9-001`; `p9.mjs`; 2/2 full |
+| `PRD-TOOL-002` | `AC-TOOL-002-01/02` | `ToolsCapabilities` + `SettingsAndSystem`; permissions/approval API | `TC-P9-002`; `p9.mjs`; 2/2 full |
+| `PRD-TOOL-003` | `AC-TOOL-003-01/02` | `ToolsCapabilities`; capability catalog / Skill discovery | `TC-P9-003`; `p9.mjs`; 2/2 full |
+| `PRD-TOOL-004` | `AC-TOOL-004-01/02` | `ToolsCapabilities`; `capabilities_mcp.go`, `capabilities_mcp_http.go` | `TC-P9-005`; `p9.mjs`; 2/2 full |
+| `PRD-TOOL-005` | `AC-TOOL-005-01/02` | `ToolsCapabilities`; `capabilities_cli.go` | `TC-P9-004`; `p9.mjs`; 2/2 full |
+| `PRD-TOOL-006` | `AC-TOOL-006-01/02` | `ToolsCapabilities`; `tools.go` web execution and approval | `TC-P9-006`; `p9.mjs`; 2/2 full |
+| `PRD-TOOL-007` | `AC-TOOL-007-01/02` | `ToolsCapabilities`; `capabilities.go`, `capabilities_http.go` | `TC-P9-007`; `p9.mjs`; 2/2 full |
+
+Current component contract: [`COMP-system-console`](../../COMP-system-console/spec.md). Current independent evidence: [`p9-runtime-header-refresh.k8B0P9`](../../../../验收记录/司墨后五域-20261203/qa/p9-runtime-header-refresh.k8B0P9/browser/p9/report.json), QA candidate `ec2a429f2d6375a556831676b1521904ec9b054f`, which applies the P9 runner content from shared source `1a8c67c2fab14108fa708358ed0d0d02a5739f9c` to its isolated base. Final Windows freeze result remains QA-owned and will be appended after confirmation.
+
 Covers: AC-P9-01、AC-P9-02、AC-P9-03、AC-P9-04、AC-P9-05、AC-P9-06、AC-P9-07（本包 §3 的两段式历史 AC 编号，早于三段式命名规范）
 
 Implements: PRD-TOOL-001, PRD-TOOL-002, PRD-TOOL-003, PRD-TOOL-004, PRD-TOOL-005, PRD-TOOL-006, PRD-TOOL-007
@@ -93,16 +111,18 @@ Change：CHG-LEGACY-P9-TOOL
 依赖：无新增外部依赖；证据来自本包 `test-plan.md` 与 `evidence.md` 引用的既有报告。
 - 风险：历史证据为引用而非本轮重跑，未验证项按 `missing` 记，不据此宣称通过。
 
-## 8. 功能点覆盖
+## 8. 当前 PRD-AC-E2E 映射（2026-12-04）
 
-覆盖范围：`PRD-TOOL-001`、`PRD-TOOL-002`、`PRD-TOOL-003`、`PRD-TOOL-004`、`PRD-TOOL-005`、`PRD-TOOL-006`、`PRD-TOOL-007`
+本表是当前执行映射；上文 §2–§6 的 `R1..R7`、`AC-P9-01..07` 和历史“partial/unimplemented”只表达 2026-11-20 归档时的后端边界。
 
-| 功能点ID | 状态 | 覆盖它的 AC | 备注 |
+| PRD | 当前状态 | 当前 AC | E2E / 结果 |
 |---|---|---|---|
-| `PRD-TOOL-001` | partial | `AC-TOOL-001-01` | 工具注册与列表已有，权限与启用开关 AC 未全过 |
-| `PRD-TOOL-002` | partial | `AC-TOOL-002-01` | 工具调用与结果渲染已有，超时、取消与错误 AC 未验收 |
-| `PRD-TOOL-003` | out | — | 未实现：没有工具市场、安装与版本管理 |
-| `PRD-TOOL-004` | out | — | 未实现：没有自定义工具定义与调试入口 |
-| `PRD-TOOL-005` | partial | `AC-TOOL-005-01` | 内置工具与模型绑定已有，参数校验与失败提示 AC 未验收 |
-| `PRD-TOOL-006` | partial | `AC-TOOL-006-01` | 工具审计与日志表存在，查询与导出 AC 未验收 |
-| `PRD-TOOL-007` | out | — | 未实现：没有工具评测与对比 |
+| `PRD-TOOL-001` | implemented | `AC-TOOL-001-01/02` | `p9.mjs`; 2/2 full；001-02 覆盖空、loading、500/403、真实权限拒绝、重试和唯一回执/审计 |
+| `PRD-TOOL-002` | implemented | `AC-TOOL-002-01/02` | `p9.mjs`; 2/2 full |
+| `PRD-TOOL-003` | implemented | `AC-TOOL-003-01/02` | `p9.mjs`; 2/2 full |
+| `PRD-TOOL-004` | implemented | `AC-TOOL-004-01/02` | `p9.mjs`; 2/2 full |
+| `PRD-TOOL-005` | implemented | `AC-TOOL-005-01/02` | `p9.mjs`; 2/2 full |
+| `PRD-TOOL-006` | implemented | `AC-TOOL-006-01/02` | `p9.mjs`; 2/2 full |
+| `PRD-TOOL-007` | implemented | `AC-TOOL-007-01/02` | `p9.mjs`; 2/2 full |
+
+实现统计 7/7 implemented；执行统计 14/14 full。产物齐备度单独见产品 spec §8，最终跨平台追溯由 QA 固定后在公共追溯矩阵回填。

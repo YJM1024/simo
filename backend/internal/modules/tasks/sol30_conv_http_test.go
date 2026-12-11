@@ -153,7 +153,6 @@ func sol30ExpectConvActionDetail(u *taskUnit, task coretask.Task) {
 func TestUnitSessionTaskCancelReturnsEmptyListForTerminalTask(t *testing.T) {
 	u := taskUnitFixture(t)
 	done := unitTaskRow("work", coretask.StatusDone)
-	sol30ExpectConvActionDetail(u, done)
 	u.readTask(done)
 	got := sol30HTTP[sol30TaskResponse](t, u.Module, "POST", "/api/sessions/owner/tasks/work/cancel", "", 200)
 	if !got.OK || got.Changed || got.Cancelled == nil || len(got.Cancelled) != 0 ||
@@ -165,7 +164,6 @@ func TestUnitSessionTaskCancelReturnsEmptyListForTerminalTask(t *testing.T) {
 
 func TestUnitSessionTaskCancelRejectsUnsupportedScope(t *testing.T) {
 	u := taskUnitFixture(t)
-	sol30ExpectConvActionDetail(u, unitTaskRow("work", coretask.StatusRunning))
 	got := sol30HTTP[sol30TaskResponse](t, u.Module, "POST", "/api/sessions/owner/tasks/work/cancel?scope=other", "", 400)
 	if got.OK || got.Code != "invalid_argument" || got.Changed || got.Task != nil {
 		t.Fatalf("invalid scope = %+v", got)

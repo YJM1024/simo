@@ -53,3 +53,14 @@
 | T5 | 验收交接 | product → 验收 Agent | 本包七件套与已有证据 | 无 | 验收 Agent 独立核对 PRD/测试/链接/状态；实现者不自签产品完成。 | 交接消息 + 本包文件清单 | pending（等待独立验收） | 验收 Agent | 不改实现、不删文件、不编造证据 |
 
 > 本表由既有 T1–T5 任务卡转录，字段与卡片正文一致；原卡片保留在上文，供逐条核对。
+
+<a id="p10-current-tasks"></a>
+## 2026-12-04 当前任务映射补充（回溯登记，不伪造历史卡片时间）
+
+| 卡 | 范围 | 实际交付/证据 |
+|---|---|---|
+| P10-T6 数据契约核验 | METRIC-001..005：`metrics.go` / `metrics_turn.go` / `stats.go` 与 FE-008 页面 | `backend.md`、`frontend.md`、当前域 plan TC-P10-001..005 |
+| P10-T7 导出/对比/告警 | METRIC-006：CSV 客户端导出、对照 range 查询、告警 metric/threshold 本地持久化；错误/403 时禁导出 | `frontend.md`；`MetricsDashboard` / `Sol90MetricsDashboard.test.tsx`；TC-P10-006 / p10.mjs |
+| P10-T8 独立浏览器回归 | METRIC-001..006 共 12 条 AC 的真实样本、空错权、键盘/窄屏与导出/阈值行为 | [`specs/test/ten-domain-acceptance.md`](../../test/ten-domain-acceptance.md)，逐条见 `specs/test/P10-METRIC/test-plan.md` |
+
+这些卡片是 2026-12-04 对现有任务/实现事实的追溯映射，不声称对应日期曾有单独审批或执行签字。

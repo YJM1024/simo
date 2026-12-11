@@ -1,6 +1,8 @@
 package tasks
 
 import (
+	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"slices"
@@ -11,6 +13,148 @@ import (
 	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
 )
+
+type dependencyWakeEventFailure struct{}
+
+func (dependencyWakeEventFailure) Append(context.Context, string, any) (eventlog.Event, error) {
+	return eventlog.Event{}, errors.New("event append failed")
+}
+
+func (dependencyWakeEventFailure) AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error) {
+	return nil, errors.New("atomic event transaction failed")
+}
+
+func TestUnitDependencyWakeDoesNotDispatchWhenAtomicEventWriteFails(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = dependencyWakeEventFailure{}
+	task := unitTaskRow("dependent", "pending")
+	task.WaitingReason, task.Attempt = WaitingDependency, 2
+	u.triggerConvAttempt(u.ctx, task, false, 1, []string{"status", "waitingReason", "triggerCount"})
+
+	u.mu.Lock()
+	active := u.active[task.ID]
+	u.mu.Unlock()
+	if active != nil {
+		t.Fatalf("dependency work started after its atomic state/event write failed: %+v", active)
+	}
+}
+
+func TestUnitCompletedStepsUseOneOrderedDurableEventBatch(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded}
+	task := unitTaskRow("task-1", "done")
+	steps := []ConvStep{
+		{ID: "step-1", Seq: 1, Title: "先一步", Status: "done", Summary: "one", FinishedAt: 101},
+		{ID: "step-2", Seq: 2, Title: "后一步", Status: "done", Summary: "two", FinishedAt: 102},
+		{ID: "step-3", Seq: 3, Title: "最后一步", Status: "done", Summary: "three", FinishedAt: 103},
+	}
+	u.mock.ExpectBegin()
+	u.mock.ExpectCommit()
+	u.emitStepEvents(u.ctx, task, steps)
+
+	if len(u.recorded.items) != len(steps) {
+		t.Fatalf("batched event count=%d, want %d: %+v", len(u.recorded.items), len(steps), u.recorded.items)
+	}
+	for i, step := range steps {
+		event := u.recorded.items[i]
+		if event.kind != eventlog.TypeTaskStep || event.payload["taskId"] != task.ID ||
+			event.payload["attempt"] != task.Attempt ||
+			event.payload["stepId"] != step.ID || event.payload["seq"] != step.Seq ||
+			event.payload["title"] != step.Title || event.payload["status"] != "done" ||
+			event.payload["summary"] != step.Summary || event.payload["finishedAt"] != step.FinishedAt {
+			t.Fatalf("event %d lost step order or fields: %+v, step=%+v", i, event, step)
+		}
+	}
+	if err := u.mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnitCompletedStepBatchFailureFallsBackToCompleteOrderedEvents(t *testing.T) {
+	u := taskUnitFixture(t)
+	batchErr := errors.New("event transaction unavailable")
+	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded, failure: batchErr}
+	task := unitTaskRow("task-1", "done")
+	steps := []ConvStep{{ID: "step-1", Seq: 1, Status: "done"}, {ID: "step-2", Seq: 2, Status: "done"}}
+	u.emitStepEvents(u.ctx, task, steps)
+	if len(u.recorded.items) != len(steps) {
+		t.Fatalf("transient atomic failure did not recover every step event: %+v", u.recorded.items)
+	}
+	for i, step := range steps {
+		if u.recorded.items[i].kind != eventlog.TypeTaskStep || u.recorded.items[i].payload["stepId"] != step.ID {
+			t.Fatalf("fallback changed event order or identity: %+v", u.recorded.items)
+		}
+	}
+}
+
+func TestUnitCompletedStepBatchAndFallbackFailureEmitsNoPartialEvents(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = dependencyWakeEventFailure{}
+	task := unitTaskRow("task-1", "done")
+	steps := []ConvStep{{ID: "step-1", Seq: 1, Status: "done"}, {ID: "step-2", Seq: 2, Status: "done"}}
+	u.emitStepEvents(u.ctx, task, steps)
+	if len(u.recorded.items) != 0 {
+		t.Fatalf("failed batch and individual writes published partial events: %+v", u.recorded.items)
+	}
+}
+
+func TestUnitBatchedDependencyWakePersistsQueuedReleaseAndRejectsDuplicate(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded}
+	u.cancel()
+	observed := unitTaskRow("dependent", "pending")
+	observed.Attempt, observed.WaitingReason = 2, WaitingDependency
+	u.mock.ExpectBegin()
+	u.readTask(observed)
+	u.expectTaskSave(map[string]driver.Value{
+		"id": observed.ID, "attempt": observed.Attempt, "status": "queued",
+		"trigger_count": observed.TriggerCount + 1, "waiting_reason": "", "waiting_since": int64(0),
+	}).WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectCommit()
+	queued := observed
+	queued.Status, queued.WaitingReason = "queued", ""
+	queued.TriggerCount++
+	queued.UpdatedAt++
+	u.mock.ExpectBegin()
+	u.readTask(queued)
+	u.mock.ExpectRollback()
+
+	changed := []string{"status", "waitingReason", "triggerCount"}
+	u.triggerConvAttempt(u.ctx, observed, false, 1, changed)
+	u.triggerConvAttempt(u.ctx, observed, false, 1, changed)
+	u.wg.Wait()
+	if len(u.recorded.items) != 1 || u.recorded.items[0].kind != eventlog.TypeTaskUpdated ||
+		u.recorded.items[0].payload["status"] != "queued" || u.recorded.items[0].payload["triggerCount"] != 1 {
+		t.Fatalf("atomic dependency release did not persist one queued transition: %+v", u.recorded.items)
+	}
+}
+
+func TestUnitBatchedEachWakeResetsOnlyTheNextAttempt(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.events = &unitBatchTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded}
+	u.cancel()
+	observed := unitTaskRow("each", "done")
+	observed.Attempt, observed.TriggerCount, observed.EndMessageID = 2, 1, "receipt"
+	observed.Progress = 100
+	u.mock.ExpectBegin()
+	u.readTask(observed)
+	u.mock.ExpectExec("UPDATE task_steps SET status='pending'").WithArgs(observed.ID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.expectTaskSave(map[string]driver.Value{
+		"id": observed.ID, "attempt": observed.Attempt + 1, "status": "queued",
+		"trigger_count": observed.TriggerCount + 1, "waiting_reason": "", "progress": 0,
+		"report_message_id": "", "end_message_id": "", "started_at": int64(0), "finished_at": int64(0),
+	}).WillReturnResult(sqlmock.NewResult(0, 1))
+	u.mock.ExpectCommit()
+
+	u.triggerConvAttempt(u.ctx, observed, true, 1, []string{"status", "attempt", "triggerCount"})
+	u.wg.Wait()
+	if len(u.recorded.items) != 1 || u.recorded.items[0].kind != eventlog.TypeTaskUpdated ||
+		u.recorded.items[0].payload["status"] != "queued" || u.recorded.items[0].payload["attempt"] != 3 ||
+		u.recorded.items[0].payload["triggerCount"] != 2 {
+		t.Fatalf("each wake did not reset exactly one queued attempt: %+v", u.recorded.items)
+	}
+}
 
 func TestUnitTaskRetryOwnershipAndRollback(t *testing.T) {
 	for _, scenario := range []string{"failed", "cancelled", "interrupted", "running", "done", "older attempt", "step reset fails", "write fails"} {
@@ -224,7 +368,7 @@ func TestUnitTaskDependencyJoinsRespectEachReceiptAndWaitingReason(t *testing.T)
 			if c.start {
 				u.mock.ExpectBegin()
 				u.readTask(task)
-				fields := map[string]driver.Value{"id": task.ID, "attempt": task.Attempt, "status": task.Status, "trigger_count": c.count + 1, "waiting_reason": "", "progress": 33}
+				fields := map[string]driver.Value{"id": task.ID, "attempt": task.Attempt, "status": "queued", "trigger_count": c.count + 1, "waiting_reason": "", "progress": 33}
 				if c.reset {
 					fields["attempt"] = task.Attempt + 1
 					fields["status"] = "queued"

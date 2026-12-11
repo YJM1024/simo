@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { verifyDeniedOrigin } from './denied-origin.mjs'
 
 // Fresh SIMO_HOME and the executable's normal mock-model mode. Chrome's network
-// settings change latency/availability only. No response bodies or app state are injected.
-export async function run({ page, context, check, snapshot }) {
+// settings change latency/availability. Permission checks forward the actual operator-gate response.
+export async function run({ page, context, baseURL, check, snapshot }) {
   const nav = page.getByRole('navigation', { name: '页面' })
   const work = () => nav.getByRole('button', {name:'工作台', exact:true}).click()
   const chat = () => nav.getByRole('button', {name:'对话', exact:true}).click()
@@ -38,20 +39,20 @@ export async function run({ page, context, check, snapshot }) {
   }
   const cases = [
     { code:'001', pending:bench.getByText('统计加载中…',{exact:true}), empty:emptyTrend,
-      failed:failedStats, title:'返回对话时保持原会话' },
+      failed:failedStats, denied:'/api/stats', title:'返回对话时保持原会话' },
     { code:'002', pending:metrics.getByText('指标加载中…',{exact:true}), empty:emptyMetrics,
-      failed:metrics.getByText('指标加载失败',{exact:true}).locator('..'), title:'真实零消息与未加载区分' },
+      failed:metrics.getByRole('alert').filter({hasText:/指标暂不可用|网络连接失败|没有查看指标的权限/}), denied:'/api/metrics', title:'真实零消息与未加载区分' },
     { code:'003', pending:bench.getByText('统计加载中…',{exact:true}), empty:emptyTrend,
-      failed:failedStats, title:'空库趋势与状态提示互斥' },
+      failed:failedStats, denied:'/api/stats', title:'空库趋势与状态提示互斥' },
     { code:'004', pending:deliveries.getByText('交付物加载中…',{exact:true}), empty:emptyDeliveries,
-      failed:deliveries.getByRole('alert'), title:'无交付物时可回对话' },
+      failed:deliveries.getByRole('alert'), denied:'/api/deliverables', title:'无交付物时可回对话' },
     { code:'005', pending:views.getByText('视图列表加载中…',{exact:true}), empty:emptyViews,
-      failed:views.getByRole('alert'), title:'当前会话视图列表零项' }
+      failed:views.getByRole('alert'), denied:'/api/views', title:'当前会话视图列表零项' }
   ]
   try {
     for (const item of cases) {
-      await check({id:'AC-WORK-'+item.code+'-02', scope:'partial',
-        title:item.title+'，慢网、离线与恢复后无重复和错误残留', run:async()=>{
+      await check({id:'AC-WORK-'+item.code+'-02', scope:'full',
+        title:item.title+'，慢网、离线、拒绝访问与恢复后无重复和错误残留', run:async()=>{
           await chat()
           const initialSession = await rows()
           try {
@@ -72,15 +73,30 @@ export async function run({ page, context, check, snapshot }) {
           if (item.code==='005') assert.equal(await views.getByRole('group',{name:'会话视图'}).count(),0)
           const emptyEvidence=await snapshotAt(item.empty,'真实空库-'+item.code)
           await chat()
+          let offlineMessage
           try {
             await context.setOffline(true)
             await work()
             await item.failed.waitFor()
             assert.equal(await item.empty.count(),0)
-            const errorMessage = await item.failed.innerText()
-            assert(errorMessage.trim())
+            offlineMessage = await item.failed.innerText()
+            assert(offlineMessage.trim())
             await snapshotAt(item.failed,'断网错误-'+item.code)
           } finally { await context.setOffline(false) }
+          await item.failed.getByRole('button',{name:/重试/}).click()
+          await item.empty.waitFor()
+          assert.equal(await item.failed.count(),0)
+          assert.equal(await item.empty.count(),1)
+          await chat()
+          let deniedMessage
+          const denial=await verifyDeniedOrigin(page,item.denied,work,async()=>{
+            await item.failed.waitFor()
+            deniedMessage = await item.failed.innerText()
+            assert.equal(await item.empty.count(),0)
+            await snapshotAt(item.failed,'权限拒绝-'+item.code)
+            assert.notEqual(deniedMessage,offlineMessage,'浏览器必须区分没有权限和没有连接')
+            assert.match(deniedMessage,/403|权限|仅允许/)
+          })
           await item.failed.getByRole('button',{name:/重试/}).click()
           await item.empty.waitFor()
           assert.equal(await item.failed.count(),0)
@@ -89,8 +105,7 @@ export async function run({ page, context, check, snapshot }) {
           else await chat()
           await page.getByRole('textbox',{name:'消息输入框'}).waitFor()
           assert.equal(await rows(),initialSession)
-          return {session:initialSession,loading:true,empty:emptyEvidence,failed:true,recovered:true,
-            missing:'该只读入口在本机单用户配置没有独立的拒绝访问入口。'}
+          return {session:initialSession,loading:true,empty:emptyEvidence,offlineMessage,deniedMessage,denial,recovered:true}
         }
       })
     }
@@ -130,7 +145,14 @@ export async function run({ page, context, check, snapshot }) {
     await form.getByLabel('选项（以逗号分隔）').fill('继续,稍后')
     await form.getByRole('button',{name:'保存视图'}).click()
     const detail=views.getByRole('region',{name:'视图内容'})
-    await detail.getByRole('heading',{name:viewTitle,exact:true}).waitFor()
+    const created=detail.getByRole('heading',{name:viewTitle,exact:true})
+    const tryAgain=views.getByRole('button',{name:'重试视图',exact:true})
+    await created.or(tryAgain).first().waitFor()
+    if (await tryAgain.isVisible()) {
+      await snapshotAt(tryAgain,'保存后重新读取可见的重试入口')
+      await tryAgain.click()
+    }
+    await created.waitFor({timeout:15000})
     await detail.getByText('版本 1',{exact:true}).waitFor()
     assert.equal(await views.getByRole('button',{name:viewTitle,exact:true}).count(),1)
     await chat()
@@ -180,11 +202,17 @@ export async function run({ page, context, check, snapshot }) {
     const ids=await visibleMessageIds()
     const title=await selected.locator('.session-title').innerText()
     await work()
-    await chart.waitFor()
-    const buckets=await chart.locator('.bar').evaluateAll(nodes=>nodes.map(node=>({
+    const stats=await page.request.get(baseURL+'/api/stats?metric=messages&granularity=day')
+    assert.equal(stats.status(),200)
+    const expected=(await stats.json()).buckets.slice(-10).map(bucket=>({date:bucket.label,messages:bucket.messages}))
+    assert(expected.length>0)
+    assert.equal(expected.reduce((total,bucket)=>total+bucket.messages,0),ids.length)
+    await chart.locator('.bar').last().waitFor()
+    const buckets=await chart.evaluate(element=>[...element.querySelectorAll('.bar')].map(node=>({
       date:node.title.split(' · ')[0], messages:Number(node.title.split(' · ')[1]),
       height:parseFloat(node.querySelector('i').style.height)
     })))
+    assert.deepEqual(buckets.map(({date,messages})=>({date,messages})),expected)
     assert.equal(new Set(buckets.map(b=>b.date)).size,buckets.length)
     assert.equal(buckets.reduce((n,b)=>n+b.messages,0),ids.length)
     assert(buckets.some(b=>b.messages===0 && b.height===0))

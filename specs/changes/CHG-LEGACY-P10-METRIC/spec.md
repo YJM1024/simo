@@ -105,3 +105,19 @@ Change：CHG-LEGACY-P10-METRIC
 | `PRD-METRIC-004` | in | `AC-METRIC-004-01`、`AC-METRIC-004-02` | 7/30 天窗口与 partial 标记 |
 | `PRD-METRIC-005` | in | `AC-METRIC-005-01`、`AC-METRIC-005-02` | 明细表与口径说明 |
 | `PRD-METRIC-006` | out | — | 未实现：导出、对比与告警没有入口和 API，归 P10 后续变更 |
+
+<a id="p10-current-prd-ac"></a>
+## 2026-12-04 当前 PRD/AC 核验补充
+
+旧 §3/§6 的 AC-P10-01..04 与 PRD 状态是 2026-11-20 归档值。当前三段式产品 AC 与交付映射如下；详细测试定义见 `specs/product/P10-METRIC/spec.md` 和当前域 test-plan。
+
+| PRD | 当前 AC | 代码/契约落点 | 用例 | 当前结果 |
+|---|---|---|---|---|
+| METRIC-001 | AC-METRIC-001-01/02 | `metrics.go`、`metrics_turn.go`、`library.tsx:MetricsDashboard`、FE-008 | TC-P10-001; p10.mjs | 2/2 full |
+| METRIC-002 | AC-METRIC-002-01/02 | 任务聚合 `metrics.go`、MetricsDashboard；FE-008 | TC-P10-002; p10.mjs | 2/2 full，真实任务分子/分母 |
+| METRIC-003 | AC-METRIC-003-01/02 | `metrics_turn.go`、MetricsDashboard；FE-008 | TC-P10-003; p10.mjs | 2/2 full，真实延迟样本 |
+| METRIC-004 | AC-METRIC-004-01/02 | metrics range/tz contract、MetricsDashboard；FE-008 | TC-P10-004; p10.mjs | 2/2 full，7/30 日/时区/partial |
+| METRIC-005 | AC-METRIC-005-01/02 | metrics detail tables、MetricsDashboard；FE-008 | TC-P10-005; p10.mjs | 2/2 full |
+| METRIC-006 | AC-METRIC-006-01/02 | `metrics.go`；`MetricsDashboard` CSV/compare/alert; `Sol90MetricsDashboard.test.tsx` | TC-P10-006; p10.mjs | 2/2 full，含 CSV、对比、阈值持久化及 403/错误禁止导出 |
+
+METRIC-006 在 2026-12-04 追加的产品/接口行为契约：GET `/api/metrics?range=7d|30d&tz=` 返回聚合与明细；前端可导出当前窗口 CSV、读取对照窗口、在本地保存告警项/阈值；加载/错误/权限拒绝时禁用导出，不能导出陈旧数据。当前代码是契约事实，不追记为 2026-11-20 已批准。组件复用契约由 [`FE-008`](../../FE-008-metrics-dashboard/spec.md) 约束 MetricsDashboard；METRIC-006 无独立 COMP 模块，复用该已适用组件，不另造组件 spec。

@@ -113,16 +113,22 @@ func (m *Module) toolMakePDF(ctx context.Context, sessionID string, args map[str
 }
 
 func (m *Module) renderGeneratedHTML(ctx context.Context, chrome, dir, htmlPath string, options ...string) error {
+	// Chrome helpers can keep scratch files on exit. Own their whole directory and
+	// keep its Unix singleton socket path independent of the application data path.
+	browserTemp, err := os.MkdirTemp("", "simo-chrome-")
+	if err != nil {
+		return fmt.Errorf("创建 Chrome 临时目录失败: %w", err)
+	}
+	defer os.RemoveAll(browserTemp)
 	cmdCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	inputURL := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(htmlPath), "/")}
 	args := []string{"--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--user-data-dir=" + filepath.Join(dir, "profile")}
 	args = append(args, options...)
-	tmpRoot := filepath.Dir(dir)
 	var stderr bytes.Buffer
 	cmd := m.toolProcess(cmdCtx, toolCommand{
 		executable: chrome, args: append(args, inputURL.String()), stderr: &stderr,
-		env: append(os.Environ(), "TMP="+tmpRoot, "TEMP="+tmpRoot, "TMPDIR="+tmpRoot),
+		env: append(os.Environ(), "TMP="+browserTemp, "TEMP="+browserTemp, "TMPDIR="+browserTemp),
 	})
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%w %s", err, truncateRunes(stderr.String(), 300))
@@ -175,7 +181,7 @@ func (m *Module) toolMakeOffice(ctx context.Context, sessionID, tool string, arg
 	var stdout, stderr bytes.Buffer
 	cmd := m.toolProcess(cmdCtx, toolCommand{
 		executable: python, args: []string{script}, stdin: bytes.NewReader(raw),
-		stdout: &stdout, stderr: &stderr, env: append(os.Environ(), "TMP="+tmpRoot, "TEMP="+tmpRoot, "TMPDIR="+tmpRoot),
+		stdout: &stdout, stderr: &stderr, env: append(os.Environ(), "TMP="+tmpDir, "TEMP="+tmpDir, "TMPDIR="+tmpDir),
 	})
 	if err := cmd.Run(); err != nil {
 		return fmt.Sprintf("Error: Python helper 失败: %v %s (code=helper_failed)", err, truncateRunes(stderr.String(), 400))

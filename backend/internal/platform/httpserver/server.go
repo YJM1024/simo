@@ -68,10 +68,14 @@ func NewHandlerWithOptions(mux *http.ServeMux, dist fs.FS, opts Options, health 
 		}()
 		if r.URL.Path != "/api/ws" {
 			isUpload := strings.HasPrefix(r.URL.Path, "/api/uploads")
-			if !isUpload && r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			isBackupImport := r.URL.Path == "/api/system/backups/import" && r.Method == http.MethodPost
+			if !isUpload && !isBackupImport && r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
 				r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
 			}
 			timeout := RequestTimeout
+			if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/system/backups") {
+				timeout = 10 * time.Minute
+			}
 			if isUpload {
 				// 上传端点由 handler 自己限制单文件/总请求体；给 20MiB 留足时间。
 				timeout = 120 * time.Second

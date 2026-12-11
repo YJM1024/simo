@@ -1,5 +1,15 @@
 # EVIDENCE · CHG-LEGACY-P9-TOOL
 
+> 历史基线（2026-11-20）：本文件记录当日 MCP/Skills/目录与 CLI 白名单未实现的结论。当前 P9 状态见 [P9 产品规格](../../product/P9-TOOL/spec.md)、[P9 测试计划](../../test/P9-TOOL/test-plan.md) 和 [十域验收索引](../../../docs/product/TRACEABILITY.md)。
+
+## 2026-12-04 当前独立浏览器证据
+
+- 产品实现：7/7 P9 PRD implemented；逐 PRD 六类产品工件路径见 [当前交付矩阵](spec.md#2026-12-04-当前交付覆盖)。
+- 产品 AC：14/14 full；其中 AC-TOOL-001-02 独立验证空结果、受控 loading、真实目录请求 500/403 和重试、持久 `never` 策略下实际 MCP echo 403、恢复 `ask` 后的真实批准执行及单条回执和审计增量。
+- 共享 P9 runner commit：`1a8c67c2fab14108fa708358ed0d0d02a5739f9c`；QA 独立 Chrome candidate: `ec2a429f2d6375a556831676b1521904ec9b054f`，基于 `a45b590` 并叠加同 P9 runner 内容。
+- 报告：[`p9-runtime-header-refresh.k8B0P9`](../../../../验收记录/司墨后五域-20261203/qa/p9-runtime-header-refresh.k8B0P9/browser/p9/report.json)；P9 总计 14/14 full，AC-TOOL-001-02 有 8 张截图。完整逐 AC 与复现方式见 [P9 测试计划](../../test/P9-TOOL/test-plan.md)。
+- Windows 同 SHA 冻结结果待 QA 完成后补记；下面的 2026-11-20 执行日志和未实现结论保留为该日历史快照。
+
 - 日期：2026-11-20
 - 执行者：backend（kernel-builder）
 - 结论：**PASS WITH NOTES**（工具/审批/沙箱/web 相关测试通过；MCP/Skills/能力目录/CLI 白名单未实现，P9 仍为 partial）

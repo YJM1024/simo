@@ -3,7 +3,7 @@
   "name": "M27 召回 R2：agentic 多步（≤3 步）+ 空结果 ask/no_hit + hopLimit=2",
   "tier": "normal",
   "vars": {
-    "q": "完全不存在的东西XYZ-{{runId}}"
+    "q": "zzzr2missingqvxpasoe96c4w7"
   },
   "steps": [
     {

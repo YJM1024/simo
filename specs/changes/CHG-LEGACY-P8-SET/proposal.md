@@ -1,5 +1,7 @@
 # PROPOSAL · CHG-LEGACY-P8-SET
 
+> 历史基线（2026-11-20）：本提案记录当日无设置页及 SET-003/005/006 未实现的结论。后续产品以 [P8 产品规格](../../product/P8-SET/spec.md)、[P8 测试计划](../../test/P8-SET/test-plan.md) 和 [十域验收索引](../../test/ten-domain-acceptance.md) 为准；本包继续保留历史决策。
+
 - 变更 ID：CHG-LEGACY-P8-SET
 - 类型：历史能力归档（docs-only）
 - Owner：backend

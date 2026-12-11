@@ -23,6 +23,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'portable-package.ps1')
 function Fail([string]$m) { Write-Host ("[upgrade] ERROR: " + $m); exit 1 }
 function Info([string]$m) { Write-Host ("[upgrade] " + $m) }
 
@@ -36,9 +37,22 @@ if (-not $DataDir) { $DataDir = [string]$cur.dataDir }
 $DataDir = [System.IO.Path]::GetFullPath($DataDir)
 if ($Port -le 0) { $Port = if ($cur.port) { [int]$cur.port } else { 8787 } }
 
-$startPs1 = Join-Path $cur.appDir 'start.ps1'
 $backupPs1 = Join-Path $PSScriptRoot 'backup.ps1'
 $restorePs1 = Join-Path $PSScriptRoot 'restore.ps1'
+
+function Stop-Installed {
+  & (Get-SimoPortableLauncher) -Stop -DataDir $DataDir
+  if ($LASTEXITCODE -ne 0) { Fail "could not stop the recorded instance (exit $LASTEXITCODE)" }
+}
+
+function Publish-CurrentVersion($versionRecord) {
+  $staging = $currentPath + '.' + [guid]::NewGuid().ToString('N')
+  $candidate = $staging + '.candidate'
+  $replaced = $staging + '.replaced'
+  $versionRecord | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $candidate -Encoding UTF8
+  [System.IO.File]::Replace($candidate, $currentPath, $replaced)
+  Remove-Item -LiteralPath $replaced -ErrorAction SilentlyContinue
+}
 
 # ---------------------------------------------------------------- rollback mode
 if ($Rollback) {
@@ -48,11 +62,11 @@ if ($Rollback) {
   if (-not $prevBackup -or -not (Test-Path $prevBackup)) {
     Fail ("no data backup recorded/found for rollback (" + $prevBackup + "). Refusing to switch version: the newer schema would be unreadable to the old binary. Restore a backup manually with deploy\restore.ps1 first.")
   }
-  if (Test-Path $startPs1) { & powershell -NoProfile -ExecutionPolicy Bypass -File $startPs1 -Stop -DataDir $DataDir }
+  Stop-Installed
   Info "restoring data backup: $prevBackup"
   & powershell -NoProfile -ExecutionPolicy Bypass -File $restorePs1 -Backup $prevBackup -DataDir $DataDir -Force
   if ($LASTEXITCODE -ne 0) { Fail "restore failed; version NOT switched (still $($cur.version))" }
-  $prev | ConvertTo-Json -Depth 4 | Set-Content -Path $currentPath -Encoding UTF8
+  Publish-CurrentVersion $prev
   Info ("rolled back to version " + $prev.version)
   exit 0
 }
@@ -61,66 +75,53 @@ if (-not $Package) { Fail "pass -Package <simo-...-win-x64.zip>" }
 $Package = [System.IO.Path]::GetFullPath($Package)
 if (-not (Test-Path $Package)) { Fail "package not found: $Package" }
 
-# ---------------------------------------------------------------- verify package
-$shaFile = $Package + '.sha256'
-if (Test-Path $shaFile) {
-  $expected = ((Get-Content $shaFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
-  $actual = (Get-FileHash -Path $Package -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($expected -ne $actual) { Fail "zip sha256 mismatch (expected $expected, got $actual)" }
-  Info "zip sha256 ok"
-}
-$stage = Join-Path ([System.IO.Path]::GetTempPath()) ("simo-upgrade-" + [guid]::NewGuid().ToString('N').Substring(0, 10))
-New-Item -ItemType Directory -Force -Path $stage | Out-Null
-Expand-Archive -Path $Package -DestinationPath $stage -Force
-$manifestPath = Join-Path $stage 'manifest.json'
-if (-not (Test-Path $manifestPath)) { Fail "manifest.json missing in package" }
-$manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
-$newVersion = [string]$manifest.version
-$exeStage = Join-Path $stage 'simo.exe'
-if (-not (Test-Path $exeStage)) { Fail "simo.exe missing in package" }
-if ($manifest.exeSha256 -and ((Get-FileHash -Path $exeStage -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$manifest.exeSha256).ToLowerInvariant())) {
-  Fail "simo.exe sha256 mismatch against manifest"
-}
-Info "target version: $newVersion (current: $($cur.version))"
+$stage = Join-Path ([System.IO.Path]::GetTempPath()) ("simo-upgrade-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+  $manifest = Expand-SimoPortablePackage $Package $stage
+  $newVersion = [string]$manifest.version
+  if ($newVersion -eq [string]$cur.version) { Fail "package version already installed: $newVersion" }
+  Info "target version: $newVersion (current: $($cur.version))"
 
-# ---------------------------------------------------------------- stop + backup
-if (Test-Path $startPs1) { & powershell -NoProfile -ExecutionPolicy Bypass -File $startPs1 -Stop -DataDir $DataDir }
+  # ---------------------------------------------------------------- stop + backup
+  Stop-Installed
 
-$backupZip = ''
-if (-not $SkipBackup -and (Test-Path $backupPs1)) {
-  Info "pre-upgrade backup ..."
-  $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $backupPs1 -DataDir $DataDir -Name 'pre-upgrade' 2>&1 | Out-String
-  $m = [regex]::Match($out, '(?m)^BACKUP_ZIP=(.+?)\s*$')
-  if ($m.Success) { $backupZip = $m.Groups[1].Value.Trim() }
-  if (-not $backupZip) {
-    $m2 = [regex]::Match($out, '(?m)^\[backup\]\s+zip:\s+(.+?)\s+\(')
-    if ($m2.Success) { $backupZip = $m2.Groups[1].Value.Trim() }
+  $backupZip = ''
+  if (-not $SkipBackup -and (Test-Path $backupPs1)) {
+    Info "pre-upgrade backup ..."
+    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $backupPs1 -DataDir $DataDir -Name 'pre-upgrade' 2>&1 | Out-String
+    $m = [regex]::Match($out, '(?m)^BACKUP_ZIP=(.+?)\s*$')
+    if ($m.Success) { $backupZip = $m.Groups[1].Value.Trim() }
+    if (-not $backupZip) {
+      $m2 = [regex]::Match($out, '(?m)^\[backup\]\s+zip:\s+(.+?)\s+\(')
+      if ($m2.Success) { $backupZip = $m2.Groups[1].Value.Trim() }
+    }
+    if (-not $backupZip -or -not (Test-Path $backupZip)) {
+      Fail ("pre-upgrade backup failed (no BACKUP_ZIP path captured). Aborting before any version switch. Output: " + $out)
+    }
+    Info ("backup: " + $backupZip)
+  } elseif (-not $SkipBackup) {
+    Fail "backup.ps1 missing; the data snapshot is required before an upgrade"
   }
-  if (-not $backupZip -or -not (Test-Path $backupZip)) {
-    Fail ("pre-upgrade backup failed (no BACKUP_ZIP path captured). Aborting before any version switch. Output: " + $out)
-  }
-  Info ("backup: " + $backupZip)
-} elseif (-not $SkipBackup) {
-  Info "backup.ps1 not found; continuing WITHOUT a data backup"
-}
 
-# ---------------------------------------------------------------- install new version
-$versionsRoot = Join-Path $InstallDir 'versions'
-$newApp = Join-Path $versionsRoot $newVersion
-New-Item -ItemType Directory -Force -Path $newApp | Out-Null
-Copy-Item -Path (Join-Path $stage '*') -Destination $newApp -Recurse -Force
+  # ---------------------------------------------------------------- install new version
+  $versionsRoot = Join-Path $InstallDir 'versions'
+  $newApp = Join-Path $versionsRoot $newVersion
+  New-Item -ItemType Directory -Force -Path $newApp | Out-Null
+  Copy-Item -Path (Join-Path $stage '*') -Destination $newApp -Recurse -Force
+} finally {
+  Remove-Item -LiteralPath $stage -Recurse -Force
+}
 
 $prevRecord = [ordered]@{
   version = [string]$cur.version; appDir = [string]$cur.appDir; dataDir = $DataDir; port = $Port
   backup = $backupZip; savedAt = (Get-Date).ToString('o')
 }
-$prevRecord | ConvertTo-Json -Depth 4 | Set-Content -Path $previousPath -Encoding UTF8
 
 $record = [ordered]@{
   version = $newVersion; appDir = $newApp; dataDir = $DataDir; port = $Port
   installedAt = (Get-Date).ToString('o'); package = $Package; previousVersion = [string]$cur.version
 }
-$record | ConvertTo-Json -Depth 4 | Set-Content -Path $currentPath -Encoding UTF8
 $logLine = (Get-Date).ToString('o') + " upgrade " + $cur.version + " -> " + $newVersion + " package=" + $Package + " backup=" + $backupZip
 Add-Content -Path (Join-Path $InstallDir 'upgrades.log') -Value $logLine -Encoding UTF8
 
@@ -129,34 +130,30 @@ $newStart = Join-Path $newApp 'start.ps1'
 $smokeOk = $false
 if (Test-Path $newStart) {
   Info "smoke: starting $newVersion in background on 127.0.0.1:$Port ..."
-  $startArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$newStart,'-DataDir',$DataDir,'-Listen',("127.0.0.1:" + $Port),'-Background')
-  # no apiKey => start smoke in mock mode (same fallback as install.ps1)
-  $hasKey = $false
-  $cfgFile = Join-Path $DataDir 'config.local.json'
-  try { $cfgObj = Get-Content $cfgFile -Raw | ConvertFrom-Json; $hasKey = [bool]$cfgObj.apiKey } catch { $hasKey = $false }
-  if (-not $hasKey) { $startArgs += @('-Model','mock'); Info "no apiKey found; smoke in mock mode" }
-  & powershell @startArgs
+  & $newStart -DataDir $DataDir -Listen ("127.0.0.1:" + $Port) -Background
   $smokeOk = ($LASTEXITCODE -eq 0)
-  & powershell -NoProfile -ExecutionPolicy Bypass -File $newStart -Stop -DataDir $DataDir
+  Stop-Installed
 } else {
-  Info "warning: start.ps1 missing in new version; skipping smoke test"
-  $smokeOk = $true
+  Info "start.ps1 missing after install; smoke test failed"
 }
 
 if (-not $smokeOk) {
   Write-Host "[upgrade] smoke test FAILED for $newVersion"
   if (-not $NoAutoRollback) {
     Info "automatic rollback ..."
-    $prevRecord | ConvertTo-Json -Depth 4 | Set-Content -Path $currentPath -Encoding UTF8
-    if ($backupZip -and (Test-Path $restorePs1)) {
-      & powershell -NoProfile -ExecutionPolicy Bypass -File $restorePs1 -Backup $backupZip -DataDir $DataDir -Force
+    if (-not $backupZip -or -not (Test-Path $restorePs1)) {
+      Fail "smoke test failed; current version is unchanged, but automatic data recovery requires a backup"
     }
-    Info "rolled back to $($cur.version); data restored from backup (if any)"
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $restorePs1 -Backup $backupZip -DataDir $DataDir -Force
+    if ($LASTEXITCODE -ne 0) { Fail "smoke failed and data recovery failed; restore $backupZip before restarting" }
+    Info "smoke failed; data restored from backup and current version remains $($cur.version)"
     exit 1
   }
   Fail "smoke test failed; previous current.json kept in $previousPath (data backup: $backupZip)"
 }
 
+$prevRecord | ConvertTo-Json -Depth 4 | Set-Content -Path $previousPath -Encoding UTF8
+Publish-CurrentVersion $record
 Info ("upgraded " + $cur.version + " -> " + $newVersion)
 if ($backupZip) { Info ("data backup: " + $backupZip + "  (rollback: deploy\upgrade.ps1 -Rollback -InstallDir `"" + $InstallDir + "`")") }
 Info ("start: " + (Join-Path $InstallDir 'start.cmd'))

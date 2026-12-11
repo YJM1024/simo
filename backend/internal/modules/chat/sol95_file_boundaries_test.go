@@ -90,9 +90,12 @@ func TestUnitSol95SessionFileAggregationReturnsCompleteRowsAndEmptyList(t *testi
 		return sqlmock.NewRows([]string{"id", "name", "rel_path", "mime", "size", "created_at", "message_id"})
 	}
 	relative := "main/conversations/owner/tasks/task-1/output/review.md"
+	formal := "main/conversations/owner/tasks/task-1/output/artifact-a"
 	f.sql.ExpectQuery(artifacts).WithArgs("owner", "session:owner", "").
 		WillReturnRows(artifactRows().
 			AddRow("legacy", "task-1", "quote.txt", "task-1/quote.txt", "text/plain", 45, 12, "legacy_artifacts", "").
+			AddRow("formal", "task-1", "approval.md", formal, "text/markdown", 22, 14, "artifacts", "").
+			AddRow("other-owner", "task-1", "different.md", "main/conversations/different/tasks/task-1/output/artifact-b", "text/markdown", 22, 14, "artifacts", "").
 			AddRow("workspace", "task-1", "review.md", "", "text/markdown", 55, 15, "workspace", relative)).
 		RowsWillBeClosed()
 	f.sql.ExpectQuery(uploads).WithArgs("owner").
@@ -100,7 +103,7 @@ func TestUnitSol95SessionFileAggregationReturnsCompleteRowsAndEmptyList(t *testi
 		RowsWillBeClosed()
 	out := sol30Request(t, f.m, "GET", "/api/sessions/owner/files", "", "", 200)
 	rows := out["files"].([]any)
-	if out["total"] != float64(3) || len(rows) != 3 {
+	if out["total"] != float64(4) || len(rows) != 4 {
 		t.Fatalf("aggregate file endpoint returned unexpected count: %v", out)
 	}
 	for i, tc := range []struct {
@@ -108,6 +111,7 @@ func TestUnitSol95SessionFileAggregationReturnsCompleteRowsAndEmptyList(t *testi
 		size, at                        float64
 	}{
 		{"file-artifact-legacy", "artifact", "quote.txt", "text/plain", "artifacts/task-1/quote.txt", "/api/artifacts/legacy/content", 45, 12},
+		{"file-artifact-formal", "artifact", "approval.md", "text/markdown", "artifacts/" + formal, "/api/artifacts/formal/content", 22, 14},
 		{"file-artifact-workspace", "artifact", "review.md", "text/markdown", "workspace/" + relative, "/api/artifacts/workspace/content", 55, 15},
 		{"file-upload-att-7", "upload", "evidence.png", "image/png", "workspace/uploads/owner/att-7-evidence.png", "/api/uploads/att-7", 64, 16},
 	} {

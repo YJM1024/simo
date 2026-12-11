@@ -103,6 +103,32 @@ func TestUnitSol30WorkspacePathLimitCountsUTF8Bytes(t *testing.T) {
 	}
 }
 
+func TestUnitP4ArtifactDirectoryValidatesBothConfiguredRoots(t *testing.T) {
+	owner := []string{"main", "review"}
+	p := sol30LayoutPolicy()
+	if got, err := p.TaskArtifactDir(owner, "task-a", "output"); err != nil || got != filepath.Join("main", "conversations", "review", "tasks", "task-a", "output") {
+		t.Fatalf("valid formal artifact directory = %q (%v)", got, err)
+	}
+	for _, row := range []struct {
+		area, taskID string
+		change       func(*Policy)
+		want         error
+	}{
+		{"data", "task-a", nil, ErrInvalidTaskPath},
+		{"output", "..", nil, ErrInvalidTaskPath},
+		{"_internal", "task-a", func(p *Policy) { p.Artifacts = strings.Repeat("a", MaxLayoutPathBytes) }, ErrPathTooLong},
+		{"output", "task-a", func(p *Policy) { p.Main = filepath.Join("somewhere-else", "main") }, ErrEscape},
+	} {
+		p := sol30LayoutPolicy()
+		if row.change != nil {
+			row.change(&p)
+		}
+		if got, err := p.TaskArtifactDir(owner, row.taskID, row.area); got != "" || !errors.Is(err, row.want) {
+			t.Errorf("invalid artifact directory = %q (%v), want %v", got, err, row.want)
+		}
+	}
+}
+
 func TestUnitSol30WorkspaceLexicalContainmentDoesNotTreatSiblingAsChild(t *testing.T) {
 	root := filepath.Join("storage-fixture", "reports")
 	if !IsInsideRoot(root, root) || !IsInsideRoot(root, filepath.Join(root, "2025", "receipt.csv")) || IsInsideRoot(root, filepath.Join("storage-fixture", "reports-import", "receipt.csv")) {

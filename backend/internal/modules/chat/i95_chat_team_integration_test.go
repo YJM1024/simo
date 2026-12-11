@@ -198,6 +198,57 @@ func TestIntegrationI95TeamDeliveryRechecksTargetAndClaimAtAdmission(t *testing.
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM turns WHERE session_id=?", 1, target)
 }
 
+func TestIntegrationI95TeamRosterReadFailsClosedAndRecoversAfterSQLiteRepair(t *testing.T) {
+	m, mux := generationSite(t)
+	lead := i95ChatSession(t, mux, "main", "Review team status")
+	created := i95ChatObjectAction(t, mux, "team.create", map[string]any{
+		"sessionId": lead, "name": "Quarterly review",
+		"members": []any{map[string]any{"role": "reviewer", "name": "Evidence reviewer"}},
+	})
+	teamID := stringArg(sol30Object(t, created["team"]), "id")
+	member := sol30Object(t, i95ChatItems(t, created["members"], 1)[0])
+	memberID := stringArg(member, "id")
+	if teamID == "" || memberID == "" {
+		t.Fatalf("team create did not persist its roster: %v", created)
+	}
+
+	// The roster endpoint must not expose a cached/partial member list while its
+	// SQLite source is unavailable, and should recover after storage is restored.
+	i95ChatExec(t, m, "ALTER TABLE team_members RENAME TO unavailable_team_members")
+	failed := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 500)
+	if failed["ok"] != false || failed["code"] != "internal" {
+		t.Fatalf("unavailable roster returned the wrong error: %v", failed)
+	}
+	if _, leaked := failed["members"]; leaked {
+		t.Fatalf("unreadable roster returned partial members: %v", failed)
+	}
+	i95ChatExec(t, m, "ALTER TABLE unavailable_team_members RENAME TO team_members")
+	read := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 200)
+	if read["total"] != float64(1) || stringArg(sol30Object(t, i95ChatItems(t, read["members"], 1)[0]), "id") != memberID {
+		t.Fatalf("restored roster did not return its committed member: %v", read)
+	}
+
+	// A row that cannot be decoded as its stored timestamp is also rejected as
+	// one failed projection; repairing the value restores the same member.
+	createdAt, ok := member["createdAt"].(float64)
+	if !ok {
+		t.Fatalf("fixture member has no durable creation time: %v", member)
+	}
+	i95ChatExec(t, m, "UPDATE team_members SET created_at='unreadable' WHERE id=?", memberID)
+	failed = fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 500)
+	if failed["ok"] != false || failed["code"] != "internal" {
+		t.Fatalf("undecodable roster returned the wrong error: %v", failed)
+	}
+	if _, leaked := failed["members"]; leaked {
+		t.Fatalf("undecodable roster row returned partial members: %v", failed)
+	}
+	i95ChatExec(t, m, "UPDATE team_members SET created_at=? WHERE id=?", int64(createdAt), memberID)
+	read = fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 200)
+	if read["total"] != float64(1) || stringArg(sol30Object(t, i95ChatItems(t, read["members"], 1)[0]), "id") != memberID {
+		t.Fatalf("repaired roster did not return its committed member: %v", read)
+	}
+}
+
 func TestIntegrationI95TeamTemplateInheritanceAndOwnerRoundTrip(t *testing.T) {
 	m, mux := generationSite(t)
 	lead := i95ChatSession(t, mux, "main", "Quality review lead")
@@ -235,6 +286,42 @@ func TestIntegrationI95TeamTemplateInheritanceAndOwnerRoundTrip(t *testing.T) {
 		t.Fatal(reused)
 	}
 	reviewer := stringArg(members["reviewer"], "sessionId")
+
+	// Historical template instances could persist a scoped team role while the
+	// child session kept the user's explicit default owner. Reading/reloading
+	// that row must preserve both values until the user changes the owner.
+	analyst := stringArg(members["analyst"], "sessionId")
+	analystRole := stringArg(members["analyst"], "agentId")
+	if analyst == "" || !strings.HasPrefix(analystRole, "agent:analyst-") {
+		t.Fatalf("dynamic template member fixture is incomplete: %+v", members["analyst"])
+	}
+	otherLead := i95ChatSession(t, mux, "main", "Unrelated template team")
+	otherTeam := i95ChatObjectAction(t, mux, "team.create", map[string]any{"sessionId": otherLead, "templateId": childID})
+	otherMembers := i95ChatTeamMembersByRole(t, otherTeam["members"], 3)
+	otherAnalyst := stringArg(otherMembers["analyst"], "sessionId")
+	otherRole := stringArg(otherMembers["analyst"], "agentId")
+	i95ChatExec(t, m, "UPDATE sessions SET owner_agent_id='simo' WHERE id=?", analyst)
+	legacyOwner := fiveHTTP(t, mux, "GET", "/api/sessions/"+analyst+"/owner", nil, 200)
+	legacyMembers := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 200)
+	if legacyOwner["ownerAgentId"] != "simo" ||
+		i95ChatTeamMembersByRole(t, legacyMembers["members"], 3)["analyst"]["agentId"] != analystRole {
+		t.Fatalf("legacy owner/member mismatch was rewritten during read: owner=%v members=%v", legacyOwner, legacyMembers)
+	}
+	fiveHTTP(t, mux, "PUT", "/api/sessions/"+analyst+"/owner", map[string]any{"agentId": analystRole}, 200)
+	repairedOwner := fiveHTTP(t, mux, "GET", "/api/sessions/"+analyst+"/owner", nil, 200)
+	repairedMembers := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/members", nil, 200)
+	if repairedOwner["ownerAgentId"] != analystRole ||
+		i95ChatTeamMembersByRole(t, repairedMembers["members"], 3)["analyst"]["agentId"] != analystRole {
+		t.Fatalf("explicit owner repair did not restore agreement: owner=%v members=%v", repairedOwner, repairedMembers)
+	}
+	otherOwner := fiveHTTP(t, mux, "GET", "/api/sessions/"+otherAnalyst+"/owner", nil, 200)
+	if otherOwner["ownerAgentId"] != otherRole || otherRole == analystRole {
+		t.Fatalf("repair changed the unrelated team owner: first=%s other=%v want=%s", analystRole, otherOwner, otherRole)
+	}
+	var stored string
+	if err := m.store.QueryRow(t.Context(), "SELECT owner_agent_id FROM sessions WHERE id=?", otherAnalyst).Scan(&stored); err != nil || stored != otherRole {
+		t.Fatalf("unrelated team's durable owner changed: owner=%q err=%v", stored, err)
+	}
 	direct := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID, nil, 200)
 	meta := sol30Object(t, direct["team"])
 	if meta["templateId"] != childID || meta["templateVersion"] != float64(1) ||
@@ -349,7 +436,10 @@ func TestIntegrationI95TeamReadAndCreationFailuresPreserveTeamAndMessageState(t 
 	m, mux := generationSite(t)
 	lead := i95ChatSession(t, mux, "main", "Working group lead")
 	const create = "/api/actions/team.create"
-	input := map[string]any{"sessionId": lead, "members": []any{map[string]any{"role": "reviewer"}, map[string]any{"role": "writer", "name": "Writer"}}}
+	input := map[string]any{"sessionId": lead, "members": []any{
+		map[string]any{"role": "reviewer", "agentId": "reviewer"},
+		map[string]any{"role": "writer", "name": "Writer", "agentId": "builder"},
+	}}
 	i95ChatExec(t, m, `CREATE TRIGGER fixture_rejects_team_create BEFORE INSERT ON teams
 		BEGIN SELECT RAISE(ABORT, 'team cannot commit'); END`)
 	sol30ErrorCode(t, fiveHTTP(t, mux, "POST", create, input, 500), "ACTION_INTERNAL")
@@ -363,6 +453,11 @@ func TestIntegrationI95TeamReadAndCreationFailuresPreserveTeamAndMessageState(t 
 	members := i95ChatTeamMembersByRole(t, created["members"], 2)
 	if id == "" || team["name"] != "团队" || members["reviewer"]["name"] != "成员" {
 		t.Fatal(created)
+	}
+	for role, owner := range map[string]string{"reviewer": "reviewer", "writer": "builder"} {
+		if got := i95ChatOwnerAgent(t, m, stringArg(members[role], "sessionId")); got != owner || members[role]["agentId"] != "agent:"+owner {
+			t.Fatalf("ordinary team role %s owner=%q does not match projected identity %v", role, got, members[role])
+		}
 	}
 	leadView := "/api/sessions/" + lead + "/team"
 	i95ChatExec(t, m, "ALTER TABLE teams RENAME TO temporarily_unavailable_team_table")
@@ -395,12 +490,12 @@ func TestIntegrationI95TeamReadAndCreationFailuresPreserveTeamAndMessageState(t 
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM events WHERE type=?", 0, eventlog.TypeTeamMessageDelivered)
 	i95ChatExec(t, m, "DROP TRIGGER fixture_refuses_team_delivery")
 	sent := i95ChatObjectAction(t, mux, "team.message.send", args)
-	list := "/api/teams/" + id + "/messages"
+	list := "/api/teams/" + id + "/messages?sessionId=" + lead
 	i95ChatExec(t, m, "ALTER TABLE team_messages RENAME TO temporarily_unavailable_team_messages")
 	if response := fiveHTTP(t, mux, "GET", list, nil, 500); response["messages"] != nil {
 		t.Fatal(response)
 	}
-	sol30ErrorCode(t, fiveHTTP(t, mux, "POST", "/api/actions/team.messages", map[string]any{"id": id}, 500), "ACTION_INTERNAL")
+	sol30ErrorCode(t, fiveHTTP(t, mux, "POST", "/api/actions/team.messages", map[string]any{"id": id, "sessionId": lead}, 500), "ACTION_INTERNAL")
 	i95ChatExec(t, m, "ALTER TABLE temporarily_unavailable_team_messages RENAME TO team_messages")
 	items := i95ChatItems(t, fiveHTTP(t, mux, "GET", list, nil, 200)["messages"], 1)
 	if msg := sol30Object(t, items[0]); msg["id"] != sent["id"] || msg["toSessionId"] != target || sol30Object(t, msg["payload"])["content"] != args["content"] {
@@ -531,7 +626,7 @@ func TestIntegrationI95TeamDeliveryArchiveRefusalRecoveryAndPublicReadbacks(t *t
 	if retry := i95ChatObjectAction(t, mux, "team.message.send", msgArgs); retry["id"] != msg["id"] || retry["createdAt"] != msg["createdAt"] {
 		t.Fatal(msg, retry)
 	}
-	view := i95ChatItems(t, i95ChatAction(t, mux, "team.messages", map[string]any{"id": teamID}), 1)
+	view := i95ChatItems(t, i95ChatAction(t, mux, "team.messages", map[string]any{"id": teamID, "sessionId": lead}), 1)
 	row := sol30Object(t, view[0])
 	if row["id"] != msg["id"] || sol30Object(t, row["payload"])["content"] != "Complete" || row["toSessionId"] != target {
 		t.Fatal(row)

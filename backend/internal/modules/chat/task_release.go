@@ -103,21 +103,37 @@ func (m *Module) DecideTaskApproval(ctx context.Context, tx *sql.Tx, task coreta
 	return err == nil, err
 }
 
+// CanResumeToolConfirmation recognizes a durable checkpoint with a known
+// outbox state. An operation claimed before an interruption stays unresolved.
+func (m *Module) CanResumeToolConfirmation(ctx context.Context, task coretask.Task) (bool, error) {
+	var resumable bool
+	err := m.store.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM approvals WHERE task_id=? AND session_id=? AND task_attempt=?
+			AND decided_by IN ('user','action') AND status='approved' AND dispatch_state IN ('ready','done')
+		) AND NOT EXISTS(
+			SELECT 1 FROM approvals WHERE task_id=? AND session_id=? AND task_attempt=?
+			AND (status='pending' OR dispatch_state='executing')
+		) AND EXISTS(
+			SELECT 1 FROM runtime_checkpoints WHERE scope='task_execution' AND ref_id=? AND attempt=?
+		)`, task.ID, task.SessionID, task.Attempt, task.ID, task.SessionID, task.Attempt, task.ID, task.Attempt).Scan(&resumable)
+	return resumable, err
+}
+
 func (m *Module) resumeTaskTools(ctx context.Context, task coretask.Task, onAction func(string, string)) ([]llm.Message, error) {
 	if m.store == nil {
 		return nil, nil
 	}
-	rows, err := m.store.Query(ctx, `SELECT id,tool,args,sandbox,status,result,dispatch_state FROM approvals
+	rows, err := m.store.Query(ctx, `SELECT id,tool,args,sandbox,status,result,dispatch_state,decided_by FROM approvals
 		WHERE session_id=? AND task_id=? AND task_attempt=? AND status IN ('approved','denied')
 		ORDER BY created_at,id`, task.SessionID, task.ID, task.Attempt)
 	if err != nil {
 		return nil, err
 	}
-	type operation struct{ id, tool, raw, sandbox, status, result, state string }
+	type operation struct{ id, tool, raw, sandbox, status, result, state, actor string }
 	var operations []operation
 	for rows.Next() {
 		var op operation
-		if err := rows.Scan(&op.id, &op.tool, &op.raw, &op.sandbox, &op.status, &op.result, &op.state); err != nil {
+		if err := rows.Scan(&op.id, &op.tool, &op.raw, &op.sandbox, &op.status, &op.result, &op.state, &op.actor); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -159,12 +175,17 @@ func (m *Module) resumeTaskTools(ctx context.Context, task coretask.Task, onActi
 			if err := m.finishApproval(context.WithoutCancel(ctx), op.id, op.result); err != nil {
 				return nil, err
 			}
+			op.state = "done"
 			if onAction != nil && !strings.HasPrefix(op.result, "Error:") {
 				onAction(canonical, "工具 "+canonical+" 调用成功")
 			}
 		}
 		if op.status == "denied" {
 			op.result = "denied by user"
+		}
+		if op.status == "approved" && op.state == "done" && (op.actor == "user" || op.actor == "action") {
+			receipt := Approval{ID: op.id, Tool: op.tool, SessionID: task.SessionID}
+			m.appendApprovalReport(context.WithoutCancel(ctx), receipt, op.status, op.result)
 		}
 		call := llm.ToolCall{ID: op.id, Type: "function", Function: llm.FunctionCall{Name: op.tool, Arguments: op.raw}}
 		history = append(history, llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}, llm.Message{Role: "tool", ToolCallID: op.id, Content: op.result})

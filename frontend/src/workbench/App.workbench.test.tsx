@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import App from '../app'
 import { createSnapshot, projection } from '../App.test-utils'
+import { savePreferences } from '../preferences'
 
 const sources = vi.hoisted(() => ({ stats: vi.fn(), metrics: vi.fn(), sessions: vi.fn(), messages: vi.fn() }))
 vi.mock('../api', async (original) => ({
@@ -59,6 +60,17 @@ it('工作台入口使用统计源与会话树，打开后保留原会话和待�
   fireEvent.click(screen.getByRole('button', { name: '设计会话视图' }))
   const composer = await screen.findByRole('textbox', { name: '消息输入框' })
   expect((composer as HTMLTextAreaElement).value).toBe('会话 main 的新视图')
+})
+it('English primary controls remain usable and the chat draft survives switching top-level pages', async () => {
+  savePreferences({ language: 'en-US' })
+  render(<App />)
+  const composer = await screen.findByRole('textbox', { name: 'Message input' })
+  fireEvent.change(composer, { target: { value: 'Preserve this draft 司墨' } })
+  fireEvent.click(screen.getByRole('button', { name: /^Workbench$/ }))
+  await screen.findByRole('region', { name: 'Metrics dashboard' })
+  expect(screen.getByRole('button', { name: 'Refresh metrics' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }))
+  expect(await screen.findByRole('textbox', { name: 'Message input' })).toHaveValue('Preserve this draft 司墨')
 })
 it('单独重试失败来源，不重复打开会话或提交任务', async () => {
   sources.stats.mockRejectedValue(new Error('统计读取失败'))

@@ -134,16 +134,30 @@ func finishTaskNoticeTx(ctx context.Context, tx *sql.Tx, task *coretask.Task) (s
 }
 
 func (m *Module) publishTaskCompletion(ctx context.Context, task coretask.Task, text string) {
+	m.publishTaskCompletionMode(ctx, task, text, true)
+}
+
+func (m *Module) publishTaskCompletionMode(ctx context.Context, task coretask.Task, text string, wakeQueues bool) {
 	if text == "" {
 		return
 	}
-	m.emit(ctx, eventlog.TypeMessageCreated, map[string]any{
+	entries := []eventlog.Entry{{Type: eventlog.TypeMessageCreated, Payload: map[string]any{
 		"id": task.EndMessageID, "messageId": task.EndMessageID, "sessionId": task.SessionID,
 		"role": "agent", "text": text, "category": "progress",
 		"taskId": task.ID, "workflowId": task.WorkflowID, "at": task.UpdatedAt, "status": "done",
-	})
-	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEventV2(ctx, task, []string{"endMessageId"}))
-	m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
+	}}, {Type: eventlog.TypeTaskUpdated, Payload: m.taskEventV2(ctx, task, []string{"endMessageId"})}}
+	if batched, ok := m.events.(batchTaskEvents); ok {
+		if _, err := batched.AppendWith(ctx, entries, nil); err != nil {
+			m.log.Error("写任务完成事件失败", "err", err, "taskId", task.ID)
+		}
+	} else {
+		for _, entry := range entries {
+			m.emit(ctx, entry.Type, entry.Payload)
+		}
+	}
+	if wakeQueues {
+		m.scheduleWaitingWorkflows(ctx, task.WorkflowID)
+	}
 }
 
 func insertTaskNoticeTx(ctx context.Context, tx *sql.Tx, messageID string, task coretask.Task, text string, at int64) error {

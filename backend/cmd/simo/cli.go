@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,7 +28,7 @@ func runCLI(args []string) int {
 		baseURL = "http://127.0.0.1:8787"
 	}
 	jsonOut, pretty, yes, dryRun := false, false, false, false
-	bodyFile := ""
+	bodyFile, explicitFile, uploadPath := "", "", ""
 	var positional []string
 	var argsMap = map[string]any{}
 	for i := 0; i < len(args); i++ {
@@ -73,6 +75,12 @@ func runCLI(args []string) int {
 				i++
 				value = args[i]
 			}
+			if key == "file" {
+				explicitFile = value
+			}
+			if key == "path" || key == "file" {
+				uploadPath = value
+			}
 			argsMap[flagArgKey(key)] = value
 		default:
 			positional = append(positional, token)
@@ -110,14 +118,6 @@ func runCLI(args []string) int {
 		actionName = positional[1]
 		positionalStart = 2
 	}
-	actionName = strings.ReplaceAll(actionName, "-", "_")
-	switch actionName {
-	case "set_owner":
-		actionName = "set-owner"
-	case "run_now":
-		actionName = "run-now"
-	}
-	fullName := namespace + "." + actionName
 	if _, ok := argsMap["sessionId"]; ok {
 		if _, hasID := argsMap["id"]; !hasID {
 			argsMap["id"] = argsMap["sessionId"]
@@ -141,28 +141,68 @@ func runCLI(args []string) int {
 			}
 		}
 	}
+	fileFlag := "--body"
+	viewSchemaFile := explicitFile != "" && namespace == "ui" && legacyCLIActionName(actionName) == "set_view"
+	if viewSchemaFile {
+		if bodyFile != "" {
+			return cliUsageError("--file 与 --body 不能同时提供视图参数")
+		}
+		bodyFile, fileFlag = explicitFile, "--file"
+		delete(argsMap, "path")
+	}
 	if bodyFile != "" {
 		raw, err := os.ReadFile(bodyFile)
 		if err != nil {
-			return cliError(1, "ACTION_TRANSPORT", "读取 --body 失败: "+err.Error())
+			return cliError(1, "ACTION_TRANSPORT", "读取 "+fileFlag+" 失败: "+err.Error())
 		}
-		bodyMap := map[string]any{}
-		if err := json.Unmarshal(raw, &bodyMap); err != nil {
+		var bodyMap map[string]any
+		if err := json.Unmarshal(raw, &bodyMap); err != nil || viewSchemaFile && bodyMap == nil {
 			return cliError(2, "ACTION_INVALID_ARGS", "body 不是合法 JSON")
 		}
-		for key, value := range bodyMap {
-			argsMap[key] = value
+		if viewSchemaFile {
+			argsMap["schema"] = bodyMap
+			if _, provided := argsMap["reason"]; !provided {
+				argsMap["reason"] = "从 CLI 导入视图文件"
+			}
+		} else {
+			for key, value := range bodyMap {
+				argsMap[key] = value
+			}
 		}
 	}
-	def, err := cliDescribe(baseURL, fullName)
+	requestedName := namespace + "." + actionName
+	fullName := requestedName
+	def, missing, err := cliDescribe(baseURL, fullName)
+	if missing {
+		legacyName := namespace + "." + legacyCLIActionName(actionName)
+		if legacyName != fullName {
+			fullName = legacyName
+			def, _, err = cliDescribe(baseURL, fullName)
+		}
+	}
 	if err != nil {
 		return cliError(1, "ACTION_TRANSPORT", err.Error())
 	}
 	if def == nil {
-		return cliError(2, "UNKNOWN_ACTION", "未知动作: "+fullName)
+		return cliError(2, "UNKNOWN_ACTION", "未知动作: "+requestedName)
 	}
 	if code := cliValidateArgs(def, argsMap); code != 0 {
 		return code
+	}
+	if fullName == "schedule.create" {
+		if value, supplied := argsMap["enabled"].(string); supplied {
+			enabled, err := strconv.ParseBool(value)
+			if err != nil {
+				return cliUsageError("--enabled 必须为布尔值")
+			}
+			argsMap["enabled"] = enabled
+		}
+	}
+	if fullName == "file.upload" {
+		path, _ := argsMap["path"].(string)
+		if uploadPath == "" || path != uploadPath {
+			return cliUsageError("文件上传需要使用 --path 或 --file 明确指定本地文件")
+		}
 	}
 	risk, _ := def["risk"].(string)
 	if risk == "" {
@@ -197,6 +237,10 @@ func runCLI(args []string) int {
 			return cliError(4, "DENIED_NEVER", "never 策略拒绝该动作")
 		}
 	}
+	if fullName == "file.upload" {
+		sessionID, _ := argsMap["sessionId"].(string)
+		return cliUploadFile(baseURL, uploadPath, sessionID, jsonOut)
+	}
 	_ = yes
 	payload, _ := json.Marshal(argsMap)
 	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/actions/"+fullName, bytes.NewReader(payload))
@@ -204,6 +248,7 @@ func runCLI(args []string) int {
 		return cliError(1, "ACTION_TRANSPORT", err.Error())
 	}
 	req.Header.Set("Content-Type", "application/json")
+	addCLIOperatorAuthorization(req)
 	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -211,6 +256,10 @@ func runCLI(args []string) int {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
+	return cliWriteResponse(raw, resp.StatusCode, jsonOut)
+}
+
+func cliWriteResponse(raw []byte, status int, jsonOut bool) int {
 	var envelope map[string]any
 	_ = json.Unmarshal(raw, &envelope)
 	if jsonOut {
@@ -223,7 +272,7 @@ func runCLI(args []string) int {
 			prettyJSON(envelope)
 		}
 	}
-	return cliHTTPExit(resp.StatusCode, envelope)
+	return cliHTTPExit(status, envelope)
 }
 
 func cliActions(baseURL string, args []string, jsonOut bool) int {
@@ -264,32 +313,57 @@ func cliActions(baseURL string, args []string, jsonOut bool) int {
 	}
 }
 
-func cliDescribe(baseURL, name string) (map[string]any, error) {
+func legacyCLIActionName(name string) string {
+	switch normalized := strings.ReplaceAll(name, "-", "_"); normalized {
+	case "set_owner":
+		return "set-owner"
+	case "run_now":
+		return "run-now"
+	default:
+		return normalized
+	}
+}
+
+func cliDescribe(baseURL, name string) (map[string]any, bool, error) {
 	raw, status, err := cliGet(baseURL, "/api/actions/"+name)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if status == 404 {
-		return nil, nil
+	if status == http.StatusNotFound {
+		return nil, true, nil
 	}
 	var payload struct {
 		Action map[string]any `json:"action"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return payload.Action, nil
+	return payload.Action, false, nil
 }
 
 func cliGet(baseURL, path string) ([]byte, int, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(strings.TrimRight(baseURL, "/") + path)
+	request, err := http.NewRequest(http.MethodGet, strings.TrimRight(baseURL, "/")+path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	addCLIOperatorAuthorization(request)
+	resp, err := client.Do(request)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	return raw, resp.StatusCode, nil
+}
+
+func addCLIOperatorAuthorization(request *http.Request) {
+	value := strings.TrimSpace(os.Getenv("SIMO_ACCESS_TOKEN"))
+	host := request.URL.Hostname()
+	address := net.ParseIP(host)
+	if value != "" && request.URL.User == nil && (strings.EqualFold(host, "localhost") || address != nil && address.IsLoopback()) {
+		request.Header.Set("Authorization", "Bearer "+value)
+	}
 }
 
 func flagArgKey(key string) string {
@@ -314,6 +388,10 @@ func flagArgKey(key string) string {
 		return "path"
 	case "prompt":
 		return "prompt"
+	case "trigger_type":
+		return "triggerType"
+	case "trigger_expr":
+		return "triggerExpr"
 	case "name":
 		return "name"
 	case "theme":

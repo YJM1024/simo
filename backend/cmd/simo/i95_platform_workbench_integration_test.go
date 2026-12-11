@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -133,7 +135,9 @@ func TestIntegrationOfflineWorkflowRuntimeReportsAndRecoversStallOrBudgetClosure
 		{"budget", "mock:budget-burn 拆解任务并推进。", "partial", "breaker", "marked_partial", "final_summary", []string{"预算", "部分完成", "未做"}, map[string]int{"workflowTokenBudget": 1}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			site := i95OpenSite(t, i95IsolatedConfig(t, "-debug"))
+			var capture i95LogCapture
+			logger := slog.New(slog.NewTextHandler(&capture, nil))
+			site := i95OpenSiteWithLogger(t, i95IsolatedConfig(t, "-debug"), logger)
 			i95WorkflowService(t, site).RunDelay = 25 * time.Millisecond
 			session := i95Decode[struct{ Session coresession.Session }](t, i95HTTP(t, site, "POST", "/api/sessions", map[string]any{
 				"title": "运行恢复 " + scenario.name, "draft": false,
@@ -206,11 +210,45 @@ func TestIntegrationOfflineWorkflowRuntimeReportsAndRecoversStallOrBudgetClosure
 				if runtime.StallState != "paused" || flow.Tasks[0].Status != coretask.StatusPending {
 					t.Fatalf("stalled workflows should expose their parked tasks: %+v / %+v", runtime, flow)
 				}
+				resumeAt := time.Now()
 				i95HTTP(t, site, "POST", path+"/resume", nil, 200)
-				i95AwaitWithin(t, "the exact parked workflow resumes through to completion", 16*time.Second, func() bool {
-					return i95WorkflowHTTP(t, site, flow.ID).Status == "done"
+				t.Logf("workflow resume accepted after %s; workflow=%s", time.Since(resumeAt).Round(time.Millisecond), flow.ID)
+				var resumed coretask.Workflow
+				var previous string
+				var polls int
+				var slowestPoll time.Duration
+				t.Cleanup(func() {
+					t.Logf("workflow resume total=%s polls=%d slowest read=%s last=%s",
+						time.Since(resumeAt).Round(time.Millisecond), polls, slowestPoll.Round(time.Millisecond), previous)
+					if t.Failed() {
+						for _, line := range strings.Split(capture.snapshot(), "\n") {
+							if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR") {
+								t.Log(line)
+							}
+						}
+					}
 				})
-				for i, done := range i95WorkflowHTTP(t, site, flow.ID).Tasks {
+				i95AwaitWithin(t, "the exact parked workflow resumes through to completion", 16*time.Second, func() bool {
+					requestAt := time.Now()
+					resumed = i95WorkflowHTTP(t, site, flow.ID)
+					polls++
+					slowestPoll = max(slowestPoll, time.Since(requestAt))
+					states := make([]string, 0, len(resumed.Tasks))
+					for _, task := range resumed.Tasks {
+						states = append(states, fmt.Sprintf("%s:%s attempt=%d start=%d finish=%d end=%t waiting=%q error=%q",
+							task.ID, task.Status, task.Attempt, task.StartedAt, task.FinishedAt, task.EndMessageID != "", task.WaitingReason, task.FailReason))
+					}
+					current := resumed.Status + " " + strings.Join(states, " / ")
+					if current != previous {
+						t.Logf("workflow resume after %s: %s", time.Since(resumeAt).Round(time.Millisecond), current)
+						previous = current
+					}
+					return resumed.Status == "done"
+				})
+				if len(resumed.Tasks) != len(flow.Tasks) {
+					t.Fatalf("resuming stall changed the parked workflow membership: %v", resumed.Tasks)
+				}
+				for i, done := range resumed.Tasks {
 					if done.ID != flow.Tasks[i].ID || done.Attempt != 1 || done.EndMessageID == "" {
 						t.Fatalf("resuming stall replaced a parked task: %+v", done)
 					}

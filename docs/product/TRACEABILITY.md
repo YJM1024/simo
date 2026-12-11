@@ -1,6 +1,6 @@
 # 司墨产品追溯矩阵（TRACEABILITY）
 
-> 状态：**active**（2026-11-28 登记子会话自主跟进）。按本表 73 行统计，13 covered / 37 partial / 23 gap。
+> 状态：**active**（2026-12-04 按当前可定位的产品规格、测试计划与执行证据复核）。按本表 73 行统计，54 covered / 19 partial / 0 gap；P7–P10 以冻结候选 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c` 的独立证据更新。该候选 macOS 浏览器 312/312、Windows 311/312；唯一未通过为 P1 依赖任务 500ms 启动 SLO，待修复后新候选复验。Windows 安装/升级/回退同 SHA 全通过。正式证据索引：[`ten-domain-acceptance.md`](../../specs/test/ten-domain-acceptance.md)。历史回写见下方带日期的记录。
 > 核心三列：**PRD → CHANGE → TEST**；另附覆盖状态与缺口，避免“有链接=已覆盖”。
 > 产品树：[`TREE.md`](TREE.md)；ID 规则：[`ID-SPEC.md`](ID-SPEC.md)；缺口：[`SPEC-GAP.md`](SPEC-GAP.md)。
 
@@ -17,19 +17,19 @@
 
 | 域 | PRD | covered | partial | gap | 产品 spec | TEST |
 |---|---:|---:|---:|---:|---|---|
-| [`P1`](#p1) | 14 | 13 | 0 | 1 | [spec](../../specs/product/P1-CONV/spec.md) | [test](../../specs/test/P1-CONV/test-plan.md) |
-| [`P2`](#p2) | 6 | 0 | 0 | 6 | [spec](../../specs/product/P2-TASK/spec.md) | [test](../../specs/test/P2-TASK/test-plan.md) |
-| [`P3`](#p3) | 5 | 0 | 4 | 1 | [spec](../../specs/product/P3-WORK/spec.md) | [test](../../specs/test/P3-WORK/test-plan.md) |
-| [`P4`](#p4) | 6 | 0 | 2 | 4 | [spec](../../specs/product/P4-FILE/spec.md) | [test](../../specs/test/P4-FILE/test-plan.md) |
-| [`P5`](#p5) | 6 | 0 | 5 | 1 | [spec](../../specs/product/P5-MEM/spec.md) | [test](../../specs/test/P5-MEM/test-plan.md) |
-| [`P6`](#p6) | 6 | 0 | 4 | 2 | [spec](../../specs/product/P6-TEAM/spec.md) | [test](../../specs/test/P6-TEAM/test-plan.md) |
-| [`P7`](#p7) | 5 | 0 | 4 | 1 | [spec](../../specs/product/P7-SCHED/spec.md) | [test](../../specs/test/P7-SCHED/test-plan.md) |
-| [`P8`](#p8) | 12 | 0 | 9 | 3 | [spec](../../specs/product/P8-SET/spec.md) | [test](../../specs/test/P8-SET/test-plan.md) |
-| [`P9`](#p9) | 7 | 0 | 4 | 3 | [spec](../../specs/product/P9-TOOL/spec.md) | [test](../../specs/test/P9-TOOL/test-plan.md) |
-| [`P10`](#p10) | 6 | 0 | 5 | 1 | [spec](../../specs/product/P10-METRIC/spec.md) | [test](../../specs/test/P10-METRIC/test-plan.md) |
-| **合计** | **73** | **13** | **37** | **23** | **10/10** | **10/10** |
+| [`P1`](#p1) | 14 | 13 | 1 | 0 | [spec](../../specs/product/P1-CONV/spec.md) | [test](../../specs/test/P1-CONV/test-plan.md) |
+| [`P2`](#p2) | 6 | 0 | 6 | 0 | [spec](../../specs/product/P2-TASK/spec.md) | [test](../../specs/test/P2-TASK/test-plan.md) |
+| [`P3`](#p3) | 5 | 0 | 5 | 0 | [spec](../../specs/product/P3-WORK/spec.md) | [test](../../specs/test/P3-WORK/test-plan.md) |
+| [`P4`](#p4) | 6 | 5 | 1 | 0 | [spec](../../specs/product/P4-FILE/spec.md) | [test](../../specs/test/P4-FILE/test-plan.md) |
+| [`P5`](#p5) | 6 | 0 | 6 | 0 | [spec](../../specs/product/P5-MEM/spec.md) | [test](../../specs/test/P5-MEM/test-plan.md) |
+| [`P6`](#p6) | 6 | 6 | 0 | 0 | [spec](../../specs/product/P6-TEAM/spec.md) | [test](../../specs/test/P6-TEAM/test-plan.md) |
+| [`P7`](#p7) | 5 | 5 | 0 | 0 | [spec](../../specs/product/P7-SCHED/spec.md) | [test](../../specs/test/P7-SCHED/test-plan.md) |
+| [`P8`](#p8) | 12 | 12 | 0 | 0 | [spec](../../specs/product/P8-SET/spec.md) | [test](../../specs/test/P8-SET/test-plan.md) |
+| [`P9`](#p9) | 7 | 7 | 0 | 0 | [spec](../../specs/product/P9-TOOL/spec.md) | [test](../../specs/test/P9-TOOL/test-plan.md) |
+| [`P10`](#p10) | 6 | 6 | 0 | 0 | [spec](../../specs/product/P10-METRIC/spec.md) | [test](../../specs/test/P10-METRIC/test-plan.md) |
+| **合计** | **73** | **54** | **19** | **0** | **10/10** | **10/10** |
 
-> P1 新增 `PRD-CONV-011`，现有 14 项，13 项已覆盖、1 项待实现。P2 的六项仍登记为覆盖缺口，其中四项已实现、两项部分实现。P2 历史批次和后续实现复核见[功能树汇总](TREE.md#2-域总览)。
+> 覆盖状态按本表定义独立于实现状态：`partial` 表示已有产品/测试/执行线索但完整产物链或 AC 执行仍未齐；没有可执行 TEST 或执行证据的项才保留 `gap`。P1 的 011 保持 partial：冻结候选仅剩 500ms 依赖任务启动 SLO 失败，修复候选待复验；P2/P3/P5 仍有部分产物链或 AC 缺口。P7/P8/P9/P10 的六类产物映射及同 SHA 独立验收已齐，分别为 10/10、24/24、14/14、12/12 AC full，四域 PRD 行标记 covered。P4 v11 同 SHA 双平台矩阵有 30/31 full、1 partial，五项产物链齐全的 PRD 标记 covered，FILE-006 保留 partial。
 
 > 说明：10 份 test-plan 原为骨架；2026-11-20 已回写 69 个前端单测、11 个 CDP E2E 与 223 个后端测试的**部分执行证据**（见 §2.1）。2026-11-23 补入 `PRD-CONV-009`（会话内任务与编排）；2026-11-26 该 PRD 交付并签发后，全仓覆盖为 **13 covered / 37 partial / 22 gap**，P1 为 **13 / 0 / 0**：P1 原有的 12 个 PRD 具备可复现证据链，全部为 covered（`CONV-005` 停止机制由 `stop_upstream_test.go` 假上游证明，`CONV-006` 由 `IME-EVIDENCE-20261122.md` 的 CDP 合成组合态补证，`CONV-008` 真机 304 由第八轮验收补齐）；33 条既有 AC = 33 pass / 0 partial。2026-11-26 `PRD-CONV-009` 完成交付并签发，26 条 AC 全部 pass（560 条断言），升 covered。其余 9 域维持原口径，不能因“用例跑过一部分”升级。
 >
@@ -41,7 +41,7 @@
 
 ## 2.1 截至 2026-11-26 的执行证据（历史快照）
 
-证据详情：前端 [`../testing/EVIDENCE-20261120.md`](../testing/EVIDENCE-20261120.md)、2026-11-21 回传（115/115，报告未落 docs）；后端 [`../testing/BACKEND-EVIDENCE-20261120.md`](../testing/BACKEND-EVIDENCE-20261120.md)、2026-11-21 回传（246 顶层）；E2E：[`../../specs/test/e2e/README.md`](../../specs/test/e2e/README.md) + [`../../frontend/e2e/report/cdp/audit-P1-CONV.md`](../../frontend/e2e/report/cdp/audit-P1-CONV.md)；停止机制：[`../testing/STOP-UPSTREAM-EVIDENCE-20261122.md`](../testing/STOP-UPSTREAM-EVIDENCE-20261122.md)；停止定向与幂等：[`../testing/STOP-EVIDENCE-2-20261122.md`](../testing/STOP-EVIDENCE-2-20261122.md)；IME：[`../testing/IME-EVIDENCE-20261122.md`](../testing/IME-EVIDENCE-20261122.md)；投影：[`../testing/ACCEPT-CONV-8-20261122.md`](../testing/ACCEPT-CONV-8-20261122.md)；后端全量日志：`backend/.tmp/final-backend.log`。
+证据详情：前端 [`../testing/EVIDENCE-20261120.md`](../testing/EVIDENCE-20261120.md)、2026-11-21 回传（115/115，报告未落 docs）；后端 [`../testing/BACKEND-EVIDENCE-20261120.md`](../testing/BACKEND-EVIDENCE-20261120.md)、2026-11-21 回传（246 顶层）；E2E runner 说明：[`../../specs/test/e2e/README.md`](../../specs/test/e2e/README.md)；停止机制：[`../testing/STOP-UPSTREAM-EVIDENCE-20261122.md`](../testing/STOP-UPSTREAM-EVIDENCE-20261122.md)；停止定向与幂等：[`../testing/STOP-EVIDENCE-2-20261122.md`](../testing/STOP-EVIDENCE-2-20261122.md)；IME：[`../testing/IME-EVIDENCE-20261122.md`](../testing/IME-EVIDENCE-20261122.md)；投影：[`../testing/ACCEPT-CONV-8-20261122.md`](../testing/ACCEPT-CONV-8-20261122.md)；后端全量日志：`backend/.tmp/final-backend.log`。
 
 | 域 | 已回写的部分证据 | 覆盖判定 | 不能升级的原因 |
 |---|---|---|---|
@@ -75,19 +75,19 @@
 | `PRD-SYNC-003` | 发送模式/设置跨标签同步 | [CHG-CONV-004](../../specs/changes/CHG-CONV-004/spec.md) / [FE-006](../../specs/FE-006-chat-experience/spec.md) / [COMP-composer-send-mode](../../specs/COMP-composer-send-mode/spec.md) / [CHG-LEGACY-P1-CONV](../../specs/changes/CHG-LEGACY-P1-CONV/spec.md) | [TC-P1-010](../../specs/test/P1-CONV/test-plan.md#tc-p1-010) | `covered` | 已闭环（2026-11-22）：单标签持久化 + E2E 13 多标签发送模式均 pass。 |
 | `PRD-SYNC-004` | 未读与已读游标 | [CHG-CONV-005](../../specs/changes/CHG-CONV-005/spec.md)（剩余范围） / [FE-003](../../specs/FE-003-chat-capabilities/spec.md) / [CHG-LEGACY-P1-CONV](../../specs/changes/CHG-LEGACY-P1-CONV/spec.md) | [TC-P1-011](../../specs/test/P1-CONV/test-plan.md#tc-p1-011) | `covered` | 已闭环（2026-11-22）：AC-SYNC-004-01/02/03 全 pass（未读持久化）；CHG-CONV-005 中原 SYNC-005 范围已移除。 |
 | `PRD-CONV-009` | 会话内任务与编排 | [CHG-CONV-007](../../specs/changes/CHG-CONV-007/proposal.md) | [TC-P1-CONV-009](../../specs/test/P1-CONV/test-plan.md#tc-p1-conv-009) | `covered` | 已闭环（2026-11-26）：26 条 AC 全部 pass、560 条断言，五道门禁本包全绿，真机 16/16；验收报告 [ACCEPT-CONV-007-R5](../testing/ACCEPT-CONV-007-R5-20261126.md)，复盘 [RETRO-CHG-CHG-CONV-007](../plan/RETRO-CHG-CHG-CONV-007.md)。形态以原型 `docs/design/task-prototype-v3-20261123.html` 九屏为准；任务执行器与生命周期归 P2-TASK，交付物存储与下载实现归 P4-FILE |
-| `PRD-CONV-011` | 会话负责人根据进展自动创建或复用子会话跟进 | [CHG-CONV-009](../../specs/changes/CHG-CONV-009/proposal.md) | [TC-P1-CONV-063 至 068](../../specs/test/P1-CONV/test-plan.md#followup-conv-011) | `gap` | 待实现。子会话自主判断及复用、空根与只读聚合尚无执行证据 |
+| `PRD-CONV-011` | 会话负责人根据进展自动创建或复用子会话跟进 | [CHG-CONV-009](../../specs/changes/CHG-CONV-009/proposal.md) | [TC-P1-CONV-063 至 068](../../specs/test/P1-CONV/test-plan.md#followup-conv-011) | `partial` | 冻结候选 `1a8c67c2` 的 macOS 浏览器 312/312，Windows 311/312；唯一 Windows 失败为 P1 依赖任务完成后 500ms 启动 SLO，等待修复候选复验。产品实现可运行，追溯保持 `partial`；按 [P1 test-plan](../../specs/test/P1-CONV/test-plan.md#followup-conv-011) 与验收索引记录。 |
 
 ### P2 · 任务与执行
 <a id="p2"></a>
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
-| `PRD-TASK-001` | 任务生命周期与执行组 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-001](../../specs/test/P2-TASK/test-plan.md#tc-p2-001) | `gap` | 已实现（6 条 AC、96 条断言）；缺 P2 变更包与四列开发 spec，覆盖轴不升级。 |
-| `PRD-TASK-002` | 任务概览与进度 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-002](../../specs/test/P2-TASK/test-plan.md#tc-p2-002) | `gap` | 已实现（4 条 AC、61 条断言）；AC-002-03 已断言 5 秒内进度刷新且不刷新页面。 |
-| `PRD-TASK-003` | 长任务异步与开始/结束消息 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-003](../../specs/test/P2-TASK/test-plan.md#tc-p2-003) | `gap` | 已实现（6 条 AC、114 条断言）；开始/结束消息见 `tasks/notice.go:18-72,75-119`。 |
-| `PRD-TASK-006` | 取消·重试·预算·恢复 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-004](../../specs/test/P2-TASK/test-plan.md#tc-p2-004) | `gap` | 部分实现（7 条 AC、88 条断言）；`/runtime` 预算仍硬编码（`chat/runtime.go:306`）。 |
-| `PRD-TASK-004` | 复杂度分级与确认门禁 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-005](../../specs/test/P2-TASK/test-plan.md#tc-p2-005) | `gap` | 部分实现（4 条 AC 脚本、102 条断言）；C3/C4 经 `/api/chat` 的对话分级证据缺失。 |
-| `PRD-TASK-005` | 子会话与任务归属 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-006](../../specs/test/P2-TASK/test-plan.md#tc-p2-006) | `gap` | 已实现（4 条 AC、81 条断言）；子会话归属见 `tasks/child_sessions.go:16-81`。 |
+| `PRD-TASK-001` | 任务生命周期与执行组 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-001](../../specs/test/P2-TASK/test-plan.md#tc-p2-001) | `partial` |  有已执行的 6 条 AC 与 96 条断言；缺正式 TASK change 包及完整开发 spec，因此为 `partial`。 |
+| `PRD-TASK-002` | 任务概览与进度 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-002](../../specs/test/P2-TASK/test-plan.md#tc-p2-002) | `partial` |  有已执行的 4 条 AC 与 61 条断言；进度刷新行为可复验，但完整产物链未齐，因此为 `partial`。 |
+| `PRD-TASK-003` | 长任务异步与开始/结束消息 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-003](../../specs/test/P2-TASK/test-plan.md#tc-p2-003) | `partial` |  有已执行的 6 条 AC 与 114 条断言；长任务通知有实现与测试，完整产物链未齐，因此为 `partial`。 |
+| `PRD-TASK-006` | 取消·重试·预算·恢复 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-004](../../specs/test/P2-TASK/test-plan.md#tc-p2-004) | `partial` |  有部分已执行的 AC 与 88 条断言；runtime 预算仍有缺口，覆盖为 `partial`。 |
+| `PRD-TASK-004` | 复杂度分级与确认门禁 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-005](../../specs/test/P2-TASK/test-plan.md#tc-p2-005) | `partial` |  有部分已执行的 AC 脚本与 102 条断言；C3/C4 经 `/api/chat` 的对话分级证据缺失，因此为 `partial`。 |
+| `PRD-TASK-005` | 子会话与任务归属 | [CHG-LEGACY-P2-TASK](../../specs/changes/CHG-LEGACY-P2-TASK/spec.md) | [TC-P2-006](../../specs/test/P2-TASK/test-plan.md#tc-p2-006) | `partial` |  有已执行的 4 条 AC 与 81 条断言；子会话归属可复验，完整产物链未齐，因此为 `partial`。 |
 ### P3 · 工作台与视图
 <a id="p3"></a>
 
@@ -97,25 +97,25 @@
 | `PRD-WORK-002` | 用量与统计卡 | [FE-005](../../specs/FE-005-workbench/spec.md) / [CHG-LEGACY-P3-WORK](../../specs/changes/CHG-LEGACY-P3-WORK/spec.md) | [TC-P3-002](../../specs/test/P3-WORK/test-plan.md#tc-p3-002) | `partial` | 统计口径/空值/错误态未统一为 PRD AC。 |
 | `PRD-WORK-003` | 每日趋势与最近活动 | [FE-005](../../specs/FE-005-workbench/spec.md) / [CHG-LEGACY-P3-WORK](../../specs/changes/CHG-LEGACY-P3-WORK/spec.md) | [TC-P3-003](../../specs/test/P3-WORK/test-plan.md#tc-p3-003) | `partial` | 趋势口径与时区未写产品级定义。 |
 | `PRD-WORK-004` | 工作台交付物与三态 | [FE-004](../../specs/FE-004-first-run-empty/spec.md) / [FE-005](../../specs/FE-005-workbench/spec.md) / [CHG-LEGACY-P3-WORK](../../specs/changes/CHG-LEGACY-P3-WORK/spec.md) | [TC-P3-004](../../specs/test/P3-WORK/test-plan.md#tc-p3-004) | `partial` | 空/错误态通过；loading 未捕获，打开/预览未验证；产品 spec 待建。 |
-| `PRD-WORK-005` | 自定义视图 13 类块 | [CHG-LEGACY-P3-WORK](../../specs/changes/CHG-LEGACY-P3-WORK/spec.md) | [TC-P3-005](../../specs/test/P3-WORK/test-plan.md#tc-p3-005) | `gap` | 只有视图 Schema/渲染契约，无前端页面、无测试。 |
+| `PRD-WORK-005` | 自定义视图 13 类块 | [CHG-LEGACY-P3-WORK](../../specs/changes/CHG-LEGACY-P3-WORK/spec.md) | [TC-P3-005](../../specs/test/P3-WORK/test-plan.md#tc-p3-005) | `partial` |  v11 双平台真实浏览器已验证主路径；空/加载/错误/权限边界仅部分完整，按 `partial` 登记。 |
 ### P4 · 文件与交付物
 <a id="p4"></a>
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
-| `PRD-FILE-001` | 会话文件聚合与列表 | [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-001](../../specs/test/P4-FILE/test-plan.md#tc-p4-001) | `gap` | 后端聚合/分页存在，前端无文件页；无域级测试与证据。 |
-| `PRD-FILE-005` | 工作区目录与输出隔离 | [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-002](../../specs/test/P4-FILE/test-plan.md#tc-p4-002) | `gap` | 仅 docs/workspace-layout 约定；无隔离/越权测试。 |
-| `PRD-FILE-002` | 上传与附件 | [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-003](../../specs/test/P4-FILE/test-plan.md#tc-p4-003) | `gap` | 上传后端存在，前端无附件入口；缺大小/类型/失败路径 AC。 |
-| `PRD-FILE-003` | 交付物卡片与列表 | [FE-003](../../specs/FE-003-chat-capabilities/spec.md) / [FE-005](../../specs/FE-005-workbench/spec.md) / [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-004](../../specs/test/P4-FILE/test-plan.md#tc-p4-004) | `partial` | 卡片状态与可操作性未统一。 |
-| `PRD-FILE-004` | 预览与下载 | [FE-005](../../specs/FE-005-workbench/spec.md) / [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-005](../../specs/test/P4-FILE/test-plan.md#tc-p4-005) | `partial` | 打开/预览未验证；Markdown/代码/图片/PDF 无分类型验收。 |
-| `PRD-FILE-006` | 文件生成（PDF/Office/图片） | [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-006](../../specs/test/P4-FILE/test-plan.md#tc-p4-006) | `gap` | 后端文件生成契约存在；无统一产品 AC、无生成失败/回滚测试。 |
+| `PRD-FILE-001` | 会话文件聚合与列表 | [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-001](../../specs/test/P4-FILE/test-plan.md#tc-p4-001) | `covered` |  CHG-LEGACY-P4-FILE 七件套、域测试与 v11 双平台 `AC-FILE-001-01..06` 6/6 full 均可定位；完整追溯链已齐。 |
+| `PRD-FILE-005` | 工作区目录与输出隔离 | [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-002](../../specs/test/P4-FILE/test-plan.md#tc-p4-002) | `covered` |  CHG-LEGACY-P4-FILE 七件套、域测试与 v11 双平台 `AC-FILE-005-01..05` 5/5 full 均可定位；路径隔离/跨根拒绝有原生与浏览器证据。 |
+| `PRD-FILE-002` | 上传与附件 | [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-003](../../specs/test/P4-FILE/test-plan.md#tc-p4-003) | `covered` |  CHG-LEGACY-P4-FILE 七件套、域测试与 v11 双平台 `AC-FILE-002-01..05` 5/5 full 均可定位；上传、拒绝与批次原子性均有证据。 |
+| `PRD-FILE-003` | 交付物卡片与列表 | [FE-003](../../specs/FE-003-chat-capabilities/spec.md) / [FE-005](../../specs/FE-005-workbench/spec.md) / [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-004](../../specs/test/P4-FILE/test-plan.md#tc-p4-004) | `covered` |  CHG-LEGACY-P4-FILE 七件套、域测试与 v11 双平台 `AC-FILE-003-01..05` 5/5 full 均可定位；交付物列表/分页有执行证据。 |
+| `PRD-FILE-004` | 预览与下载 | [FE-005](../../specs/FE-005-workbench/spec.md) / [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-005](../../specs/test/P4-FILE/test-plan.md#tc-p4-005) | `covered` |  CHG-LEGACY-P4-FILE 七件套、域测试与 v11 双平台 `AC-FILE-004-01..06` 6/6 full 均可定位；类型预览、下载、恢复与边界有证据。 |
+| `PRD-FILE-006` | 文件生成（PDF/Office/图片） | [CHG-LEGACY-P4-FILE](../../specs/changes/CHG-LEGACY-P4-FILE/spec.md) | [TC-P4-006](../../specs/test/P4-FILE/test-plan.md#tc-p4-006) | `partial` | CHG-LEGACY-P4-FILE 七件套、域测试与 v11 双平台执行记录可定位；`AC-FILE-006-01/03/04` full，`AC-FILE-006-02` partial。 |
 ### P5 · 记忆
 <a id="p5"></a>
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
 | `PRD-MEM-001` | 记忆条目·作用域·搜索 | [CHG-LEGACY-P5-MEM](../../specs/changes/CHG-LEGACY-P5-MEM/spec.md) | [TC-P5-001](../../specs/test/P5-MEM/test-plan.md#tc-p5-001) | `partial` | 后端 6 项记忆测试 pass（可见性/FTS/注入/重启/中文搜索/隔离）；无 HTTP 层、无前端记忆页、无召回质量/性能矩阵。 |
-| `PRD-MEM-006` | 记忆迁移与索引 | [CHG-LEGACY-P5-MEM](../../specs/changes/CHG-LEGACY-P5-MEM/spec.md) | [TC-P5-002](../../specs/test/P5-MEM/test-plan.md#tc-p5-002) | `gap` | 未实现（仅 v1–v6 migration 代码）；无迁移/回滚测试。 |
+| `PRD-MEM-006` | 记忆迁移与索引 | [CHG-LEGACY-P5-MEM](../../specs/changes/CHG-LEGACY-P5-MEM/spec.md) | [TC-P5-002](../../specs/test/P5-MEM/test-plan.md#tc-p5-002) | `partial` |  v11 macOS 与 Windows 对两条 AC 完整通过；历史域测试仍缺迁移与回滚的全域产物链，覆盖轴保持 `partial`。 |
 | `PRD-MEM-002` | 实体·关系·金字塔 | [CHG-LEGACY-P5-MEM](../../specs/changes/CHG-LEGACY-P5-MEM/spec.md) | [TC-P5-003](../../specs/test/P5-MEM/test-plan.md#tc-p5-003) | `partial` | V3 pipeline 测试 pass；实体/图谱/金字塔 HTTP 与失败路径未测。 |
 | `PRD-MEM-003` | 冲突与争议保留 | [CHG-LEGACY-P5-MEM](../../specs/changes/CHG-LEGACY-P5-MEM/spec.md) | [TC-P5-004](../../specs/test/P5-MEM/test-plan.md#tc-p5-004) | `partial` | 冲突/偏好/canonical 测试 pass；冲突产品规则/UI 未测。 |
 | `PRD-MEM-004` | 召回 R1/R2 | [CHG-LEGACY-P5-MEM](../../specs/changes/CHG-LEGACY-P5-MEM/spec.md) | [TC-P5-005](../../specs/test/P5-MEM/test-plan.md#tc-p5-005) | `partial` | R1/R2 测试 pass；真实质量/延迟/降级矩阵未测。 |
@@ -125,62 +125,62 @@
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
-| `PRD-TEAM-001` | 智能体 roster 与模型 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-001](../../specs/test/P6-TEAM/test-plan.md#tc-p6-001) | `partial` | V0 view 测试 pass；无前端/成员分页/权限。 |
-| `PRD-TEAM-002` | 团队成员=子会话+负责人 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-002](../../specs/test/P6-TEAM/test-plan.md#tc-p6-002) | `partial` | 内部路由测试 pass；无跨会话越权 E2E。 |
-| `PRD-TEAM-005` | 团队内部消息隔离 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-003](../../specs/test/P6-TEAM/test-plan.md#tc-p6-003) | `partial` | 隔离/WS 广播测试 pass；无泄漏/重连测试。 |
-| `PRD-TEAM-003` | 团队模板·角色·触发器 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-004](../../specs/test/P6-TEAM/test-plan.md#tc-p6-004) | `partial` | 模板/触发器测试 pass；无前端管理。 |
-| `PRD-TEAM-004` | 团队只读投影与对话创建 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-005](../../specs/test/P6-TEAM/test-plan.md#tc-p6-005) | `gap` | 只读投影未实现；无测试。 |
-| `PRD-TEAM-006` | 子代理并行与团队任务板 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-006](../../specs/test/P6-TEAM/test-plan.md#tc-p6-006) | `gap` | 子代理并行/任务板未实现；无测试。 |
+| `PRD-TEAM-001` | 智能体 roster 与模型 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-001](../../specs/test/P6-TEAM/test-plan.md#tc-p6-001) | `covered` | 前端空态/失败恢复、真实 roster/model 读取及 Chrome `AC-TEAM-001-01/02` 通过；跨域验收索引见[十域验收记录](../../specs/test/ten-domain-acceptance.md)。 |
+| `PRD-TEAM-002` | 团队成员=子会话+负责人 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-002](../../specs/test/P6-TEAM/test-plan.md#tc-p6-002) | `covered` | 两条独立非主会话创建路径、角色 agent 持久化、子会话隔离与 Chrome `AC-TEAM-002-01/02` 通过。 |
+| `PRD-TEAM-005` | 团队内部消息隔离 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-003](../../specs/test/P6-TEAM/test-plan.md#tc-p6-003) | `covered` | 成员可读、非成员读写拒绝、刷新后持久唯一及 Chrome `AC-TEAM-005-01/02` 通过。 |
+| `PRD-TEAM-003` | 团队模板·角色·触发器 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-004](../../specs/test/P6-TEAM/test-plan.md#tc-p6-004) | `covered` | 角色模板保存/应用、触发器真实投递和错误重试及 Chrome `AC-TEAM-003-01/02` 通过。 |
+| `PRD-TEAM-004` | 团队只读投影与对话创建 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-005](../../specs/test/P6-TEAM/test-plan.md#tc-p6-005) | `covered` | 精确新会话对话创建、持久投影、离线恢复/375px/键盘及 Chrome `AC-TEAM-004-01/02` 通过。 |
+| `PRD-TEAM-006` | 子代理并行与团队任务板 | [CHG-LEGACY-P6-TEAM](../../specs/changes/CHG-LEGACY-P6-TEAM/spec.md) | [TC-P6-006](../../specs/test/P6-TEAM/test-plan.md#tc-p6-006) | `covered` | 不同成员的真实并行任务、进度/终态、取消权限拒绝与恢复及 Chrome `AC-TEAM-006-01/02` 通过。 |
 ### P7 · 调度
 <a id="p7"></a>
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
-| `PRD-SCHED-001` | 定时任务 CRUD | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-001](../../specs/test/P7-SCHED/test-plan.md#tc-p7-001) | `partial` | once/pause/run-now 测试 pass；完整 CRUD/分页/权限未测。 |
-| `PRD-SCHED-002` | 列表与下次运行时间 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-002](../../specs/test/P7-SCHED/test-plan.md#tc-p7-002) | `partial` | next-run 测试 pass；时区口径未产品化。 |
-| `PRD-SCHED-003` | 立即运行与幂等 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-003](../../specs/test/P7-SCHED/test-plan.md#tc-p7-003) | `partial` | run-now/事件测试 pass；幂等/并发未测。 |
-| `PRD-SCHED-004` | 重复规则与时区 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-004](../../specs/test/P7-SCHED/test-plan.md#tc-p7-004) | `partial` | 非法 cron/next-run 测试 pass；DST/时区未测。 |
-| `PRD-SCHED-005` | 失败·重试·通知 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-005](../../specs/test/P7-SCHED/test-plan.md#tc-p7-005) | `gap` | 失败重试/通知未实现；无测试。 |
+| `PRD-SCHED-001` | 定时任务 CRUD | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-001](../../specs/test/P7-SCHED/test-plan.md#tc-p7-001) | `covered` | 六类产物逐 PRD 映射于 change 包；冻结候选 `1a8c67c2` 同 SHA 双平台 Chrome AC full。正式记录见[验收索引](../../specs/test/ten-domain-acceptance.md)。 |
+| `PRD-SCHED-002` | 列表与下次运行时间 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-002](../../specs/test/P7-SCHED/test-plan.md#tc-p7-002) | `covered` | 六类产物逐 PRD 映射于 change 包；冻结候选 `1a8c67c2` 同 SHA 双平台 Chrome AC full。正式记录见[验收索引](../../specs/test/ten-domain-acceptance.md)。 |
+| `PRD-SCHED-003` | 立即运行与幂等 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-003](../../specs/test/P7-SCHED/test-plan.md#tc-p7-003) | `covered` | 六类产物逐 PRD 映射于 change 包；冻结候选 `1a8c67c2` 同 SHA 双平台 Chrome AC full，含重复触发幂等。结果见[验收索引](../../specs/test/ten-domain-acceptance.md)。 |
+| `PRD-SCHED-004` | 重复规则与时区 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-004](../../specs/test/P7-SCHED/test-plan.md#tc-p7-004) | `covered` | 六类产物逐 PRD 映射于 change 包；冻结候选 `1a8c67c2` 同 SHA 双平台 Chrome AC full；DST 专项仍为扩展边界。结果见[验收索引](../../specs/test/ten-domain-acceptance.md)。 |
+| `PRD-SCHED-005` | 失败·重试·通知 | [CHG-LEGACY-P7-SCHED](../../specs/changes/CHG-LEGACY-P7-SCHED/spec.md) | [TC-P7-005](../../specs/test/P7-SCHED/test-plan.md#tc-p7-005) | `covered` | 六类产物逐 PRD 映射于 change 包；冻结候选 `1a8c67c2` 同 SHA 双平台 Chrome AC full，含失败通知、重试和重启回读。结果见[验收索引](../../specs/test/ten-domain-acceptance.md)。 |
 ### P8 · 设置与系统
 <a id="p8"></a>
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
-| `PRD-SET-001` | 模型与 Provider | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-001](../../specs/test/P8-SET/test-plan.md#tc-p8-001) | `partial` | config、migrate 的精确测试 pass（见 CHG-LEGACY-P8-SET evidence）；无设置页/热更新。 |
-| `PRD-SET-002` | 权限·沙盒·审批 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-002](../../specs/test/P8-SET/test-plan.md#tc-p8-002) | `partial` | 权限/审批测试 pass；无前端权限矩阵/真实越权。 |
-| `PRD-SET-003` | 外观·主题·语言 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-003](../../specs/test/P8-SET/test-plan.md#tc-p8-003) | `gap` | 未实现；无主题/语言测试。 |
-| `PRD-SET-005` | 快捷键·关于·版本 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-004](../../specs/test/P8-SET/test-plan.md#tc-p8-004) | `gap` | 未实现；无快捷键/关于页测试。 |
-| `PRD-SET-004` | 数据目录·备份·恢复 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-005](../../specs/test/P8-SET/test-plan.md#tc-p8-005) | `partial` | config migration/workspace-migrate 测试 pass；备份/恢复/回滚演练未做。 |
-| `PRD-SET-006` | 能力管理（MCP/CLI/Skills/目录） | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-006](../../specs/test/P8-SET/test-plan.md#tc-p8-006) | `gap` | 未实现；无能力管理测试。 |
-| `PRD-SYS-001` | 本地单用户与鉴权边界 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-007](../../specs/test/P8-SET/test-plan.md#tc-p8-007) | `partial` | health/404 测试 pass；无认证/远程/多用户安全测试。 |
-| `PRD-SYS-002` | 权限 fail-closed | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-008](../../specs/test/P8-SET/test-plan.md#tc-p8-008) | `partial` | default policy/approval/hook 测试 pass；无并发/组合策略。 |
-| `PRD-SYS-004` | 数据备份·迁移·回滚 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-009](../../specs/test/P8-SET/test-plan.md#tc-p8-009) | `partial` | workspace-migrate 测试 pass；无正式备份/恢复演练。 |
-| `PRD-SYS-003` | 健康检查与运行时状态 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-010](../../specs/test/P8-SET/test-plan.md#tc-p8-010) | `partial` | health/readiness/error envelope 测试 pass；无进程/依赖故障演练。 |
-| `PRD-SYS-005` | 日志与审计 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-011](../../specs/test/P8-SET/test-plan.md#tc-p8-011) | `partial` | error envelope 测试 pass；审计查询/脱敏未测。 |
-| `PRD-SYS-006` | 安装·升级·便携包 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-012](../../specs/test/P8-SET/test-plan.md#tc-p8-012) | `partial` | config path 测试 pass；安装/升级/卸载未测。 |
+| `PRD-SET-001` | 模型与 Provider | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-001](../../specs/test/P8-SET/test-plan.md#tc-p8-001) | `covered` | 六类产物已逐项映射；设置页、模型选择、配置刷新与同 SHA 双平台 P8 Chrome 证据 24/24 full。Windows 原生安装/升级/回退同 SHA 通过，结果见[验收索引](../../specs/test/ten-domain-acceptance.md)。 |
+| `PRD-SET-002` | 权限·沙盒·审批 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-002](../../specs/test/P8-SET/test-plan.md#tc-p8-002) | `covered` | 六类产物链齐；服务端拒绝、审批与 UI fail-closed 通过，同 SHA P8 Chrome 24/24 full。 |
+| `PRD-SET-003` | 外观·主题·语言 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-003](../../specs/test/P8-SET/test-plan.md#tc-p8-003) | `covered` | 六类产物链齐；主题/语言及刷新恢复有同 SHA P8 Chrome 24/24 full 证据。 |
+| `PRD-SET-005` | 快捷键·关于·版本 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-004](../../specs/test/P8-SET/test-plan.md#tc-p8-004) | `covered` | 六类产物链齐；快捷键/关于状态通过同 SHA P8 Chrome 24/24 full。 |
+| `PRD-SET-004` | 数据目录·备份·恢复 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-005](../../specs/test/P8-SET/test-plan.md#tc-p8-005) | `covered` | 六类产物链齐；备份、恢复、回滚、迁移有同 SHA 浏览器及 Windows 原生验收证据。 |
+| `PRD-SET-006` | 能力管理（MCP/CLI/Skills/目录） | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-006](../../specs/test/P8-SET/test-plan.md#tc-p8-006) | `covered` | 六类产物链齐；能力管理入口与失败恢复纳入同 SHA P8 Chrome full 矩阵。 |
+| `PRD-SYS-001` | 本地单用户与鉴权边界 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-007](../../specs/test/P8-SET/test-plan.md#tc-p8-007) | `covered` | 六类产物链齐；本地访问及 Host/Origin 拒绝通过同 SHA P8 Chrome 矩阵。 |
+| `PRD-SYS-002` | 权限 fail-closed | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-008](../../specs/test/P8-SET/test-plan.md#tc-p8-008) | `covered` | 六类产物链齐；拒绝和无待审批状态通过同 SHA P8 Chrome 24/24 full。 |
+| `PRD-SYS-004` | 数据备份·迁移·回滚 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-009](../../specs/test/P8-SET/test-plan.md#tc-p8-009) | `covered` | 六类产物链齐；真实 SQLite/工作区回读、回滚和迁移有同 SHA 浏览器/原生证据。 |
+| `PRD-SYS-003` | 健康检查与运行时状态 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-010](../../specs/test/P8-SET/test-plan.md#tc-p8-010) | `covered` | 六类产物链齐；加载、空、失败、403 与重试通过同 SHA P8 Chrome 24/24 full。 |
+| `PRD-SYS-005` | 日志与审计 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-011](../../specs/test/P8-SET/test-plan.md#tc-p8-011) | `covered` | 六类产物链齐；持久审计回读与拒绝/重试通过同 SHA P8 Chrome 矩阵。 |
+| `PRD-SYS-006` | 安装·升级·便携包 | [CHG-LEGACY-P8-SET](../../specs/changes/CHG-LEGACY-P8-SET/spec.md) | [TC-P8-012](../../specs/test/P8-SET/test-plan.md#tc-p8-012) | `covered` | 六类产物链齐；same-SHA P8 浏览器通过，Windows 安装、升级、回退原生进程同 SHA 全通过。 |
 ### P9 · 工具与能力
 <a id="p9"></a>
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
-| `PRD-TOOL-001` | 工具注册·执行·审计 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-001](../../specs/test/P9-TOOL/test-plan.md#tc-p9-001) | `partial` | action registry/native tools 测试 pass；无前端能力视图。 |
-| `PRD-TOOL-002` | 权限·审批·沙盒 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-002](../../specs/test/P9-TOOL/test-plan.md#tc-p9-002) | `partial` | 权限/审批测试 pass；无真实越权/并发。 |
-| `PRD-TOOL-003` | Skills 发现与加载 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-003](../../specs/test/P9-TOOL/test-plan.md#tc-p9-003) | `gap` | backend 无 skills 实现/测试；产品 spec 原 partial 为文档不一致，按 backend 口径 unimplemented。 |
-| `PRD-TOOL-005` | CLI 工具白名单 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-004](../../specs/test/P9-TOOL/test-plan.md#tc-p9-004) | `partial` | Pwsh approval/exit code/env timeout 测试 pass（blocklist）；白名单/注入未测。 |
-| `PRD-TOOL-004` | MCP 接入 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-005](../../specs/test/P9-TOOL/test-plan.md#tc-p9-005) | `gap` | MCP 未实现；无协议/安全测试。 |
-| `PRD-TOOL-006` | 联网搜索与抓取 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-006](../../specs/test/P9-TOOL/test-plan.md#tc-p9-006) | `partial` | mock search/fetch/SSRF 测试 pass；真实网络/限流/引用未测。 |
-| `PRD-TOOL-007` | 能力目录 L0–L3 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-007](../../specs/test/P9-TOOL/test-plan.md#tc-p9-007) | `gap` | 能力目录未实现；无测试。 |
+| `PRD-TOOL-001` | 工具注册·执行·审计 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-001](../../specs/test/P9-TOOL/test-plan.md#tc-p9-001) | `covered` | 六类产物链齐；工具执行、审批回执、审计关联与失败重试由同 SHA P9 Chrome full 验证。 |
+| `PRD-TOOL-002` | 权限·审批·沙盒 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-002](../../specs/test/P9-TOOL/test-plan.md#tc-p9-002) | `covered` | 六类产物链齐；同 SHA P9 Chrome 验证审批通过、拒绝及沙盒边界，14/14 full。 |
+| `PRD-TOOL-003` | Skills 发现与加载 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-003](../../specs/test/P9-TOOL/test-plan.md#tc-p9-003) | `covered` | 六类产物链齐；Skills 扫描、启停、详情和 unavailable 状态纳入同 SHA P9 Chrome full。 |
+| `PRD-TOOL-005` | CLI 工具白名单 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-004](../../specs/test/P9-TOOL/test-plan.md#tc-p9-004) | `covered` | 六类产物链齐；无害命令执行、审批拒绝、退出码和环境隔离通过同 SHA P9 Chrome。 |
+| `PRD-TOOL-004` | MCP 接入 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-005](../../specs/test/P9-TOOL/test-plan.md#tc-p9-005) | `covered` | 六类产物链齐；MCP 连接、启停、调用与错误恢复由同 SHA P9 Chrome full 验证。 |
+| `PRD-TOOL-006` | 联网搜索与抓取 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-006](../../specs/test/P9-TOOL/test-plan.md#tc-p9-006) | `covered` | 六类产物链齐；审批后的搜索/抓取与拒绝策略通过同 SHA P9 Chrome full。 |
+| `PRD-TOOL-007` | 能力目录 L0–L3 | [CHG-LEGACY-P9-TOOL](../../specs/changes/CHG-LEGACY-P9-TOOL/spec.md) | [TC-P9-007](../../specs/test/P9-TOOL/test-plan.md#tc-p9-007) | `covered` | 六类产物链齐；目录节点、分页、详情、空态和失败加载通过同 SHA P9 Chrome full。 |
 ### P10 · 指标
 <a id="p10"></a>
 
 | PRD | 名称 | CHANGE | TEST | 覆盖 | 缺口 |
 |---|---|---|---|---|---|
-| `PRD-METRIC-001` | 系统性能指标 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-001](../../specs/test/P10-METRIC/test-plan.md#tc-p10-001) | `partial` | 指标口径只存在于仪表盘文档。 |
-| `PRD-METRIC-002` | 任务质量指标 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-002](../../specs/test/P10-METRIC/test-plan.md#tc-p10-002) | `partial` | 完成率/一次完成/返工数据不全；无产品 AC。 |
-| `PRD-METRIC-003` | 延迟 p50/p90 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-003](../../specs/test/P10-METRIC/test-plan.md#tc-p10-003) | `partial` | TTFT/耗时分位数未完整采集；无延迟口径测试。 |
-| `PRD-METRIC-004` | 7/30 天窗口与 partial | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-004](../../specs/test/P10-METRIC/test-plan.md#tc-p10-004) | `partial` | 时区/今日未完整已有实现但无产品级 AC。 |
-| `PRD-METRIC-005` | 明细表与口径说明 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-005](../../specs/test/P10-METRIC/test-plan.md#tc-p10-005) | `partial` | 口径变更流程未定义。 |
-| `PRD-METRIC-006` | 导出·对比·告警 | [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-006](../../specs/test/P10-METRIC/test-plan.md#tc-p10-006) | `gap` | 未实现；无导出/告警测试。 |
+| `PRD-METRIC-001` | 系统性能指标 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-001](../../specs/test/P10-METRIC/test-plan.md#tc-p10-001) | `covered` | FE-008 与当前六类产物映射已齐；冻结候选 `1a8c67c2` 双平台 Chrome AC full，真样本和错误恢复见[验收索引](../../specs/test/ten-domain-acceptance.md)。 |
+| `PRD-METRIC-002` | 任务质量指标 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-002](../../specs/test/P10-METRIC/test-plan.md#tc-p10-002) | `covered` | FE-008 与当前六类产物映射已齐；冻结候选 `1a8c67c2` 双平台 Chrome AC full，含真实任务分子/分母核对。 |
+| `PRD-METRIC-003` | 延迟 p50/p90 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-003](../../specs/test/P10-METRIC/test-plan.md#tc-p10-003) | `covered` | FE-008 与当前六类产物映射已齐；冻结候选 `1a8c67c2` 双平台 Chrome AC full，含真实延迟样本与错误恢复。 |
+| `PRD-METRIC-004` | 7/30 天窗口与 partial | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-004](../../specs/test/P10-METRIC/test-plan.md#tc-p10-004) | `covered` | FE-008 与当前六类产物映射已齐；冻结候选 `1a8c67c2` 双平台 Chrome AC full，含 7/30 天、键盘/窄屏。 |
+| `PRD-METRIC-005` | 明细表与口径说明 | [FE-008](../../specs/FE-008-metrics-dashboard/spec.md) / [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md) | [TC-P10-005](../../specs/test/P10-METRIC/test-plan.md#tc-p10-005) | `covered` | FE-008 与当前六类产物映射已齐；冻结候选 `1a8c67c2` 双平台 Chrome AC full，含错误隐藏旧数据与重试恢复。 |
+| `PRD-METRIC-006` | 导出·对比·告警 | [CHG-LEGACY-P10-METRIC](../../specs/changes/CHG-LEGACY-P10-METRIC/spec.md#p10-current-prd-ac) | [TC-P10-006](../../specs/test/P10-METRIC/test-plan.md#tc-p10-006) | `covered` | 六类产物逐项映射；冻结候选 `1a8c67c2` 双平台 Chrome AC full，CSV/告警阈值持久化可回读。 |
 
 ## 4. 历史 FE/COMP 变更映射
 
@@ -204,16 +204,16 @@
 
 ## 5. Gap 清单（按域）
 
-- **P1 会话与消息**：新增 `PRD-CONV-011` 为 gap，原 13 个 PRD 为 covered。`PRD-CONV-009`（会话内任务与编排）于 2026-11-26 交付并签发，26 条 AC 全部 pass、560 条断言，验收报告 [ACCEPT-CONV-007-R5](../testing/ACCEPT-CONV-007-R5-20261126.md)。其余 12 个 PRD 维持 covered（33 条既有 AC 全 pass）。非阻塞项：`AC-CONV-008-05` 的组件级负路径（G18）仍缺断言；真实厂商 403、跨标签双 WS、断网 e2e（CONV-005）与物理输入法（CONV-006）属环境限制，不进 AC 判据。
+- **P1 会话与消息**：`PRD-CONV-011` 为 partial；冻结候选 `1a8c67c2` 仅 Windows 依赖启动 500ms SLO 失败，其他 P1 浏览器 checks 通过，等待修复候选复验。原 13 个 PRD 为 covered；`PRD-CONV-009`（会话内任务与编排）于 2026-11-26 交付并签发，26 条 AC 全 pass、560 条断言。非阻塞项：`AC-CONV-008-05` 的组件级负路径（G18）仍缺断言；真实厂商 403、跨标签双 WS、断网 e2e 与物理输入法属环境限制。
 - **P2 任务与执行**：`PRD-TASK-001`（implemented）、`PRD-TASK-002`（implemented）、`PRD-TASK-003`（implemented）、`PRD-TASK-005`（implemented）、`PRD-TASK-004`（partial，C3/C4 对话分级证据缺失）、`PRD-TASK-006`（partial，`/runtime` 预算未接线）
-- **P3 工作台与视图**：`PRD-WORK-005`（unimplemented）
-- **P4 文件与交付物**：`PRD-FILE-001`（partial）、`PRD-FILE-005`（partial）、`PRD-FILE-002`（partial）、`PRD-FILE-006`（partial）
+- **P3 工作台与视图**：5 个 PRD 均有可执行线索，追溯状态保持 partial；WORK-005 的空/加载/错误/权限 AC 仍未完整。
+- **P4 文件与交付物**：`PRD-FILE-001/002/003/004/005` covered；`PRD-FILE-006` partial（AC-FILE-006-02 partial）。
 - **P5 记忆**：`PRD-MEM-001`（partial）、`PRD-MEM-006`（unimplemented）、`PRD-MEM-002`（partial）、`PRD-MEM-003`（partial）、`PRD-MEM-004`（partial）、`PRD-MEM-005`（partial）
-- **P6 团队与智能体**：`PRD-TEAM-001`（partial）、`PRD-TEAM-002`（partial）、`PRD-TEAM-005`（partial）、`PRD-TEAM-003`（partial）、`PRD-TEAM-004`（unimplemented）、`PRD-TEAM-006`（unimplemented）
-- **P7 调度**：`PRD-SCHED-001`（partial）、`PRD-SCHED-002`（partial）、`PRD-SCHED-003`（partial）、`PRD-SCHED-004`（partial）、`PRD-SCHED-005`（unimplemented）
-- **P8 设置与系统**：`PRD-SET-001`（partial）、`PRD-SET-002`（partial）、`PRD-SET-003`（unimplemented）、`PRD-SET-005`（unimplemented）、`PRD-SET-004`（partial）、`PRD-SET-006`（unimplemented）、`PRD-SYS-001`（partial）、`PRD-SYS-002`（partial）、`PRD-SYS-004`（partial）、`PRD-SYS-003`（implemented）、`PRD-SYS-005`（partial）、`PRD-SYS-006`（partial）
-- **P9 工具与能力**：`PRD-TOOL-001`（partial）、`PRD-TOOL-002`（partial）、`PRD-TOOL-003`（gap/unimplemented）、`PRD-TOOL-005`（partial）、`PRD-TOOL-004`（unimplemented）、`PRD-TOOL-006`（partial）、`PRD-TOOL-007`（unimplemented）
-- **P10 指标**：`PRD-METRIC-006`（unimplemented）
+- **P6 团队与智能体**：`PRD-TEAM-001`、`PRD-TEAM-002`、`PRD-TEAM-005`、`PRD-TEAM-003`、`PRD-TEAM-004`、`PRD-TEAM-006` 均为 `covered`（12/12 AC 真实 Chrome full；见 P6 测试计划报告链接）。
+- **P7 调度**：`PRD-SCHED-001..005` 均为 `covered`；冻结候选 `1a8c67c2` 双平台 10/10 AC full。
+- **P8 设置与系统**：`PRD-SET-001..006`、`PRD-SYS-001..006` 均为 `covered`；冻结候选 P8 24/24 AC full，Windows 安装、升级、回退原生流程通过。
+- **P9 工具与能力**：`PRD-TOOL-001..007` 均为 `covered`；冻结候选 P9 14/14 AC full。
+- **P10 指标**：`PRD-METRIC-001..006` 均为 `covered`；冻结候选 P10 双平台 12/12 AC full。
 
 ## 6. 维护规则
 

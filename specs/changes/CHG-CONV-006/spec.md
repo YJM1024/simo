@@ -220,14 +220,14 @@ Owner：产品（AC 口径与覆盖映射）/ 前端（`frontend/src/app.tsx`、
 |---|---|---|
 | 产品 spec | [`../../product/P1-CONV/spec.md`](../../product/P1-CONV/spec.md) | 有，12 个 PRD、33 条生效 AC |
 | CHANGE | 本文件 + `proposal.md` + `product.md` | 有 |
-| 前端开发 spec | 本包未单建 | 缺；契约与证据锚点写在域级 `frontend/src` 测试与本文件 §4 |
-| 后端开发 spec | 本包未单建 | 缺；契约与证据锚点写在域级后端测试与本文件 §4 |
+| 前端开发 spec | N/A：本包只补会话域变更级追溯映射，不新增前端行为；实现和判据由 P1 域规格承接 | 本包不重复建立前端实现说明 |
+| 后端开发 spec | N/A：本包只补会话域变更级追溯映射，不新增后端行为；实现和判据由 P1 域规格承接 | 本包不重复建立后端实现说明 |
 | 组件 spec | 本包未单建 | 缺；涉及组件沿用 `frontend/src/components` 既有契约 |
 | 任务卡 | [`tasks.md`](tasks.md) | 有，`TASK-CHG-CONV-006-01..21` |
 | 测试 spec | [`../../test/P1-CONV/test-plan.md`](../../test/P1-CONV/test-plan.md) | 域级有；本包未单建 `test-plan.md` |
 | 执行证据 | `docs/testing/ACCEPT-CONV-*.md` 与域 test-plan 执行记录 | 域级有；本包未单建 `evidence.md` |
 
-本文件是补建的变更级 spec，不替代上表缺项的补建。`frontend.md`、`backend.md`、`test-plan.md`、`evidence.md` 的缺失按“本包未单建、由域级产物承接”记录，不写成 N/A。
+本文件是补建的变更级 spec。由于本包仅整理既有实现的追溯映射，`frontend.md` 与 `backend.md` 不适用；`test-plan.md` 与 `evidence.md` 由 P1 域级产物承接，本包不复制它们的用例与执行结果。
 
 ## 7. 影响、风险与回滚
 

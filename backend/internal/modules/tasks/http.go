@@ -46,11 +46,15 @@ func (m *Module) handleTeam(w http.ResponseWriter, r *http.Request) {
 	for _, task := range list {
 		taskCopy := task
 		decorateTask(&taskCopy)
+		stateReason := taskCopy.StateReason
+		if stateReason == "" && taskCopy.Status == coretask.StatusFailed {
+			stateReason = "执行失败，请在成员会话查看详情"
+		}
 		members = append(members, map[string]any{
 			"agentId": taskCopy.ExecutorAgentID, "ownerAgentId": taskCopy.ExecutorAgentID,
 			"name": taskCopy.Title, "role": "task",
 			"status": taskCopy.Status, "progress": taskCopy.Progress,
-			"stateReason": taskCopy.StateReason, "taskId": taskCopy.ID,
+			"stateReason": stateReason, "taskId": taskCopy.ID,
 			"workflowId": taskCopy.WorkflowID, "sessionId": taskCopy.SessionID,
 			"attempt": taskCopy.Attempt,
 		})

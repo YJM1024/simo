@@ -3,7 +3,7 @@
 状态：**partial**（映射已建立；未重跑，引用 2026-11-20 报告）
 Change: CHG-CONV-002
 Implements: PRD-CONV-004、PRD-CONV-007
-Covers: `AC-CONV-004-01/02`、`AC-CONV-007-01/02`
+Covers: `AC-CONV-004-01`、`AC-CONV-004-02`、`AC-CONV-007-01`、`AC-CONV-007-02`
 
 > 域级用例：TC-P1-004（CONV-004）、TC-P1-005（CONV-007），见 [`../../test/P1-CONV/test-plan.md`](../../test/P1-CONV/test-plan.md)。
 

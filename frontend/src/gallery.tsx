@@ -50,7 +50,7 @@ const sampleCard: Card = {
 }
 
 export default function ComponentGallery(): React.ReactNode {
-  const [tab, setTab] = useState<'chat' | 'workbench'>('chat')
+  const [tab, setTab] = useState<'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools'>('chat')
   const keyboardAnchor = useRef<HTMLButtonElement>(null)
   const edgeAnchor = useRef<HTMLButtonElement>(null)
   const [tipMode, setTipMode] = useState<'keyboard' | 'edge' | null>(null)

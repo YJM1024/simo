@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -229,7 +230,7 @@ func TestUnitDatabaseLegacyLocationOnlyBlocksConfirmedPriorWorkspace(t *testing.
 			switch {
 			case tc.fault && !errors.Is(err, readFault):
 				t.Errorf("legacy probe failure = %v", err)
-			case tc.version > 0 && (err == nil || !strings.Contains(err.Error(), history) || !strings.Contains(err.Error(), wanted)):
+			case tc.version > 0 && (err == nil || !strings.Contains(err.Error(), strconv.Quote(history)) || !strings.Contains(err.Error(), strconv.Quote(wanted))):
 				t.Errorf("legacy workspace warning = %v", err)
 			case tc.version == 0 && !tc.fault && err != nil:
 				t.Errorf("unrelated database prevented open: %v", err)
@@ -288,6 +289,77 @@ func TestUnitDatabaseWriterHoldsExclusiveGateAndFlushesOnlyAtExplicitBarrier(t *
 	mock.ExpectExec("PRAGMA wal_checkpoint\\(PASSIVE\\)").WithoutArgs().WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := db.Flush(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUnitDatabaseSynchronousWriterPreservesConnectionSettings(t *testing.T) {
+	fault := errors.New("cannot update connection")
+	for _, test := range []struct {
+		name  string
+		mode  int
+		fault string
+	}{
+		{name: "normal mode is restored", mode: 1},
+		{name: "stronger mode is preserved", mode: 3},
+		{name: "mode read failure", fault: "read"},
+		{name: "mode change failure", mode: 1, fault: "set"},
+		{name: "failed reset cannot invalidate a committed transaction", mode: 1, fault: "restore"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			raw, mock := sol95SQLMock(t)
+			db := &DB{db: raw}
+			read := mock.ExpectQuery("PRAGMA synchronous")
+			if test.fault == "read" {
+				read.WillReturnError(fault)
+			} else {
+				read.WillReturnRows(sqlmock.NewRows([]string{"synchronous"}).AddRow(test.mode))
+				if test.mode < 2 {
+					set := mock.ExpectExec("PRAGMA synchronous=FULL")
+					if test.fault == "set" {
+						set.WillReturnError(fault)
+					} else {
+						set.WillReturnResult(sqlmock.NewResult(0, 0))
+					}
+				}
+			}
+			written := test.fault == "" || test.fault == "restore"
+			if written {
+				mock.ExpectBegin()
+				mock.ExpectExec("UPDATE receipt SET status").WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
+				if test.mode < 2 {
+					restore := mock.ExpectExec("PRAGMA synchronous=1")
+					if test.fault == "restore" {
+						restore.WillReturnError(fault)
+						mock.ExpectClose()
+					} else {
+						restore.WillReturnResult(sqlmock.NewResult(0, 0))
+					}
+				}
+			}
+			called := false
+			err := db.WriteSynchronous(t.Context(), func(tx *sql.Tx) error {
+				called = true
+				if db.writeMu.TryLock() {
+					db.writeMu.Unlock()
+					t.Error("synchronous transaction bypassed the existing write lock")
+				}
+				_, err := tx.Exec("UPDATE receipt SET status='done'")
+				return err
+			})
+			if called != written || written && err != nil || !written && !errors.Is(err, fault) {
+				t.Fatalf("callback called=%v, err=%v", called, err)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	raw, _ := sol95SQLMock(t)
+	if err := (&DB{db: raw}).WriteSynchronous(ctx, func(*sql.Tx) error {
+		t.Fatal("canceled connection acquisition ran a transaction")
+		return nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled connection acquisition returned %v", err)
 	}
 }
 
@@ -454,7 +526,8 @@ func TestUnitDatabaseOpenStopsBeforeMkdirWhenLegacyWorkspaceIsConfirmed(t *testi
 		return raw, nil
 	}
 	db, err := OpenWithConnector(literal, connect)
-	if db != nil || err == nil || !strings.Contains(err.Error(), "检测到旧版") || !strings.Contains(err.Error(), legacy) {
+	if db != nil || err == nil || !strings.Contains(err.Error(), "检测到旧版") ||
+		!strings.Contains(err.Error(), strconv.Quote(legacy)) || !strings.Contains(err.Error(), strconv.Quote(literal)) {
 		t.Fatalf("legacy protection = %v, %v", db, err)
 	}
 	for _, path := range []string{literal, literal + ".lock"} {

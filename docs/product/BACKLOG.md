@@ -1,10 +1,24 @@
-﻿# 司墨产品 Backlog（未实现 PRD）
+# 司墨产品 Backlog（未实现 PRD）
 
 状态：**active（backlog，不代表完成）** — 本文件只登记当前 `unimplemented` 的产品功能点与推进顺序，不创建变更包、不写代码、不改变任何 PRD 的实现状态。
 > 关联：[`TREE.md`](TREE.md) · [`TRACEABILITY.md`](TRACEABILITY.md) · [`SPEC-GAP.md`](SPEC-GAP.md) · [`ID-SPEC.md`](ID-SPEC.md)。
-> 统计口径：13 个 `unimplemented` PRD（含本次新增的 `PRD-CONV-011`）；覆盖目录逐行为 covered 13、partial 37、gap 23；本文件不把任何一项计入 covered/partial。
+> 当前统计：P1–P10 产品规格登记 **0 个 `unimplemented` PRD**；历史 13 项快照保留在 §3，不作为当前待办。
 
-## 1. 口径
+## 1. 当前未实现清单
+
+截至 2026-12-04，十个产品域规格中没有标记为 `unimplemented` 的 L3 功能点。曾列入待办的功能已按各域当前实现状态移出；`partial` 项继续由域规格和测试计划追踪，不在本表重复登记。
+
+| 当前 unimplemented PRD | 数量 |
+|---|---:|
+| 无 | 0 |
+
+## 2. 口径
+
+- **纳入条件**：仅登记产品 spec 中当前状态为 `unimplemented` 的 PRD；`partial` 不列入 backlog。
+- **完成定义**：以产品 spec 的状态为准；状态变化后同步 TREE、TRACEABILITY、SPEC-GAP 与本表，并保留可定位的测试证据。
+- **历史记录**：§3 的 13 项清单及建议分批反映 2026-11-20 的规划快照，不代表当前状态或排期。
+
+## 3. 历史快照与口径（2026-11-20）
 
 - **纳入条件**：产品 spec 中 `实现状态：unimplemented` 的 PRD；有设计/契约但没有可用实现和完整验收的，也按 `unimplemented` 处理。
 - **优先级**：沿用产品 spec 的 P0/P1/P2；P0 表示应先补产品与开发 spec，不代表已经排期或本轮实现。
@@ -12,7 +26,7 @@
 - **本轮边界（2026-11-20）**：只做文档收口；不创建 `specs/changes/`、不改代码、不改 8787、不改 data。表中“是否本轮实现”全部为**否**。
 - **与 kernel 的边界**：P5–P9 的 change 包与 `docs/testing/BACKEND-EVIDENCE-20261120.md` 由 kernel 负责；本文件不与其写作用域冲突，也不预填其 evidence。
 
-## 2. 未实现清单（13 项，编号沿用原表）
+### 历史未实现清单（13 项，编号沿用原表）
 
 > P2 任务与执行已于 2026-11-27 复核：`PRD-TASK-003`、`PRD-TASK-005` 已实现，`PRD-TASK-004` 转 `partial`（C3/C4 对话分级证据缺失），三条移出本清单。
 
@@ -32,7 +46,7 @@
 | 15 | [`PRD-METRIC-006`](../../specs/product/P10-METRIC/spec.md#prd-metric-006) | 导出·对比·告警 | `unimplemented` | 未实现；无导出/告警测试 | P2 | [`metrics-dashboard`](metrics-dashboard.md)、指标 API/遥测 | 先定导出格式、对比口径、告警阈值与权限，补指标契约，再开 change 包 | 否 |
 | 16 | [`PRD-CONV-011`](../../specs/product/P1-CONV/spec.md#prd-conv-011) | 会话负责人根据进展自动创建或复用子会话跟进 | `unimplemented` | 待验证事项判断、复用/新建和多级归属；主会话可为空根 | 待定 | [TASK-004](../../specs/product/P2-TASK/spec.md#prd-task-004)、[TASK-005](../../specs/product/P2-TASK/spec.md#prd-task-005) | 按 [CHG-CONV-009](../../specs/changes/CHG-CONV-009/proposal.md) 实现并执行 [TC-P1-CONV-063 至 068](../../specs/test/P1-CONV/test-plan.md#followup-conv-011) | 否 |
 
-## 3. 建议分批
+### 历史建议分批
 
 ### 第 1 批：P2 收尾（补对话分级证据与预算接线）
 
@@ -54,7 +68,7 @@
 
 理由：多为跨域能力或设置/目录类，需先有稳定契约、权限模型或通知/遥测基础；不建议与 P0 并行抢同一运行时。
 
-## 4. 未实现项的完成门槛
+### 未实现项的完成门槛
 
 每个 PRD 从 backlog 移出前必须满足：
 
@@ -64,13 +78,13 @@
 4. 有独立验收记录；实现者不得自签。
 5. `TREE.md`、`TRACEABILITY.md`、`SPEC-GAP.md` 与本文件同步更新；本文件只保留仍未完成项，完成项移入历史/归档。
 
-## 5. 与 kernel / evidence 的衔接
+### 与 kernel / evidence 的衔接（历史说明）
 
 - P5–P9 的 change 包与 `docs/testing/BACKEND-EVIDENCE-20261120.md` 由 kernel 负责；本文件**不**创建或修改 `specs/changes/`，也不预填其证据。
 - kernel 完成 evidence 后，再由对应 owner 把证据映射到 `specs/test/<域>/test-plan.md` 与 `TRACEABILITY.md`；映射时必须区分“部分用例执行”和“PRD 覆盖”，不得因为 backlog 项有局部证据就升级。
 - 本文件是规划清单，不是排期承诺；优先级变化必须回写产品 spec 与 TREE，而不是只改本表。
 
-## 6. 维护规则
+### 维护规则
 
 - 新增 `unimplemented` PRD：同步加入本表、TREE 状态列与 SPEC-GAP，缺一不可。
 - 完成/降级：必须附 change 包、测试证据与独立验收；只删本表行不算完成。

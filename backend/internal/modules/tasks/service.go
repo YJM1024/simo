@@ -56,6 +56,10 @@ type taskEvents interface {
 	Append(context.Context, string, any) (eventlog.Event, error)
 }
 
+type batchTaskEvents interface {
+	AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error)
+}
+
 // Module 同时实现 core/module.Module 与 core/task.Service。
 type Module struct {
 	store   taskStorage
@@ -83,6 +87,10 @@ type Module struct {
 	// progressMu/lastProgress 记录每个任务最近一次发出的进度，用于只在进度变化时补发 task.progress。
 	progressMu   sync.Mutex
 	lastProgress map[string]int
+	// startupQueued marks pre-existing queued attempts dispatched during Start. Their
+	// state transition already has the single task.updated notification; the initial
+	// progress value is not a later progress change and should not be double-published.
+	startupQueued map[string]struct{}
 
 	wfMu sync.Mutex
 	// Keep concurrent creation or repair out of the filesystem rollback after a failed SQL commit.
@@ -97,16 +105,17 @@ func (m *Module) SetExecutor(executor coretask.Executor) { m.executor = executor
 // New 创建 tasks 模块。
 func New(st *store.Store, events *eventlog.Logger, logger *slog.Logger, sandbox *workspace.Policy) *Module {
 	return &Module{
-		store:        st,
-		events:       events,
-		log:          logger,
-		sandbox:      sandbox,
-		StartDelay:   mockExecutorStartDelay,
-		RunDelay:     mockExecutorDelay,
-		MaxSteps:     envBudgetInt("SIMO_TASK_MAX_STEPS", defaultBudgetSteps),
-		MaxTokens:    envBudgetInt("SIMO_TASK_MAX_TOKENS", defaultBudgetTokens),
-		active:       make(map[string]*attemptHandle),
-		lastProgress: make(map[string]int),
+		store:         st,
+		events:        events,
+		log:           logger,
+		sandbox:       sandbox,
+		StartDelay:    mockExecutorStartDelay,
+		RunDelay:      mockExecutorDelay,
+		MaxSteps:      envBudgetInt("SIMO_TASK_MAX_STEPS", defaultBudgetSteps),
+		MaxTokens:     envBudgetInt("SIMO_TASK_MAX_TOKENS", defaultBudgetTokens),
+		active:        make(map[string]*attemptHandle),
+		lastProgress:  make(map[string]int),
+		startupQueued: make(map[string]struct{}),
 	}
 }
 
@@ -178,11 +187,71 @@ func (m *Module) scheduleQueued() {
 		if task.WorkflowID != "" {
 			continue
 		}
+		if task.Status == coretask.StatusQueued {
+			m.progressMu.Lock()
+			m.startupQueued[task.ID] = struct{}{}
+			m.progressMu.Unlock()
+		}
 		m.afterCreate(context.Background(), task)
 	}
 	if len(tasks) > 0 {
 		m.log.Info("已调度遗留 queued 任务", "count", len(tasks))
 	}
+}
+
+// emitStartProgress avoids pairing the first post-restart queued→running update
+// with an unchanged startup progress notification. Subsequent real progress
+// changes continue through emitProgress normally.
+func (m *Module) emitStartProgress(ctx context.Context, task coretask.Task) {
+	entry := m.startProgressEntry(task)
+	if entry != nil {
+		m.emit(ctx, entry.Type, entry.Payload)
+	}
+}
+
+func (m *Module) startProgressEntry(task coretask.Task) *eventlog.Entry {
+	m.progressMu.Lock()
+	if _, recovered := m.startupQueued[task.ID]; recovered {
+		delete(m.startupQueued, task.ID)
+		m.lastProgress[task.ID] = task.Progress
+		m.progressMu.Unlock()
+		return nil
+	}
+	prev, seen := m.lastProgress[task.ID]
+	if seen && prev == task.Progress {
+		m.progressMu.Unlock()
+		return nil
+	}
+	m.lastProgress[task.ID] = task.Progress
+	m.progressMu.Unlock()
+	return &eventlog.Entry{Type: eventlog.TypeTaskProgress, Payload: map[string]any{
+		"id": task.ID, "taskId": task.ID, "sessionId": task.SessionID,
+		"progress": task.Progress, "updatedAtMs": task.UpdatedAt,
+	}}
+}
+
+func (m *Module) emitTaskStartEvents(ctx context.Context, task coretask.Task, step *ConvStep) bool {
+	entries := []eventlog.Entry{{Type: eventlog.TypeTaskUpdated, Payload: m.taskEvent(ctx, task, "", "")}}
+	if progress := m.startProgressEntry(task); progress != nil {
+		entries = append(entries, *progress)
+	}
+	if step != nil {
+		entries = append(entries, taskStepEventEntry(task, *step))
+	}
+	if batched, ok := m.events.(batchTaskEvents); ok {
+		if _, err := batched.AppendWith(ctx, entries, nil); err != nil {
+			m.log.Error("写任务启动事件失败", "err", err)
+			return false
+		}
+		return true
+	}
+	for _, entry := range entries {
+		if _, err := m.events.Append(ctx, entry.Type, entry.Payload); err != nil {
+			m.log.Error("写任务启动事件失败", "err", err, "type", entry.Type)
+			return false
+		}
+	}
+	return true
 }
 
 // recoverInterrupted 处理上次进程遗留的 running/queued：不能永久卡 running。
@@ -211,9 +280,23 @@ func (m *Module) recoverInterrupted() {
 		if task.Status == coretask.StatusQueued {
 			continue
 		}
-		// Real provider/tool effects cannot be reconstructed from a dispatch checkpoint.
 		unknownEffects := m.hasUnknownTaskEffect(task)
-		if !unknownEffects && m.executor == nil && m.hasTaskCheckpoint(task) {
+		ctx := context.Background()
+		recoverable := false
+		if !unknownEffects {
+			if m.executor == nil {
+				recoverable = m.hasTaskCheckpoint(task)
+			} else if approvals, ok := m.executor.(interface {
+				CanResumeToolConfirmation(context.Context, coretask.Task) (bool, error)
+			}); ok {
+				var err error
+				recoverable, err = approvals.CanResumeToolConfirmation(ctx, task)
+				if err != nil {
+					m.log.Warn("无法确认审批续跑状态", "taskId", task.ID, "err", err)
+				}
+			}
+		}
+		if recoverable {
 			task.Status = coretask.StatusQueued
 			task.Outcome = ""
 			task.Summary = "服务重启，已从中断点继续"
@@ -253,7 +336,6 @@ func (m *Module) recoverInterrupted() {
 			}
 		}
 		task.UpdatedAt = time.Now().UnixMilli()
-		ctx := context.Background()
 		// The detail page reads the normalized steps, whereas older clients read
 		// the task row. Publish both together when the attempt loses its executor.
 		if err := m.store.Write(ctx, func(tx *sql.Tx) error {
@@ -511,6 +593,16 @@ func (m *Module) Retry(ctx context.Context, id string) (coretask.Task, error) {
 }
 
 func (m *Module) startAttempt(id string, attempt int) {
+	m.startAttemptWithDelay(id, attempt, m.StartDelay)
+}
+
+// startDependencyAttempt dispatches work as soon as its dependency is satisfied.
+// The normal executor start delay remains in place for newly admitted work.
+func (m *Module) startDependencyAttempt(id string, attempt int) {
+	m.startAttemptWithDelay(id, attempt, 0)
+}
+
+func (m *Module) startAttemptWithDelay(id string, attempt int, delay time.Duration) {
 	ctx := m.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -539,17 +631,28 @@ func (m *Module) startAttempt(id string, attempt int) {
 			}
 			m.mu.Unlock()
 		}()
-		m.runAttempt(attemptCtx, id, attempt)
+		m.runAttemptWithDelay(attemptCtx, id, attempt, delay)
 	}()
 }
 
 func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
+	m.runAttemptWithDelay(ctx, id, attempt, m.StartDelay)
+}
+
+func (m *Module) runAttemptWithDelay(ctx context.Context, id string, attempt int, delay time.Duration) {
 	if m.executor != nil {
-		m.runRealAttempt(ctx, id, attempt)
+		m.runRealAttemptWithDelay(ctx, id, attempt, delay)
 		return
 	}
+	if delay <= 0 {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+	}
 	select {
-	case <-time.After(m.StartDelay):
+	case <-time.After(delay):
 	case <-ctx.Done():
 		return
 	}
@@ -561,7 +664,7 @@ func (m *Module) runAttempt(ctx context.Context, id string, attempt int) {
 		return
 	}
 	m.emit(ctx, eventlog.TypeTaskUpdated, m.taskEvent(ctx, task, "", ""))
-	m.emitProgress(ctx, task)
+	m.emitStartProgress(ctx, task)
 	m.insertTaskCheckpoint(task, "dispatch")
 
 	steps := len(task.Steps)
@@ -759,21 +862,56 @@ func (m *Module) emit(ctx context.Context, typ string, payload any) {
 // id 为任务 id，eventId 由事件信封给出，另带 taskId/progress/updatedAtMs。
 // 进度没变时不重复发，避免与 task.updated 同频刷屏。
 func (m *Module) emitProgress(ctx context.Context, task coretask.Task) {
+	entry := m.progressEventEntry(task)
+	if entry != nil {
+		m.emit(ctx, entry.Type, entry.Payload)
+	}
+}
+
+func (m *Module) progressEventEntry(task coretask.Task) *eventlog.Entry {
 	m.progressMu.Lock()
 	prev, seen := m.lastProgress[task.ID]
 	if seen && prev == task.Progress {
 		m.progressMu.Unlock()
-		return
+		return nil
 	}
 	m.lastProgress[task.ID] = task.Progress
 	m.progressMu.Unlock()
-	m.emit(ctx, eventlog.TypeTaskProgress, map[string]any{
+	return &eventlog.Entry{Type: eventlog.TypeTaskProgress, Payload: map[string]any{
 		"id":          task.ID,
 		"taskId":      task.ID,
 		"sessionId":   task.SessionID,
 		"progress":    task.Progress,
 		"updatedAtMs": task.UpdatedAt,
-	})
+	}}
+}
+
+// emitTaskCompletionTail persists the full terminal projection in one batch.
+// Dependency release is committed first by the caller; these step/task/progress
+// events then retain their original order without serializing three separate
+// SQLite flushes ahead of another eligible task.
+func (m *Module) emitTaskCompletionTail(ctx context.Context, task coretask.Task, steps []ConvStep) {
+	entries := make([]eventlog.Entry, 0, len(steps)+2)
+	for _, step := range steps {
+		entries = append(entries, taskStepEventEntry(task, step))
+	}
+	entries = append(entries, eventlog.Entry{Type: eventlog.TypeTaskUpdated, Payload: m.taskEvent(ctx, task, "", "")})
+	if progress := m.progressEventEntry(task); progress != nil {
+		entries = append(entries, *progress)
+	}
+	if batched, ok := m.events.(batchTaskEvents); ok {
+		persisted, err := batched.AppendWith(ctx, entries, nil)
+		if err == nil || persisted != nil {
+			if err != nil {
+				m.log.Error("写任务完成投影事件失败", "err", err, "taskId", task.ID)
+			}
+			return
+		}
+		m.log.Error("批量写任务完成投影事件失败，将逐条补写", "err", err, "taskId", task.ID)
+	}
+	for _, entry := range entries {
+		m.emit(ctx, entry.Type, entry.Payload)
+	}
 }
 
 func (m *Module) taskEvent(ctx context.Context, task coretask.Task, phaseID, stepID string) map[string]any {
@@ -939,69 +1077,70 @@ func scanTask(row rowScanner) (coretask.Task, error) {
 
 // ---- 产物 ----
 
-func (m *Module) writeArtifactReportTx(ctx context.Context, tx *sql.Tx, task coretask.Task, report string) (string, error) {
-	if m.sandbox == nil || strings.TrimSpace(m.sandbox.Workspace) == "" {
-		return "", nil
+func (m *Module) writeArtifactReportTx(ctx context.Context, tx *sql.Tx, task coretask.Task, report string) (func(bool), error) {
+	if m.sandbox == nil || strings.TrimSpace(m.sandbox.Artifacts) == "" {
+		return nil, nil
 	}
 	segments, err := m.sessionSegmentsTx(ctx, tx, task.SessionID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	name := "report-attempt-" + strconv.Itoa(task.Attempt) + ".md"
-	dir, err := m.sandbox.TaskArea(segments, task.ID, "_internal")
+	dir, err := m.sandbox.TaskArtifactDir(segments, task.ID, "_internal")
 	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, name)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+		return nil, err
 	}
 	if strings.TrimSpace(report) == "" {
 		report = task.Summary
 	}
 	content := fmt.Sprintf("# %s\n\n- 状态：%s\n- 进度：%d%%\n- 尝试：%d\n\n%s\n",
 		task.Title, task.Status, task.Progress, task.Attempt, report)
-	workspaceRel, err := m.workspaceRelPath(ctx, path)
-	if err != nil {
-		return "", err
-	}
 	artifact := coretask.Artifact{
-		ID:            "art-" + randomHex(8),
-		TaskID:        task.ID,
-		Name:          name,
-		Mime:          "text/markdown",
-		Size:          int64(len(content)),
-		CreatedAt:     time.Now().UnixMilli(),
-		DeliveryKind:  coretask.ArtifactDeliveryKindInternal,
-		StorageScope:  coretask.ArtifactStorageWorkspace,
-		WorkspacePath: workspaceRel,
+		ID:           "art-" + randomHex(8),
+		TaskID:       task.ID,
+		Name:         "report-attempt-" + strconv.Itoa(task.Attempt) + ".md",
+		Mime:         "text/markdown",
+		Size:         int64(len(content)),
+		CreatedAt:    time.Now().UnixMilli(),
+		DeliveryKind: coretask.ArtifactDeliveryKindInternal,
+		StorageScope: coretask.ArtifactStorageArtifacts,
 	}
+	storedName := artifact.ID + ".md"
 	_, err = tx.ExecContext(ctx, `INSERT INTO task_artifacts(
-			id, task_id, name, rel_path, mime, size, created_at, delivery_kind, storage_scope, workspace_rel_path)
-			VALUES (?, ?, ?, '', ?, ?, ?, ?, 'workspace', ?)`,
-		artifact.ID, artifact.TaskID, artifact.Name, artifact.Mime, artifact.Size,
-		artifact.CreatedAt, artifact.DeliveryKind, workspaceRel)
+			id, task_id, name, rel_path, mime, size, created_at, delivery_kind, storage_scope)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		artifact.ID, artifact.TaskID, artifact.Name, filepath.ToSlash(filepath.Join(dir, storedName)),
+		artifact.Mime, artifact.Size, artifact.CreatedAt, artifact.DeliveryKind, artifact.StorageScope)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	// Expose a complete report atomically, never a partially written file.
-	staging, err := os.CreateTemp(dir, ".report-*")
+	root, err := workspace.OpenStorageDir(m.sandbox.Artifacts, dir, true)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer os.Remove(staging.Name())
-	_, err = staging.WriteString(content)
-	closeErr := staging.Close()
+	file, err := root.OpenFile(storedName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return "", err
+		root.Close()
+		return nil, err
 	}
-	if closeErr != nil {
-		return "", closeErr
+	// A report is visible only through its committed row. The id-based name
+	// lets a retry write safely even if an interrupted attempt left old bytes.
+	finish := func(committed bool) {
+		defer root.Close()
+		if !committed {
+			if err := root.Remove(storedName); err != nil && !errors.Is(err, os.ErrNotExist) {
+				m.log.Error("清理未提交的任务报告失败", "artifactId", artifact.ID, "err", err)
+			}
+		}
 	}
-	if err := os.Rename(staging.Name(), path); err != nil {
-		return "", err
+	_, writeErr := file.WriteString(content)
+	if writeErr == nil {
+		writeErr = file.Sync()
 	}
-	return path, nil
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		finish(false)
+		return nil, err
+	}
+	return finish, nil
 }
 
 func (m *Module) ListArtifacts(ctx context.Context, taskID string) ([]coretask.Artifact, error) {
@@ -1132,6 +1271,11 @@ func scanArtifact(scanner interface{ Scan(...any) error }) (coretask.Artifact, e
 const deliverableStoragePredicate = `(
 	a.storage_scope IN ('', 'legacy_artifacts')
 	OR (
+		a.storage_scope = 'artifacts'
+		AND instr('/' || lower(a.rel_path) || '/', '/output/') > 0
+		AND instr(lower(a.rel_path), '/_internal/') = 0
+	)
+	OR (
 		a.storage_scope = 'workspace'
 		AND a.workspace_rel_path <> ''
 		AND instr('/' || lower(a.workspace_rel_path) || '/', '/output/') > 0
@@ -1157,10 +1301,13 @@ func (m *Module) artifactPath(artifact coretask.Artifact, relPath string, allowI
 		return "", ErrArtifactNotFound
 	}
 	switch artifact.StorageScope {
-	case coretask.ArtifactStorageWorkspace:
+	case coretask.ArtifactStorageWorkspace, coretask.ArtifactStorageArtifacts:
 		area, isTask, err := workspace.ArtifactArea(relPath, "", artifact.TaskID)
 		if err != nil {
 			return "", err
+		}
+		if artifact.StorageScope == coretask.ArtifactStorageArtifacts && !isTask {
+			return "", workspace.ErrEscape
 		}
 		if artifact.UserDelivery {
 			if area != "output" {
@@ -1169,7 +1316,10 @@ func (m *Module) artifactPath(artifact coretask.Artifact, relPath string, allowI
 		} else if !isTask || area != "_internal" {
 			return "", ErrArtifactNotFound
 		}
-		return m.sandbox.ResolveWorkspace(relPath)
+		if artifact.StorageScope == coretask.ArtifactStorageWorkspace {
+			return m.sandbox.ResolveWorkspace(relPath)
+		}
+		return m.sandbox.ResolveArtifact(relPath)
 	case "", coretask.ArtifactStorageLegacy:
 		return m.sandbox.ResolveArtifact(relPath)
 	default:

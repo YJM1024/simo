@@ -1,6 +1,19 @@
 # TASKS · CHG-LEGACY-P9-TOOL
 
-本包为 docs-only 历史归档，不包含新的工具/MCP/Skills 实现。
+下方 T1–T6 是 docs-only 历史归档任务，未实现工具/MCP/Skills；后续产品实现任务列在 2026-12-04 增补中。
+
+## 2026-12-04 当前 P9 交付任务
+
+以下增补记录后续实现任务；上文 T1–T6 保留为 2026-11-20 历史归档工作单。
+
+| 卡 | 任务 | 范围 | 验收与证据 | 状态 |
+|---|---|---|---|---|
+| P9-D1 | 前端工具控制台 | `SystemConsole.tsx` 的 `ToolsCapabilities`，权限页 `SettingsAndSystem`；契约 [`COMP-system-console`](../../COMP-system-console/spec.md) | P9 14 条产品 AC；独立 Chrome `p9.mjs` 14/14 full | done |
+| P9-D2 | 服务端能力目录与执行 | `chat/capabilities*.go`、`tools.go`、`approval.go`、`permissions.go` | catalog、MCP/Skill/CLI、服务端 fail-closed、approval/receipt/audit 读回 | done |
+| P9-D3 | 异常/权限恢复矩阵 | `frontend/e2e/five/p9.mjs` AC-TOOL-001-02 | 空/在途、目录 500/403、真实 echo `never` 403、ask 重试一次、唯一持久回执与新增审计 | done；`1a8c67c2`；QA Chrome 8 张图 |
+| P9-D4 | 文档与验收归档 | P9 产品 spec / test plan / 当前 CHANGE 契约与 QA 记录 | 7 PRD、14 AC 映射；六类产品工件与 TEST/执行证据分开列明 | 文档回填中；最终 Windows 结果待 QA |
+
+最终冻结验收由 QA 维护；实现者不自签。
 
 ## T1 工具面/执行器盘点
 

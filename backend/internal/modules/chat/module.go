@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -65,7 +66,6 @@ type chatStore interface {
 type chatEvents interface {
 	AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error)
 	Append(context.Context, string, any) (eventlog.Event, error)
-	LatestID(context.Context) (int64, error)
 	Replay(context.Context, int64) ([]eventlog.Event, error)
 	Subscribe(context.Context) (<-chan eventlog.Event, func())
 }
@@ -91,6 +91,8 @@ type Module struct {
 	launchTool       func(context.Context, toolCommand) toolProcess
 	openUploads      func(string, string) (uploadDirectory, error)
 	webResolver      webHostResolver
+	webDial          func(context.Context, string, string) (net.Conn, error)
+	webLimits        *webQuota
 	chromePath       string
 	pythonPath       string
 	scriptsDir       string
@@ -105,8 +107,10 @@ type Module struct {
 	pendingTimeouts map[string]*activeTurn
 	wg              sync.WaitGroup
 
-	perms *permissionState
-	reads *readGuard
+	perms         *permissionState
+	reads         *readGuard
+	capabilities  *capabilityStore
+	catalogCancel context.CancelFunc
 
 	// unread 持有所有 WS 连接的发送通道，用于与订阅无关的未读提示广播。
 	unread *unreadHub
@@ -183,7 +187,11 @@ func New(
 		runtimeCfg:       defaultRuntimeConfig,
 		perms:            newPermissionState(),
 		reads:            newReadGuard(),
+		webLimits:        newWebQuota(),
 		unread:           newUnreadHub(),
+	}
+	if sandbox != nil {
+		m.capabilities = newCapabilityStore(sandbox.Home, sandbox.Workspace)
 	}
 	if st != nil {
 		m.store = st
@@ -221,6 +229,7 @@ func (m *Module) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/runtime/status", m.handleRuntimeStatus)
 	mux.HandleFunc("GET /api/workflows/{id}/runtime", m.handleWorkflowRuntime)
 	mux.HandleFunc("GET /api/tasks/{id}/runtime", m.handleTaskRuntime)
+	m.registerCapabilities(mux)
 	mux.HandleFunc("GET /api/actions", m.handleActionList)
 	mux.HandleFunc("GET /api/actions/{name}", m.handleActionDescribe)
 	mux.HandleFunc("POST /api/actions/{name}", m.handleActionExecute)
@@ -271,6 +280,15 @@ func (m *Module) Start(ctx context.Context) error {
 		m.eventWG.Add(1)
 		go m.consumeUnreadEvents(unreadCh)
 	}
+	if m.capabilities != nil {
+		catalogCtx, cancel := context.WithCancel(ctx)
+		m.catalogCancel = cancel
+		m.eventWG.Add(1)
+		go func() {
+			defer m.eventWG.Done()
+			m.initializeMCP(catalogCtx)
+		}()
+	}
 	m.startScheduler(ctx)
 	m.recoverStaleStreaming(ctx)
 	m.startRuntime(ctx)
@@ -282,6 +300,9 @@ func (m *Module) Start(ctx context.Context) error {
 func (m *Module) Stop(ctx context.Context) error {
 	m.stopRuntime()
 	m.stopScheduler()
+	if m.catalogCancel != nil {
+		m.catalogCancel()
+	}
 	if m.eventCancel != nil {
 		m.eventCancel()
 	}

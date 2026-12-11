@@ -363,7 +363,11 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 		decision = DecisionEnvelope{Kind: DecisionAnswer, Reason: "memory write"}
 	}
 	intent := m.buildIntentFrame(ctx, sessionID, user.ID, text, class)
-	m.persistIntentFrame(ctx, turn.ID, intent)
+	// These records follow an already durable admission. Commit them with SQLite
+	// WAL synchronous=FULL rather than running a passive whole-database checkpoint
+	// after each individual event; preserve event order and publish only post-commit.
+	preRunEventCtx := eventlog.WithSynchronousCommit(ctx)
+	m.persistIntentFrame(preRunEventCtx, turn.ID, intent)
 
 	payload, _ := json.Marshal(map[string]any{"envelope": decision, "class": class})
 	if err := m.createDecision(ctx, DecisionRecord{
@@ -375,11 +379,11 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 	}); err != nil {
 		m.log.Error("写 decision 失败", "err", err, "turn", turn.ID)
 	}
-	m.emitInternal(ctx, eventlog.TypeDecisionRecord, map[string]any{
+	m.emitInternal(preRunEventCtx, eventlog.TypeDecisionRecord, map[string]any{
 		"turnId": turn.ID, "kind": decision.Kind, "payload": payload,
 	})
 
-	if _, err := m.events.Append(ctx, eventlog.TypeStatus, statusPayload{State: "thinking", SessionID: sessionID}); err != nil {
+	if _, err := m.events.Append(preRunEventCtx, eventlog.TypeStatus, statusPayload{State: "thinking", SessionID: sessionID}); err != nil {
 		m.log.Warn("写 status(thinking) 失败", "err", err)
 	}
 
@@ -492,6 +496,9 @@ func (m *Module) runTurn(active *activeTurn, user Message, decision DecisionEnve
 		m.streamClarify(ctx, active, decision, userText)
 		return
 	}
+	if taskIntent, _ := classifyTaskIntent(userText); !taskIntent {
+		m.recordConversationalClassification(ctx, active.SessionID)
+	}
 
 	if decision.Kind == DecisionDelegate {
 		if note, handled := m.delegate(ctx, active, decision, userText); handled {
@@ -524,6 +531,22 @@ func (m *Module) runTurn(active *activeTurn, user Message, decision DecisionEnve
 		return
 	}
 	m.finish(ctx, active)
+}
+
+// recordConversationalClassification records the C0 outcome without persisting
+// the user's message text or creating a plan/task. Empty classification input
+// intentionally keeps the event limited to safe decision metadata.
+func (m *Module) recordConversationalClassification(ctx context.Context, sessionID string) {
+	planner, ok := m.taskSvc.(coretask.PlanCreator)
+	if !ok {
+		return
+	}
+	_, err := planner.PlanTask(ctx, sessionID, coretask.PlanRequest{
+		StepReason: coretask.StepReason{Source: coretask.StepSourceNone},
+	})
+	if err != nil {
+		m.log.Warn("记录普通对话分级失败", "err", err, "sessionId", sessionID)
+	}
 }
 
 func (m *Module) streamText(ctx context.Context, active *activeTurn, text string) {
@@ -632,7 +655,7 @@ func (m *Module) streamModel(ctx context.Context, active *activeTurn, userText s
 		req := llm.ChatRequest{
 			Model:           m.provider.ModelName(),
 			Messages:        messages,
-			Tools:           m.tools,
+			Tools:           m.toolsForSession(ctx, active.SessionID),
 			ReasoningEffort: m.effortForRole("secretary"),
 			MaxTokens:       m.maxOutputTokens,
 		}
@@ -1170,6 +1193,10 @@ func (m *Module) emitDelta(ctx context.Context, active *activeTurn, delta string
 		// 只回了分类标记行也按空回复处理。
 		active.replyRunes.Add(int64(utf8.RuneCountInString(delta)))
 	}
+	// Keep the committed text readable if either notification fails. Sync
+	// each event in the WAL before publishing instead of checkpointing the
+	// entire database for every small piece of the reply.
+	ctx = eventlog.WithSynchronousCommit(ctx)
 	if _, err := m.events.Append(ctx, eventlog.TypeReplyDelta, deltaPayload{SessionID: active.SessionID, ID: active.ReplyID, Delta: delta}); err != nil {
 		return fmt.Errorf("写 reply.delta 失败: %w", err)
 	}

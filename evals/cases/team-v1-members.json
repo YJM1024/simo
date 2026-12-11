@@ -1,6 +1,6 @@
 {
   "id": "team-v1-members",
-  "name": "团队 V1 成员（成员=下级会话：ownerAgentId/独立 sessionId；GET /api/team 与 /api/sessions/{id}/team）",
+  "name": "团队 V1 成员（mock:team 对话创建两个成员子会话，并核对双投影）",
   "tier": "critical",
   "vars": {
     "probe": "evals-teamv1-{{runId}}"
@@ -37,11 +37,18 @@
       "saveAs": "sid"
     },
     {
+      "type": "http",
+      "method": "GET",
+      "path": "/api/team?sessionId={{@sid}}",
+      "expectStatus": 200,
+      "saveAs": "emptyTeam"
+    },
+    {
       "type": "ws",
       "path": "/api/ws",
       "sessionId": "{{@sid}}",
       "chat": {
-        "text": "我想创建一个新的需求：{{probe}}-member 整理资料。"
+        "text": "{{probe}} mock:team"
       },
       "saveAs": "s1",
       "until": {
@@ -61,6 +68,34 @@
       "saveAs": "team"
     },
     {
+      "type": "capture",
+      "from": "team.json.members",
+      "where": { "name": "研究员" },
+      "pick": "sessionId",
+      "saveAs": "researcherSession"
+    },
+    {
+      "type": "capture",
+      "from": "team.json.members",
+      "where": { "name": "工程师" },
+      "pick": "sessionId",
+      "saveAs": "builderSession"
+    },
+    {
+      "type": "http",
+      "method": "GET",
+      "path": "/api/sessions/{{@researcherSession}}/owner",
+      "expectStatus": 200,
+      "saveAs": "researcherOwner"
+    },
+    {
+      "type": "http",
+      "method": "GET",
+      "path": "/api/sessions/{{@builderSession}}/owner",
+      "expectStatus": 200,
+      "saveAs": "builderOwner"
+    },
+    {
       "type": "http",
       "method": "GET",
       "path": "/api/sessions/{{@sid}}/team",
@@ -71,6 +106,18 @@
     }
   ],
   "graders": [
+    {
+      "type": "count",
+      "target": "emptyTeam.json.members",
+      "pattern": "\"sessionId\"",
+      "exactly": 0
+    },
+    {
+      "type": "count",
+      "target": "team.json.members",
+      "pattern": "\"sessionId\"",
+      "exactly": 2
+    },
     {
       "type": "regex",
       "target": "team.body",
@@ -85,6 +132,41 @@
       "type": "regex",
       "target": "team.body",
       "pattern": "\"sessionId\"\\s*:\\s*\""
+    },
+    {
+      "type": "regex",
+      "target": "team.body",
+      "pattern": "\"ownerAgentId\"\\s*:\\s*\"researcher\""
+    },
+    {
+      "type": "regex",
+      "target": "team.body",
+      "pattern": "\"ownerAgentId\"\\s*:\\s*\"builder\""
+    },
+    {
+      "type": "regex",
+      "target": "researcherOwner.body",
+      "pattern": "\"ownerAgentId\"\\s*:\\s*\"researcher\""
+    },
+    {
+      "type": "regex",
+      "target": "builderOwner.body",
+      "pattern": "\"ownerAgentId\"\\s*:\\s*\"builder\""
+    },
+    {
+      "type": "regex",
+      "target": "sessionTeam.body",
+      "pattern": "\"team\"\\s*:\\s*\\{[^}]*\"name\"\\s*:\\s*\"演示团队\""
+    },
+    {
+      "type": "regex",
+      "target": "sessionTeam.body",
+      "pattern": "\"sessionId\"\\s*:\\s*\"{{@researcherSession}}\""
+    },
+    {
+      "type": "regex",
+      "target": "sessionTeam.body",
+      "pattern": "\"sessionId\"\\s*:\\s*\"{{@builderSession}}\""
     },
     {
       "type": "regex",

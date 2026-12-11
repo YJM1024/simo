@@ -13,37 +13,42 @@ import (
 	"simo/internal/platform/httpserver"
 )
 
-// sessionReadEvent 是 session_read 广播载荷；前端只按 sessionId 刷新会话列表。
-type sessionReadEvent struct {
-	SessionID string `json:"sessionId"`
+// messagePosition matches the timestamp and row order used by the durable read cursor.
+type messagePosition struct {
+	At    int64 `json:"at"`
+	Order int64 `json:"order"`
 }
 
-// MarkSessionRead 把会话游标推进到该会话当前最新消息。
+type sessionReadEvent struct {
+	SessionID string           `json:"sessionId"`
+	Position  *messagePosition `json:"position,omitempty"`
+}
+
+// markSessionRead 把会话游标推进到该会话当前最新消息。
 //
 // 语义（与判定口径一致）：游标取"最新一条可见消息的位置 (at, rowid)"，未读判定是"存在位置更晚的
 // agent 消息"。无消息时没有可推进的断点，不写游标；只有游标真正前进才广播
 // session_read，所以重复调用既不改状态也不制造事件风暴。
-func (m *Module) MarkSessionRead(ctx context.Context, sessionID string) error {
+func (m *Module) markSessionRead(ctx context.Context, sessionID string) (*messagePosition, error) {
 	var messageID string
-	var at int64
+	var position messagePosition
 	err := m.store.QueryRow(ctx,
-		`SELECT id, at FROM messages WHERE session_id = ? AND internal = 0 ORDER BY at DESC, rowid DESC LIMIT 1`,
-		sessionID).Scan(&messageID, &at)
+		`SELECT id, at, rowid FROM messages WHERE session_id = ? AND internal = 0 ORDER BY at DESC, rowid DESC LIMIT 1`,
+		sessionID).Scan(&messageID, &position.At, &position.Order)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return fmt.Errorf("读取会话最新消息失败: %w", err)
+		return nil, fmt.Errorf("读取会话最新消息失败: %w", err)
 	}
-	changed, err := m.markReadAt(ctx, sessionID, at, messageID)
+	changed, err := m.markReadAt(ctx, sessionID, position.At, messageID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !changed || m.events == nil {
-		return nil
+	if changed && m.events != nil {
+		_, _ = m.events.Append(ctx, eventlog.TypeSessionRead, sessionReadEvent{SessionID: sessionID, Position: &position})
 	}
-	_, _ = m.events.Append(ctx, eventlog.TypeSessionRead, sessionReadEvent{SessionID: sessionID})
-	return nil
+	return &position, nil
 }
 
 // markReadAt 是游标推进原语：按 (at, rowid) 单调推进（同一毫秒内按写入顺序，两者均相同才是重放），返回游标是否真的前进。
@@ -131,14 +136,15 @@ func (m *Module) handleSessionRead(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := m.MarkSessionRead(r.Context(), sessionID); err != nil {
+	position, err := m.markSessionRead(r.Context(), sessionID)
+	if err != nil {
 		m.log.Error("标记会话已读失败", "err", err, "sessionId", sessionID)
 		httpserver.WriteError(w, http.StatusInternalServerError, "标记已读失败")
 		return
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"sessionId": sessionID,
-		"hasUnread": false,
-	})
+	response := map[string]any{"ok": true, "sessionId": sessionID, "hasUnread": false}
+	if position != nil {
+		response["position"] = position
+	}
+	httpserver.WriteJSON(w, http.StatusOK, response)
 }

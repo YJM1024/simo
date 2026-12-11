@@ -53,3 +53,12 @@
 | T5 | 验收交接 | backend → 验收 Agent | 本包文档与证据 | 无 | 独立核对测试名、状态和缺口；实现者不自签。 | 交接消息 + 文件清单。 | pending | 验收 Agent | 不改实现、不删文件、不编造证据 |
 
 > 本表由既有 T1–T5 任务卡转录，字段与卡片正文一致；原卡片保留在上文，供逐条核对。
+
+<a id="p7-current-tasks"></a>
+## 2026-12-04 当前映射任务补充（文档核对，不伪记历史执行）
+
+| 卡 | 当前范围 | 交付/证据 | 状态 |
+|---|---|---|---|
+| P7-T6 前端与 AC 映射 | `ScheduleDashboard.tsx`、App 路由、样式；映射 SCHED-001..005 / 10 AC | `frontend.md`；`specs/test/P7-SCHED/test-plan.md` TC-P7-001..005 | 已交付；按 `2bc1a2b`/`e25e694` 源码候选核对 |
+| P7-T7 浏览器验收回写 | Chrome 创建/编辑/删除、触发/幂等、错误恢复、失败重试及重启读回 | `frontend/e2e/five/p7.mjs`；[验收索引](../../test/ten-domain-acceptance.md) | 独立验收通过（快照 SHA 见 evidence） |
+| P7-T8 组件适用性与残余边界 | 页面级 ScheduleDashboard；无可复用 COMP 契约 | frontend.md；P7 E1–E3 | COMP N/A；域级边界保留 partial |

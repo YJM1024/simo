@@ -35,6 +35,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\package.ps1 -SkipBuil
 
 ### 2.2 安装（目标机）
 
+Windows 上可从「设置 → 运维与安装」下载 ZIP，直接作为本发行版 `deploy/install.ps1 -Package` 和 `deploy/upgrade.ps1 -Package` 的输入。直接解压启动也可使用包内 `start.cmd`。
+
+安装器校验 ZIP 中每个清单文件的大小及 SHA-256，并校验随附的 `.sha256` 文件。受管理的安装使用同发行版部署脚本自带的 `start.ps1`，验过的原始清单保留为 `package-manifest.json`。
+
 ```powershell
 # 解压 zip 后也可以直接双击 start.cmd（默认 mock 模式，无需 Key）
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy\install.ps1 `
@@ -92,6 +96,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy\restore.ps1 `
 | 端口占用 | 先判断端口；若已是 Simo（`/api/health` 200）提示"已有实例"；被其他程序占用则报 PID 并退出 3 |
 | 健康检查 | 启动后轮询 `/api/health`（默认 60s 超时，`-HealthTimeoutSec` 可调），未就绪则**只停自己启动的进程**，打印日志尾并退出 1 |
 | 日志 | `<DataDir>\logs\simo-<时间戳>.out.log/.err.log`；控制台同时打印路径 |
+| 后台启动 | 健康检查通过后 `-Background` 返回。服务只继承自己的日志文件和空输入，脚本调用者可以继续读取输出并等待命令结束。 |
 | 停止 | `start.ps1 -Stop -DataDir <目录>`：只停状态文件记录且 exe 路径一致的进程；**绝不杀无关进程/其他实例** |
 | 参数 | `-Listen host:port`、`-Model real\|mock`、`-DataDir`、`-Exe`、`-Background`、`-OpenBrowser` |
 

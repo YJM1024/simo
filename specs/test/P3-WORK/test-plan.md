@@ -83,8 +83,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-WORK-005-01` 主路径通过；`AC-WORK-005-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：integration（API 级，未接线）
-- 当前证据：**missing** — 无测试落点；自定义视图未实现/未测试。
-- 实现状态：`unimplemented`（unimplemented，不得当通过）
+- 当前证据：**partial** — v11 双平台真实浏览器 `AC-WORK-005-01` 主路径完整通过；`AC-WORK-005-02` 空/加载/错误/权限边界组合仅部分完整。P3 两套独立浏览器批次共 19/19 checks，但 AC-005-02 在正式矩阵仍标 partial；不得升级 PRD covered。
+- 实现状态：`partial`
 
 
 ### 2.x 域级边界用例
@@ -135,10 +135,10 @@
 
 ## 4. 未实现与缺口
 
-- **unimplemented**：`PRD-WORK-005` 自定义视图。
+- **partial**：`PRD-WORK-005` 自定义视图；主路径已验，异常/边界组合仍待补齐。
 - **用例级证据**：8 个用例 **pass 1 / partial 6 / missing 1**；pass 只表示该用例的断言已执行，不等于 PRD 覆盖。
 - **PRD 覆盖**：**0 covered / 4 partial / 1 gap**；本轮没有因局部证据升级任何 PRD 为 covered。
-- **未覆盖**：`PRD-WORK-005` 与 `TC-P3-005` 仍 missing；真实统计、任务/交付物、权限与键盘边界仅 partial。
+- **未覆盖**：WORK-005 的异常/边界 AC 尚不完整；真实统计、任务/交付物、权限与键盘边界仍 partial。
 - **证据命令/入口**：前端 `cd frontend && npm test`（**69/69 PASS**）、CDP `npm run test:e2e:cdp`（**11/11**，5 次）与后端 **223/223 PASS** 的交集；命令/环境见 [EVIDENCE](../../../docs/testing/EVIDENCE-20261120.md) 与 [BACKEND-EVIDENCE](../../../docs/testing/BACKEND-EVIDENCE-20261120.md)。
 - **限制**：本域 E2E/前端证据只覆盖既有 UI 路径；后端 223 PASS 只证明既有测试通过，不证明产品 AC 完成。Playwright Test 普通路径受沙箱限制，CI 未实跑。
 - **不得宣称**：在 AC 全量、权限/异常/真实数据补齐前，不能标记 `covered`，也不能对外说“测试通过”。

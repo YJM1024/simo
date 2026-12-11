@@ -2,6 +2,7 @@ import {publishViewChange} from './workbench/view-events'
 import { CustomViews } from './workbench/CustomViews'
 import { WorkbenchSummary } from './workbench/WorkbenchSummary'
 import { WorkbenchDeliverables } from './components/WorkbenchDeliverables'
+import { TeamHub } from './components/TeamHub'
 import { renderFileMarkdown } from './components'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -39,13 +40,16 @@ import {
 import type { Card, DeliverableGroup, Message, PermissionState, Session, StatsBucket, StatsTotals, TaskCounts, TaskDetailPayload, TaskEvent, TaskFile, TaskGraphPayload, TaskView } from './types'
 import { publishTabSync, tabId, useTabSync, winsTabSyncTiebreak } from './tabsync'
 import { compareMessages, mergeMessagePage } from './messageOrder'
-import { appendTrace, mergeTaskStep, mergeTaskView, preferTaskSnapshot, TaskEventLog } from './taskEvents'
+import { appendTrace, mergeTaskStep, mergeTaskStepView, mergeTaskView, preferTaskSnapshot, TaskEventLog } from './taskEvents'
 import { normalizeTaskDetail, normalizeTaskGraph, normalizeTaskView, normalizeTrace } from './taskData'
 import { MemoryEntry } from './memory/MemoryEntry'
 import { SessionFollowups, type FollowupLocation } from './components/SessionFollowups'
-import { Composer, ConversationPanel, EmptyState, ErrorState, Icon, MessageItem, MetricsDashboard, RightPanel, Segmented, Sidebar, StatusBar, TimelineGroups, readInspCollapsed, saveInspCollapsed, type MessageTaskInfo, type RightTab, type TaskFilter } from './components'
+import { ScheduleDashboard } from './components/ScheduleDashboard'
+import { SettingsAndSystem, ToolsCapabilities } from './components/SystemConsole'
+import { applyPreferences, useAppPreferences } from './preferences'
+import { Composer, ConversationPanel, EmptyState, ErrorState, Icon, MessageItem, MetricsDashboard, RightPanel, Segmented, Sidebar, StatusBar, TimelineGroups, readInspCollapsed, saveInspCollapsed, type MessageTaskInfo, type RightTab, type RightTaskGroup, type TaskFilter } from './components'
 
-type Page = 'chat' | 'workbench'
+type Page = 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools'
 
 /** 底部全局汇总的刷新节流窗口：窗口内连续到达的消息事件合并成一次 GET /api/stats。 */
 const STATS_REFRESH_THROTTLE_MS = 1000
@@ -54,6 +58,22 @@ const STATS_REFRESH_THROTTLE_MS = 1000
 const MAIN_SESSION_ID = 'main'
 
 const TASK_PROGRESS_POLL_MS = 4000
+
+type RightForegroundRead = {
+  first: boolean
+  status: 'pending' | 'ready' | 'failed'
+  refreshAfterSuccess: boolean
+}
+
+function newRightReads() {
+  return { sequence: 0, latest: new Map<RightTaskGroup | undefined, number>(), snapshotSequence: 0, taskLimit: 3, foreground: null as RightForegroundRead | null }
+}
+
+function metricsLoadErrorMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 403) return '当前账号没有查看指标的权限。'
+  if (error instanceof ApiError && error.status === 0) return '网络连接失败，请检查连接后重试。'
+  return '指标服务暂不可用，请稍后重试。'
+}
 
 /**
  * 本标签上次的 active 会话，存 localStorage 供跨标签共享同一份：
@@ -122,15 +142,32 @@ function dedupeSessions(list: Session[]): Session[] {
   })
 }
 
-/** 本地清除单个会话的未读标记（服务端已读成功后的即时反馈）；刷新页面时仍以后端 hasUnread 为准。 */
-function clearUnread(roots: Session[], id: string): Session[] {
+type UnreadPosition = { at: number; order: number }
+type UnreadMark = { revision: number; hasUnread: boolean }
+type UnreadHistory = { unread?: UnreadPosition; read?: UnreadPosition; unreadRevision?: number }
+
+function unreadPosition(payload: unknown): UnreadPosition | undefined {
+  if (!payload || typeof payload !== 'object' || !('position' in payload)) return
+  const position = payload.position
+  if (!position || typeof position !== 'object' || !('at' in position) || !('order' in position)) return
+  const { at, order } = position
+  if (typeof at === 'number' && typeof order === 'number' && Number.isSafeInteger(at) && Number.isSafeInteger(order) && order > 0) {
+    return { at, order }
+  }
+}
+
+function compareUnreadPosition(left: UnreadPosition, right: UnreadPosition): number {
+  return left.at - right.at || left.order - right.order
+}
+
+function applyUnreadMarks(roots: Session[], marks: ReadonlyMap<string, UnreadMark>): Session[] {
   let changed = false
   const next = roots.map((session) => {
-    const children = session.children ? clearUnread(session.children, id) : session.children
-    const cleared = session.id === id && session.hasUnread === true ? { ...session, hasUnread: false } : session
-    const merged = children !== session.children ? { ...cleared, children } : cleared
-    if (merged !== session) changed = true
-    return merged
+    const children = session.children ? applyUnreadMarks(session.children, marks) : session.children
+    const hasUnread = marks.get(session.id)?.hasUnread ?? session.hasUnread
+    if (children === session.children && hasUnread === session.hasUnread) return session
+    changed = true
+    return { ...session, children, hasUnread }
   })
   return changed ? next : roots
 }
@@ -145,8 +182,32 @@ function extractSessionId(payload: unknown): string | null {
 }
 
 export default function App(): React.ReactNode {
+  const english = useAppPreferences().language === 'en-US'
+  useEffect(() => {
+    const apply = (): void => applyPreferences()
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)')
+    apply()
+    media?.addEventListener?.('change', apply)
+    window.addEventListener('storage', apply)
+    window.addEventListener('simo-preferences-change', apply)
+    return () => {
+      media?.removeEventListener?.('change', apply)
+      window.removeEventListener('storage', apply)
+      window.removeEventListener('simo-preferences-change', apply)
+    }
+  }, [])
   const [page, setPage] = useState<Page>('chat')
+  const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({})
   const [sessions, setSessions] = useState<Session[]>([])
+  // The server keeps empty drafts in memory and deliberately omits them from the persisted tree.
+  const pendingSessions = useRef(new Map<string, { session: Session; firstSendRead?: number }>())
+  const storedSessionIds = useRef(new Set<string>())
+  const sessionTreeRead = useRef(0)
+  const unreadRevision = useRef(0)
+  const unreadHistory = useRef(new Map<string, UnreadHistory>())
+  const [unreadMarks, setUnreadMarks] = useState(new Map<string, UnreadMark>())
+  const sessionCreation = useRef(0)
+  const sessionSelection = useRef(0)
   const [sessionsLoading, setSessionsLoading] = useState(true)
   const [sessionsError, setSessionsError] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
@@ -185,14 +246,8 @@ export default function App(): React.ReactNode {
   const messageLoadSequence = useRef(0)
   const [rightLoading, setRightLoading] = useState(false)
   const [rightError, setRightError] = useState('')
-  /**
-   * 展开任务组补取失败只落在触发它的那一组：错误进组内，整栏数据与其它组保持原状。
-   * group 取 done / running / pending；首屏整栏失败仍走 rightError。
-   */
-  const [rightGroupError, setRightGroupError] = useState<{ group: string; message: string } | null>(null)
-  /** 右栏当前已请求的 taskLimit；展开任务组补取后记 50（合同上限），切会话时归 3。 */
-  const rightTaskLimitRef = useRef(3)
-  const rightLoadSeq = useRef(0)
+  const [rightGroupErrors, setRightGroupErrors] = useState<Partial<Record<RightTaskGroup, string>>>({})
+  const rightReads = useRef(newRightReads())
   // ---- §17 任务域：右栏三标签的列表、详情、任务图与消息流任务卡 ----
   const [followupRevision, setFollowupRevision] = useState(0)
   const [followupLocation, setFollowupLocation] = useState<FollowupLocation | null>(null)
@@ -369,42 +424,83 @@ export default function App(): React.ReactNode {
     refreshStatsQuietly()
   }, [refreshStatsQuietly])
 
+  const showSessionUnread = useCallback((sessionId: string, hasUnread: boolean, revision: number, onlyHint = false): void => {
+    setUnreadMarks(current => {
+      if (onlyHint && current.get(sessionId)?.hasUnread !== true) return current
+      return new Map(current).set(sessionId, { revision, hasUnread })
+    })
+  }, [])
+
+  const receiveUnread = useCallback((sessionId: string, position: UnreadPosition | undefined): void => {
+    const history = unreadHistory.current.get(sessionId) ?? {}
+    if (position && ((history.read && compareUnreadPosition(position, history.read) <= 0) ||
+      (history.unread && compareUnreadPosition(position, history.unread) <= 0))) return
+    const revision = ++unreadRevision.current
+    unreadHistory.current.set(sessionId, { ...history, unread: position, unreadRevision: revision })
+    if (position && activeIdRef.current !== sessionId) showSessionUnread(sessionId, true, revision)
+  }, [showSessionUnread])
+
+  const receiveRead = useCallback((sessionId: string, position: UnreadPosition | undefined, requestRevision?: number): void => {
+    const history = unreadHistory.current.get(sessionId) ?? {}
+    if (position) {
+      if (history.read && compareUnreadPosition(position, history.read) < 0) return
+      unreadHistory.current.set(sessionId, { ...history, read: position })
+      if (history.unread && compareUnreadPosition(position, history.unread) < 0) return
+    }
+    // The read frame can clear a known unread message it covers. Without a
+    // position, only a local acknowledgement without any newer hint can clear.
+    if (requestRevision === undefined) {
+      if (!position || !history.unread) return
+    } else if ((!position || !history.unread) && (history.unreadRevision ?? 0) > requestRevision) {
+      return
+    }
+    showSessionUnread(sessionId, false, ++unreadRevision.current, requestRevision === undefined)
+  }, [showSessionUnread])
+
   const loadSessions = useCallback(async (): Promise<void> => {
+    const read = ++sessionTreeRead.current
+    const markRevision = unreadRevision.current
     setSessionsLoading(true)
     setSessionsError('')
     try {
-    const data = await listSessions()
-    // 304：服务端列表与上次一致，保留当前数组引用与选中态；不能走“清空再填充”，否则界面会闪空。
-    if (data.notModified) return
-    const roots = dedupeTree(data.tree ?? data.sessions ?? [])
-    const flat = flattenTree(roots)
-    setSessions(roots)
-    // 计数以去重后的整棵树为准（含深层子会话）；不采信 data.sessions 的平铺长度，避免同一会话计两次。
-    setSessionCount(flat.length)
-    if (restoringActiveRef.current) {
-      // 只在首次成功加载时校验“刷新恢复”的会话：它可能已被删除或归档，此时回落主会话。
-      restoringActiveRef.current = false
-      const restored = flat.find((session) => session.id === activeIdRef.current)
-      if (!restored || Boolean(restored.archived)) {
-        const fallback = flat.find((session) => session.id === MAIN_SESSION_ID && !session.archived)
-          ?? flat.find((session) => !session.archived)
-          ?? flat[0]
-        if (fallback) {
-          if (fallback.id !== activeIdRef.current) setActiveId(fallback.id)
-        } else {
-          setActiveId('')
+      const data = await listSessions()
+      if (read !== sessionTreeRead.current || data.notModified) return
+      const roots = dedupeTree(data.tree ?? data.sessions ?? [])
+      const flat = flattenTree(roots)
+      const ids = new Set(flat.map(session => session.id))
+      storedSessionIds.current = ids
+      for (const [id, pending] of pendingSessions.current) {
+        // A read started after the first accepted send can authoritatively
+        // report absence. A preceding read never displaces that local row.
+        if (ids.has(id) || (pending.firstSendRead !== undefined && read > pending.firstSendRead)) {
+          pendingSessions.current.delete(id)
         }
       }
-      return
-    }
-    if (!flat.some((session) => session.id === activeIdRef.current)) {
-      // 当前选中项不在树里：树非空时落到第一个会话，树为空时清空选中，避免继续加载旧的 main。
-      setActiveId(flat[0]?.id ?? '')
-    }
+      const local = Array.from(pendingSessions.current.values(), pending => pending.session).reverse()
+      // Only a snapshot requested after a realtime change can replace that change.
+      setUnreadMarks(current => {
+        const pending = [...current].filter(([, mark]) => mark.revision > markRevision)
+        return pending.length === current.size ? current : new Map(pending)
+      })
+      setSessions([...local, ...roots])
+      setSessionCount(flat.length)
+      const restoring = restoringActiveRef.current
+      restoringActiveRef.current = false
+      const active = activeIdRef.current
+      if (pendingSessions.current.has(active)) return
+      const selected = flat.find(session => session.id === active)
+      if (!selected || (restoring && Boolean(selected.archived))) {
+        const fallback = restoring
+          ? flat.find(session => session.id === MAIN_SESSION_ID && !session.archived) ?? flat.find(session => !session.archived) ?? flat[0]
+          : flat[0]
+        const id = fallback?.id ?? ''
+        activeIdRef.current = id
+        setActiveId(id)
+      }
     } catch (err) {
-      setSessionsError(err instanceof Error ? err.message : '会话加载失败')
+      if (read === sessionTreeRead.current) setSessionsError(err instanceof Error ? err.message : '会话加载失败')
     } finally {
-      setSessionsLoading(false)
+      if (read === sessionTreeRead.current) setSessionsLoading(false)
     }
   }, [])
 
@@ -432,13 +528,14 @@ export default function App(): React.ReactNode {
 
   const markRead = useCallback(async (sessionId: string): Promise<void> => {
     lastMarkReadRef.current = { sessionId, at: Date.now() }
+    const requestRevision = unreadRevision.current
     try {
-      await markSessionRead(sessionId)
-      setSessions((current) => clearUnread(current, sessionId))
+      const receipt = await markSessionRead(sessionId)
+      receiveRead(sessionId, unreadPosition(receipt), requestRevision)
     } catch (err) {
       if (activeIdRef.current === sessionId) setOpError(`标记已读失败：${err instanceof Error ? err.message : '请稍后重试'}`)
     }
-  }, [])
+  }, [receiveRead])
 
   const loadMessages = useCallback(async (sessionId: string): Promise<void> => {
     const sequence = ++messageLoadSequence.current
@@ -555,6 +652,8 @@ export default function App(): React.ReactNode {
       if (!newer || message.sessionId === activeIdRef.current) return
       lastActiveOpRef.current = { at: message.at, tabId: message.tabId }
       remoteActiveRef.current = true
+      sessionSelection.current++
+      activeIdRef.current = message.sessionId
       setActiveId(message.sessionId)
       setAncestorMessages([])
       setEmptyAncestorIds(new Set())
@@ -591,59 +690,67 @@ export default function App(): React.ReactNode {
     }
   }, [])
 
-  const loadRight = useCallback(async (sessionId: string, taskLimit = 3, silent = false, group?: string): Promise<void> => {
+  const loadRight = useCallback(async function readProjection(sessionId: string, silent = false, group?: RightTaskGroup): Promise<void> {
+    if (!sessionId || activeIdRef.current !== sessionId) return
+    const reads = rightReads.current
+    const pending = reads.foreground
+    if (silent && !group && pending && pending.status !== 'ready') {
+      if (pending.first && pending.status === 'pending') pending.refreshAfterSuccess = true
+      return
+    }
+    const foreground: RightForegroundRead | null = silent ? null : { first: !pending, status: 'pending', refreshAfterSuccess: false }
+    if (foreground) reads.foreground = foreground
+    const taskLimit = group ? 50 : reads.taskLimit
+    const sequence = ++reads.sequence
+    reads.latest.set(group, sequence)
+    const isCurrent = (): boolean => reads === rightReads.current && activeIdRef.current === sessionId && reads.latest.get(group) === sequence
     // 同一会话同一 taskLimit 已有上一份投影：先占位再用 If-None-Match 条件请求。
     // 命中 304 时服务端没有新数据，占位内容原样保留；因此这类请求从一开始就不亮骨架，也不清空右栏。
-    const seq = ++rightLoadSeq.current
     const cached = peekSpecProjection(sessionId, taskLimit)
     if (!silent) {
       if (cached) setProjection((current) => current ?? cached)
       setRightLoading(cached === null)
-      setRightGroupError(null)
+      setRightError('')
     }
-    setRightError('')
+    if (group) setRightGroupErrors((current) => ({ ...current, [group]: undefined }))
     try {
       const result = await getSpecProjection(sessionId, taskLimit)
-      if (activeIdRef.current === sessionId && seq === rightLoadSeq.current) {
-        // 304 时 result.projection 就是同键缓存（与当前已显示的是同一份数据），保留它即可；
-        // 200 时它是服务端最新数据。两种情况都不清空、不进错误态。
-        setProjection((current) => result.projection ?? current)
-        rightTaskLimitRef.current = taskLimit
-        setRightGroupError(null)
+      if (!isCurrent()) return
+      // 窄快照可以补首屏，但不能缩回已经补齐的列表。同宽快照按请求顺序更新。
+      if (result.projection && (taskLimit > reads.taskLimit || (taskLimit === reads.taskLimit && sequence > reads.snapshotSequence))) {
+        reads.taskLimit = taskLimit
+        reads.snapshotSequence = sequence
+        setProjection(result.projection)
       }
+      if (foreground) foreground.status = 'ready'
+      if (!group) setRightError('')
     } catch (err) {
-      if (activeIdRef.current === sessionId && seq === rightLoadSeq.current) {
-        const message = err instanceof Error ? err.message : '右栏数据加载失败，可稍后刷新重试'
-        // 组内补取失败不动整栏：只把错误交给触发补取的那一组，组头计数与其它组已展开内容留在原位。
-        // silent=false 是首屏整栏加载，失败仍进整栏错误态。
-        if (silent && group) setRightGroupError({ group, message })
-        else setRightError(message)
-        // 复位到 3，让失败后重新展开或组内重试可以再次发起补取。
-        rightTaskLimitRef.current = 3
-      }
+      if (!isCurrent()) return
+      const message = err instanceof Error ? err.message : '右栏数据加载失败，可稍后刷新重试'
+      if (foreground) foreground.status = 'failed'
+      if (group) setRightGroupErrors((current) => ({ ...current, [group]: message }))
+      else if (!silent || (reads.snapshotSequence === 0 && !cached)) setRightError(message)
     } finally {
-      // 会话在请求期间被切走时，不要用旧请求的收尾把新会话的骨架关掉。
-      if (activeIdRef.current === sessionId && seq === rightLoadSeq.current) setRightLoading(false)
+      if (!group && isCurrent()) setRightLoading(false)
     }
+    // 首次读取尚在途时，成功返回后再补订阅前的变化。失败留给用户重试。
+    if (foreground?.status === 'ready' && foreground.refreshAfterSuccess) void readProjection(sessionId, true)
   }, [])
 
-  // 展开任务组时若只拿到首页（total > items），按合同上限补取一次；silent 保住展开态，
-  // 否则 loading 会卸载右栏内容，ExecutionGroup 的展开 state 随之丢失。
-  const expandRightGroup = useCallback((group: string): void => {
-    if (rightTaskLimitRef.current >= 50) return
-    rightTaskLimitRef.current = 50
-    setRightGroupError(null)
-    void loadRight(activeIdRef.current, 50, true, group)
+  const captureRightRefresh = useCallback((sessionId: string, firstSubscription = false): (() => void) | undefined => {
+    const reads = rightReads.current
+    const foreground = reads.foreground
+    // 用户已接手读取，后台刷新不能成为它之后的额外重试。
+    if (foreground && (foreground.status === 'failed' || (!foreground.first && (firstSubscription || foreground.status === 'pending')))) return
+    return () => {
+      if (reads === rightReads.current && foreground === reads.foreground) void loadRight(sessionId, true)
+    }
   }, [loadRight])
 
-  // 组内重试只重取该组的补取请求：不经过首屏骨架，不清空已渲染的投影与其它组。
-  const retryRightGroup = useCallback((): void => {
-    const group = rightGroupError?.group
-    if (!group) return
-    rightTaskLimitRef.current = 50
-    setRightGroupError(null)
-    void loadRight(activeIdRef.current, 50, true, group)
-  }, [loadRight, rightGroupError])
+  // 展开和重试使用相同的组请求，保留已有快照和其它组的错误。
+  const expandRightGroup = useCallback((group: RightTaskGroup): void => {
+    void loadRight(activeIdRef.current, true, group)
+  }, [loadRight])
 
   const chooseTaskSnapshot = useCallback((current: TaskView | undefined, incoming: TaskView, requestedAt: number): TaskView =>
     preferTaskSnapshot(current, incoming, (taskEventRevisions.current.get(incoming.id) ?? 0) > requestedAt), [])
@@ -849,20 +956,21 @@ export default function App(): React.ReactNode {
   }, [closeTaskDetail, loadTaskGraph, taskCounts?.all])
 
   /** 筛选切换、标签切换、收起右栏都不改变角标，只重取列表与 counts（§17.3）。 */
-  const refreshTasksSoon = useCallback((): void => {
+  const refreshTasksSoon = useCallback((firstSubscription = false): void => {
     const sessionId = activeIdRef.current
     if (!sessionId) return
+    const refreshRight = captureRightRefresh(sessionId, firstSubscription)
     if (taskRefreshTimer.current !== null) window.clearTimeout(taskRefreshTimer.current)
     taskRefreshTimer.current = window.setTimeout(() => {
       taskRefreshTimer.current = null
       if (activeIdRef.current !== sessionId) return
       void loadTasks(sessionId, taskFilterRef.current)
-      void loadRight(sessionId, rightTaskLimitRef.current, true)
+      refreshRight?.()
       const detailId = pendingDetailRefresh.current
       pendingDetailRefresh.current = null
       if (detailId && detailId === currentDetailId.current) void loadTaskDetail(sessionId, detailId)
     }, 300)
-  }, [loadTasks, loadRight, loadTaskDetail])
+  }, [loadTasks, captureRightRefresh, loadTaskDetail])
 
   const decideTask = useCallback(async (taskId: string, decision: 'confirm' | 'cancel'): Promise<void> => {
     const sessionId = activeIdRef.current
@@ -988,7 +1096,7 @@ export default function App(): React.ReactNode {
     if (event.sessionId && event.sessionId !== activeIdRef.current) return
     const verdict = taskEventLogRef.current.accept(event)
     if (!verdict.applied) return
-    if (event.type === 'task.progress' || event.type === 'task.updated' || event.type === 'task.created' || event.type === 'task.report') {
+    if (event.type === 'task.progress' || event.type === 'task.updated' || event.type === 'task.created' || event.type === 'task.report' || event.type === 'task.step') {
       taskEventRevisions.current.set(event.id, ++taskChangeSequence.current)
     }
     const terminal = event.type === 'task.updated' && (event.displayStatus === 'done' || event.displayStatus === 'failed')
@@ -1011,6 +1119,11 @@ export default function App(): React.ReactNode {
       return
     }
     if (event.type === 'task.step') {
+      setTasks((prev) => prev.map((task) => task.id === event.id ? mergeTaskStepView(task, event) : task))
+      setTaskIndex((current) => {
+        const existing = current[event.id]
+        return existing ? { ...current, [event.id]: mergeTaskStepView(existing, event) } : current
+      })
       setTaskDetail((prev) => prev && prev.task.id === event.id ? { ...prev, steps: prev.steps.map((step) => step.id === event.stepId ? mergeTaskStep(step, event) : step) } : prev)
       refreshTasksSoon()
       return
@@ -1041,6 +1154,8 @@ export default function App(): React.ReactNode {
   // 清理上一会话的内容后再绘制新标题，同时使旧会话尚在途的祖先请求失效。
   useLayoutEffect(() => {
     ancestorScope.current += 1
+    rightReads.current = newRightReads()
+    setRightGroupErrors({})
     deliverablesLoadSequence.current += 1
     taskListAppended.current = false
     if (taskRefreshTimer.current !== null) { window.clearTimeout(taskRefreshTimer.current); taskRefreshTimer.current = null }
@@ -1064,7 +1179,6 @@ export default function App(): React.ReactNode {
       setProjection(null)
       setRightError('')
       setRightLoading(false)
-      rightTaskLimitRef.current = 3
       setTasks([])
       setTaskCounts(null)
       setTasksError('')
@@ -1091,7 +1205,6 @@ export default function App(): React.ReactNode {
     ancestorLoadingRef.current = false
     ancestorRequestRef.current = null
     setProjection(null)
-    rightTaskLimitRef.current = 3
     // 切换会话：筛选与标签保留，列表、详情、任务图与批次展开态全部重来（§17.4）。
     setTasks([])
     setTaskCounts(null)
@@ -1163,17 +1276,22 @@ export default function App(): React.ReactNode {
 
   useEffect(() => {
     if (!activeId) return
+    let hasSubscribed = false
     let legacyRefresh: number | undefined
     let projectionTimer: number | undefined
     const refreshProjection = (): void => {
       window.clearTimeout(projectionTimer)
-      projectionTimer = window.setTimeout(() => {
-        if (activeIdRef.current === activeId) void loadRight(activeId, rightTaskLimitRef.current, true)
-      }, 250)
+      const refreshRight = captureRightRefresh(activeId)
+      if (refreshRight) projectionTimer = window.setTimeout(refreshRight, 250)
     }
     const events = connectEvents(activeId, {
       // since 是事件日志序号（数字），由 onCursor 从 WS 信封顶层 id 维护；消息 id 不能当游标。
       since: () => syncStateRef.current.lastEventId,
+      onSubscribed: () => {
+        // 首次 GET 和服务端注册之间可能已提交任务。队列生效后补取列表、计数和右栏投影。
+        if (activeIdRef.current === activeId && activeSessionRef.current?.draft !== true) refreshTasksSoon(!hasSubscribed)
+        hasSubscribed = true
+      },
       onCursor: (eventId) => {
         const previous = syncStateRef.current.lastEventId
         if (previous === null || eventId > previous) syncStateRef.current.lastEventId = eventId
@@ -1206,9 +1324,14 @@ export default function App(): React.ReactNode {
           }
           return
         }
-        if (type === 'session_read') { void loadSessions(); return }
-        // 未读广播可能连续到达（一个会话一条）：合并 300ms 刷新一次，且不动当前会话/搜索词
+        if (type === 'session_read') {
+          receiveRead(id, unreadPosition(data))
+          void loadSessions()
+          return
+        }
+        // Project committed hints immediately and coalesce the authoritative tree refresh.
         if (type === 'session_unread') {
+          receiveUnread(id, unreadPosition(data))
           if (unreadTimer.current !== null) window.clearTimeout(unreadTimer.current)
           unreadTimer.current = window.setTimeout(() => {
             unreadTimer.current = null
@@ -1287,7 +1410,7 @@ export default function App(): React.ReactNode {
       if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current)
       if (unreadTimer.current !== null) { window.clearTimeout(unreadTimer.current); unreadTimer.current = null }
     }
-  }, [activeId, applyTaskEvent, loadMessages, loadRight, loadSessions, refreshSessions, refreshTasksSoon, scheduleStatsRefresh])
+  }, [activeId, applyTaskEvent, captureRightRefresh, loadMessages, loadSessions, receiveRead, receiveUnread, refreshSessions, refreshTasksSoon, scheduleStatsRefresh])
 
   // 组件卸载时清掉统计节流窗口，避免定时器回调落在已卸载的组件上。
   useEffect(() => () => {
@@ -1347,7 +1470,7 @@ export default function App(): React.ReactNode {
     setMetricsError('')
     void getMetrics(metricsRange)
       .then((data) => { if (!cancelled) setMetrics(data) })
-      .catch((err: unknown) => { if (!cancelled) setMetricsError(err instanceof Error ? err.message : '指标加载失败') })
+      .catch((err: unknown) => { if (!cancelled) setMetricsError(metricsLoadErrorMessage(err)) })
       .finally(() => { if (!cancelled) setMetricsLoading(false) })
     return () => { cancelled = true }
   }, [page, metricsRange, metricsRefresh])
@@ -1442,6 +1565,11 @@ export default function App(): React.ReactNode {
       }
       pendingSendRef.current = null
       // 首条消息已送达 → 服务端把草稿物化成库记录（draft.go MaterializeDraft），侧栏菜单恢复可用。
+      const local = pendingSessions.current.get(sessionId)
+      if (local?.session.draft) {
+        local.session = { ...local.session, draft: false }
+        local.firstSendRead = sessionTreeRead.current
+      }
       setSessions((current) => current.map((session) => session.id === sessionId && session.draft ? { ...session, draft: false } : session))
       try {
         await loadMessages(sessionId)
@@ -1482,7 +1610,7 @@ export default function App(): React.ReactNode {
       return
     }
     await loadSessions()
-    if (activeIdRef.current === id) void loadRight(id, rightTaskLimitRef.current, true)
+    if (activeIdRef.current === id) void loadRight(id, true)
   }
 
   const togglePin = async (id: string, pinned: boolean): Promise<void> => {
@@ -1599,31 +1727,36 @@ export default function App(): React.ReactNode {
   }
 
   const createSession = async (): Promise<void> => {
-    const root = sessions.find((session) => session.parentId === '' || session.parentId === 'main') ?? sessions[0]
+    const available = sessions.filter(session => !session.draft)
+    const root = available.find(session => session.parentId === '' || session.parentId === 'main') ?? available[0]
+    const creation = ++sessionCreation.current
+    const selection = ++sessionSelection.current
     setOpError('')
     try {
       const created = await createSessionDraft(root?.id ?? 'main', '新会话')
       const id = extractSessionId(created)
-      if (id) {
-        setSessions((current) => [{ id, parentId: root?.id ?? 'main', title: '新会话', createdAt: Date.now(), archived: 0, pinned: false, draft: true }, ...current.filter((session) => session.id !== id)])
-        userActiveChangeRef.current = true
-        setActiveId(id)
+      if (!id || creation !== sessionCreation.current) return
+      if (!storedSessionIds.current.has(id) && !pendingSessions.current.has(id)) {
+        const session = { id, parentId: root?.id ?? 'main', title: '新会话', createdAt: Date.now(), archived: 0, pinned: false, draft: true }
+        pendingSessions.current.set(id, { session })
+        setSessions(current => [session, ...current])
       }
+      if (selection === sessionSelection.current) switchSession(id)
     } catch (err) {
-      setOpError(err instanceof Error ? err.message : '新建会话失败')
+      if (selection === sessionSelection.current) setOpError(err instanceof Error ? err.message : '新建会话失败')
     }
   }
 
   const flatAll = useMemo(() => flattenTree(sessions), [sessions])
   // 搜索决定显示哪些行，读点来自同一份会话树。迟到的标题搜索响应不应复活刚清除的未读点。
   const sidebarSessions = useMemo(() => {
-    if (!searchResults) return sessions
+    if (!searchResults) return unreadMarks.size ? applyUnreadMarks(sessions, unreadMarks) : sessions
     const live = new Map(flatAll.map((session) => [session.id, session.hasUnread]))
     return searchResults.map((session) => {
-      const hasUnread = live.get(session.id)
+      const hasUnread = unreadMarks.get(session.id)?.hasUnread ?? live.get(session.id)
       return hasUnread === undefined || hasUnread === session.hasUnread ? session : { ...session, hasUnread }
     })
-  }, [searchResults, sessions, flatAll])
+  }, [searchResults, sessions, flatAll, unreadMarks])
   const activeMeta = flatAll.find((session) => session.id === activeId) ?? null
   // PRD-TASK-005：父层右栏「含 N 个子会话」的展开列表。数量以投影为准，这里只补标题与 id。
   const childSessions = useMemo(
@@ -1665,10 +1798,14 @@ export default function App(): React.ReactNode {
   }, [activeMeta, flatAll, loadedAncestorIds])
 
   const switchSession = useCallback((sessionId: string): void => {
+    sessionSelection.current++
+    if (activeIdRef.current === sessionId) return
     const scroller = scrollerRef.current
     if (scroller) scrollPositionsRef.current.set(activeIdRef.current, scroller.scrollTop)
     pinnedActiveRef.current = null
     userActiveChangeRef.current = true
+    restoringActiveRef.current = false
+    activeIdRef.current = sessionId
     setActiveId(sessionId)
   }, [])
 
@@ -1832,7 +1969,7 @@ export default function App(): React.ReactNode {
     }
   }
 
-  const emptyConversation = <EmptyState title="开始和司墨对话" description="说需求、记信息、派任务，过程和结果都会回流到这里。" action={<button className="btn sm" type="button" onClick={() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()}>发送第一条消息</button>} />
+  const emptyConversation = <EmptyState title={english ? 'Start a conversation with SIMO' : '开始和司墨对话'} description={english ? 'Share a request, save a note, or delegate a task. Progress and results will appear here.' : '说需求、记信息、派任务，过程和结果都会回流到这里。'} action={<button className="btn sm" type="button" onClick={() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus()}>{english ? 'Send the first message' : '发送第一条消息'}</button>} />
 
   return (
     <div className="app">
@@ -1842,34 +1979,34 @@ export default function App(): React.ReactNode {
       </aside>
       <div className="main">
         <header className="topbar">
-          <div className="crumb">司墨 / <b>{page === 'chat' ? activeSession?.title ?? '未选择会话' : '工作台'}</b></div>
+          <div className="crumb">司墨 / <b>{page === 'chat' ? activeSession?.title ?? (english ? 'No session selected' : '未选择会话') : page === 'schedules' ? (english ? 'Schedules' : '调度') : page === 'settings' ? (english ? 'Settings & system' : '设置与系统') : page === 'tools' ? (english ? 'Tools & capabilities' : '工具与能力') : page === 'team' ? (english ? 'Teams & agents' : '团队与智能体') : (english ? 'Workbench' : '工作台')}</b></div>
           <Segmented value={page} onChange={setPage} />
           <div className="top-right">
             <MemoryEntry sessionId={activeId} />
             {page === 'chat' && taskCounts && taskCounts.all > 0 && (
-              <button type="button" className="topbar-task-graph" aria-label="任务图" title="任务图" aria-disabled={taskCounts.all === 0} onClick={openTaskGraph}>任务图</button>
+              <button type="button" className="topbar-task-graph" aria-label={english ? 'Task graph' : '任务图'} title={english ? 'Task graph' : '任务图'} aria-disabled={taskCounts.all === 0} onClick={openTaskGraph}>{english ? 'Task graph' : '任务图'}</button>
             )}
-            <span className="status"><i className={`connection-dot ${connection === 'open' ? 'open' : connection === 'error' || connection === 'closed' ? 'closed' : ''}`} />{connection === 'open' ? '已连接' : connection === 'reconnecting' ? '重连中' : connection === 'error' ? '订阅失败' : connection === 'closed' ? '连接已关闭' : '连接中'}</span>
-            <button type="button" className="icon-btn" aria-label="设置" title="设置"><Icon name="gear" /></button>
+            <span className="status"><i className={`connection-dot ${connection === 'open' ? 'open' : connection === 'error' || connection === 'closed' ? 'closed' : ''}`} />{connection === 'open' ? (english ? 'Connected' : '已连接') : connection === 'reconnecting' ? (english ? 'Reconnecting' : '重连中') : connection === 'error' ? (english ? 'Subscription failed' : '订阅失败') : connection === 'closed' ? (english ? 'Connection closed' : '连接已关闭') : (english ? 'Connecting' : '连接中')}</span>
+            <button type="button" className="icon-btn" aria-label={english ? 'Settings' : '设置'} title={english ? 'Settings' : '设置'} onClick={() => setPage('settings')}><Icon name="gear" /></button>
             <span className="ok-avatar">Y</span>
           </div>
         </header>
 
         {page === 'chat' ? (
-          <section className="page-chat" aria-label="对话">
+          <section className="page-chat" aria-label={english ? 'Chat' : '对话'}>
             <div className="context">
-              <div className="context-title"><h1>{activeSession?.title ?? '未选择会话'}</h1><span className="muted">主窗口 · 聚合视图</span>{activeSession?.archived ? <span className="badge warning">已归档 · 只读</span> : null}</div>
-              <span className="seg"><button type="button" className="active">仅本会话</button><button type="button" disabled title="当前版本仅加载当前会话">含子会话</button></span>
+              <div className="context-title"><h1>{activeSession?.title ?? (english ? 'No session selected' : '未选择会话')}</h1><span className="muted">{english ? 'Main window · aggregate view' : '主窗口 · 聚合视图'}</span>{activeSession?.archived ? <span className="badge warning">{english ? 'Archived · read-only' : '已归档 · 只读'}</span> : null}</div>
+              <span className="seg"><button type="button" className="active">{english ? 'This session' : '仅本会话'}</button><button type="button" disabled title={english ? 'This version loads the current session only' : '当前版本仅加载当前会话'}>{english ? 'Include child sessions' : '含子会话'}</button></span>
             </div>
             <div className="chat">
               <div className="chat-col">
-                <div className="chat-tabs"><span className="chat-chip">对话</span></div>
+                <div className="chat-tabs"><span className="chat-chip">{english ? 'Chat' : '对话'}</span></div>
                 <div className="chat-body">
                   <ConversationPanel
-                    timeline={<TimelineGroups messages={timelineGroupMessages} currentSessionId={activeId} activeMessageId={combinedMessages[activeMessage]?.id} onJump={(messageId) => { const index = combinedMessages.findIndex((message) => message.id === messageId); if (index >= 0) { jumpToMessage(index) } }} />}
+                    timeline={<TimelineGroups ariaLabel={english ? 'Message timeline' : '消息时间轴'} messages={timelineGroupMessages} currentSessionId={activeId} activeMessageId={combinedMessages[activeMessage]?.id} onJump={(messageId) => { const index = combinedMessages.findIndex((message) => message.id === messageId); if (index >= 0) { jumpToMessage(index) } }} />}
                     state={loadingMessages && messages.length === 0 ? 'loading' : error && messages.length === 0 ? 'error' : combinedMessages.length === 0 && !nextParent ? 'empty' : 'ready'}
                     empty={emptyConversation}
-                    error={<ErrorState title="消息加载失败" description={error} onRetry={() => void loadMessages(activeId)} />}
+                    error={<ErrorState title={english ? 'Could not load messages' : '消息加载失败'} description={error} onRetry={() => void loadMessages(activeId)} />}
                     onRetry={() => void loadMessages(activeId)}
                     scrollRef={scrollerRef}
                     onScroll={syncTimeline}
@@ -1889,7 +2026,7 @@ export default function App(): React.ReactNode {
                   </ConversationPanel>
                   {!atBottom && <button type="button" className="jump-bottom" onClick={scrollToBottom}>回到底部{unread > 0 ? ` · ${unread} 条新消息` : ''}</button>}
                 </div>
-                <Composer key={activeId} session={activeSession ?? undefined} disabled={!activeId || Boolean(activeSession?.archived)} streaming={messages.some((message) => message.status === 'streaming')} onSend={send} onStop={stopStreaming} prefill={composerPrefill ?? undefined} />
+                <Composer key={activeId} session={activeSession ?? undefined} disabled={!activeId || Boolean(activeSession?.archived)} streaming={messages.some((message) => message.status === 'streaming')} onSend={send} onStop={stopStreaming} prefill={composerPrefill ?? undefined} draftValue={composerDrafts[activeId] ?? ''} onDraftChange={value => setComposerDrafts(current => ({ ...current, [activeId]: value }))} />
               </div>
               <RightPanel
                 session={activeSession}
@@ -1901,8 +2038,7 @@ export default function App(): React.ReactNode {
                 onTaskClick={locateTask}
                 onArtifactOpen={(id) => void openArtifact(id)}
                 onExpandGroup={expandRightGroup}
-                groupError={rightGroupError}
-                onRetryGroup={retryRightGroup}
+                groupErrors={rightGroupErrors}
                 counts={taskCounts}
                 tasks={tasks}
                 tasksLoading={tasksLoading}
@@ -1958,14 +2094,23 @@ export default function App(): React.ReactNode {
               />
             </div>
           </section>
+        ) : page === 'team' ? (
+          <TeamHub sessionId={activeId || MAIN_SESSION_ID} />
+        ) : page === 'schedules' ? (
+          <section className="page-workbench" aria-label="调度"><div className="page"><div className="page-inner"><ScheduleDashboard sessionId={activeId || MAIN_SESSION_ID} onOpenSession={id => { switchSession(id); setPage('chat') }} /></div></div></section>
+        ) : page === 'settings' ? (
+          <SettingsAndSystem onOpenTools={() => setPage('tools')} />
+        ) : page === 'tools' ? (
+          <ToolsCapabilities />
         ) : (
-          <section className="page-workbench" aria-label="工作台">
+          <section className="page-workbench" aria-label={english ? 'Workbench' : '工作台'}>
             <div className="page"><div className="page-inner">
-              <div className="page-head"><h1>工作台</h1></div>
+              <div className="page-head"><h1>{english ? 'Workbench' : '工作台'}</h1></div>
               <MetricsDashboard
                 state={metricsLoading ? 'loading' : metricsError ? 'error' : metrics && (metrics.totals.turns > 0 || metrics.totals.messages > 0 || metrics.totals.tasks > 0) ? 'ready' : 'empty'}
                 windowKind={metricsRange}
                 data={metrics ?? undefined}
+                errorMessage={metricsError || undefined}
                 onWindowChange={(value) => setMetricsRange(value)}
                 onRetry={() => setMetricsRefresh(n=>n+1)}
               />

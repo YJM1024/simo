@@ -116,7 +116,33 @@ export function mergeTaskView(task: TaskView, event: TaskEvent): TaskView {
   }
   if (typeof event.title === 'string') next.title = event.title
   if (typeof updatedAt === 'number') next.updatedAt = updatedAt
+  const incomingSteps = event.steps
+  if (Array.isArray(incomingSteps)) {
+    next.steps = incomingSteps.flatMap((raw) => {
+      if (!raw || typeof raw !== 'object') return []
+      const source = raw as Record<string, unknown>
+      if (typeof source.id !== 'string' || typeof source.title !== 'string') return []
+      const previous = task.steps?.find((step) => step.id === source.id)
+      return [{
+        id: source.id,
+        title: source.title,
+        status: typeof source.status === 'string' ? source.status : previous?.status ?? 'pending',
+      }]
+    })
+  }
   return next
+}
+
+/** Merge one durable step transition into a task-list card without waiting for the next list read. */
+export function mergeTaskStepView(task: TaskView, event: TaskEvent): TaskView {
+  if (typeof task.attempt === 'number' && typeof event.attempt === 'number' && task.attempt !== event.attempt) return task
+  if (!task.steps?.length || typeof event.status !== 'string') return task
+  if (typeof event.stepId !== 'string') return task
+  const stepIndex = task.steps.findIndex((step) => step.id === event.stepId)
+  if (stepIndex < 0 || task.steps[stepIndex].status === event.status) return task
+  const steps = [...task.steps]
+  steps[stepIndex] = { ...steps[stepIndex], status: event.status }
+  return { ...task, steps }
 }
 
 export function preferTaskSnapshot(current: TaskView | undefined, incoming: TaskView, liveChanged: boolean): TaskView {

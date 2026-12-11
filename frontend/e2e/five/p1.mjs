@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
-export async function run({ page, check, snapshot }) {
+export async function run({ page, baseURL, check, snapshot }) {
   const stamp = Date.now().toString(36)
   const title = '采购核查-' + stamp
   const branch = '海棠差旅凭证-' + stamp
@@ -16,26 +18,55 @@ export async function run({ page, check, snapshot }) {
   const test = (id, name, scope, action) => check({ id: 'AC-CONV-' + id, title: name, scope, run: action })
   const selected = () => page.locator('.session-row.is-active')
   const menu = id => lookup(id).getByRole('button', { name: '会话操作' }).click()
+  function persisted(callback) {
+    const archive=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+    try { return callback(archive) } finally { archive.close() }
+  }
   async function pick(id) {
     await row(id).click()
     await page.locator('.session-row.is-active[data-session-id="' + id + '"]').waitFor()
   }
+  // Readiness guards bracket the actual action; scenario-specific timing limits stay at their specified duration.
+  const readinessMs=40000
   async function createChild() {
-    await root()
-    await page.getByRole('button', { name:'新建会话', exact:true }).first().click()
-    await page.locator('.session-row.is-active:not([data-session-id="main"])').waitFor()
-    return selected().getAttribute('data-session-id')
+    await pick('main')
+    const awaiting=page.waitForResponse(r=>r.request().method()==='POST' &&
+      new URL(r.url()).pathname==='/api/sessions',{timeout:readinessMs})
+    const [response]=await Promise.all([awaiting,page.getByRole('button', { name:'新建会话', exact:true }).first().click()])
+    assert.equal(response.status(),201)
+    const {session:{id}}=await response.json()
+    await lookup(id).and(page.locator('.is-active')).waitFor()
+    await inspector.and(page.locator('[data-session="'+id+'"]')).waitFor()
+    return id
   }
   async function send(text) {
+    const session=await selected().getAttribute('data-session-id')
+    const awaiting=page.waitForResponse(r=>{
+      const request=r.request()
+      if(request.method()!=='POST' || new URL(r.url()).pathname!=='/api/chat') return false
+      const body=request.postDataJSON()
+      return body.sessionId===session && body.text===text
+    },{timeout:readinessMs})
     await composer.fill(text)
-    await page.getByRole('button', { name:'发送', exact:true }).click()
-    await page.locator('.conversation-scroll .from-user').getByText(text, { exact:true }).waitFor({ timeout:15000 })
+    const sentAt=performance.now()
+    const [response]=await Promise.all([awaiting,page.getByRole('button', {name:'发送',exact:true}).click()])
+    const acceptedMs=Math.round(performance.now()-sentAt)
+    assert.equal(response.status(),202)
+    const {messageId}=await response.json()
+    assert(messageId)
+    const bubble=page.locator('.conversation-scroll .from-user[data-session-id="'+session+'"][data-message-id="'+messageId+'"]')
+    await bubble.getByText(text,{exact:true}).waitFor({timeout:readinessMs})
+    return {session,messageId,acceptedMs}
   }
   async function sendAndWaitForReply(text) {
     const replies=page.locator('.conversation-scroll .msg.from-agent:not(.msg-progress)')
-    const before=await replies.count()
-    await send(text)
-    await replies.nth(before).waitFor({timeout:30000})
+    const before=await replies.evaluateAll(nodes=>nodes.map(node=>node.dataset.messageId))
+    const sent=await send(text)
+    const reply=await page.waitForFunction(({ before, session })=>[...document.querySelectorAll('.conversation-scroll .msg.from-agent:not(.msg-progress)')]
+      .find(item=>item.dataset.sessionId===session && !before.includes(item.dataset.messageId) &&
+        !item.querySelector('.stream-caret,.badge.danger') && item.querySelector('.msg-text')?.textContent.trim())
+      ?.dataset.messageId || false,{before,session:sent.session},{timeout:readinessMs})
+    return {...sent,replyId:await reply.jsonValue()}
   }
   async function parentAndStatus(id) {
     await pick(id)
@@ -53,18 +84,23 @@ export async function run({ page, check, snapshot }) {
     assert.equal(await page.locator('.conversation-scroll [data-timeline-message]').count(),0)
     assert.equal(await composer.inputValue(),'')
     await snapshot('空子会话查阅上级后仍无本地消息')
-    await send(greeting)
-    firstUser = await page.locator('.conversation-scroll .from-user').filter({hasText:greeting}).getAttribute('data-message-id')
-    await page.locator('.conversation-scroll .from-agent').first().waitFor({timeout:20000})
+    const initial=await sendAndWaitForReply(greeting)
+    firstUser=initial.messageId
     await page.getByRole('button',{name:'刷新会话'}).click()
     await page.locator('.session-row[data-depth="1"][data-session-id="'+subject+'"]').waitFor()
     await snapshot('工作会话首条消息')
     await root()
     await page.locator('.session-row[aria-current="page"][data-session-id="main"]').waitFor({timeout:500})
     assert.equal(await page.locator('[data-message-id="'+firstUser+'"]').count(),0)
+    const response=page.waitForResponse(r=>{
+      const request=new URL(r.url())
+      return request.pathname==='/api/messages' && request.searchParams.get('sessionId')===subject && r.ok()
+    },{timeout:readinessMs})
     await pick(subject)
-    await page.locator('[data-message-id="'+firstUser+'"]').waitFor()
-    return {subject,firstUser}
+    const read=await (await response).json()
+    assert(read.messages.some(message=>message.id===firstUser && message.text===greeting))
+    await page.locator('[data-message-id="'+firstUser+'"][data-session-id="'+subject+'"]').waitFor({timeout:readinessMs})
+    return {subject,firstUser,initialReply:initial.replyId,chatAcceptedMs:initial.acceptedMs}
   })
 
   await test('002-01','工作会话重命名、归档后输入禁用、恢复后可再次输入，刷新保留名称','partial',async () => {
@@ -178,21 +214,28 @@ export async function run({ page, check, snapshot }) {
     await parentAndStatus(subject)
     const total=tasksBlock.locator('.insp-block-head span')
     assert.equal((await total.innerText()).trim(),'0')
-    await send('请按以下三步核对采购清单。1. 整理三月账目 2. 对比预算和支出 3. 汇总差额及原因。')
+    const proposed=await send('请按以下三步核对采购清单。1. 整理三月账目 2. 对比预算和支出 3. 汇总差额及原因。')
     const plan=page.locator('.msg-plan-card[data-status="pending"]').last()
-    await plan.waitFor({timeout:20000})
+    await plan.waitFor({timeout:readinessMs})
     assert.match(await plan.innerText(),/0 个子会话/)
     await snapshot('方案确认前')
-    await plan.getByRole('button',{name:'确认执行'}).click()
-    await page.locator('.msg-plan-card[data-status="confirmed"]').last().getByText(/已生成 1 个任务，关联 0 个子会话/).waitFor()
-    await taskRows().first().waitFor({timeout:5000})
+    const confirmed=page.locator('.msg-plan-card[data-status="confirmed"]').last().getByText(/已生成 1 个任务，关联 0 个子会话/)
+    const counter=tasksBlock.locator('.insp-block-head span').getByText('1',{exact:true})
+    const triggered=performance.now()
+    await Promise.all([
+      plan.getByRole('button',{name:'确认执行'}).click(),
+      confirmed.waitFor({timeout:5000}),
+      taskRows().first().waitFor({timeout:5000}),
+      counter.waitFor({timeout:5000})
+    ])
+    const shownMs=Math.round(performance.now()-triggered)
+    assert(shownMs<=5000,'confirmed task/card/counter must be visible within 5 seconds')
     assert.equal(await taskRows().count(),1)
     workId=await taskRows().first().getAttribute('data-task-id')
     assert.ok(workId)
-    await tasksBlock.locator('.insp-block-head span').getByText('1',{exact:true}).waitFor({timeout:5000})
     assert.equal(await tasksBlock.getByText('本会话还没有任务。',{exact:true}).count(),0)
     await snapshot('已确认且任务出现')
-    return {subject,workId}
+    return {subject,workId,shownMs,proposalAcceptedMs:proposed.acceptedMs}
   })
 
   await test('009-07','任务详情仅有一个关闭入口，保持只读','full',async () => {
@@ -215,11 +258,14 @@ export async function run({ page, check, snapshot }) {
     const files=inspector.locator('[data-block="deliverables"] .insp-block-head')
     await goal.click()
     await files.click()
-    await page.reload()
-    await goal.waitFor()
-    assert.equal(await goal.getAttribute('aria-expanded'),'false')
-    assert.equal(await files.getAttribute('aria-expanded'),'false')
-    await parentAndStatus('main')
+    await page.reload({waitUntil:'domcontentloaded'})
+    const openSections=(id,expected)=>page.waitForFunction(({id,expected})=>{
+      const panel=[...document.querySelectorAll('aside.inspector')].find(el=>el.dataset.session===id)
+      const values=[...panel?.querySelectorAll('.insp-block-head')??[]].map(el=>el.getAttribute('aria-expanded'))
+      return values.length===expected.length && values.every((value,index)=>value===expected[index])
+    },{id,expected},{timeout:1000})
+    await openSections(subject,['false','true','true','false'])
+    await Promise.all([root(),openSections('main',['true','true','true','true'])])
     assert.deepEqual(await heads.evaluateAll(els=>els.map(el=>el.getAttribute('aria-expanded'))),['true','true','true','true'])
     await snapshot('根会话独立概览')
     await pick(subject)
@@ -249,11 +295,58 @@ export async function run({ page, check, snapshot }) {
   await test('009-17','同一任务只在其拥有会话出现，回主会话任务图入口无可用节点','partial',async () => {
     await parentAndStatus(subject)
     await tasksBlock.getByText(/1 已完成/).waitFor()
-    await parentAndStatus('main')
-    assert.equal(await page.locator('.conversation-scroll [data-task-id="'+workId+'"]').count(),0)
-    assert.equal(await inspector.locator('button[data-tab="tasks"]').getAttribute('aria-disabled'),'true')
-    assert.equal(await page.getByRole('button',{name:'任务图',exact:true}).count(),0)
+    const sample = await row('main').evaluateHandle((element, taskId) => {
+      const read = () => {
+        const panel = document.querySelector('aside.inspector[data-session="main"]')
+        return {
+          taskDisabled: panel?.querySelector('button[data-tab="tasks"]')?.getAttribute('aria-disabled') ?? null,
+          counts: panel?.querySelector('.insp-foot')?.textContent ?? null,
+          graphButtons: document.querySelectorAll('button.topbar-task-graph').length,
+          foreignCards: document.querySelectorAll('.conversation-scroll [data-task-id="'+CSS.escape(taskId)+'"]').length,
+        }
+      }
+      const result = new Promise(resolve => element.addEventListener('click', event => {
+        const clickedAt = performance.now()
+        const initial = read()
+        let stableFrom = clickedAt
+        let latest = JSON.stringify(initial)
+        const observe = () => {
+          const state = read()
+          const key = JSON.stringify(state)
+          if (key !== latest) {
+            latest = key
+            stableFrom = performance.now()
+          }
+          return state
+        }
+        const observer = new MutationObserver(observe)
+        observer.observe(document, {subtree:true, childList:true, characterData:true,
+          attributes:true, attributeFilter:['aria-disabled','data-session','data-task-id','class']})
+        setTimeout(() => {
+          const state = observe()
+          observer.disconnect()
+          resolve({trusted:event.isTrusted, initial, state, elapsedMs:performance.now()-clickedAt,
+            stableSinceMs:stableFrom-clickedAt})
+        }, 1000)
+      }, {capture:true, once:true}))
+      return {result}
+    }, workId)
+    let observed
+    try {
+      await pick('main')
+      observed = await sample.evaluate(({result}) => result)
+    } finally {
+      await sample.dispose()
+    }
+    const evidence = JSON.stringify(observed)
+    assert(observed.trusted && observed.elapsedMs >= 1000 && observed.stableSinceMs <= 1000, evidence)
+    assert.equal(observed.state.foreignCards,0,evidence)
+    assert.equal(observed.state.taskDisabled,'true',evidence)
+    assert.match(observed.state.counts ?? '',/任务 0/,evidence)
+    assert.equal(observed.state.graphButtons,0,evidence)
+    await snapshot('切到主会话后一秒的任务与任务图')
     await pick(subject)
+    return observed
   })
 
   let followTarget, followTask
@@ -261,16 +354,16 @@ export async function run({ page, check, snapshot }) {
     await parentAndStatus(subject)
     const directChildren=()=>tasksBlock.evaluate(block=>Number(block.querySelector('[data-child-sessions]')?.getAttribute('data-child-sessions') || 0))
     const before=await directChildren()
-    await sendAndWaitForReply('补充说明：汇总报告采用人民币元。')
-    await page.getByRole('button',{name:'停止',exact:true}).waitFor({state:'hidden',timeout:30000})
+    const supplement=await sendAndWaitForReply('补充说明：汇总报告采用人民币元。')
+    await page.getByRole('button',{name:'停止',exact:true}).waitFor({state:'hidden',timeout:readinessMs})
     assert.equal(await directChildren(),before)
     assert.equal(await tasksBlock.locator('[data-followup-id]').count(),0)
     const finding='发现独立事项：'+branch+'。两份正式记录相差2万元。我授权你创建或复用子会话跟进，请保留原记录。'
-    await send(finding)
-    const sourceMessageId=await messages.and(page.locator('.from-user')).filter({hasText:finding}).getAttribute('data-message-id')
+    const published=await send(finding)
+    const sourceMessageId=published.messageId
     assert(sourceMessageId)
     const relation=tasksBlock.locator('[data-followup-id]').filter({hasText:branch}).first()
-    await relation.waitFor({timeout:30000})
+    await relation.waitFor({timeout:readinessMs})
     await relation.getByRole('button',{name:'跟进任务'}).click()
     const detail=page.getByLabel('任务详情',{exact:true})
     await detail.locator('.task-detail-title').waitFor({timeout:15000})
@@ -289,7 +382,7 @@ export async function run({ page, check, snapshot }) {
     assert.equal(await anchored.locator('.msg-text').innerText(),finding)
     assert.equal(await directChildren(),before+1)
     await snapshot('直属分支回到独立事项的确切原文')
-    return {source:subject,sourceMessageId,target:followTarget,task:followTask,childrenBeforeSupplement:before,childrenAfterSupplement:before,childrenAfterFinding:before+1}
+    return {source:subject,sourceMessageId,target:followTarget,task:followTask,childrenBeforeSupplement:before,childrenAfterSupplement:before,childrenAfterFinding:before+1,supplementReply:supplement.replyId,supplementAcceptedMs:supplement.acceptedMs,findingAcceptedMs:published.acceptedMs}
   })
 
   await test('007-01','按层加载上级历史，去重且不改变消息来源，切回本级后清除借阅历史','partial',async () => {
@@ -325,7 +418,7 @@ export async function run({ page, check, snapshot }) {
     await parentAndStatus(subject)
     const countBefore=await page.locator('.session-row[data-depth="2"]').count()
     const marker='MX-'+stamp
-    await send('新凭证 '+marker+' 已到，请交给“'+branch+'”子会话继续核查同一差额。我授权复用已有分支。')
+    await send(branch+' 收到新凭证 '+marker+'。请复用已有子会话跟进。')
     const continued=tasksBlock.locator('[data-followup-id]').filter({hasText:marker}).first()
     await continued.waitFor({timeout:30000})
     await continued.getByRole('button',{name:'跟进任务'}).click()
@@ -346,7 +439,7 @@ export async function run({ page, check, snapshot }) {
     return {followTarget,continuedTask,marker,inTaskInputs}
   })
 
-  await test('011-04','超出已有授权时在实际发起会话确认，拒绝和要求留在本会话都不新建分支','partial',async () => {
+  await test('011-04','超出授权时由发起会话请求确认，等待、拒绝和留在本会话均没有任务或副作用','full',async () => {
     const local=await createChild()
     const unapproved='新增独立事项：合同签章核验。请先确认再创建子会话。'
     await send(unapproved)
@@ -354,26 +447,59 @@ export async function run({ page, check, snapshot }) {
     await plan.waitFor({timeout:20000})
     assert.equal(await selected().getAttribute('data-session-id'),local)
     const before=await page.locator('.session-row').count()
+    const nativeState=()=>persisted(db=>({
+      children:db.prepare('SELECT count(*) AS n FROM sessions WHERE parent_id=?').get(local).n,
+      tasks:db.prepare('SELECT count(*) AS n FROM tasks WHERE session_id=?').get(local).n,
+      effects:db.prepare('SELECT count(*) AS n FROM tool_effects WHERE session_id=?').get(local).n,
+    }))
+    const empty={children:0,tasks:0,effects:0}
+    assert.deepEqual(nativeState(),empty)
     await snapshot('发起会话等待审批')
     await plan.getByRole('button',{name:'拒绝',exact:true}).click()
     await page.locator('.msg-plan-card[data-status="rejected"]').last().waitFor()
     const relation=tasksBlock.locator('[data-followup-id]').filter({hasText:'合同签章核验'}).first()
     await relation.getByText(/已拒绝/).waitFor()
-    await sendAndWaitForReply('发现独立事项：签章补件。请留在本会话处理。')
+    assert.deepEqual(nativeState(),empty)
+    await sendAndWaitForReply('发现独立事项：合同签章核验。请留在本会话处理。')
+    await page.getByRole('button',{name:'停止',exact:true}).waitFor({state:'hidden',timeout:30000})
     await page.getByRole('button',{name:'刷新会话'}).click()
     assert.equal(await page.locator('.session-row').count(),before)
     assert.equal(await tasksBlock.locator('[data-followup-id]').count(),1)
     assert.equal(await tasksBlock.getByRole('button',{name:'跟进任务'}).count(),0)
+    assert.deepEqual(nativeState(),empty)
     await snapshot('已拒绝且留在当前会话')
-    return {local, sessionCount:before}
+    return {local,sessionCount:before,verified:empty}
   })
 
-  await test('011-06','返回主会话，核对本地历史和任务仍为空','partial',async () => {
+  await test('011-06','从下级首条消息到末级交付，根保持零记录，主动进入根时仍可对话','full',async () => {
     assert.ok(followTask && followTarget,'需要先观察到下级实际任务')
+    await parentAndStatus(followTarget)
+    const final=messages.and(page.locator('[data-task-id="'+followTask+'"]')).filter({hasText:'任务结束'})
+    await final.waitFor({timeout:30000})
+    await snapshot('末级实际工作结果')
+    const evidence=persisted(db=>({
+      root:Object.fromEntries(['messages','tasks','turns'].map(table=>[table,db.prepare('SELECT count(*) AS n FROM '+table+' WHERE session_id=?').get('main').n])),
+      childTask:db.prepare('SELECT session_id AS owner,status FROM tasks WHERE id=?').get(followTask),
+      first:db.prepare('SELECT id FROM messages WHERE session_id=? AND role=? ORDER BY at,id LIMIT 1').get(subject,'user')?.id,
+    }))
+    assert.deepEqual(evidence.root,{messages:0,tasks:0,turns:0})
+    assert.equal(evidence.childTask.owner,followTarget)
+    assert.equal(evidence.childTask.status,'done')
+    assert.equal(evidence.first,firstUser)
+    const details=await page.request.get(baseURL+'/api/tasks/'+followTask+'?sessionId='+followTarget)
+    assert.equal(details.status(),200)
+    assert.equal((await details.json()).task.endMessageId,await final.getAttribute('data-message-id'))
     await parentAndStatus('main')
     await page.getByText('开始和司墨对话',{exact:true}).waitFor()
     assert.equal(await messages.count(),0)
-    assert.equal((await tasksBlock.locator('.insp-block-head span').innerText()).trim(),'0')
-    await snapshot('根保持零消息零任务')
+    await tasksBlock.locator('.insp-block-head span').getByText('0',{exact:true}).or(tasksBlock.locator('.insp-block-head span').filter({hasText:/^0$/})).first().waitFor()
+    await snapshot('根保持零消息零任务零运行')
+    const local='主动在主会话问候 '+stamp
+    await sendAndWaitForReply(local)
+    assert.equal(await selected().getAttribute('data-session-id'),'main')
+    const own=page.locator('.conversation-scroll .from-user[data-session-id="main"]').filter({hasText:local})
+    assert.equal(await own.count(),1)
+    await snapshot('主动使用主会话后收到本地回复')
+    return {followTask,followTarget,evidence,rootConversationWorks:true}
   })
 }

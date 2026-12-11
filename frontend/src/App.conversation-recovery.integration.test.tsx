@@ -1,5 +1,6 @@
 import { BroadcastChannel as NativeChannel } from 'node:worker_threads'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, expect, it, vi } from 'vitest'
 import App from './app'
@@ -15,6 +16,130 @@ beforeEach(() => {
   snapshot = createSnapshot()
   tasks = []
   useSnapshot(snapshot, () => tasks)
+})
+
+it('真树旧快照尚未送达时，后台帧即时显示目标会话未读点且后续同步已读', async () => {
+  const first = { at: at + 20, order: 3 }
+  const next = { ...first, order: 4 }
+  let shouldHold = false
+  let treeBlocked = false
+  let deliverOldTree!: () => void
+  const oldTreeReady = new Promise<void>(resolve => { deliverOldTree = resolve })
+  server.use(
+    http.get('/api/sessions/tree', async () => {
+      if (shouldHold && !treeBlocked) {
+        treeBlocked = true
+        const oldTree = structuredClone(snapshot.tree)
+        oldTree[0].title = '已收到旧快照的主会话'
+        await oldTreeReady
+        return HttpResponse.json({ tree: oldTree })
+      }
+      return HttpResponse.json({ tree: snapshot.tree })
+    }),
+    http.post(`${scoped}/read`, ({params}) => {
+      if (params.owner === 'child') {
+        snapshot.tree[0].children![0].hasUnread = false
+        return HttpResponse.json({ hasUnread: false, position: first })
+      }
+      return new HttpResponse(null, { status: 204 })
+    }),
+  )
+  await launch()
+  shouldHold = true
+  fireEvent.click(sidebar().getByRole('button', { name: '刷新会话' }))
+  try {
+    await waitFor(() => expect(treeBlocked).toBe(true))
+    snapshot.tree[0].children![0].hasUnread = true
+    frame('session_unread', { sessionId: 'child', position: first })
+    expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+    expect(within(row('main')).queryByLabelText('未读')).toBeNull()
+  } finally {
+    deliverOldTree()
+  }
+  await sidebar().findByText('已收到旧快照的主会话')
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+  fireEvent.click(row('child'))
+  await waitFor(() => expect(within(row('child')).queryByLabelText('未读')).toBeNull())
+  fireEvent.click(row('main'))
+  await waitFor(() => expect(row('main')).toHaveAttribute('aria-current', 'page'))
+  frame('session_unread', { sessionId: 'child', position: first })
+  expect(within(row('child')).queryByLabelText('未读')).toBeNull()
+  snapshot.tree[0].children![0].hasUnread = true
+  frame('session_unread', { sessionId: 'child', position: next })
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+  frame('session_read', { sessionId: 'child', position: first })
+  expect(within(row('child')).getByLabelText('未读')).toBeVisible()
+  snapshot.tree[0].children![0].hasUnread = false
+  frame('session_read', { sessionId: 'child', position: next })
+  expect(within(row('child')).queryByLabelText('未读')).toBeNull()
+  expect(row('main')).toHaveAttribute('aria-current', 'page')
+})
+
+it('旧会话树不能覆盖本页新草稿的选中态、输入和首条消息', async () => {
+  const id = 'held-tree-draft'
+  const message = '草稿在会话树同步后仍提交到原会话'
+  let hold = false
+  let treeBlocked = false
+  let releaseTree!: () => void
+  const olderResponse = new Promise<void>(resolve => { releaseTree = resolve })
+  const posted: string[] = []
+  server.use(
+    http.get('/api/sessions/tree', async () => {
+      if (hold && !treeBlocked) {
+        treeBlocked = true
+        const olderTree = [{ ...snapshot.tree[0], title: '同步完成的主会话' }]
+        await olderResponse
+        return HttpResponse.json({ tree: olderTree })
+      }
+      return HttpResponse.json({ tree: snapshot.tree })
+    }),
+    http.post('/api/sessions', async ({ request }) => {
+      const body = await request.json() as { parentId: string }
+      expect(body.parentId).toBe('main')
+      posted.push(id)
+      return HttpResponse.json({ draft: true, session: { id, title: '新会话', parentId: 'main' } }, { status: 201 })
+    }),
+    http.post('/api/chat', async ({ request }) => {
+      const body = await request.json() as { sessionId: string; text: string }
+      expect(body).toMatchObject({ sessionId: id, text: message })
+      snapshot.tree[0].children!.push({ id, title: '持久新会话', parentId: 'main', createdAt: at + 1, archived: 0, pinned: false })
+      snapshot.messages[id] = [{ id: 'first-held-tree-message', sessionId: id, role: 'user', text: body.text, at: at + 8, status: 'done' }]
+      return HttpResponse.json({ messageId: 'first-held-tree-message' }, { status: 202 })
+    }),
+  )
+  const app = await launch()
+  hold = true
+  fireEvent.click(sidebar().getByRole('button', { name: '刷新会话' }))
+  try {
+    await waitFor(() => expect(treeBlocked).toBe(true))
+    fireEvent.click(sidebar().getAllByRole('button', { name: '新建会话' })[0])
+    await waitFor(() => expect(row(id)).toHaveAttribute('aria-current', 'page'))
+    fireEvent.change(editor(), { target: { value: message } })
+    expect(within(row(id)).queryByRole('button', { name: '会话操作' })).toBeNull()
+    expect(posted).toEqual([id])
+  } finally {
+    releaseTree()
+  }
+  await sidebar().findByText('同步完成的主会话')
+  expect(row(id)).toHaveAttribute('aria-current', 'page')
+  expect(editor()).toHaveValue(message)
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  await screen.findByText(message)
+  fireEvent.click(sidebar().getByRole('button', { name: '刷新会话' }))
+  expect(await sidebar().findByText('持久新会话')).toBeVisible()
+  expect(row(id)).toHaveAttribute('data-depth', '1')
+  expect(row(id)).toHaveAttribute('aria-current', 'page')
+  expect(document.querySelectorAll(`.session-row[data-session-id="${id}"]`)).toHaveLength(1)
+
+  app.unmount()
+  render(<App />)
+  await screen.findByText(message)
+  expect(row(id)).toHaveAttribute('aria-current', 'page')
+
+  snapshot.tree[0].children = snapshot.tree[0].children!.filter(session => session.id !== id)
+  fireEvent.click(sidebar().getByRole('button', { name: '刷新会话' }))
+  await waitFor(() => expect(row('main')).toHaveAttribute('aria-current', 'page'))
+  expect(row(id)).toBeNull()
 })
 
 it('从新会话草稿发送首条带附件消息，失去上传响应可重试，服务端物化后菜单与投影接管', async () => {
@@ -104,7 +229,7 @@ it('停止动作按两条活动回复分别发送，断线重连使用确定的�
     await vi.waitFor(() => expect(screen.getAllByText(/重连/).length).toBeGreaterThan(0))
     await act(async () => { await vi.advanceTimersByTimeAsync(800) })
     expect(wire()).not.toBe(first)
-    await vi.waitFor(() => expect(wire().sent.map(raw => JSON.parse(raw))).toContainEqual({ type: 'subscribe', data: { sessionId: 'main', since: 33 } }))
+    await vi.waitFor(() => expect(wire().sent.map(raw => JSON.parse(raw))).toContainEqual({ type: 'subscribe', data: { sessionId: 'main', since: 33, ack: true } }))
     frame('error', { message: '服务端拒绝了订阅' })
     await vi.waitFor(() => expect(screen.getByText(/服务端拒绝了订阅/)).toBeVisible())
     frame('message.created', { id: 'recovered', sessionId: 'main', role: 'agent', text: '重连后恢复可读记录', status: 'done', at: at + 90 }, 34)
@@ -179,10 +304,10 @@ it('侧栏键盘选择与重命名贯通会话树，失败保留编辑稿，成�
   await launch()
   fireEvent.keyDown(row('child'), {key: 'Enter'})
   await screen.findByText('子会话消息')
-  fireEvent.click(sidebar().getByRole('button', {name: '折叠子会话：子会话'}))
+  fireEvent.click(sidebar().getByRole('button', {name: '折叠 子会话: 子会话'}))
   expect(row('grand')).toBeNull()
   expect(row('child')).toHaveAttribute('aria-current', 'page')
-  fireEvent.click(sidebar().getByRole('button', {name: '展开子会话：子会话'}))
+  fireEvent.click(sidebar().getByRole('button', {name: '展开 子会话: 子会话'}))
   expect(row('grand')).toHaveTextContent('孙会话')
 
   fireEvent.click(sidebar().getByRole('button', {name: '刷新会话'}))
@@ -202,6 +327,64 @@ it('侧栏键盘选择与重命名贯通会话树，失败保留编辑稿，成�
   expect(findTree).toHaveBeenLastCalledWith(null)
   expect(row('child')).toHaveAttribute('aria-current', 'page')
   expect(screen.getByText('子会话消息')).toBeVisible()
+})
+
+it('新会话物化后同步到真实父节点，原地编辑的标题仍可用一次回车持久保存', async () => {
+  const user = userEvent.setup()
+  const id = 'new-workbench-session'
+  const title = '工作台核验'
+  server.use(
+    http.post('/api/sessions', () => HttpResponse.json({ session: { id, title: '新会话' } }, { status: 201 })),
+    http.post('/api/chat', async ({ request }) => {
+      const body = await request.json() as { sessionId: string; text: string }
+      expect(body.sessionId).toBe(id)
+      snapshot.tree[0].children!.push({ id, title: '新会话', parentId: 'main', createdAt: at + 1, archived: 0, pinned: false })
+      snapshot.messages[id] = [{ id: 'first-message', sessionId: id, role: 'user', text: body.text, at: at + 8, status: 'done' }]
+      return HttpResponse.json({ messageId: 'first-message' }, { status: 202 })
+    }),
+  )
+  await launch()
+  fireEvent.click(sidebar().getAllByRole('button', { name: '新建会话' })[0])
+  await waitFor(() => expect(row(id)).toHaveAttribute('aria-current', 'page'))
+  fireEvent.change(editor(), { target: { value: '工作台核验首条消息' } })
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  await screen.findByText('工作台核验首条消息')
+  expect(row(id)).toHaveAttribute('data-depth', '0')
+  await within(row(id)).findByRole('button', { name: '会话操作' })
+
+  fireEvent.doubleClick(within(row(id)).getByText('新会话'))
+  const originalEditor = within(row(id)).getByRole<HTMLInputElement>('textbox', { name: '重命名会话' })
+  fireEvent.change(originalEditor, { target: { value: title } })
+  await user.keyboard('{Control>}a{/Control}')
+  expect(originalEditor.selectionStart).toBe(0)
+  expect(originalEditor.selectionEnd).toBe(title.length)
+  frame('session_read', { sessionId: id })
+  await waitFor(() => expect(row(id)).toHaveAttribute('data-depth', '1'))
+  expect(originalEditor).not.toBeInTheDocument()
+  const currentEditor = within(row(id)).getByRole('textbox', { name: '重命名会话' })
+  expect(currentEditor).toHaveValue(title)
+  expect(currentEditor).toHaveFocus()
+
+  const replacement = 'Workbench verified'
+  await user.keyboard(replacement)
+  await user.keyboard('{Enter}')
+  expect(await within(row(id)).findByText(replacement)).toBeVisible()
+  expect(snapshot.renameBodies).toEqual([{ id, title: replacement }])
+  expect(row(id)).toHaveAttribute('aria-current', 'page')
+
+  await user.dblClick(within(row(id)).getByText(replacement))
+  fireEvent.change(within(row(id)).getByRole('textbox', { name: '重命名会话' }), { target: { value: '取消编辑' } })
+  await user.keyboard('{Escape}')
+  expect(within(row(id)).getByText(replacement)).toBeVisible()
+  expect(snapshot.renameBodies).toEqual([{ id, title: replacement }])
+
+  await user.dblClick(within(row(id)).getByText(replacement))
+  const blurTitle = '工作台复核'
+  fireEvent.change(within(row(id)).getByRole('textbox', { name: '重命名会话' }), { target: { value: blurTitle } })
+  await user.click(within(row('main')).getByText('主会话', { exact: true }))
+  expect(await within(row(id)).findByText(blurTitle)).toBeVisible()
+  expect(row('main')).toHaveAttribute('aria-current', 'page')
+  expect(snapshot.renameBodies).toEqual([{ id, title: replacement }, { id, title: blurTitle }])
 })
 
 it('后台未读帧合并刷新树和统计，统计失败保留旧计数并在下一窗口恢复', async () => {
@@ -404,7 +587,7 @@ it('短周期断线最多重连五次，超过预算显示连接关闭，换会�
     await vi.waitFor(() => expect(screen.getByText('主会话消息')).toBeVisible())
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const current = wire()
-      await vi.waitFor(() => expect(current.sent.map(raw => JSON.parse(raw))).toContainEqual({type:'subscribe', data:{sessionId:'main'}}))
+      await vi.waitFor(() => expect(current.sent.map(raw => JSON.parse(raw))).toContainEqual({type:'subscribe', data:{sessionId:'main', ack:true}}))
       await act(async () => {
         current.emit('close', {})
         await new Promise<void>(resolve => setImmediate(resolve))
@@ -420,7 +603,7 @@ it('短周期断线最多重连五次，超过预算显示连接关闭，换会�
     expect(MockWebSocket.instances).toHaveLength(6)
     fireEvent.click(row('child'))
     await vi.waitFor(() => expect(screen.getByText('子会话消息')).toBeVisible())
-    await vi.waitFor(() => expect(wire().sent.map(raw=>JSON.parse(raw))).toContainEqual({type:'subscribe', data:{sessionId:'child'}}))
+    await vi.waitFor(() => expect(wire().sent.map(raw=>JSON.parse(raw))).toContainEqual({type:'subscribe', data:{sessionId:'child', ack:true}}))
     expect(within(document.querySelector<HTMLElement>('.topbar')!).getByText('已连接')).toBeVisible()
   } finally {
     vi.useRealTimers()

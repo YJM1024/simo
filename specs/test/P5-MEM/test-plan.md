@@ -1,6 +1,6 @@
 # P5 · 记忆 测试计划
 
-状态：**active（2026-11-21 边界契约补充；用例 4 pass / 3 partial / 2 missing）** — 覆盖口径见 §1、§4；pass 只表示该用例的断言已执行，不表示 PRD 的 AC 全覆盖。
+状态：**active（v11 双平台复核；用例级旧基线保留，MEM-006 已有 2/2 AC 完整验收）** — 覆盖口径见 §1、§4；pass 只表示该用例的断言已执行，不表示 PRD 的 AC 全覆盖。
 > 产品域 spec：[`../../product/P5-MEM/spec.md`](../../product/P5-MEM/spec.md)；TREE：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；TRACEABILITY：[`../../../docs/product/TRACEABILITY.md`](../../../docs/product/TRACEABILITY.md)。
 
 <!-- EVIDENCE-SUMMARY-20261120 -->
@@ -43,8 +43,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-MEM-006-01` 主路径通过；`AC-MEM-006-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：integration（API 级，未接线）
-- 当前证据：**missing** — `PRD-MEM-006` 未实现，仅 v1–v6 migration 代码；无生产/测试。
-- 实现状态：`unimplemented`（unimplemented，不得当通过）
+- 当前证据：**pass** — v11 独立验收在 macOS 与 Windows 对 `AC-MEM-006-01/02` 完整断言通过；包含真实迁移、进程重启后数据/索引持久性及边界排行校验。准确报告与运行命令见 `specs/test/ten-domain-acceptance.md`（冻结版索引）。
+- 实现状态：`implemented`
 
 <a id="tc-p5-003"></a>
 #### TC-P5-003 · PRD-MEM-002 实体·关系·金字塔
@@ -151,13 +151,13 @@
 
 ## 4. 未实现与缺口
 
-- **unimplemented**：`PRD-MEM-006` 记忆迁移与索引。
-- **用例级证据**：9 个用例 **pass 4 / partial 3 / missing 2**；pass 只表示该用例的断言已执行，不等于 PRD 覆盖。
-- **PRD 覆盖**：**0 covered / 5 partial / 1 gap**；本轮没有因局部证据升级任何 PRD 为 covered。
-- **未覆盖**：`TC-P5-002`（MEM-006）与 **E3** 仍 missing（E1/E2 已升 partial）；新增/更新/删除/冲突的 HTTP 路径、前端记忆视图、权限/375 无测试。
+- **unimplemented**：无。`PRD-MEM-006` 的两条 AC 已在 v11 双平台完整通过。
+- **历史基线用例级证据**：9 个旧用例 **pass 4 / partial 3 / missing 2**；v11 为 MEM-006 新增的独立双平台验收通过两条 AC。
+- **产品实现状态**：**1 implemented / 5 partial / 0 unimplemented**。覆盖轴独立维护；CHG-LEGACY-P5-MEM 是历史归档包，尚不因此自动转 covered。
+- **未覆盖**：域级 **E3** 仍 missing（E1/E2 已升 partial）；新增/更新/删除/冲突的 HTTP 路径、前端记忆视图、权限/375 无测试。
 - **证据命令/入口**：后端 `cd backend && go test ./... -count=1 -json`（**223/223 PASS**，exit 0；日志 `.tmp/backend-fulltest-20261120.jsonl`）；前端证据不适用于本域或未覆盖本域。
 - **限制**：本域 E2E/前端证据只覆盖既有 UI 路径；后端 223 PASS 只证明既有测试通过，不证明产品 AC 完成。Playwright Test 普通路径受沙箱限制，CI 未实跑。
-- **不得宣称**：在 AC 全量、权限/异常/真实数据补齐前，不能标记 `covered`，也不能对外说“测试通过”。
+- **不得宣称**：MEM-006 已按其两条 PRD AC 在 v11 双平台通过；这不代表其余 P5 PRD 或旧 E3 用例已完成，也不自动补齐 legacy change package 的覆盖链。
 
 ## 5. 执行后的回写
 

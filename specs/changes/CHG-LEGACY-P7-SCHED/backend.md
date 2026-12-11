@@ -69,3 +69,9 @@ chat 迁移 v9（`create schedules`）：
 - 无 cron 全部语法/边界/6 段/DST 测试。
 - 无多实例并发调度、tick 漂移、长时间运行、通知/重试测试。
 - 启动补偿只补最近一次；多周期停机语义未定。
+
+## 2026-12-04 当前后端契约补充
+
+当前实现位置：`backend/internal/modules/chat/schedules.go`、`schedule_receipts.go`、`module.go`（路由与 worker 接线）、迁移 `migrations.go`。M13 设计/行为契约见 [`docs/m13-contract.md`](../../../docs/m13-contract.md)。公开路由为 GET/POST `/api/schedules`、GET/PATCH/DELETE `/api/schedules/{id}`、POST `/api/schedules/{id}/run-now`；持久通知、重试入口与结果回执按关联会话投递。
+
+当前用例映射及端到端交叉证据列于 `specs/test/P7-SCHED/test-plan.md`：`TestP7ScheduleEmptyAndNotFoundContract` 覆盖空列表与错误 envelope；P7 Chrome 覆盖真实任务到期、幂等、失败、重试、持久通知与重启回读。原有 M13 测试名和 2026-11-20 结果仍是历史记录。未单独验收的 DST / 全 cron 边界 / 多实例并发仍保留为域级缺口。

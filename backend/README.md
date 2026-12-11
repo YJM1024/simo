@@ -135,7 +135,30 @@ SIMO_HOME/
 └── config.local.json  # 可选
 ```
 
-配置优先级：**flag > env > 配置文件 > 默认值**；配置文件依次读 `SIMO_HOME/config.local.json`、当前目录/可执行文件旁 `config.local.json`、`SIMO_CONFIG`。
+配置优先级：**flag > env > 设置页保存的模型选择 > 配置文件 > 默认值**。启动参数或环境变量指定的模型项会在设置页标为只读。配置文件依次读 `SIMO_HOME/config.local.json`、当前目录或可执行文件旁的 `config.local.json`、`SIMO_CONFIG`。模型设置保存后在重启时生效。
+
+设置页可生成包含 SQLite 快照、工作区、产物和 Skills 的 ZIP。可将 ZIP 下载并导入另一数据目录。恢复和回滚需要确认，服务在下一次启动持有数据库锁时校验并切换。切换前会保存原数据以供回滚。迁移应分别配置各设备的凭据和本地信任清单。
+
+本地管理员可在 `SIMO_HOME/skills/<名称>/SKILL.md` 安装 Skills，并在 `SIMO_HOME/mcp.local.json` 登记受信的 MCP 服务。在设置页刷新能力目录并启用所需项目。
+
+在 `SIMO_HOME/cli.local.json` 登记受信的本机 CLI。条目使用绝对可执行文件路径和独立的参数项，允许的形状如下。
+
+```json
+{
+  "tools": [
+    {
+      "id": "check-file",
+      "name": "校验工作区文件",
+      "description": "用本机已安装的 SHA-256 工具校验文件",
+      "command": "/opt/homebrew/bin/sha256sum",
+      "args": ["{file}"],
+      "parameters": {"file": {"type": "workspacePath"}}
+    }
+  ]
+}
+```
+
+实际路径以本机安装位置为准。也可声明 `integer` 或带 `enum` 的 `text` 参数。登记后仍须在设置页启用。登记的主机程序只在具备完整访问权限的会话中经逐次人工审批执行，调用参数无法改变命令或拼接 shell。
 
 | 项 | 默认 | env | flag |
 |---|---|---|---|

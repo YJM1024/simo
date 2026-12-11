@@ -69,26 +69,39 @@ func (m *Module) publishDelivery(ctx context.Context, sessionID, name, mimeType 
 		return generatedArtifact{}, err
 	}
 	taskID := deliveryTaskID(ctx)
-	var dir string
-	if taskID == "" {
-		dir, err = m.sandbox.SessionArea(segments, "output")
-		taskID = "session:" + sessionID
+	taskScoped := taskID != ""
+	storageRoot := m.sandbox.Workspace
+	storageScope := coretask.ArtifactStorageWorkspace
+	fileMode := os.FileMode(0644)
+	var dirRel string
+	if taskScoped {
+		storageRoot, storageScope = m.sandbox.Artifacts, coretask.ArtifactStorageArtifacts
+		fileMode = 0600
+		dirRel, err = m.sandbox.TaskArtifactDir(segments, taskID, "output")
 	} else {
-		dir, err = m.sandbox.TaskArea(segments, taskID, "output")
+		taskID = "session:" + sessionID
+		dir, areaErr := m.sandbox.SessionArea(segments, "output")
+		if areaErr != nil {
+			return generatedArtifact{}, areaErr
+		}
+		dirRel, err = filepath.Rel(storageRoot, dir)
 	}
 	if err != nil {
 		return generatedArtifact{}, err
 	}
-	dirRel, err := filepath.Rel(m.sandbox.Workspace, dir)
-	if err != nil {
-		return generatedArtifact{}, err
-	}
-	root, err := workspace.OpenStorageDir(m.sandbox.Workspace, dirRel, true)
+	root, err := workspace.OpenStorageDir(storageRoot, dirRel, true)
 	if err != nil {
 		return generatedArtifact{}, err
 	}
 	defer root.Close()
 	id := newID("artifact")
+	storedName := func(displayName string) string {
+		if taskScoped {
+			return id
+		}
+		return displayName
+	}
+	discard := func(displayName string) error { return root.Remove(storedName(displayName)) }
 	var chosen string
 	err = m.store.Write(ctx, func(tx *sql.Tx) error {
 		var copyErr error
@@ -107,10 +120,21 @@ func (m *Module) publishDelivery(ctx context.Context, sessionID, name, mimeType 
 			if registered {
 				return nil, os.ErrExist
 			}
-			return root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
-		}, root.Remove)
+			f, err := root.OpenFile(storedName(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)
+			if taskScoped && errors.Is(err, os.ErrExist) {
+				return nil, fmt.Errorf("产物存储 ID 已存在: %s", id)
+			}
+			return f, err
+		}, discard)
 		if copyErr != nil {
 			return copyErr
+		}
+		if taskScoped {
+			_, err := tx.ExecContext(ctx, `INSERT INTO task_artifacts
+				(id, task_id, name, rel_path, mime, size, created_at, delivery_kind, storage_scope)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, taskID, chosen, filepath.ToSlash(filepath.Join(dirRel, id)),
+				mimeType, size, time.Now().UnixMilli(), coretask.ArtifactDeliveryKindUser, storageScope)
+			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO task_artifacts
 			(id, task_id, name, rel_path, mime, size, created_at, delivery_kind, storage_scope, workspace_rel_path)
@@ -119,11 +143,11 @@ func (m *Module) publishDelivery(ctx context.Context, sessionID, name, mimeType 
 	})
 	if err != nil {
 		if chosen != "" {
-			err = errors.Join(err, root.Remove(chosen))
+			err = errors.Join(err, discard(chosen))
 		}
 		return generatedArtifact{}, err
 	}
-	return generatedArtifact{ID: id, Name: chosen, Mime: mimeType, Size: size, Path: "workspace/" + filepath.ToSlash(filepath.Join(dirRel, chosen)),
+	return generatedArtifact{ID: id, Name: chosen, Mime: mimeType, Size: size, Path: storageScope + "/" + filepath.ToSlash(filepath.Join(dirRel, storedName(chosen))),
 		PreviewURL: "/api/artifacts/" + id + "/content", DownloadURL: "/api/artifacts/" + id + "/content?download=1"}, nil
 }
 
@@ -147,10 +171,13 @@ func copyNewDelivery(ctx context.Context, name string, src io.Reader, size int64
 			return "", err
 		}
 		nBytes, writeErr := io.Copy(file, io.LimitReader(src, size+1))
-		err = errors.Join(writeErr, file.Close())
-		if err == nil && nBytes != size {
-			err = fmt.Errorf("复制交付物时文件大小发生变化")
+		if writeErr == nil && nBytes != size {
+			writeErr = fmt.Errorf("复制交付物时文件大小发生变化")
 		}
+		if durable, ok := file.(*os.File); ok && writeErr == nil {
+			writeErr = durable.Sync()
+		}
+		err = errors.Join(writeErr, file.Close())
 		if err != nil {
 			return "", errors.Join(err, discard(candidate))
 		}

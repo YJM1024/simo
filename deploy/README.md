@@ -118,6 +118,8 @@ docker run -d --name simo \
 > `SIMO_MODEL=mock` 仅用于无 Key 的离线演示。要用真实模型：去掉该行（二进制默认 `real`），
 > 并通过 `env_file`/Secret 注入 `DEEPSEEK_API_KEY`，不要写进镜像。
 
+通过 Docker 网桥访问司墨时，在宿主机环境设置独立的 `SIMO_ACCESS_TOKEN`，再启动 Compose。浏览器登录用户名为 `simo`，密码为该令牌。司墨 CLI 向回环地址发请求时会读取同名环境变量。宿主端口继续绑定 `127.0.0.1`。容器健康探针使用 `/api/health`，无需令牌。
+
 ### 3.3 为什么必须设置 `SIMO_ADDR=0.0.0.0:8787`
 
 `simo` 默认监听 `127.0.0.1:8787`（`cmd/simo/main.go`），**容器内回环 ≠ 宿主端口**。不改的话端口映射不通。

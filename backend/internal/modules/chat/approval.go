@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 
+	"simo/internal/core/eventlog"
+	coretask "simo/internal/core/task"
 	"simo/internal/platform/clock"
 	"simo/internal/platform/httpserver"
 )
@@ -45,7 +47,7 @@ func (e *approvalWriteError) Error() string { return e.cause.Error() }
 func (e *approvalWriteError) Unwrap() error { return e.cause }
 
 func (m *Module) createApproval(ctx context.Context, sessionID, tool string, args map[string]any, risk, sandbox string) (Approval, error) {
-	raw, err := json.Marshal(args)
+	raw, err := m.encodeApprovalArguments(canonicalToolName(tool), args)
 	if err != nil {
 		return Approval{}, err
 	}
@@ -151,7 +153,7 @@ func (m *Module) getApproval(ctx context.Context, id string) (Approval, error) {
 }
 
 func (m *Module) handleApprovals(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !isLoopbackRequest(r) && !httpserver.IsOperator(r) {
 		httpserver.WriteError(w, http.StatusForbidden, "审批接口仅允许本机访问")
 		return
 	}
@@ -167,7 +169,7 @@ func (m *Module) handleApprovals(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Module) handleApprovalGet(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !isLoopbackRequest(r) && !httpserver.IsOperator(r) {
 		httpserver.WriteError(w, http.StatusForbidden, "审批接口仅允许本机访问")
 		return
 	}
@@ -181,7 +183,7 @@ func (m *Module) handleApprovalGet(w http.ResponseWriter, r *http.Request) {
 
 // handleApprovalDecision 是唯一能放行 ask 工具的地方；仅 loopback。
 func (m *Module) handleApprovalDecision(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !isLoopbackRequest(r) && !httpserver.IsOperator(r) {
 		httpserver.WriteError(w, http.StatusForbidden, "审批接口仅允许本机访问")
 		return
 	}
@@ -234,9 +236,18 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 	if err != nil {
 		return Approval{}, err
 	}
+	if decision == "allow_session" && requiresCapabilityApprovalBinding(canonicalToolName(approval.Tool)) {
+		return Approval{}, &actionError{Code: "APPROVAL_ONCE_REQUIRED", Status: http.StatusBadRequest, Message: "此能力必须逐次批准"}
+	}
 	status, state, result := "approved", "executing", ""
-	if decision == "deny" {
+	boundTask := approval.taskID != ""
+	resumeTask := boundTask && decision != "deny"
+	switch {
+	case decision == "deny":
 		status, state, result = "denied", "done", "denied by user"
+	case boundTask:
+		// The task worker claims this exact result through its existing outbox.
+		state = "ready"
 	}
 	args := map[string]any{}
 	if err := json.Unmarshal([]byte(approval.Args), &args); err != nil && decision != "deny" {
@@ -248,18 +259,26 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 		}
 	}
 	now := clock.NowUnixMilli()
-	err = m.store.Write(ctx, func(tx *sql.Tx) error {
-		if approval.taskID != "" {
-			var current int
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND session_id=? AND attempt=? AND status='running' AND waiting_reason='confirmation')`, approval.taskID, approval.SessionID, approval.taskAttempt).Scan(&current); err != nil {
+	record := func(tx *sql.Tx) error {
+		if boundTask && !resumeTask {
+			var current bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks
+				WHERE id=? AND session_id=? AND attempt=? AND status='running' AND waiting_reason='confirmation')`,
+				approval.taskID, approval.SessionID, approval.taskAttempt).Scan(&current); err != nil {
 				return err
 			}
-			if current != 1 {
-				return &actionError{Code: "APPROVAL_NOT_PENDING", Message: "该任务已结束或已进入另一次尝试", Status: http.StatusConflict}
+			if !current {
+				return coretask.ErrToolConfirmationChanged
 			}
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE approvals SET status=?,result=?,decision=?,decided_at=?,decided_by=?,dispatch_state=?
-			WHERE id=? AND status='pending' AND (expires_at=0 OR expires_at>?)`, status, result, decision, now, actor, state, id, now)
+		query := `UPDATE approvals SET status=?,result=?,decision=?,decided_at=?,decided_by=?,dispatch_state=?
+			WHERE id=? AND status='pending' AND (expires_at=0 OR expires_at>?)`
+		values := []any{status, result, decision, now, actor, state, id, now}
+		if boundTask {
+			query += " AND task_id=? AND session_id=? AND task_attempt=?"
+			values = append(values, approval.taskID, approval.SessionID, approval.taskAttempt)
+		}
+		res, err := tx.ExecContext(ctx, query, values...)
 		if err != nil {
 			return err
 		}
@@ -275,18 +294,35 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 			return addSessionGrantTx(ctx, tx, approval.SessionID, tool, approvalGrantKey(tool, args))
 		}
 		return nil
-	})
+	}
+	if resumeTask {
+		confirmation, ok := m.taskSvc.(coretask.ToolConfirmationService)
+		if !ok {
+			return Approval{}, &actionError{Code: "APPROVAL_NOT_PENDING", Message: "该任务的审批状态不可用", Status: http.StatusConflict}
+		}
+		err = confirmation.ResolveToolConfirmation(ctx, coretask.ToolConfirmation{
+			TaskID: approval.taskID, SessionID: approval.SessionID, Attempt: approval.taskAttempt,
+			Record: record,
+		})
+	} else {
+		err = m.store.Write(ctx, record)
+	}
+	if errors.Is(err, coretask.ErrToolConfirmationChanged) {
+		return Approval{}, &actionError{Code: "APPROVAL_NOT_PENDING", Message: "该任务已结束或已进入另一次尝试", Status: http.StatusConflict}
+	}
 	if err != nil {
 		return Approval{}, err
 	}
-	if decision != "deny" {
+	if !resumeTask && decision != "deny" {
 		result = m.executeApprovedTool(approval.Tool, args, approval.Sandbox, approval.SessionID, approval.deliveryTaskID)
 		if err := m.finishApproval(ctx, id, result); err != nil {
 			return Approval{}, err
 		}
 	}
 	approval.Status, approval.Decision, approval.Result, approval.DecidedAt, approval.DecidedBy = status, decision, result, now, actor
-	m.auditEvent(ctx, "approval.resolved", map[string]any{"id": approval.ID, "tool": approval.Tool, "decision": decision, "status": status, "effectiveSandbox": approval.Sandbox, "approvedSandbox": approval.Sandbox, "requestedSandbox": stringArg(args, "sandbox_permissions")})
-	m.appendApprovalReport(ctx, approval, status, result)
+	m.auditEvent(ctx, eventlog.TypeApprovalResolved, map[string]any{"id": approval.ID, "sessionId": approval.SessionID, "tool": approval.Tool, "decision": decision, "status": status, "effectiveSandbox": approval.Sandbox, "approvedSandbox": approval.Sandbox, "requestedSandbox": stringArg(args, "sandbox_permissions")})
+	if !resumeTask {
+		m.appendApprovalReport(ctx, approval, status, result)
+	}
 	return approval, nil
 }

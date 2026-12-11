@@ -47,7 +47,7 @@ func (m *Module) viewData(ctx context.Context, owner, pageID string, data map[st
 			return nil, fmt.Errorf("任务服务不可用")
 		}
 		if name == "task.list" {
-			result, err = m.executeAction(ctx, owner, name, args)
+			result, err = m.taskSvc.List(ctx, owner)
 			break
 		}
 		id := stringArg(args, "id")

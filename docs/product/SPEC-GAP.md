@@ -1,23 +1,23 @@
 # 司墨规格缺口审计（SPEC-GAP）
 
-> 状态：**active**（2026-11-28 新增会话负责人自主跟进需求）
+> 状态：**active**（2026-12-04 按冻结候选及当前域级追溯复核；历史审计保留在后续章节）
 > 审计对象为[功能树](TREE.md)的 73 个 L3 功能点及其规格与证据。
 > 原则：**不把“代码里有接口”当成“产品已覆盖”**；不把“曾经口头验收”当成“有测试证据”。
 
-## 0. 当前登记（2026-11-28）
+## 0. 当前登记（2026-12-04）
 
 > 本节是**当前状态**；§1–§7 是落地前的历史审计，保留不改，因此其中“0/12”等数字是历史快照，不是现状。
 
-- 产品域 spec：**10/10**（P1–P10），路径 `specs/product/<P*-*>/spec.md`；每域 L3 全列，未实现项标 `unimplemented`。
-- 域测试计划：**10/10**，路径 `specs/test/<P*-*>/test-plan.md`；2026-11-20 已回写 69 个前端单测、11 个 CDP E2E 与 223 个后端测试的**部分执行证据**，覆盖 P1–P10；未覆盖用例仍标 `missing`。
-- 域级变更包：**10/10**（`CHG-LEGACY-P1-CONV`…`CHG-LEGACY-P10-METRIC`，P1–P10 各 1 包，每包 7 件套）；P1–P4/P10 为 2026-11-20 补齐的 legacy 归档包，只登记真实实现/证据/缺口，不升级 covered。
+- 产品域 spec：**10/10**（P1–P10），路径 `specs/product/<P*-*>/spec.md`；每域 L3 全列。当前 `unimplemented` 为 0，功能实现状态合计 58 implemented / 15 partial / 0 unimplemented（见 [TREE](TREE.md#2-域总览)）。
+- 域测试计划：**10/10**，路径 `specs/test/<P*-*>/test-plan.md`；各域按实际执行记录区分 pass、partial、missing，不以计划骨架计为证据。
+- 域级变更包：**10/10**（`CHG-LEGACY-P1-CONV`…`CHG-LEGACY-P10-METRIC`，P1–P10 各 1 包，每包 7 件套）；P1–P4/P10 初建于 2026-11-20；P7/P10 的 2026-12-04 dated supplements 衔接当前实现、任务、测试与独立证据，不把历史执行时间回填为当前。
 - E2E 测试计划：**1/1**（[`../../specs/test/e2e/README.md`](../../specs/test/e2e/README.md)）；CDP runner 11/11 PASS、连续 5 次，Playwright Test/CI 仍未接通。
-- 按[追溯目录](TRACEABILITY.md)逐行统计，73 个 PRD 分为 13 covered、37 partial、23 gap。P1 为 13 / 0 / 1。P2 六项的后续实现复核见下文 §3。
-- [未实现清单](BACKLOG.md)按后续复核登记 13 项，含本次新增的 `PRD-CONV-011`。用户可直接在子会话输入，由该会话负责人判断、派生和交付；`main` 可保持零自有消息、任务和运行。[变更包](../../specs/changes/CHG-CONV-009/proposal.md) · [六组待验用例](../../specs/test/P1-CONV/test-plan.md#followup-conv-011)
+- 按[追溯目录](TRACEABILITY.md)当前 73 行逐项统计，54 covered、19 partial、0 gap。此轴衡量产品/变更/开发/任务/测试/执行证据链，不等同于实现状态；P4 五项与 P7 五项、P8 十二项、P9 七项、P10 六项的六类追溯链及同候选 AC 执行证据齐全；FILE-006 保留一条 AC partial。
+- [未实现清单](BACKLOG.md)当前为 0 项；历史 13 项快照保留在该文件 §3。`PRD-CONV-011` 已有运行实现但跨平台矩阵仍部分/冲突，故保持 partial；可直接由子会话发起，`main` 可为空。[变更提案](../../specs/changes/CHG-CONV-009/proposal.md) · [六组用例](../../specs/test/P1-CONV/test-plan.md#followup-conv-011)
 - 历史 FE/COMP：10 个 FE + 5 个 COMP，已映射为 `CHG-LEGACY-*` / `COMP-LEGACY-*`，不重命名、不删除。
 - 文件规模：10 产品 spec + 10 域测试计划 + 1 E2E 计划 + 5 COMP + 10 历史 FE + 模板；不按 73 个功能点各建文件。
 
-> 结论：底座已从“0 产品 spec”推进到“10 域骨架 + 10 个 legacy 域包 + 部分执行证据”；但**没有人可以据此宣称功能已覆盖/测试已全部通过**。下一步是补齐六类产物与完整 AC 证据、把 `unimplemented` 开实现型变更包，而不是继续扩写规则或把 legacy 归档包当完成。
+> 结论：十个域均有产品 spec 与测试计划，当前没有 `unimplemented` PRD；实现状态为 58 implemented / 15 partial / 0 unimplemented，追溯轴为 54 covered / 19 partial / 0 gap。partial/gap 仍需依各域缺口补证和完整产物链，legacy 归档包本身不等于完成。
 
 ### 0.1 CHG-LEGACY-* rewrite 计划（2026-11-21）
 

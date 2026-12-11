@@ -119,7 +119,7 @@ func TestIntegrationI95ProjectionTurnApprovalRecoveryNeverReplaysUnsettledWrite(
 			if err := site.store.QueryRow(t.Context(), "SELECT dispatch_state FROM approvals WHERE id=?", old).Scan(&dispatch); err != nil || dispatch != test.state {
 				t.Fatalf("recovery changed the old approval's recorded claim: %q (%v)", dispatch, err)
 			}
-			files := "/api/sessions/" + site.work + "/files?kind=workspace"
+			files := "/api/sessions/" + site.work + "/files?kind=artifact"
 			if visible := fiveHTTP(t, mux, "GET", files, nil, 200)["files"].([]any); len(visible) != 0 {
 				t.Fatalf("failed claim published a file: %v", visible)
 			}
@@ -227,7 +227,7 @@ func TestIntegrationI95ProjectionTurnDeniedToolReceiptLetsTaskContinueWithoutWri
 	if _, err := os.Stat(filepath.Join(site.chat.sandbox.Workspace, output)); !os.IsNotExist(err) {
 		t.Fatalf("continuing after denial performed a prohibited write: %v", err)
 	}
-	if files := fiveHTTP(t, mux, "GET", base+"/files?kind=workspace", nil, 200)["files"].([]any); len(files) != 0 {
+	if files := fiveHTTP(t, mux, "GET", base+"/files?kind=artifact", nil, 200)["files"].([]any); len(files) != 0 {
 		t.Fatalf("the continued task advertised a denied file: %v", files)
 	}
 }

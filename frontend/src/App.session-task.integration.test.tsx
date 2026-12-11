@@ -4,6 +4,7 @@ import { BroadcastChannel as NativeChannel } from 'node:worker_threads'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import App from './app'
+import { request } from './api'
 import { appHandlers, at, createSnapshot, MockWebSocket, projection } from './App.test-utils'
 import type { TaskPlan, TaskView } from './types'
 
@@ -248,6 +249,138 @@ it('旧任务投影不会把计划的完成行画成空状态，并允许从概�
   expect(await screen.findByText('检查金额')).toBeVisible()
 })
 
+it('首次任务列表为空时，订阅确认补回连接间隙提交的任务和计数，无需重新打开会话', async () => {
+  const childReads: number[] = []
+  server.use(
+    http.get('/api/sessions/:id/tasks', ({ params }) => {
+      const tasks = rows.filter((task) => task.sessionId === params.id)
+      if (params.id === 'child') childReads.push(tasks.length)
+      return HttpResponse.json({ tasks, counts: totals(tasks), total: tasks.length, hasMore: false })
+    }),
+    http.get('/api/sessions/:id/spec-projection', ({ params }) => {
+      const sessionId = String(params.id)
+      const spec = projection(sessionId)
+      if (rows.some((task) => task.sessionId === sessionId)) {
+        return HttpResponse.json({ ...spec, revision: 2, goal: { text: '核对任务已写入的目标', achieved: true } })
+      }
+      return HttpResponse.json(spec)
+    }),
+    http.post('/api/sessions/child/tasks', async ({ request: submitted }) => {
+      const { title } = await submitted.json() as { title: string }
+      rows = [{ ...newTask('child'), title }]
+      return HttpResponse.json({ tasks: rows }, { status: 201 })
+    }),
+  )
+  await openApp()
+  openSession('child')
+  await screen.findByText('子会话消息')
+  await screen.findByText('本会话还没有任务。')
+  const tab = within(screen.getByLabelText('右栏导航')).getByRole('button', { name: /^任务(?:，|$)/ })
+  expect(tab).toHaveAttribute('aria-disabled', 'true')
+  expect(childReads).toEqual([0])
+
+  const selected = socket()
+  const title = '订阅前提交的独立核对任务'
+  const created = await request<{ tasks: TaskView[] }>('/api/sessions/child/tasks', { method: 'POST', body: JSON.stringify({ title }) })
+  expect(created.tasks[0]).toMatchObject({ id: 'review', title, status: 'done' })
+  expect(tab).toHaveAttribute('aria-disabled', 'true')
+  expect(childReads).toEqual([0])
+  act(() => selected.emit('message', { data: JSON.stringify({ type: 'subscribed', data: { sessionId: 'child' } }) }))
+
+  await waitFor(() => expect(childReads).toEqual([0, 1]))
+  await waitFor(() => expect(tab).not.toHaveAttribute('aria-disabled', 'true'))
+  expect(await screen.findByText('核对任务已写入的目标')).toBeVisible()
+  fireEvent.click(tab)
+  expect(await screen.findByText(title)).toBeVisible()
+  expect(screen.getAllByText(title)).toHaveLength(1)
+  expect(row('child')).toHaveAttribute('aria-current', 'page')
+})
+
+it('首屏投影失败时正常订阅只同步任务列表，用户点击才发第二次投影请求', async () => {
+  rows = [{ ...newTask('child'), title: '手动恢复的原会话任务' }]
+  const projectionReads: boolean[] = []
+  let taskReads = 0
+  let clicked = false
+  server.use(
+    http.get('/api/sessions/child/tasks', () => {
+      taskReads++
+      return HttpResponse.json({ tasks: rows, counts: totals(rows), total: rows.length, hasMore: false })
+    }),
+    http.get('/api/sessions/child/spec-projection', ({ request }) => {
+      if (new URL(request.url).searchParams.get('taskLimit') !== '3') return HttpResponse.json(projection('child'))
+      projectionReads.push(clicked)
+      if (!clicked) return new HttpResponse(null, { status: 500 })
+      const spec = projection('child')
+      const items = rows.map((task) => ({ id: task.id, title: task.title, state: 'done', updatedAt: at }))
+      return HttpResponse.json({ ...spec, tasks: { ...spec.tasks, done: { total: items.length, items, hasMore: false } } })
+    }),
+  )
+  await openApp()
+  openSession('child')
+  const panel = within(screen.getByRole('complementary', { name: '会话右栏' }))
+  expect(await panel.findByRole('alert')).toHaveTextContent('500')
+  expect(projectionReads).toEqual([false])
+  expect(panel.queryByText(rows[0].title)).toBeNull()
+  act(() => socket().emit('message', { data: JSON.stringify({ type: 'subscribed', data: { sessionId: 'child' } }) }))
+  await waitFor(() => expect(taskReads).toBe(2))
+  expect(projectionReads).toEqual([false])
+  expect(panel.getByRole('alert')).toHaveTextContent('500')
+  expect(panel.queryByText(rows[0].title)).toBeNull()
+
+  clicked = true
+  fireEvent.click(panel.getByRole('button', { name: '重试' }))
+  expect(await panel.findByText(rows[0].title)).toBeVisible()
+  expect(panel.queryByRole('alert')).toBeNull()
+  expect(projectionReads).toEqual([false, true])
+  expect(row('child')).toHaveAttribute('aria-current', 'page')
+})
+
+it('订阅对账领先迟到的空快照时保留新任务，并在切换后忽略旧订阅', async () => {
+  let recordFirstRead!: () => void, releaseFirstResponse!: () => void, recordFirstResponse!: () => void
+  const firstRead = new Promise<void>((resolve) => { recordFirstRead = resolve })
+  const releaseResponse = new Promise<void>((resolve) => { releaseFirstResponse = resolve })
+  const firstResponse = new Promise<void>((resolve) => { recordFirstResponse = resolve })
+  const observeStale = ({ response }: { response: Response }) => {
+    if (response.headers.has('x-test-first-task-list')) recordFirstResponse()
+  }
+  server.events.on('response:mocked', observeStale)
+  let childReads = 0
+  let mainReads = 0
+  server.use(http.get('/api/sessions/:id/tasks', async ({ params }) => {
+    if (params.id === 'child' && ++childReads === 1) {
+      recordFirstRead()
+      await releaseResponse
+      return HttpResponse.json({ tasks: [], counts: totals([]), total: 0, hasMore: false }, { headers: { 'x-test-first-task-list': '1' } })
+    }
+    if (params.id === 'main') mainReads++
+    const tasks = rows.filter((task) => task.sessionId === params.id)
+    return HttpResponse.json({ tasks, counts: totals(tasks), total: tasks.length, hasMore: false })
+  }))
+  try {
+    await openApp()
+    const old = socket()
+    openSession('child')
+    await firstRead
+    rows = [newTask('child')]
+    act(() => {
+      old.emit('message', { data: JSON.stringify({ type: 'subscribed', data: { sessionId: 'main' } }) })
+      socket().emit('message', { data: JSON.stringify({ type: 'subscribed', data: { sessionId: 'child' } }) })
+    })
+    const tab = within(screen.getByLabelText('右栏导航')).getByRole('button', { name: /^任务(?:，|$)/ })
+    await waitFor(() => expect(childReads).toBe(2))
+    await waitFor(() => expect(tab).not.toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(tab)
+    expect(await screen.findByText('验证价差')).toBeVisible()
+    await act(async () => { releaseFirstResponse(); await firstResponse })
+    expect(screen.getByText('验证价差')).toBeVisible()
+    expect(childReads).toBe(2)
+    expect(mainReads).toBe(1)
+  } finally {
+    server.events.removeListener('response:mocked', observeStale)
+    releaseFirstResponse()
+  }
+})
+
 it('切换后晚到的旧 socket、其他会话和旧协议无归属的回复都不能污染当前会话', async () => {
   await openApp()
   const old = socket()
@@ -408,7 +541,12 @@ it('轨迹从真实详情入口按 traceBefore 分页并与实时增量合并，
 })
 
 it('真实执行器发送 taskId 与固定步骤位置 seq，running→done 连续送达，终态对账补回未送达的步骤', async () => {
-  rows = [{ ...newTask('child'), status: 'running', displayStatus: 'running', progress: 30 }]
+  rows = [{ ...newTask('child'), status: 'running', displayStatus: 'running', progress: 30, attempt: 1,
+    steps: [
+      { id: 'one', title: '收集', status: 'done' },
+      { id: 'two', title: '核验', status: 'pending' },
+      { id: 'three', title: '交付', status: 'pending' },
+    ] }]
   const steps = [
     { id: 'one', seq: 1, title: '收集', status: 'done', traceCount: 0 },
     { id: 'two', seq: 2, title: '核验', status: 'pending', traceCount: 0 },
@@ -429,10 +567,12 @@ it('真实执行器发送 taskId 与固定步骤位置 seq，running→done 连�
   fireEvent.click(await screen.findByText('验证价差'))
   const dialog = within(await screen.findByRole('dialog', { name: '任务详情' }))
   expect(await dialog.findByText(/3 步 · 已完成 1/)).toBeVisible()
+  const card = document.querySelector<HTMLElement>('.task-card[data-task-id="review"]')!
+  expect(card).toHaveTextContent('已完成 1/3 步')
   const emit = (id: number, type: string, data: object) =>
     act(() => socket().emit('message', { data: JSON.stringify({ id, type, data }) }))
   const taskId = rows[0].id
-  emit(100, 'task.step', { taskId, sessionId: 'child', stepId: 'two', seq: 2, status: 'running', traceCount: 1 })
+  emit(100, 'task.step', { taskId, sessionId: 'child', attempt: 1, stepId: 'two', seq: 2, status: 'running', traceCount: 1 })
   const stepButton = dialog.getByRole('button', { name: /核验/ })
   if (stepButton.getAttribute('aria-expanded') === 'false') fireEvent.click(stepButton)
   emit(101, 'task.trace', {
@@ -460,6 +600,7 @@ it('真实执行器发送 taskId 与固定步骤位置 seq，running→done 连�
   emit(103, 'task.step', {
     taskId,
     sessionId: 'child',
+    attempt: 1,
     stepId: 'two',
     seq: 2,
     status: 'done',
@@ -467,12 +608,14 @@ it('真实执行器发送 taskId 与固定步骤位置 seq，running→done 连�
     traceCount: 2,
   })
   expect(dialog.getByText(/3 步 · 已完成 2/)).toBeVisible()
+  expect(card).toHaveTextContent('已完成 2/3 步')
   expect(dialog.getByText('完成核验')).toBeVisible()
   for (const step of steps) step.status = 'done'
-  rows[0] = { ...rows[0], status: 'done', displayStatus: 'done', progress: 100 }
-  emit(104, 'task.updated', rows[0])
+  rows[0] = { ...rows[0], status: 'done', displayStatus: 'done', progress: 100, steps: steps.map(({ id, title, status }) => ({ id, title, status })) }
+  emit(105, 'task.updated', rows[0])
+  expect(card).toHaveTextContent('已完成 3/3 步')
   expect(await dialog.findByText(/3 步 · 已完成 3/)).toBeVisible()
-  expect(detailReads).toBeGreaterThan(1)
+  await waitFor(() => expect(detailReads).toBeGreaterThan(1))
   expect(dialog.getByRole('heading')).toHaveTextContent('验证价差')
 })
 
@@ -1049,6 +1192,45 @@ it('概览保持两条；任务页按执行状态展示三行，补取 500 保�
   expect(document.querySelectorAll('#task-list .task-card')).toHaveLength(11)
 })
 
+it('后台订阅对账收到完整三条后，用户补取 500 仍保留原组重试入口', async () => {
+  rows = Array.from({ length: 6 }, (_, index) => ({ ...newTask('main'), id: `audit-${index}`, title: `账目核对 ${index}` }))
+  const reads: number[] = []
+  let failExpansion = true
+  server.use(http.get('/api/sessions/main/spec-projection', ({ request }) => {
+    const limit = Number(new URL(request.url).searchParams.get('taskLimit'))
+    reads.push(limit)
+    if (limit === 50 && failExpansion) return new HttpResponse(null, { status: 500 })
+    const spec = projection('main')
+    const background = limit === 3 && reads.filter((read) => read === 3).length > 1
+    const items = rows.slice(0, limit).map((task, index) => ({
+      id: task.id, title: background && index === 0 ? '后台已校对首条账目' : task.title, state: 'done', updatedAt: at,
+    }))
+    return HttpResponse.json({ ...spec, tasks: { ...spec.tasks, done: { total: rows.length, items, hasMore: items.length < rows.length } } })
+  }))
+
+  await openApp()
+  await screen.findByText('账目核对 0')
+  fireEvent.click(document.querySelector('.insp-rail [data-tab="tasks"]')!)
+  fireEvent.click(screen.getByRole('button', { name: '按执行状态分组' }))
+  const section = within(screen.getByRole('region', { name: '按执行状态分组' }))
+  const heading = section.getByRole('button', { name: /已完成.*3\/6/ })
+  const done = within(heading.parentElement!)
+  fireEvent.click(heading)
+  expect(await done.findByRole('alert')).toHaveTextContent('500')
+  act(() => socket().emit('message', { data: JSON.stringify({ type: 'subscribed', data: { sessionId: 'main' } }) }))
+  expect(await done.findByText('后台已校对首条账目')).toBeVisible()
+  expect(done.getByRole('alert')).toHaveTextContent('500')
+  expect(done.getByRole('button', { name: /已完成.*3\/6/ })).toHaveAttribute('aria-expanded', 'true')
+  expect(done.queryByText('账目核对 5')).toBeNull()
+
+  failExpansion = false
+  fireEvent.click(done.getByRole('button', { name: '重试' }))
+  expect(await done.findByRole('button', { name: /已完成.*6\/6/ })).toBeVisible()
+  expect(done.queryByRole('alert')).toBeNull()
+  expect(done.getByText('账目核对 5')).toBeVisible()
+  expect(reads.filter((limit) => limit !== 1)).toEqual([3, 50, 3, 50])
+})
+
 it('标题查询保留命中集合，读点随进入会话与实时树变化，迟到的旧查询不能复活读点', async () => {
   const child = data.tree[0].children![0]
   child.hasUnread = true
@@ -1178,7 +1360,7 @@ it('原生同源广播驱动 App 切换后按祖先所属域取数，重复和�
   }
 })
 
-it('当前会话执行组超过50时用游标追加；第二批失败保留100行，重试同一游标到113项并可收起', async () => {
+it('当前会话执行组超过50时默认仅显示3项；显式分页最多显示50项并可重试和往返', async () => {
   const id = (n: number) => String(n).padStart(4, '0')
   const all = Array.from({ length: 113 }, (_, i) => ({
     id: id(i + 1),
@@ -1216,18 +1398,37 @@ it('当前会话执行组超过50时用游标追加；第二批失败保留100�
   const first = screen.getByRole('button', { name: /已完成.*3\/113/ })
   const group = first.parentElement!
   fireEvent.click(first)
+  const next = () => within(group).getByRole('button', { name: '下一页' })
+  expect(await within(group).findByRole('button', { name: /已完成.*50\/113/ })).toBeVisible()
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
+  expect(next()).toBeEnabled()
+  fireEvent.click(next())
+  await within(group).findByText('监测项 0051')
+  expect(cursors).toEqual(['0050'])
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
+  fireEvent.click(next())
   await within(group).findByRole('alert')
-  expect(within(group).getByRole('button', { name: /已完成.*100\/113/ })).toBeVisible()
-  expect(group.querySelectorAll('.task-row')).toHaveLength(100)
+  expect(within(group).getByRole('button', { name: /已完成.*50\/113/ })).toBeVisible()
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
   fail = false
   fireEvent.click(within(group).getByRole('button', { name: '重试' }))
-  const complete = await within(group).findByRole('button', { name: /已完成.*113\/113/ })
-  expect(group.querySelectorAll('.task-row')).toHaveLength(113)
+  await within(group).findByText('监测项 0113')
+  expect(within(group).getByRole('button', { name: '上一页' })).toBeEnabled()
+  expect(group.querySelectorAll('.task-row')).toHaveLength(13)
   expect(cursors).toEqual(['0050', '0100', '0100'])
+  fireEvent.click(within(group).getByRole('button', { name: '上一页' }))
+  await within(group).findByText('监测项 0051')
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
+  fireEvent.click(within(group).getByRole('button', { name: '下一页' }))
+  await within(group).findByText('监测项 0113')
+  const complete = within(group).getByRole('button', { name: /已完成.*13\/113/ })
   fireEvent.click(complete)
   expect(group.querySelectorAll('.task-row')).toHaveLength(3)
   fireEvent.click(first)
-  expect(group.querySelectorAll('.task-row')).toHaveLength(113)
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
+  fireEvent.click(within(group).getByRole('button', { name: '下一页' }))
+  await within(group).findByText('监测项 0051')
+  expect(group.querySelectorAll('.task-row')).toHaveLength(50)
   expect(cursors).toHaveLength(3)
 })
 

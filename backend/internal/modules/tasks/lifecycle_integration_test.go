@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,6 +39,7 @@ type taskSite struct {
 	t         *testing.T
 	mux       *http.ServeMux
 	db        *sqlite.DB
+	events    *eventlog.Logger
 	workspace string
 	tasks     *tasks.Module
 	chat      *chat.Module
@@ -51,6 +53,17 @@ func newTaskSite(t *testing.T, executor coretask.Executor) *taskSite {
 }
 func newTaskSiteWithProvider(t *testing.T, executor coretask.Executor, provider llm.Provider) *taskSite {
 	t.Helper()
+	return newTaskSiteWithDatabase(t, executor, provider, sqlite.Open)
+}
+
+func newTaskSiteWithDatabase(t *testing.T, executor coretask.Executor, provider llm.Provider, open func(string) (*sqlite.DB, error)) *taskSite {
+	t.Helper()
+	return newTaskSiteWithDatabaseAndLog(t, executor, provider, open, platformlog.Discard())
+}
+
+func newTaskSiteWithDatabaseAndLog(t *testing.T, executor coretask.Executor, provider llm.Provider,
+	open func(string) (*sqlite.DB, error), logger *slog.Logger) *taskSite {
+	t.Helper()
 	ctx := context.Background()
 	dir, err := os.MkdirTemp("", "simo-p2-")
 	if err != nil {
@@ -61,7 +74,7 @@ func newTaskSiteWithProvider(t *testing.T, executor coretask.Executor, provider 
 			t.Error(err)
 		}
 	})
-	db, err := sqlite.Open(filepath.Join(dir, "simo.db"))
+	db, err := open(filepath.Join(dir, "simo.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +89,6 @@ func newTaskSiteWithProvider(t *testing.T, executor coretask.Executor, provider 
 	if err != nil {
 		t.Fatal(err)
 	}
-	logger := platformlog.Discard()
 	tm := tasks.New(st, events, logger, sandbox)
 	sm := sessions.New(st, logger, sessions.Options{Tasks: tm, Workspace: sandbox})
 	cm := chat.New(st, events, provider, tm, nil, sandbox, logger, chat.Options{MockMode: true, Sessions: sm, Spec: sm})
@@ -112,7 +124,7 @@ func newTaskSiteWithProvider(t *testing.T, executor coretask.Executor, provider 
 			t.Error(err)
 		}
 	})
-	return &taskSite{t: t, ctx: ctx, db: db, workspace: sandbox.Workspace, tasks: tm, sessions: sm, chat: cm, mux: mux}
+	return &taskSite{t: t, ctx: ctx, db: db, events: events, workspace: sandbox.Workspace, tasks: tm, sessions: sm, chat: cm, mux: mux}
 }
 
 type taskResponse struct {

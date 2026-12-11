@@ -207,8 +207,9 @@ func TestIntegrationI95ProjectionReportDoesNotReplaceExistingDirectory(t *testin
 	case <-time.After(3 * time.Second):
 		t.Fatal("report writer not reached")
 	}
-	pendingDir := filepath.Join(s.workspace, "main", "conversations", owner, "tasks", task.ID, "_internal", "report-attempt-1.md")
-	if err := os.Mkdir(pendingDir, 0700); err != nil {
+	artifactRoot := filepath.Join(filepath.Dir(s.workspace), "artifacts")
+	pendingDir := filepath.Join(artifactRoot, "main", "conversations", owner, "tasks", task.ID, "_internal", "report-attempt-1.md")
+	if err := os.MkdirAll(pendingDir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	sentinel := filepath.Join(pendingDir, "preserved.txt")
@@ -216,30 +217,23 @@ func TestIntegrationI95ProjectionReportDoesNotReplaceExistingDirectory(t *testin
 		t.Fatal(err)
 	}
 	close(unblock)
-	failed := s.awaitTask(task.ID, func(item coretask.Task) bool { return item.Status == coretask.StatusFailed && item.EndMessageID != "" })
-	if !strings.Contains(failed.FailReason, "保存任务报告失败") || s.number("SELECT COUNT(*) FROM task_artifacts WHERE task_id=?", task.ID) != 0 {
-		t.Fatalf("report storage refusal was not coherent: %+v", failed)
+	done := s.awaitTask(task.ID, func(item coretask.Task) bool { return item.Status == coretask.StatusDone && item.EndMessageID != "" })
+	if done.Attempt != 1 || s.number("SELECT COUNT(*) FROM task_artifacts WHERE task_id=?", task.ID) != 1 {
+		t.Fatalf("a report with a distinct storage id did not commit exactly once: %+v", done)
 	}
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "现有资料" {
 		t.Fatalf("original directory damaged: %q (%v)", data, err)
 	}
-	entries, err := os.ReadDir(filepath.Dir(pendingDir))
-	if err != nil {
+	var relative, scope string
+	if err := s.db.QueryRow(t.Context(), "SELECT rel_path,storage_scope FROM task_artifacts WHERE task_id=?", task.ID).Scan(&relative, &scope); err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".report-") {
-			t.Fatalf("publication left a staging file: %s", entry.Name())
-		}
+	reportPath := filepath.Join(artifactRoot, filepath.FromSlash(relative))
+	if reportPath == pendingDir || filepath.Dir(reportPath) != filepath.Dir(pendingDir) || scope != coretask.ArtifactStorageArtifacts {
+		t.Fatalf("report did not use a distinct path in its task's artifact directory: %s (%s)", reportPath, scope)
 	}
-	route := "/api/sessions/" + owner + "/tasks/" + task.ID
-	s.request("POST", route+"/retry", nil, 200)
-	done := s.awaitTask(task.ID, func(item coretask.Task) bool { return item.Status == coretask.StatusDone })
-	if done.Attempt != 2 || done.EndMessageID == failed.EndMessageID {
-		t.Fatalf("new attempt didn't publish a separate receipt: %+v", done)
-	}
-	if data, err := os.ReadFile(filepath.Join(filepath.Dir(pendingDir), "report-attempt-2.md")); err != nil || !strings.Contains(string(data), "核对后的报表内容") {
-		t.Fatalf("retry report missing after publication recovery: %q (%v)", data, err)
+	if data, err := os.ReadFile(reportPath); err != nil || !strings.Contains(string(data), "核对后的报表内容") {
+		t.Fatalf("committed report missing after publication: %q (%v)", data, err)
 	}
 	result := convStoreRequest[struct {
 		Deliverables []json.RawMessage

@@ -19,8 +19,17 @@ func (noTaskExecution) ExecuteTask(context.Context, coretask.ExecutionRequest) (
 	return coretask.ExecutionResult{}, errors.New("unexpected execution")
 }
 
+type approvalRecoveryExecution struct {
+	noTaskExecution
+	err error
+}
+
+func (e approvalRecoveryExecution) CanResumeToolConfirmation(context.Context, coretask.Task) (bool, error) {
+	return e.err == nil, e.err
+}
+
 func TestUnitRecoveryRestoresOnlySafeAttemptsAndRecordsOnlyCommittedDecisions(t *testing.T) {
-	for _, scenario := range []string{"resumable mock", "existing queued", "budget wait", "confirmation wait", "unknown tool effect", "tool history unreadable", "real interrupted", "missing checkpoint", "checkpoint unreadable", "blocked write failure", "interruption write failure"} {
+	for _, scenario := range []string{"resumable mock", "resumable approval", "approval checkpoint unreadable", "existing queued", "budget wait", "confirmation wait", "unknown tool effect", "tool history unreadable", "real interrupted", "missing checkpoint", "checkpoint unreadable", "blocked write failure", "interruption write failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			u := taskUnitFixture(t)
 			old := unitTaskRow("audit", "running")
@@ -37,6 +46,10 @@ func TestUnitRecoveryRestoresOnlySafeAttemptsAndRecordsOnlyCommittedDecisions(t 
 				old.WaitingReason = WaitingConfirmation
 			case "real interrupted":
 				u.SetExecutor(noTaskExecution{})
+			case "resumable approval":
+				u.SetExecutor(approvalRecoveryExecution{})
+			case "approval checkpoint unreadable":
+				u.SetExecutor(approvalRecoveryExecution{err: errors.New("checkpoint unreadable")})
 			}
 			u.mock.ExpectQuery("FROM tasks WHERE status IN").WillReturnRows(taskRows(old))
 			if old.Status == "queued" || old.WaitingReason != "" {
@@ -52,7 +65,7 @@ func TestUnitRecoveryRestoresOnlySafeAttemptsAndRecordsOnlyCommittedDecisions(t 
 			} else {
 				lookup.WillReturnRows(unitRows("count", []driver.Value{btoi(unknown)}))
 			}
-			if !unknown && scenario != "real interrupted" {
+			if !unknown && u.executor == nil {
 				ck := u.mock.ExpectQuery("FROM runtime_checkpoints WHERE scope = 'task' AND ref_id = . AND attempt=").WithArgs(old.ID, 4)
 				if scenario == "checkpoint unreadable" {
 					ck.WillReturnError(failure)
@@ -63,7 +76,7 @@ func TestUnitRecoveryRestoresOnlySafeAttemptsAndRecordsOnlyCommittedDecisions(t 
 			state, outcome, decision := "interrupted", "interrupted", "marked_interrupted"
 			if unknown {
 				state, outcome, decision = "blocked", "waiting_person", "marked_blocked"
-			} else if scenario == "resumable mock" {
+			} else if scenario == "resumable mock" || scenario == "resumable approval" {
 				state, outcome, decision = "queued", "", "recovered"
 			}
 			u.mock.ExpectBegin()

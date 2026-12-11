@@ -81,7 +81,7 @@ func build() []Definition {
 		def("workflow.pause", "POST /api/workflows/{id}/pause", "R2", "暂停工作流", false, "id"),
 		def("workflow.resume", "POST /api/workflows/{id}/resume", "R2", "恢复工作流", false, "id"),
 		def("workflow.cancel", "POST /api/workflows/{id}/cancel", "R2", "取消工作流", false, "id"),
-		def("workflow.start", "POST /api/actions/{name}", "R3", "启动一个新工作流", false, "plan"),
+		def("workflow.start", "POST /api/actions/{name}", "R3", "启动一个新工作流，plan 使用包含 title 和 tasks 的 JSON 格式", false, "plan"),
 		def("workflow.runtime", "GET /api/workflows/{id}/runtime", "R0", "读取工作流运行时状态", true, "id"),
 		def("schedule.list", "GET /api/schedules", "R0", "列出定时任务", true, ""),
 		def("schedule.get", "GET /api/schedules/{id}", "R0", "读取定时任务", true, "id"),
@@ -107,7 +107,7 @@ func build() []Definition {
 		def("file.upload-meta", "GET /api/uploads/{id}/meta", "R0", "读取上传文件元数据", true, "id"),
 		def("file.preview", "GET /api/artifacts/{id}/content", "R0", "预览文件内容", true, "id"),
 		def("file.download", "GET /api/artifacts/{id}/content", "R0", "下载文件", true, "id"),
-		def("file.upload", "POST /api/uploads", "R2", "上传文件", false, "path"),
+		def("file.upload", "POST /api/uploads", "R2", "CLI 上传指定本地文件，服务端通过 multipart 接收文件内容", false, "path"),
 		def("file.delete", "DELETE /api/uploads/{id}", "R4", "删除文件（破坏性）", false, "id"),
 		def("permission.get", "GET /api/permissions", "R0", "读取会话权限", true, ""),
 		def("permission.approvals", "GET /api/approvals", "R0", "列出审批", true, ""),
@@ -133,6 +133,7 @@ func build() []Definition {
 		def("system.runtime", "GET /api/runtime/status", "R0", "读取运行时总览", true, ""),
 		def("team.get", "GET /api/sessions/{id}/team", "R0", "读取当前会话的团队与成员", true, "id"),
 		def("team.create", "POST /api/actions/{name}", "R2", "创建团队与成员子会话", false, "name"),
+		def("team.tasks.dispatch", "POST /api/actions/{name}", "R2", "为不同团队成员并行派发任务", false, "teamId"),
 		def("team.message.send", "POST /api/actions/{name}", "R2", "发送团队内部消息（不进用户主窗口）", false, "toSessionId"),
 		def("team.messages", "GET /api/teams/{id}/messages", "R0", "读取团队内部消息（只读）", true, "id"),
 		def("team.template.upsert", "POST /api/actions/{name}", "R2", "创建/覆盖团队模板（支持继承）", false, "name"),
@@ -145,12 +146,42 @@ func build() []Definition {
 		def("session.decisions", "GET /api/decisions", "R0", "读取决策记录", true, ""),
 	}
 	for i := range out {
+		if out[i].Name == "task.list" {
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"status":{"type":"string","enum":["pending","blocked","queued","running","done","failed","cancelled","interrupted"]}}}`)
+		}
+		if out[i].Name == "schedule.create" {
+			out[i].Params = json.RawMessage(`{
+				"type":"object",
+				"properties":{
+					"sessionId":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},
+					"trigger":{"oneOf":[{"type":"string","description":"例如 every 1h"},{"type":"object"}]},
+					"triggerType":{"type":"string","enum":["once","interval","daily","weekly","cron"]},
+					"triggerExpr":{"type":"string"},"timezone":{"type":"string"},"enabled":{"type":"boolean"}
+				},"required":["prompt"]}`)
+		}
 		if out[i].Name == "chat.correct" {
 			out[i].Disabled = true
 			out[i].Description = "已禁用：消息编辑/修改不再提供"
 		}
 		if out[i].Name == "chat.send_card" {
 			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string","description":"目标会话 id"},"fallbackText":{"type":"string","description":"卡片不可渲染时展示给用户的纯文本，必须非空"},"schema":{"type":"object","description":"视图 schema。最小合法示例：{\"title\":\"标题\",\"meta\":{\"createdBy\":\"agent\"},\"layout\":{\"kind\":\"rows\"},\"blocks\":[{\"id\":\"b1\",\"type\":\"text\",\"props\":{\"text\":\"正文\"}},{\"id\":\"b2\",\"type\":\"form\",\"props\":{\"fields\":[{\"name\":\"choice\",\"label\":\"选择\",\"kind\":\"select\",\"options\":[\"A\",\"B\"]}],\"submitLabel\":\"提交\"},\"actions\":[{\"id\":\"submit\",\"action\":\"chat.send\",\"label\":\"提交\"}]}],\"equivalence\":{\"chatPrompt\":\"用一句话描述这张卡片\"}}；块字段只允许 id/type/props/data/actions，且必须有 meta.createdBy 与 layout.kind"}},"required":["sessionId","schema","fallbackText"]}`)
+		}
+		if out[i].Name == "ui.set_view" {
+			out[i].Params = json.RawMessage(`{
+				"type":"object",
+				"properties":{
+					"sessionId":{"type":"string"},
+					"pageId":{"type":"string"},
+					"mode":{"type":"string","enum":["create","replace","patch","rollback"]},
+					"schema":{"type":"object"},
+					"patch":{"type":"object"},
+					"baseVersion":{"type":"integer","minimum":0},
+					"targetVersion":{"type":"integer","minimum":1},
+					"reason":{"type":"string"},
+					"dryRun":{"type":"boolean"}
+				},
+				"required":["sessionId","reason"]
+			}`)
 		}
 	}
 	return out

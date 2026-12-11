@@ -185,7 +185,7 @@ func TestIntegrationFix2ConcurrentTeamMessageReplaysStoredDelivery(t *testing.T)
 		stringArg(first.receipt, "id") == "" || first.receipt["createdAt"].(int64) == 0 {
 		t.Fatalf("receipts differ: first=%+v retry=%+v", first, again)
 	}
-	list := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages", nil, 200)
+	list := fiveHTTP(t, mux, "GET", "/api/teams/"+teamID+"/messages?sessionId=main", nil, 200)
 	items := list["messages"].([]any)
 	if len(items) != 1 {
 		t.Fatalf("durable messages = %v", items)
@@ -371,8 +371,8 @@ func TestIntegrationFix2ApprovalExpiryDoesNotOverwriteConcurrentDecision(t *test
 		_, err := tx.ExecContext(ctx, "UPDATE approvals SET status='denied', decision='deny', decided_by='local_user' WHERE id=?", resolved.ID)
 		return err
 	}}
-	m.expireApprovals()
-	m.expireApprovals()
+	m.expireApprovals(t.Context())
+	m.expireApprovals(t.Context())
 
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM approvals WHERE id=? AND status='denied' AND decided_by='local_user'", 1, resolved.ID)
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM approvals WHERE id=? AND status='expired' AND decided_by='timeout'", 1, expired.ID)

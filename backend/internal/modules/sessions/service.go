@@ -138,6 +138,67 @@ func (m *Module) Create(ctx context.Context, parentID, title string) (Session, e
 	return session, nil
 }
 
+// CreateChildrenWith atomically persists child sessions, their initial specs,
+// and related caller records. Spec mirrors are written only after the shared
+// database transaction commits.
+func (m *Module) CreateChildrenWith(ctx context.Context, parentID string, children []coresession.ChildCreation,
+	write func(*sql.Tx, []coresession.Session) error) ([]coresession.Session, error) {
+	parentID = strings.TrimSpace(parentID)
+	if parentID == "" {
+		parentID = DefaultSessionID
+	}
+	prepared := make([]coresession.Session, len(children))
+	for i, child := range children {
+		title := strings.TrimSpace(child.Title)
+		if title == "" {
+			title = "子会话"
+		}
+		owner := strings.TrimSpace(child.OwnerAgentID)
+		if owner == "" {
+			owner = coreagent.DefaultID
+		}
+		if !coreagent.Exists(owner) && !strings.HasPrefix(owner, "agent:") {
+			return nil, fmt.Errorf("%w: 未知 agentId %s", ErrInvalid, owner)
+		}
+		prepared[i] = coresession.Session{ID: newSessionID(), ParentID: parentID, Title: title,
+			CreatedAt: time.Now().UnixMilli(), OwnerAgentID: owner}
+	}
+	err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		var archived int64
+		if err := tx.QueryRowContext(ctx, `SELECT archived FROM sessions WHERE id=?`, parentID).Scan(&archived); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: parent %s", ErrNotFound, parentID)
+			}
+			return err
+		}
+		if archived != 0 {
+			return fmt.Errorf("%w: 父会话已归档", ErrArchived)
+		}
+		for _, session := range prepared {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, parent_id, title, created_at, archived, pinned, owner_agent_id)
+				VALUES (?, ?, ?, ?, 0, 0, ?)`, session.ID, session.ParentID, session.Title, session.CreatedAt, session.OwnerAgentID); err != nil {
+				return fmt.Errorf("创建会话失败: %w", err)
+			}
+			if err := insertSpecTx(ctx, tx, specFromSession(session)); err != nil {
+				return fmt.Errorf("创建会话规格失败: %w", err)
+			}
+		}
+		if write != nil {
+			if err := write(tx, prepared); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, session := range prepared {
+		m.writeSpecMirror(ctx, session.ID)
+	}
+	return prepared, nil
+}
+
 // Rename 实现 core/session.Service：纯显示改名，不影响消息归属/上下文。
 func (m *Module) Rename(ctx context.Context, id, title string) (Session, error) {
 	id = strings.TrimSpace(id)

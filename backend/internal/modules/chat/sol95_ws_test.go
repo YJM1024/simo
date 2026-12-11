@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -65,7 +66,6 @@ type wsEventScript struct {
 	subscriptions chan struct{}
 	unsubscribed  chan struct{}
 	replayFrom    chan int64
-	latest        chan struct{}
 	events        []eventlog.Event
 }
 
@@ -74,7 +74,6 @@ func newWSEventScript() *wsEventScript {
 		subscriptions: make(chan struct{}, 8),
 		unsubscribed:  make(chan struct{}, 8),
 		replayFrom:    make(chan int64, 8),
-		latest:        make(chan struct{}, 8),
 	}
 }
 
@@ -86,11 +85,6 @@ func (e *wsEventScript) Subscribe(ctx context.Context) (<-chan eventlog.Event, f
 func (e *wsEventScript) Replay(_ context.Context, seq int64) ([]eventlog.Event, error) {
 	e.replayFrom <- seq
 	return e.events, nil
-}
-
-func (e *wsEventScript) LatestID(context.Context) (int64, error) {
-	e.latest <- struct{}{}
-	return 50, nil
 }
 
 func awaitChatTest[T any](t *testing.T, ch <-chan T, label string) T {
@@ -157,12 +151,31 @@ func TestUnitSol95WebSocketRejectsInvalidFramesAndRetainsTypedUserErrors(t *test
 		s.input <- []byte(tc.frame)
 		assertSocketError(t, s.output, tc.code, tc.echo, tc.message)
 	}
-	awaitChatTest(t, journal.latest, "live subscription watermark")
 	s.input <- []byte(`{"type":"ping"}`)
 	s.input <- []byte(`{"type":"other"}`)
 	assertSocketError(t, s.output, "bad_request", "", "未知帧类型")
 	if len(journal.subscriptions) != 1 || len(journal.replayFrom) != 0 {
 		t.Fatalf("invalid/duplicate frames created wrong subscriptions: live=%d replay=%d", len(journal.subscriptions), len(journal.replayFrom))
+	}
+}
+
+func TestUnitWebSocketAcknowledgesOnlyExplicitSubscriptionsAfterRegistration(t *testing.T) {
+	f := unitLoop(t)
+	journal := newWSEventScript()
+	f.m.events = journal
+	s, _ := startUnitSocket(t, f.m, "/api/ws?sessionId=owner")
+	s.input <- []byte(`{"type":"subscribe","data":{"sessionId":"owner"}}`)
+	s.input <- []byte(`{"type":"other"}`)
+	assertSocketError(t, s.output, "bad_request", "", "未知帧类型")
+
+	s.input <- []byte(`{"type":"subscribe","data":{"sessionId":"ignored","ack":true}}`)
+	ack := awaitChatTest(t, s.output, "subscription acknowledgement")
+	data, _ := json.Marshal(ack.Data)
+	if ack.Type != "subscribed" || ack.ID != 0 || string(data) != `{"sessionId":"owner"}` {
+		t.Fatalf("subscription acknowledgement = %+v (%s)", ack, data)
+	}
+	if len(journal.subscriptions) != 1 || len(journal.replayFrom) != 0 {
+		t.Fatalf("acknowledgement created the wrong subscriptions: live=%d replay=%d", len(journal.subscriptions), len(journal.replayFrom))
 	}
 }
 
@@ -194,7 +207,7 @@ func TestUnitSol95WebSocketReplaysFromQueryOrExplicitSubscription(t *testing.T) 
 			}
 			socket.input <- []byte(`{"type":"chat","data":{"text":"still owner scope"}}`)
 			assertSocketError(t, socket.output, "session_archived", "still owner scope", "会话已归档")
-			if len(journal.subscriptions) != 1 || len(journal.latest) != 0 {
+			if len(journal.subscriptions) != 1 {
 				t.Fatalf("later subscription changed owner scope")
 			}
 		})

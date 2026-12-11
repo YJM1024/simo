@@ -19,6 +19,7 @@
 #   ... -SkipPackage       # no zip artifact
 #   ... -Only "health,ws-order"   # run only these eval case ids
 #   ... -PortBase 19000
+#   ... -GoLayerCoverage  # run each Go test once and archive unit/integration coverage
 #
 # Exit codes: 0 all executed stages passed / 1 stage failure / 2 preflight failure
 # NOTE: keep this file ASCII-only (Windows PowerShell 5.1 misreads UTF-8 without BOM).
@@ -31,7 +32,10 @@ param(
   [switch]$SkipDocker,
   [string]$Only = '',
   [int]$PortBase = 19000,
-  [string]$Version = ''
+  [string]$Version = '',
+  [ValidateRange(0, 32)][int]$GoPackageJobs = 0,
+  [switch]$GoLayerCoverage,
+  [ValidatePattern('^[1-9][0-9]*[smh]$')][string]$GoTestTimeout = '10m'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -75,17 +79,37 @@ function Run-Stage([string]$name, [scriptblock]$body) {
   }
 }
 function Write-Log([string]$path, [string]$text) { Set-Content -Path $path -Value $text -Encoding UTF8 }
-function Invoke-Go([string[]]$goArgs, [string]$logFile) {
+function Invoke-Go([string[]]$goArgs, [string]$logFile, [switch]$LiveTestProgress) {
   Push-Location (Join-Path $repo 'backend')
   try {
     $oldEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-      if (Test-Path $goPs1) { $out = & $goPs1 @goArgs 2>&1 | Out-String } elseif (Test-Path $goBin) { $out = & $goBin @goArgs 2>&1 | Out-String } else { $out = & go @goArgs 2>&1 | Out-String }
+      $tool = if (Test-Path $goPs1) { $goPs1 } elseif (Test-Path $goBin) { $goBin } else { 'go' }
+      if ($LiveTestProgress) {
+        $log = [System.IO.StreamWriter]::new($logFile, $false, [System.Text.UTF8Encoding]::new($false))
+        $log.AutoFlush = $true
+        try {
+          & $tool @goArgs 2>&1 | ForEach-Object {
+            $line = [string]$_
+            $log.WriteLine($line)
+            if ($line -match '"Action":"(start|pass|fail|skip)","Package":"([^"]+)"(?:,"Elapsed":([0-9.]+))?\}$') {
+              Write-Host ("[ci] go test {0}: {1} {2}" -f $Matches[1], $Matches[2], $Matches[3])
+            } elseif ($line -match '--- FAIL:|panic: test timed out') {
+              Write-Host $line
+            }
+          }
+        } finally { $log.Dispose() }
+      } else {
+        $out = & $tool @goArgs 2>&1 | Out-String
+      }
       $code = $LASTEXITCODE
     } finally { $ErrorActionPreference = $oldEap }
-    Write-Log $logFile $out
-    if ($code -ne 0) { Write-Host $out; return $false }
+    if (-not $LiveTestProgress) {
+      Write-Log $logFile $out
+      if ($code -ne 0) { Write-Host $out }
+    }
+    if ($code -ne 0) { return $false }
     return $true
   } finally { Pop-Location }
 }
@@ -134,8 +158,34 @@ if ($SkipGo) {
   $goOk = Run-Stage 'go' {
     $vet = Invoke-Go @('vet', './...') (Join-Path $logs 'go-vet.log')
     if (-not $vet) { throw 'go vet failed (see go-vet.log)' }
-    $test = Invoke-Go @('test', './...') (Join-Path $logs 'go-test.log')
-    if (-not $test) { throw 'go test failed (see go-test.log)' }
+    $testArgs = @('test', '-count=1', "-timeout=$GoTestTimeout", '-json')
+    if ($GoPackageJobs -gt 0) { $testArgs += "-p=$GoPackageJobs" }
+    $combinedTestLog = Join-Path $logs 'go-test.jsonl'
+    if ($GoLayerCoverage) {
+      $cover = @('-covermode=atomic', '-coverpkg=./cmd/simo,./internal/...')
+      $units = Join-Path $logs 'go-unit.cover'
+      $integrations = Join-Path $logs 'go-integration.cover'
+      $groups = @(
+        @{ Name = 'unit'; Arguments = $cover + @("-coverprofile=$units", '-run', '^TestUnit') },
+        @{ Name = 'integration'; Arguments = $cover + @("-coverprofile=$integrations", '-run', '^TestIntegration') },
+        @{ Name = 'legacy'; Arguments = @('-skip', '^(TestUnit|TestIntegration)') }
+      )
+      $failedGroups = @()
+      $testLogs = foreach ($group in $groups) {
+        $groupLog = Join-Path $logs ("go-{0}.jsonl" -f $group.Name)
+        $arguments = $testArgs + $group.Arguments + './...'
+        Write-Host ("[ci] Go {0}: {1}" -f $group.Name, ($arguments -join ' '))
+        if (-not (Invoke-Go $arguments $groupLog -LiveTestProgress)) { $failedGroups += $group.Name }
+        $groupLog
+      }
+      $lines = Get-Content -LiteralPath $testLogs -Encoding UTF8
+      [System.IO.File]::WriteAllLines($combinedTestLog, [string[]]$lines, [System.Text.UTF8Encoding]::new($false))
+      if ($failedGroups.Count -gt 0) { throw ("go test failed in {0} (see go-test.jsonl)" -f ($failedGroups -join ', ')) }
+    } else {
+      Write-Host ("[ci] go " + ($testArgs -join ' ') + ' ./...')
+      $test = Invoke-Go ($testArgs + './...') $combinedTestLog -LiveTestProgress
+      if (-not $test) { throw 'go test failed (see go-test.jsonl)' }
+    }
     $true
   }
 }

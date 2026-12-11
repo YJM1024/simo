@@ -103,3 +103,18 @@ Change：CHG-LEGACY-P7-SCHED
 | `PRD-SCHED-003` | partial | `AC-SCHED-003-01` | 运行时状态与最近运行已有，失败与重试展示未验收 |
 | `PRD-SCHED-004` | partial | `AC-SCHED-004-01` | 运行历史接口与面板已有，留存与分页 AC 未验收 |
 | `PRD-SCHED-005` | out | — | 未实现：触发失败只落 failed 与内部重试，没有用户通知、手动重试 API 与 UI |
+
+<a id="p7-current-ac核验补充"></a>
+## 2026-12-04 当前 PRD/AC 核验补充
+
+下表映射现行三段式 ID；旧 §3 AC-P7-01..08 和 §6 历史状态只反映 2026-11-20 归档，不能作为当前执行结果。
+
+| PRD | 当前 AC | 实现落点 | 测试/执行 | 当前结果 |
+|---|---|---|---|---|
+| SCHED-001 | AC-SCHED-001-01/02 | `ScheduleDashboard.tsx`；`schedules.go` | TC-P7-001；p7.mjs | 2/2 full |
+| SCHED-002 | AC-SCHED-002-01/02 | `ScheduleDashboard.tsx`；`schedules.go` | TC-P7-002；p7.mjs | 2/2 full |
+| SCHED-003 | AC-SCHED-003-01/02 | `ScheduleDashboard.tsx`；`schedules.go` (`schedule_fires`) | TC-P7-003；p7.mjs | 2/2 full |
+| SCHED-004 | AC-SCHED-004-01/02 | `ScheduleDashboard.tsx`；`schedules.go` | TC-P7-004；p7.mjs | 2/2 full；DST 专项仍属边界缺口 |
+| SCHED-005 | AC-SCHED-005-01/02 | `ScheduleDashboard.tsx`、`schedules.go`、`schedule_receipts.go` | TC-P7-005；p7.mjs | 2/2 full：持久通知、重试与重启读回 |
+
+当前实现状态均为 implemented，追溯状态仍按域矩阵为 partial（五类产物及完整开发/组件适用性记录待本补充完成后独立复核）。域级三条 E 边界仍 partial；不得将这三条边界状态折算成以上 10 条 AC 的失败。

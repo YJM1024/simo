@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -14,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
 	"simo/internal/modules/tasks"
 	"simo/internal/platform/config"
+	platformlog "simo/internal/platform/log"
 	"simo/internal/platform/sqlite"
 )
 
@@ -32,12 +35,17 @@ func i95ExecSQL(t *testing.T, db *sqlite.DB, statement string, values ...any) {
 
 func i95TaskModelSite(t *testing.T, model http.Handler) i95LiveSite {
 	t.Helper()
+	return i95TaskModelSiteWithLogger(t, model, platformlog.Discard())
+}
+
+func i95TaskModelSiteWithLogger(t *testing.T, model http.Handler, logger *slog.Logger) i95LiveSite {
+	t.Helper()
 	server := httptest.NewServer(model)
 	t.Cleanup(server.Close)
 	cfg := i95IsolatedConfig(t)
 	cfg.ModelMode = config.ModelReal
 	cfg.LLM.APIKey, cfg.LLM.BaseURL, cfg.LLM.Model = "local-task-fixture", server.URL+"/v1", "offline-report"
-	return i95OpenSite(t, cfg)
+	return i95OpenSiteWithLogger(t, cfg, logger)
 }
 
 func i95StartTask(t *testing.T, site i95LiveSite, title string) coretask.Task {
@@ -54,12 +62,90 @@ func i95StartTask(t *testing.T, site i95LiveSite, title string) coretask.Task {
 
 func i95ReadTask(t *testing.T, site i95LiveSite, id string, ready func(coretask.Task) bool) coretask.Task {
 	t.Helper()
-	var result coretask.Task
-	i95Await(t, "user-visible task state", func() bool {
-		result = i95Decode[struct{ Task coretask.Task }](t, i95HTTP(t, site, "GET", "/api/sessions/main/tasks/"+id, nil, 200)).Task
-		return ready(result)
-	})
-	return result
+	if site.events == nil {
+		t.Fatal("task event journal is unavailable for event-driven task wait")
+	}
+	stream, unsubscribe := site.events.Subscribe(t.Context())
+	defer unsubscribe()
+	read := func() coretask.Task {
+		return i95Decode[struct{ Task coretask.Task }](t,
+			i95HTTP(t, site, "GET", "/api/sessions/main/tasks/"+id, nil, 200)).Task
+	}
+	result := read()
+	if ready(result) {
+		return result
+	}
+	deadline := time.NewTimer(8 * time.Second)
+	defer deadline.Stop()
+	// Persisted task.updated events are the normal wakeup. A low-frequency
+	// readback also covers a durable event whose post-commit broadcast failed,
+	// without hammering the single SQLite connection every few milliseconds.
+	poll := time.NewTicker(250 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case event, open := <-stream:
+			if !open {
+				t.Fatalf("task event stream closed before task %s reached the requested state", id)
+			}
+			if event.Type != eventlog.TypeTaskUpdated {
+				continue
+			}
+			var payload struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(event.Payload, &payload) != nil || payload.ID != id {
+				continue
+			}
+			result = read()
+			if ready(result) {
+				return result
+			}
+		case <-poll.C:
+			result = read()
+			if ready(result) {
+				return result
+			}
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for user-visible task state; last read: %+v", result)
+		}
+	}
+}
+
+func i95TaskArtifactArea(t *testing.T, site i95LiveSite, owner []string, taskID, area string) string {
+	t.Helper()
+	relative, err := site.sandbox.TaskArtifactDir(owner, taskID, area)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(site.sandbox.Artifacts, relative)
+}
+
+func i95RequireNoTaskArtifactFiles(t *testing.T, directory string) {
+	t.Helper()
+	entries, err := os.ReadDir(directory)
+	if !os.IsNotExist(err) && (err != nil || len(entries) != 0) {
+		t.Fatalf("uncommitted directory %s contains files %v (%v)", directory, entries, err)
+	}
+}
+
+func i95ReadTaskArtifactReport(t *testing.T, site i95LiveSite, directory string, id string, attempt int) string {
+	t.Helper()
+	var scope, relative string
+	name := fmt.Sprintf("report-attempt-%d.md", attempt)
+	if err := site.db.QueryRow(t.Context(), `SELECT storage_scope,rel_path FROM task_artifacts
+		WHERE task_id=? AND name=? AND delivery_kind='internal'`, id, name).Scan(&scope, &relative); err != nil {
+		t.Fatal(err)
+	}
+	path, err := site.sandbox.ResolveArtifact(filepath.FromSlash(relative))
+	if err != nil || scope != coretask.ArtifactStorageArtifacts || filepath.Dir(path) != directory {
+		t.Fatalf("formal report %s recorded %q under %q (%v)", name, relative, scope, err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
 }
 
 func TestIntegrationRealTaskReportRollbackRemovesUncommittedFileBeforeSuccessfulRetry(t *testing.T) {
@@ -76,13 +162,8 @@ func TestIntegrationRealTaskReportRollbackRemovesUncommittedFileBeforeSuccessful
 	if failed.Attempt != 1 || !strings.Contains(failed.FailReason, "保存任务报告失败") || !strings.Contains(failed.FailReason, "report commit fixture") || calls.Load() != 1 {
 		t.Fatalf("report write failure not visible: %+v", failed)
 	}
-	area, err := site.sandbox.TaskArea([]string{"main"}, item.ID, "_internal")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(area, "report-attempt-1.md")); !os.IsNotExist(err) {
-		t.Fatalf("rolled-back task report is present: %v", err)
-	}
+	area := i95TaskArtifactArea(t, site, []string{"main"}, item.ID, "_internal")
+	i95RequireNoTaskArtifactFiles(t, area)
 	var rows int
 	if err := site.db.QueryRow(t.Context(), `SELECT count(*) FROM task_artifacts WHERE task_id=?`, item.ID).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("rolled-back report metadata exists: %d / %v", rows, err)
@@ -112,8 +193,8 @@ func TestIntegrationRealTaskReportRollbackRemovesUncommittedFileBeforeSuccessful
 	if finished.Attempt != 2 || finished.Progress != 100 || finished.EndMessageID == failed.EndMessageID || calls.Load() != 2 {
 		t.Fatalf("second attempt did not finish independently: %+v", finished)
 	}
-	if report, err := os.ReadFile(filepath.Join(area, "report-attempt-2.md")); err != nil || !strings.Contains(string(report), "451 元") {
-		t.Fatalf("committed report = %q / %v", report, err)
+	if report := i95ReadTaskArtifactReport(t, site, area, item.ID, 2); !strings.Contains(report, "451 元") {
+		t.Fatalf("committed report = %q", report)
 	}
 	if err := site.db.QueryRow(t.Context(), `SELECT count(*) FROM messages WHERE id IN (?,?) AND task_id=?`, failed.EndMessageID, finished.EndMessageID, item.ID).Scan(&rows); err != nil || rows != 2 {
 		t.Fatalf("failure and success receipts = %d / %v", rows, err)
@@ -749,17 +830,27 @@ func i95WorkflowHTTP(t *testing.T, site i95LiveSite, id string) coretask.Workflo
 }
 
 func TestIntegrationRecoveredWorkflowQuarantinesUnknownEffectsWithoutReplayingNativeWork(t *testing.T) {
+	began := time.Now()
 	var calls atomic.Int32
+	var enteredAt, flushedAt atomic.Int64
 	started := make(chan struct{})
-	first := i95TaskModelSite(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var initialLog i95LogCapture
+	fixtureDone := t.Context().Done()
+	first := i95TaskModelSiteWithLogger(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) != 1 {
 			http.Error(w, "unexpected replay", http.StatusServiceUnavailable)
 			return
 		}
+		enteredAt.Store(int64(time.Since(began)))
 		i95ModelEvents(w, `{"choices":[{"delta":{"reasoning_content":"对照待签字的订单"}}]}`)
+		flushedAt.Store(int64(time.Since(began)))
 		close(started)
-		<-r.Context().Done()
-	}))
+		select {
+		case <-r.Context().Done():
+		case <-fixtureDone:
+		}
+	}), slog.New(slog.NewTextHandler(&initialLog, nil)))
+	creationStarted := time.Now()
 	workflow, err := i95WorkflowService(t, first).CreateWorkflow(t.Context(), coretask.NewWorkflow{
 		SessionID: "main", Title: "核对待签字订单", Tasks: []coretask.NewWorkflowTask{
 			{Key: "source", Title: "源材料校对"},
@@ -769,11 +860,20 @@ func TestIntegrationRecoveredWorkflowQuarantinesUnknownEffectsWithoutReplayingNa
 	if err != nil || len(workflow.Tasks) != 2 {
 		t.Fatalf("workflow admission = %+v / %v", workflow, err)
 	}
+	admittedAt := time.Since(began)
+	t.Logf("workflow admitted: workflow=%s source=%s dependent=%s elapsed=%s", workflow.ID,
+		workflow.Tasks[0].ID, workflow.Tasks[1].ID, time.Since(creationStarted))
 	select {
 	case <-started:
 	case <-time.After(8 * time.Second):
-		t.Fatal("source did not reach real model dispatch")
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		status, view, readErr := i95HTTPCall(ctx, first, http.MethodGet, "/api/workflows/"+workflow.ID, nil)
+		t.Fatalf("source did not reach real model dispatch: requests=%d entered=%s flushed=%s initial_admission=%s workflow_http=%d read_error=%v body=%s\nstartup logs:\n%s",
+			calls.Load(), time.Duration(enteredAt.Load()), time.Duration(flushedAt.Load()), admittedAt, status, readErr, view, initialLog.snapshot())
 	}
+	t.Logf("real source model request: requests=%d entered=%s flushed=%s admitted=%s", calls.Load(),
+		time.Duration(enteredAt.Load()), time.Duration(flushedAt.Load()), admittedAt)
 	source := i95WorkflowHTTP(t, first, workflow.ID).Tasks[0]
 	if source.Status != coretask.StatusRunning || source.ReportMessageID == "" {
 		t.Fatalf("source has no pre-restart commitment: %+v", source)
@@ -1017,9 +1117,11 @@ func TestIntegrationLiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream
 	firstStarted, secondStarted := make(chan struct{}), make(chan struct{})
 	finishFirst, secondCanceled := make(chan struct{}), make(chan struct{})
 	var requests atomic.Int32
+	var firstRequestAt, secondRequestAt atomic.Int64
 	site := i95TaskModelSite(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch requests.Add(1) {
 		case 1:
+			firstRequestAt.Store(time.Now().UnixNano())
 			i95ModelEvents(w, `{"choices":[{"delta":{"reasoning_content":"核对排队中的回执"}}]}`)
 			close(firstStarted)
 			select {
@@ -1028,6 +1130,7 @@ func TestIntegrationLiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream
 			case <-r.Context().Done():
 			}
 		case 2:
+			secondRequestAt.Store(time.Now().UnixNano())
 			i95ModelEvents(w, `{"choices":[{"delta":{"reasoning_content":"等待当前工作流结束"}}]}`)
 			close(secondStarted)
 			<-r.Context().Done()
@@ -1036,6 +1139,33 @@ func TestIntegrationLiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream
 			w.WriteHeader(http.StatusInternalServerError)
 		}
 	}))
+	state := func(workflowID, taskID string) string {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		var workflowStatus string
+		var taskStatus, waiting, receipt, endReceipt string
+		var attempt int
+		var startedAt, updatedAt int64
+		workflowErr := site.db.QueryRow(ctx, `SELECT status FROM workflows WHERE id=?`, workflowID).Scan(&workflowStatus)
+		taskErr := site.db.QueryRow(ctx, `SELECT status,attempt,waiting_reason,started_at,report_message_id,end_message_id,updated_at
+			FROM tasks WHERE id=?`, taskID).Scan(&taskStatus, &attempt, &waiting, &startedAt, &receipt, &endReceipt, &updatedAt)
+		return fmt.Sprintf("workflow=%s/%v task=%s/%v attempt=%d waiting=%q started=%d receipt=%q end=%q updated=%d",
+			workflowStatus, workflowErr, taskStatus, taskErr, attempt, waiting, startedAt, receipt, endReceipt, updatedAt)
+	}
+	assertDurableStart := func(taskID string, requestAt time.Time) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		var startedAt int64
+		var receipt string
+		err := site.db.QueryRow(ctx, `SELECT t.started_at,m.id FROM tasks t
+			JOIN messages m ON m.id=t.report_message_id AND m.session_id=t.session_id
+			WHERE t.id=? AND t.status='running' AND t.attempt=1`, taskID).Scan(&startedAt, &receipt)
+		if err != nil || startedAt <= 0 || startedAt > requestAt.UnixMilli() || receipt == "" {
+			t.Fatalf("model opened without its task's durable start: task=%s started=%d request=%s receipt=%q (%v)",
+				taskID, startedAt, requestAt.Format(time.RFC3339Nano), receipt, err)
+		}
+	}
 	wait := func(signal <-chan struct{}, name string) {
 		t.Helper()
 		select {
@@ -1045,6 +1175,9 @@ func TestIntegrationLiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream
 		}
 	}
 	svc := i95WorkflowService(t, site)
+	if svc.StartDelay != 0 {
+		t.Fatalf("real application registered an artificial initial wait: %s", svc.StartDelay)
+	}
 	start := func(title string) coretask.Workflow {
 		t.Helper()
 		flow, err := svc.CreateWorkflow(t.Context(), coretask.NewWorkflow{SessionID: "main", Title: title,
@@ -1054,15 +1187,52 @@ func TestIntegrationLiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream
 		}
 		return flow
 	}
+	events, unsubscribe := site.events.Subscribe(t.Context())
+	defer unsubscribe()
+	firstSubmittedAt := time.Now()
 	first := start("上月已核对凭证")
-	wait(firstStarted, "first live model stream")
+	select {
+	case <-firstStarted:
+	case <-time.After(6 * time.Second):
+		t.Fatalf("did not observe first live model stream: requests=%d submitted=%s first={%s}",
+			requests.Load(), firstSubmittedAt.Format(time.RFC3339Nano), state(first.ID, first.Tasks[0].ID))
+	}
+	firstModelAt := time.Unix(0, firstRequestAt.Load())
+	assertDurableStart(first.Tasks[0].ID, firstModelAt)
 	second := start("本月待核对凭证")
 	if observed := i95WorkflowHTTP(t, site, second.ID); len(observed.Tasks) != 1 || observed.Tasks[0].Status != coretask.StatusPending || requests.Load() != 1 {
 		t.Fatalf("workflow occupied an unavailable global slot: %+v", observed)
 	}
+	firstReleasedAt := time.Now()
 	close(finishFirst)
-	wait(secondStarted, "next workflow taking the free slot")
-	i95Await(t, "first workflow durable terminal status", func() bool { return i95WorkflowHTTP(t, site, first.ID).Status == "done" })
+	select {
+	case <-secondStarted:
+	case <-time.After(6 * time.Second):
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		rows, queryErr := site.db.Query(ctx, `SELECT id,at,type,json_extract(payload,'$.status') FROM events
+			WHERE json_extract(payload,'$.id') IN (?,?) OR json_extract(payload,'$.taskId') IN (?,?) ORDER BY id DESC LIMIT 12`,
+			first.Tasks[0].ID, second.Tasks[0].ID, first.Tasks[0].ID, second.Tasks[0].ID)
+		var latestEvents []string
+		if queryErr == nil {
+			for rows.Next() {
+				var id, at int64
+				var kind, status string
+				if rows.Scan(&id, &at, &kind, &status) == nil {
+					latestEvents = append(latestEvents, fmt.Sprintf("%d@%d:%s:%s", id, at, kind, status))
+				}
+			}
+			_ = rows.Close()
+		}
+		t.Fatalf("next workflow did not take the released slot within 6s: releasedAt=%s firstRequestAt=%s secondRequestAt=%s requests=%d first={%s} second={%s} recentEvents=%v eventReadErr=%v",
+			firstReleasedAt.Format(time.RFC3339Nano), time.Unix(0, firstRequestAt.Load()).Format(time.RFC3339Nano),
+			time.Unix(0, secondRequestAt.Load()).Format(time.RFC3339Nano), requests.Load(),
+			state(first.ID, first.Tasks[0].ID), state(second.ID, second.Tasks[0].ID), latestEvents, queryErr)
+	}
+	secondModelAt := time.Unix(0, secondRequestAt.Load())
+	assertDurableStart(second.Tasks[0].ID, secondModelAt)
+	t.Logf("live model first dispatch=%s, next dispatch after slot release=%s", firstModelAt.Sub(firstSubmittedAt), secondModelAt.Sub(firstReleasedAt))
+	i95RequireLiveWorkflowTerminal(t, site, events, first.ID, "done", 8*time.Second)
 	path := "/api/workflows/" + second.ID
 	for _, step := range []struct{ action, want string }{{"pause", "paused"}, {"resume", "running"}, {"cancel", "cancelled"}} {
 		result := i95Decode[struct{ Workflow coretask.Workflow }](t, i95HTTP(t, site, "POST", path+"/"+step.action, nil, 200))
@@ -1080,6 +1250,42 @@ func TestIntegrationLiveWorkflowsShareExecutionSlotAndCancelOnlyOwnedModelStream
 	}](t, i95HTTP(t, site, "GET", "/api/workflows/"+first.ID+"/members", nil, 200))
 	if members.Total != 1 || members.Members[0].TaskID != first.Tasks[0].ID || members.Members[0].Status != coretask.StatusDone {
 		t.Fatalf("second workflow cancellation changed the first's roster: %+v", members)
+	}
+}
+
+func i95RequireLiveWorkflowTerminal(t *testing.T, site i95LiveSite, events <-chan eventlog.Event, id, want string, limit time.Duration) coretask.Workflow {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
+	defer cancel()
+	path := "/api/workflows/" + id
+	for {
+		select {
+		case <-ctx.Done():
+			diagnostic, done := context.WithTimeout(t.Context(), 2*time.Second)
+			code, body, err := i95HTTPCall(diagnostic, site, http.MethodGet, path, nil)
+			done()
+			t.Fatalf("workflow %s did not emit a terminal event within %s: last HTTP %d (%v) %s", id, limit, code, err, body)
+		case event, open := <-events:
+			if !open {
+				t.Fatalf("workflow event stream closed before %s settled", id)
+			}
+			if event.Type != eventlog.TypeWorkflowDone {
+				continue
+			}
+			payload := i95Decode[struct{ ID, Status string }](t, event.Payload)
+			if payload.ID != id {
+				continue
+			}
+			code, body, err := i95HTTPCall(ctx, site, http.MethodGet, path, nil)
+			if err != nil || code != http.StatusOK {
+				t.Fatalf("workflow %s terminal event %d has no durable HTTP projection: status %d (%v) %s", id, event.ID, code, err, body)
+			}
+			settled := i95Decode[struct{ Workflow coretask.Workflow }](t, body).Workflow
+			if payload.Status != want || settled.Status != want || settled.ID != id {
+				t.Fatalf("workflow %s event/projection terminal state = %q/%q, want %q", id, payload.Status, settled.Status, want)
+			}
+			return settled
+		}
 	}
 }
 
@@ -1110,6 +1316,9 @@ func TestIntegrationRealWorkflowRetriesUpstreamFailureBeforeBlockingDependent(t 
 		http.Error(w, "dependent ran prematurely", http.StatusServiceUnavailable)
 	}))
 	svc := i95WorkflowService(t, site)
+	events, unsubscribe := site.events.Subscribe(t.Context())
+	defer unsubscribe()
+	submittedAt := time.Now()
 	flow, err := svc.CreateWorkflow(t.Context(), coretask.NewWorkflow{SessionID: "main", Title: "核对应付转账", Tasks: []coretask.NewWorkflowTask{
 		{Key: "source", Title: "识别源材料", Payload: "Read one receipt"},
 		{Key: "posted", Title: "核对已入账凭证"},
@@ -1119,17 +1328,14 @@ func TestIntegrationRealWorkflowRetriesUpstreamFailureBeforeBlockingDependent(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	var failed coretask.Workflow
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("last workflow: status=%s, summary=%s, tasks=%+v, upstream failures=%d, accepted=%d, premature=%d",
-				failed.Status, failed.Summary, failed.Tasks, failures.Load(), accepted.Load(), premature.Load())
+			t.Logf("workflow actors: upstream failures=%d, accepted=%d, premature=%d", failures.Load(), accepted.Load(), premature.Load())
 		}
 	})
-	i95AwaitWithin(t, "workflow failed after budgeted retries", 20*time.Second, func() bool {
-		failed = i95WorkflowHTTP(t, site, flow.ID)
-		return failed.Status == "failed"
-	})
+	failed := i95RequireLiveWorkflowTerminal(t, site, events, flow.ID, "failed", 20*time.Second)
+	t.Logf("workflow retries reached terminal state in %s: upstream failures=%d, successful sibling=%d, premature dependents=%d",
+		time.Since(submittedAt), failures.Load(), accepted.Load(), premature.Load())
 	if len(failed.Tasks) != 4 || failed.Tasks[0].Status != coretask.StatusFailed || failed.Tasks[0].Attempt != 3 ||
 		!strings.Contains(failed.Tasks[0].FailReason, "HTTP 503") || len([]rune(failed.Tasks[0].FailReason)) != 500 ||
 		failed.Tasks[1].Status != coretask.StatusDone || failed.Tasks[1].Attempt != 1 || failed.Tasks[1].EndMessageID == "" ||

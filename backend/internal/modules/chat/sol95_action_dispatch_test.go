@@ -86,6 +86,9 @@ func TestUnitSol95ActionTeamReadsPreserveMembershipContentAndTemplateRevision(t 
 	}
 
 	const messageQuery = "FROM team_messages WHERE team_id="
+	readerQuery := "SELECT EXISTS"
+	f.sql.ExpectQuery(readerQuery).WithArgs("main", teamID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 	f.sql.ExpectQuery(messageQuery).WithArgs(teamID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "from_session_id", "to_session_id", "kind", "payload_json", "status", "created_at"}).
 			AddRow("msg-1", "lead", "child", "direct", `{"content":"approval ready"}`, "delivered", 9)).
@@ -116,6 +119,8 @@ func TestUnitSol95ActionTeamReadsPreserveMembershipContentAndTemplateRevision(t 
 
 	f.sql.ExpectQuery(teamQuery).WithArgs("child", "child").WillReturnError(errors.New("teams offline"))
 	sol30ErrorCode(t, sol30Request(t, f.m, "POST", prefix+"get", `{"sessionId":"child"}`, "", 500), "ACTION_INTERNAL")
+	f.sql.ExpectQuery(readerQuery).WithArgs("main", teamID).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 	f.sql.ExpectQuery(messageQuery).WithArgs(teamID).WillReturnError(errors.New("internal messages offline"))
 	sol30ErrorCode(t, sol30Request(t, f.m, "POST", prefix+"messages", idArg, "", 500), "ACTION_INTERNAL")
 	if len(f.events.entries) != 5 {
@@ -125,17 +130,20 @@ func TestUnitSol95ActionTeamReadsPreserveMembershipContentAndTemplateRevision(t 
 
 func TestUnitSol95ActionTeamCreateFailuresNeverProvisionMembers(t *testing.T) {
 	f := unitLoop(t)
-	port := &teamSessionPort{}
-	f.m.sessions = port
+	port := &teamSessionPort{children: map[string]string{"Read quotes": "read-child"}}
+	atomicPort := &atomicTeamSessionPort{teamSessionPort: port, db: f.db}
+	f.m.sessions = atomicPort
 	const path = "/api/actions/team.create"
 	f.sql.ExpectQuery("FROM team_templates WHERE id").WithArgs("missing").WillReturnError(sql.ErrNoRows)
 	sol30ErrorCode(t, sol30Request(t, f.m, "POST", path, `{"sessionId":"lead","templateId":"missing"}`, "", 500), "ACTION_INTERNAL")
 	f.sql.ExpectBegin()
+	f.record("INSERT INTO sessions", "read-child", "lead", "Read quotes", sqlmock.AnyArg(), "simo")
+	f.record("INSERT OR IGNORE INTO specs", "spec-read-child", "read-child", "draft", 1, "[]", "[]", sqlmock.AnyArg(), sqlmock.AnyArg())
 	f.sql.ExpectExec("INSERT INTO teams").WithArgs(sqlmock.AnyArg(), "Prep", "lead", sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnError(errors.New("team storage unavailable"))
 	f.sql.ExpectRollback()
 	sol30ErrorCode(t, sol30Request(t, f.m, "POST", path, `{"sessionId":"lead","name":"Prep","members":[{"title":"Read quotes"}]}`, "", 500), "ACTION_INTERNAL")
-	if len(port.createCalls) != 0 || len(port.owners) != 0 || len(f.events.entries) != 0 {
+	if len(port.createCalls) != 1 || len(atomicPort.requestedOwners) != 1 || len(f.events.entries) != 0 {
 		t.Fatalf("failed registration provisioned members or published success: %v, %v, %v", port.createCalls, port.owners, f.events.kinds())
 	}
 }
@@ -149,7 +157,9 @@ func TestUnitSol95ActionTeamMessageAcknowledgesDurableDeliveryOnly(t *testing.T)
 	id := &sol30GeneratedID{prefix: "tmsg-"}
 	f.write("INSERT INTO team_messages", id, "team-1", "lead", "child", `{"content":"please review"}`, id, "request-8",
 		sqlmock.AnyArg(), sqlmock.AnyArg())
-	out := sol30Object(t, sol30Request(t, f.m, "POST", path, body, "", 200)["data"])
+	// This endpoint is an operator UI action: the loopback request is the
+	// authenticated single operator, who may orchestrate a member-to-member send.
+	out := sol30Object(t, sol30Request(t, f.m, "POST", path, body, "127.0.0.1:50000", 200)["data"])
 	if out["id"] != id.id || out["status"] != "delivered" || out["content"] != "please review" ||
 		!reflect.DeepEqual(f.events.kinds(), []string{eventlog.TypeTeamMessageDelivered, eventlog.TypeActionExecuted}) {
 		t.Fatalf("delivery receipt or audit = %v, %v", out, f.events.kinds())

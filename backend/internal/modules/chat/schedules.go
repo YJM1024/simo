@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	coresession "simo/internal/core/session"
 	"simo/internal/platform/httpserver"
 )
 
@@ -79,14 +81,43 @@ func (t *ScheduleTrigger) UnmarshalJSON(data []byte) error {
 }
 
 type scheduleInput struct {
-	SessionID   string           `json:"sessionId"`
-	Title       string           `json:"title"`
-	Trigger     *ScheduleTrigger `json:"trigger"`
-	TriggerType string           `json:"triggerType"`
-	TriggerExpr string           `json:"triggerExpr"`
-	Timezone    string           `json:"timezone"`
-	Prompt      string           `json:"prompt"`
-	Enabled     *bool            `json:"enabled"`
+	SessionID          string           `json:"sessionId"`
+	Title              string           `json:"title"`
+	Trigger            *ScheduleTrigger `json:"trigger"`
+	TriggerType        string           `json:"triggerType"`
+	TriggerExpr        string           `json:"triggerExpr"`
+	Timezone           string           `json:"timezone"`
+	Prompt             string           `json:"prompt"`
+	Enabled            *bool            `json:"enabled"`
+	useExistingSession bool
+}
+
+func scheduleInputForAction(sessionID string, args map[string]any) (scheduleInput, error) {
+	if shorthand, ok := args["trigger"].(string); ok {
+		fields := strings.Fields(shorthand)
+		if len(fields) < 2 {
+			return scheduleInput{}, fmt.Errorf("%w: trigger 需要类型和表达式，例如 every 1h", errScheduleInvalid)
+		}
+		trigger := ScheduleTrigger{Type: strings.ToLower(fields[0]), Expr: strings.Join(fields[1:], " ")}
+		if trigger.Type == "every" {
+			interval, err := time.ParseDuration(trigger.Expr)
+			if err != nil || interval <= 0 || interval%time.Second != 0 {
+				return scheduleInput{}, fmt.Errorf("%w: every 需要以整秒计的正时长", errScheduleInvalid)
+			}
+			trigger.Type = scheduleInterval
+			trigger.Expr = strconv.FormatInt(int64(interval/time.Second), 10)
+		}
+		args = maps.Clone(args)
+		args["trigger"] = trigger
+	}
+	raw, err := json.Marshal(args)
+	var input scheduleInput
+	if err != nil || json.Unmarshal(raw, &input) != nil {
+		return scheduleInput{}, fmt.Errorf("%w: 定时任务参数非法", errScheduleInvalid)
+	}
+	input.SessionID = sessionID
+	input.useExistingSession = true
+	return input, nil
 }
 
 type scheduleClock interface {
@@ -298,7 +329,15 @@ func (m *Module) createSchedule(ctx context.Context, input scheduleInput) (Sched
 		sessionID = defaultSessionID
 	}
 	if m.sessions != nil {
-		if _, err := m.sessions.Get(ctx, sessionID); err != nil {
+		session, err := m.sessions.Get(ctx, sessionID)
+		if input.useExistingSession {
+			if err != nil {
+				return Schedule{}, err
+			}
+			if session.Archived != 0 {
+				return Schedule{}, coresession.ErrArchived
+			}
+		} else if err != nil {
 			if created, createErr := m.sessions.Create(ctx, "", firstNonEmpty(input.Title, "定时任务")); createErr == nil {
 				sessionID = created.ID
 			}
@@ -421,7 +460,7 @@ func (m *Module) fireSchedule(s Schedule, due int64, manual bool) error {
 		err = tx.QueryRowContext(ctx, `UPDATE schedules SET last_run_at = MAX(?, last_run_at + 1),
 			last_status = 'running', run_count = run_count + 1, next_run_at = ?,
 			enabled = CASE WHEN trigger_type = 'once' THEN 0 ELSE enabled END, updated_at = ?
-			WHERE id = ? AND (? OR (enabled=1 AND next_run_at=?))
+			WHERE id = ? AND last_status <> 'running' AND (? OR (enabled=1 AND next_run_at=?))
 			RETURNING last_run_at`, now, next, now, s.ID, manual, due).Scan(&s.LastRunAt)
 		if err != nil {
 			return err
@@ -431,7 +470,10 @@ func (m *Module) fireSchedule(s Schedule, due int64, manual bool) error {
 		claimed = err == nil
 		return err
 	})
-	if !manual && errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
+		// A competing request already claimed this run (or another run is still
+		// active). The transaction rolls back its ignored fire row, so retries
+		// remain idempotent even when their wall-clock milliseconds differ.
 		return nil
 	}
 	if err != nil || !claimed {
@@ -447,7 +489,9 @@ func (m *Module) deliverSchedule(s Schedule, due int64, manual bool) {
 	startTurn := m.schedTurn
 	if startTurn == nil {
 		startTurn = func(ctx context.Context, sessionID, prompt string) error {
-			_, err := m.startTurn(ctx, sessionID, prompt, "", nil, "")
+			// A schedule is explicitly bound to its configured session. Do not let
+			// conversational auto-routing move its result into a different child.
+			_, err := m.startTurnExplicit(ctx, sessionID, prompt, ClassRefine, nil, "", true)
 			return err
 		}
 	}

@@ -121,11 +121,6 @@ func TestUnitSol30ApprovalActionRejectsStaleOrForeignRequest(t *testing.T) {
 			switch tc.name {
 			case "sandbox narrowed":
 				f.m.perms.set("owner", permissionSettings{Sandbox: sandboxReadOnly, Approval: approvalAsk})
-			case "task moved to another attempt":
-				f.sql.ExpectBegin()
-				f.sql.ExpectQuery("SELECT EXISTS").WithArgs("task-1", "owner", 3).
-					WillReturnRows(sqlmock.NewRows([]string{"task_current"}).AddRow(0))
-				f.sql.ExpectRollback()
 			case "stale claim":
 				f.sql.ExpectBegin()
 				f.sql.ExpectExec("UPDATE approvals SET status=").WithArgs("approved", "", "allow_once",

@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"slices"
@@ -11,8 +12,69 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"simo/internal/core/eventlog"
+	coresession "simo/internal/core/session"
 	coretask "simo/internal/core/task"
 )
+
+type unitPreparedTaskEvents struct {
+	db       *sql.DB
+	recorded *unitTaskEvents
+	flushErr error
+}
+
+type unitExecutorOverrideProbe struct {
+	coresession.Service
+	events           *unitProbedPreparedEvents
+	calls            int
+	queriedInPrepare bool
+}
+
+func (p *unitExecutorOverrideProbe) TaskExecutorOverride(context.Context, string) (string, error) {
+	p.calls++
+	p.queriedInPrepare = p.queriedInPrepare || p.events.preparing
+	return "agent:session-override", nil
+}
+
+type unitProbedPreparedEvents struct {
+	*unitPreparedTaskEvents
+	preparing bool
+}
+
+func (e *unitProbedPreparedEvents) AppendPrepared(ctx context.Context, prepare func(*sql.Tx) ([]eventlog.Entry, error)) ([]eventlog.Event, error) {
+	e.preparing = true
+	defer func() { e.preparing = false }()
+	return e.unitPreparedTaskEvents.AppendPrepared(ctx, prepare)
+}
+
+func (e *unitPreparedTaskEvents) Append(ctx context.Context, kind string, payload any) (eventlog.Event, error) {
+	return e.recorded.Append(ctx, kind, payload)
+}
+
+func (e *unitPreparedTaskEvents) AppendWith(context.Context, []eventlog.Entry, func(*sql.Tx) error) ([]eventlog.Event, error) {
+	return nil, errors.New("unexpected non-prepared event batch")
+}
+
+func (e *unitPreparedTaskEvents) AppendPrepared(ctx context.Context, prepare func(*sql.Tx) ([]eventlog.Entry, error)) ([]eventlog.Event, error) {
+	tx, err := e.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := prepare(tx)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	events := make([]eventlog.Event, len(entries))
+	for index, entry := range entries {
+		payload, _ := entry.Payload.(map[string]any)
+		e.recorded.items = append(e.recorded.items, unitTaskEvent{kind: entry.Type, payload: payload})
+		events[index] = eventlog.Event{ID: int64(index + 1), Type: entry.Type}
+	}
+	return events, e.flushErr
+}
 
 type sol30TracedExecutor struct {
 	taskExecutorProbe
@@ -103,7 +165,18 @@ func TestUnitRealExecutorSendsOnlyDirectWorkflowInputsAndRecordsStepTrace(t *tes
 		u.mock.ExpectQuery("SELECT EXISTS.*FROM tasks WHERE id=. AND attempt=. AND status=. AND waiting_reason=.").
 			WithArgs(task.ID, task.Attempt, coretask.StatusRunning, WaitingConfirmation).
 			WillReturnRows(unitRows("current", []driver.Value{true}))
+		u.mock.ExpectBegin()
+		u.mock.ExpectExec("UPDATE workflows SET status = .*.AND status='running' AND EXISTS").
+			WithArgs(workflowPaused, workflowToolConfirmationSummary, a, task.WorkflowID, task.ID, task.Attempt).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		u.mock.ExpectQuery("UPDATE tasks SET status='pending'.*RETURNING id,attempt").
+			WithArgs(a, task.WorkflowID).WillReturnRows(unitRows("id attempt"))
+		u.mock.ExpectCommit()
 		u.workflowRead(task.WorkflowID, "paused")
+		u.expectWorkflowEvent(task.WorkflowID, eventlog.TypeWorkflowUpdated)
+		u.workflowRead(task.WorkflowID, "paused")
+		u.mock.ExpectQuery("SELECT id FROM workflows w WHERE status='running' AND id<>").
+			WithArgs(task.WorkflowID).WillReturnRows(unitRows("id"))
 
 		u.runAttempt(u.ctx, task.ID, task.Attempt)
 
@@ -135,8 +208,9 @@ func TestUnitRealExecutorSendsOnlyDirectWorkflowInputsAndRecordsStepTrace(t *tes
 			traces[1].payload["seq"] != 2 {
 			t.Errorf("traces = %+v", traces)
 		}
-		if len(reports) != 1 || reports[0].payload["status"] != coretask.StatusBlocked ||
-			!strings.Contains(reports[0].payload["text"].(string), executor.result.Report) {
+		if len(reports) != 2 || reports[0].payload["status"] != coretask.StatusBlocked ||
+			!strings.Contains(reports[0].payload["text"].(string), executor.result.Report) ||
+			reports[1].payload["status"] != workflowPaused || !strings.Contains(reports[1].payload["text"].(string), "等待工具审批") {
 			t.Errorf("reports = %+v", reports)
 		}
 	})
@@ -207,6 +281,122 @@ func TestUnitReportWriteFailureRecordsOwnedAttemptAsFailedWithoutCompletingAgain
 				t.Fatalf("fallback events = %+v", u.recorded.items)
 			}
 		})
+	}
+}
+
+func TestUnitPreparedCompletionTreatsPostCommitFlushErrorAsAcceptedOnce(t *testing.T) {
+	u := taskUnitFixture(t)
+	flushFailure := errors.New("post-commit checkpoint unavailable")
+	u.events = &unitPreparedTaskEvents{
+		db:       u.store.(taskUnitStore).DB,
+		recorded: u.recorded,
+		flushErr: flushFailure,
+	}
+	task := unitTaskRow("work", coretask.StatusDone)
+	task.Progress, task.Outcome, task.Summary, task.FinishedAt = 100, "success", "报告已提交", 42
+	task.Steps = []coretask.Step{{ID: "step", Title: "核对", Status: "done"}}
+	task.Phases = []coretask.Phase{{ID: "phase", Title: "复核", Status: "done"}}
+	report := "持久报告"
+	u.mock.ExpectBegin()
+	u.expectScope(task, coretask.StatusRunning, task.Attempt, "")
+	u.mock.ExpectExec("UPDATE task_steps SET status='done',fail_reason").WithArgs(task.FinishedAt, task.ID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.expectTaskSave(map[string]driver.Value{"id": task.ID, "status": coretask.StatusDone, "attempt": task.Attempt,
+		"progress": 100, "outcome": "success", "summary": "报告已提交", "finished_at": task.FinishedAt,
+	}).WillReturnResult(sqlmock.NewResult(0, 1))
+	u.expectTerminalNotice(task, coretask.StatusDone)
+	u.mock.ExpectCommit()
+	if !u.saveExecution(u.ctx, &task, 0, &report, true) {
+		t.Fatal("a committed completion was rejected after its checkpoint error")
+	}
+	if len(u.recorded.items) != 2 || u.recorded.items[0].kind != eventlog.TypeMessageCreated ||
+		u.recorded.items[0].payload["id"] != task.EndMessageID || u.recorded.items[1].kind != eventlog.TypeTaskUpdated ||
+		u.recorded.items[1].payload["status"] != coretask.StatusDone {
+		t.Fatalf("post-commit completion events were lost or duplicated: %+v", u.recorded.items)
+	}
+	if task.EndMessageID == "" {
+		t.Fatal("accepted completion lost its durable terminal receipt")
+	}
+}
+
+func TestUnitPreparedCompletionDoesNotPublishForSupersededAttempt(t *testing.T) {
+	for _, scenario := range []string{"superseded attempt", "cancelled writer"} {
+		t.Run(scenario, func(t *testing.T) {
+			u := taskUnitFixture(t)
+			u.events = &unitPreparedTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded}
+			task := unitTaskRow("late-completion", coretask.StatusDone)
+			task.Attempt = 3
+			report := "late report"
+			ctx := u.ctx
+			if scenario == "cancelled writer" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(u.ctx)
+				cancel()
+			}
+			u.mock.ExpectBegin()
+			if scenario == "superseded attempt" {
+				u.mock.ExpectQuery("SELECT status, attempt, waiting_reason FROM tasks WHERE id = ?").WithArgs(task.ID).
+					WillReturnRows(unitRows("status attempt waiting", []driver.Value{coretask.StatusRunning, task.Attempt + 1, ""}))
+			}
+			u.mock.ExpectRollback()
+			if u.saveExecution(ctx, &task, 0, &report, true) {
+				t.Fatal("a superseded or cancelled attempt claimed a terminal commit")
+			}
+			u.quiet(t)
+		})
+	}
+}
+
+func TestUnitPersistExecutionTxRejectsCancelledWriterBeforeSQL(t *testing.T) {
+	u := taskUnitFixture(t)
+	task := unitTaskRow("cancelled-writer", coretask.StatusDone)
+	report := "late write"
+	u.mock.ExpectBegin()
+	tx, err := u.store.(taskUnitStore).BeginTx(u.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.mock.ExpectRollback()
+	ctx, cancel := context.WithCancel(u.ctx)
+	cancel()
+	_, finishArtifact, owned, err := u.persistExecutionTx(ctx, tx, &task, 0, &report, true)
+	if rollbackErr := tx.Rollback(); rollbackErr != nil {
+		t.Fatal(rollbackErr)
+	}
+	if !errors.Is(err, context.Canceled) || finishArtifact != nil || owned {
+		t.Fatalf("cancelled transaction result = finish=%v owned=%v err=%v", finishArtifact != nil, owned, err)
+	}
+	u.quiet(t)
+}
+
+func TestUnitPreparedCompletionResolvesLegacyExecutorBeforeWriterTransaction(t *testing.T) {
+	u := taskUnitFixture(t)
+	prepared := &unitProbedPreparedEvents{unitPreparedTaskEvents: &unitPreparedTaskEvents{
+		db: u.store.(taskUnitStore).DB, recorded: u.recorded,
+	}}
+	u.events = prepared
+	selection := &unitExecutorOverrideProbe{events: prepared}
+	u.sessions = selection
+	task := unitTaskRow("legacy-empty-executor", coretask.StatusDone)
+	task.Progress, task.Outcome, task.Summary, task.FinishedAt = 100, "success", "完成", 42
+	report := "已完成"
+	u.mock.ExpectBegin()
+	u.expectScope(task, coretask.StatusRunning, task.Attempt, "")
+	u.mock.ExpectExec("UPDATE task_steps SET status='done',fail_reason").WithArgs(task.FinishedAt, task.ID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	u.expectTaskSave(map[string]driver.Value{"id": task.ID, "status": coretask.StatusDone, "attempt": task.Attempt,
+		"progress": 100, "outcome": "success", "summary": "完成", "finished_at": task.FinishedAt,
+	}).WillReturnResult(sqlmock.NewResult(0, 1))
+	u.expectTerminalNotice(task, coretask.StatusDone)
+	u.mock.ExpectCommit()
+	if !u.saveExecution(u.ctx, &task, 0, &report, true) {
+		t.Fatal("completion with inherited session executor did not commit")
+	}
+	if selection.calls != 1 || selection.queriedInPrepare {
+		t.Fatalf("executor override lookup calls=%d inside transaction=%v", selection.calls, selection.queriedInPrepare)
+	}
+	if len(u.recorded.items) != 2 || u.recorded.items[1].payload["executorAgentId"] != "agent:session-override" {
+		t.Fatalf("completion event lost the resolved legacy executor: %+v", u.recorded.items)
 	}
 }
 

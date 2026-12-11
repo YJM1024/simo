@@ -372,19 +372,19 @@ func TestIntegrationI95ApprovalExpiryWaitsForPersistentStateAndSurvivesRestart(t
 	i95ChatItems(t, fiveHTTP(t, mux, "GET", approvals+"?sessionId=main", nil, 200)["approvals"], 2)
 	m.runtimeCfg.FakeNowMs = deadline
 	platformFixtureExec(t, db, "ALTER TABLE approvals RENAME TO temporarily_unavailable_expiry_approvals")
-	m.expireApprovals()
+	m.expireApprovals(t.Context())
 	fiveHTTP(t, mux, "GET", approvals+"?sessionId=main", nil, 500)
 	platformFixtureExec(t, db, "ALTER TABLE temporarily_unavailable_expiry_approvals RENAME TO approvals")
 	platformFixtureExec(t, db, `CREATE TRIGGER fixture_refuses_expired_approval BEFORE UPDATE OF status ON approvals
 		WHEN NEW.status='expired' BEGIN SELECT RAISE(ABORT, 'expiry did not commit'); END`)
-	m.expireApprovals()
+	m.expireApprovals(t.Context())
 	if pending := get(due); pending["status"] != "pending" {
 		t.Fatal(pending)
 	}
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM events WHERE type=?", 0, eventlog.TypeApprovalExpired)
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM recovery_actions WHERE action='superseded_approval'", 0)
 	platformFixtureExec(t, db, "DROP TRIGGER fixture_refuses_expired_approval")
-	m.expireApprovals()
+	m.expireApprovals(t.Context())
 	if expired := get(due); expired["status"] != "expired" || expired["decidedBy"] != "timeout" || expired["decidedAt"] != float64(deadline) {
 		t.Fatal(expired)
 	}
@@ -403,7 +403,7 @@ func TestIntegrationI95ApprovalExpiryWaitsForPersistentStateAndSurvivesRestart(t
 	restarted.runtimeCfg.FakeNowMs = deadline
 	mux = http.NewServeMux()
 	restarted.Register(mux)
-	restarted.expireApprovals()
+	restarted.expireApprovals(t.Context())
 	if expired, pending := get(due), get(fresh); expired["status"] != "expired" || pending["status"] != "pending" {
 		t.Fatal(expired, pending)
 	}
@@ -468,13 +468,38 @@ func TestIntegrationI95ApprovalDecisionsAreBoundToTheCurrentTaskAttempt(t *testi
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM approval_grants WHERE session_id=?", 0, session)
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM workflows WHERE session_id=?", 0, session)
 	i95ChatExec(t, m, "DROP TRIGGER fixture_refuses_session_grant")
+	worker := m.taskSvc.(*tasks.Module)
+	worker.SetExecutor(m)
+	worker.StartDelay = 0
 	if accepted := fiveHTTP(t, mux, "POST", approvals+latest.ID+"?sessionId="+session, allowSession, 200); accepted["status"] != "approved" {
 		t.Fatal(accepted)
+	}
+	if receipt := waitI95ApprovalResult(t, mux, approvals+latest.ID+"?sessionId="+session); receipt["status"] != "approved" ||
+		strings.HasPrefix(stringArg(receipt, "result"), "Error:") {
+		t.Fatalf("task worker did not consume the current approval: %v", receipt)
 	}
 	fiveHTTP(t, mux, "POST", approvals+latest.ID+"?sessionId="+session, allow, 409)
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM workflows WHERE session_id=? AND title='Review before starting'", 1, session)
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM approval_grants WHERE session_id=?", 1, session)
-	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM messages WHERE approval_id=? AND session_id=?", 1, latest.ID, session)
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		var reports int
+		err := m.store.QueryRow(ctx, "SELECT COUNT(*) FROM messages WHERE approval_id=? AND session_id=?", latest.ID, session).Scan(&reports)
+		if err != nil || reports > 1 {
+			t.Fatalf("approval receipt count is invalid: %d (%v)", reports, err)
+		}
+		if reports == 1 {
+			break
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("owning session did not receive the committed approval receipt")
+		case <-poll.C:
+		}
+	}
 }
 
 func TestIntegrationI95ApprovalWithUncommittedResultDoesNotDispatchTheSameWorkTwice(t *testing.T) {

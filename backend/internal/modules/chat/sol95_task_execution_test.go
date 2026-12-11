@@ -26,11 +26,11 @@ func checkpointQuery(f loopFixture, task coreTask.Task) *sqlmock.ExpectedQuery {
 }
 
 func approvalDispatchRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"id", "tool", "args", "sandbox", "status", "result", "dispatch_state"})
+	return sqlmock.NewRows([]string{"id", "tool", "args", "sandbox", "status", "result", "dispatch_state", "decided_by"})
 }
 
 func expectApprovalDispatch(f loopFixture, task coreTask.Task, rows *sqlmock.Rows) {
-	f.sql.ExpectQuery("SELECT id,tool,args,sandbox,status,result,dispatch_state FROM approvals").
+	f.sql.ExpectQuery("SELECT id,tool,args,sandbox,status,result,dispatch_state,decided_by FROM approvals").
 		WithArgs(task.SessionID, task.ID, task.Attempt).WillReturnRows(rows).RowsWillBeClosed()
 }
 
@@ -334,14 +334,16 @@ func TestUnitSol95TaskResumeClaimsReadyApprovalAndReplaysReceipts(t *testing.T) 
 	tool := coreaction.ToolName("session.get")
 	const raw = `{"id":"s"}`
 	expectApprovalDispatch(f, task, approvalDispatchRows().
-		AddRow("old", completedTool, "{}", sandboxWorkspaceWrite, "approved", "already answered", "done").
-		AddRow("denied", tool, raw, sandboxWorkspaceWrite, "denied", "unsafe value", "done").
-		AddRow("ready", tool, raw, sandboxWorkspaceWrite, "approved", "", "ready"))
+		AddRow("old", completedTool, "{}", sandboxWorkspaceWrite, "approved", "already answered", "done", "task_confirmation").
+		AddRow("denied", tool, raw, sandboxWorkspaceWrite, "denied", "unsafe value", "done", "user").
+		AddRow("ready", tool, raw, sandboxWorkspaceWrite, "approved", "", "ready", "user"))
 	f.write("UPDATE approvals SET dispatch_state='executing'", "ready")
 	sess := coreSession.Session{ID: "s", Title: "Review"}
 	f.m.sessions = &sol30SessionPort{rows: []coreSession.Session{sess}}
 	approvedResult := sol30JSON(t, sess)
 	f.write("UPDATE approvals SET result=", approvedResult, "ready")
+	f.write("INSERT OR IGNORE INTO messages", "msg-report-ready", "s", RoleAgent,
+		approvalReportText(Approval{Tool: tool}, "approved", approvedResult), sqlmock.AnyArg(), StatusDone, tool, "ready", CategoryProgress)
 	f.m.provider = loopProvider{func(_ context.Context, req llm.ChatRequest) (<-chan llm.Event, error) {
 		if len(req.Messages) != 9 {
 			t.Fatalf("approval history was duplicated or omitted: %+v", req.Messages)
@@ -371,14 +373,14 @@ func TestUnitSol95TaskApprovalConcurrentOrUnknownDispatchNeverRunsTool(t *testin
 			f := unitLoop(t)
 			task := coreTask.Task{ID: "work", SessionID: "s", Attempt: 2}
 			if tc.state == "query error" {
-				f.sql.ExpectQuery("SELECT id,tool,args,sandbox,status,result,dispatch_state FROM approvals").
+				f.sql.ExpectQuery("SELECT id,tool,args,sandbox,status,result,dispatch_state,decided_by FROM approvals").
 					WithArgs("s", "work", 2).WillReturnError(errors.New("approval unavailable"))
 			} else if tc.state == "row error" {
-				rows := approvalDispatchRows().AddRow("a", "read", "{}", sandboxReadOnly, "approved", "", "ready").
+				rows := approvalDispatchRows().AddRow("a", "read", "{}", sandboxReadOnly, "approved", "", "ready", "task_confirmation").
 					RowError(0, errors.New("short scan"))
 				expectApprovalDispatch(f, task, rows)
 			} else {
-				rows := approvalDispatchRows().AddRow("a", "read", "{}", sandboxReadOnly, "approved", "", tc.state)
+				rows := approvalDispatchRows().AddRow("a", "read", "{}", sandboxReadOnly, "approved", "", tc.state, "task_confirmation")
 				expectApprovalDispatch(f, task, rows)
 			}
 			if tc.state == "ready" {

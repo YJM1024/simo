@@ -2,7 +2,7 @@
 //
 // 它不知道任何业务表，只负责：
 //  1. 打开数据库（modernc.org/sqlite，纯 Go，无 cgo）；
-//  2. 单写者：所有写必须经 Write()，内部串行化；
+//  2. 单写者：普通事务和同步提交共用同一内部串行写锁；
 //  3. 迁移：按模块命名空间记录在 migration_version(module, version)；
 //  4. Flush()：M1 三屏障检查点最小版，写后 checkpoint WAL，事件先落库再推送。
 package sqlite
@@ -10,6 +10,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -21,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -43,8 +45,9 @@ type DB struct {
 	db      *sql.DB
 	writeMu sync.Mutex
 
-	lockPath string
-	lockFile *os.File
+	lockPath     string
+	lockFile     *os.File
+	beforeUnlock func() error
 
 	closeOnce sync.Once
 	closeErr  error
@@ -65,7 +68,23 @@ func OpenWithConnector(path string, connect func(driver, dsn string) (*sql.DB, e
 	return openWithConnector(path, connect, processAlive)
 }
 
+// OpenAfterLock runs maintenance with exclusive ownership of the database path
+// before SQLite opens the replacement database or its sidecars.
+func OpenAfterLock(path string, initialize func(string) error) (*DB, error) {
+	return OpenWithMaintenance(path, initialize, nil)
+}
+
+// OpenWithMaintenance keeps the lease through shutdown recovery. The callback
+// runs after the SQL connection closes, while the original file lock is held.
+func OpenWithMaintenance(path string, initialize func(string) error, beforeUnlock func() error) (*DB, error) {
+	return openLocked(path, sql.Open, processAlive, initialize, beforeUnlock)
+}
+
 func openWithConnector(path string, connect func(driver, dsn string) (*sql.DB, error), isProcessAlive func(int) bool) (*DB, error) {
+	return openLocked(path, connect, isProcessAlive, nil, nil)
+}
+
+func openLocked(path string, connect func(driver, dsn string) (*sql.DB, error), isProcessAlive func(int) bool, initialize func(string) error, beforeUnlock func() error) (*DB, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, fmt.Errorf("解析数据库路径失败: %w", err)
@@ -80,6 +99,9 @@ func openWithConnector(path string, connect func(driver, dsn string) (*sql.DB, e
 	lockPath := abs + ".lock"
 	lockFile, err := acquireLockFile(lockPath)
 	if err != nil {
+		if errors.Is(err, syscall.EISDIR) {
+			return nil, fmt.Errorf("%w: %w", ErrLocked, err)
+		}
 		if !errors.Is(err, fs.ErrExist) {
 			return nil, fmt.Errorf("获取数据库锁失败: %w", err)
 		}
@@ -97,6 +119,14 @@ func openWithConnector(path string, connect func(driver, dsn string) (*sql.DB, e
 		}
 	}
 
+	if initialize != nil {
+		if err := initialize(abs); err != nil {
+			_ = lockFile.Close()
+			_ = os.Remove(lockPath)
+			return nil, err
+		}
+	}
+
 	// modernc.org/sqlite 的 DSN；WAL 让读写不互相阻塞，单写者仍由 Write() 保证。
 	dsn := databaseURI(abs) +
 		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
@@ -105,6 +135,9 @@ func openWithConnector(path string, connect func(driver, dsn string) (*sql.DB, e
 		err = errors.New("连接器未返回数据库")
 	}
 	if err != nil {
+		if beforeUnlock != nil {
+			err = errors.Join(err, beforeUnlock())
+		}
 		_ = lockFile.Close()
 		_ = os.Remove(lockPath)
 		return nil, fmt.Errorf("打开 SQLite 失败: %w", err)
@@ -116,15 +149,17 @@ func openWithConnector(path string, connect func(driver, dsn string) (*sql.DB, e
 	defer cancel()
 	if err := sqlDB.PingContext(ctx); err != nil {
 		_ = sqlDB.Close()
+		if beforeUnlock != nil {
+			err = errors.Join(err, beforeUnlock())
+		}
 		_ = lockFile.Close()
 		_ = os.Remove(lockPath)
 		return nil, fmt.Errorf("连接 SQLite 失败: %w", err)
 	}
 
-	d := &DB{path: abs, db: sqlDB, lockPath: lockPath, lockFile: lockFile}
+	d := &DB{path: abs, db: sqlDB, lockPath: lockPath, lockFile: lockFile, beforeUnlock: beforeUnlock}
 	if err := d.ensureMeta(ctx); err != nil {
-		_ = d.Close()
-		return nil, err
+		return nil, errors.Join(err, d.Close())
 	}
 	return d, nil
 }
@@ -221,8 +256,18 @@ func (d *DB) ensureMeta(ctx context.Context) error {
 // Path 返回数据库绝对路径。
 func (d *DB) Path() string { return d.path }
 
-// Write 是唯一写入口：串行执行 fn 并在同一事务提交。
+// Write 串行执行 fn 并在同一事务提交。
 func (d *DB) Write(ctx context.Context, fn func(*sql.Tx) error) error {
+	return d.write(ctx, fn, false)
+}
+
+// WriteSynchronous commits to the WAL with SQLite synchronous=FULL before returning.
+// It shares the ordinary writer lease and restores the connection's previous mode.
+func (d *DB) WriteSynchronous(ctx context.Context, fn func(*sql.Tx) error) error {
+	return d.write(ctx, fn, true)
+}
+
+func (d *DB) write(ctx context.Context, fn func(*sql.Tx) error, synchronous bool) error {
 	if d == nil || d.db == nil {
 		return errors.New("数据库未打开")
 	}
@@ -232,7 +277,31 @@ func (d *DB) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	tx, err := d.db.BeginTx(ctx, nil)
+	begin := d.db.BeginTx
+	if synchronous {
+		conn, err := d.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		const full = 2 // SQLite PRAGMA synchronous assigns 2 to FULL and 3 to EXTRA.
+		var mode int
+		if err := conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&mode); err != nil {
+			return err
+		}
+		if mode < full {
+			if _, err := conn.ExecContext(ctx, "PRAGMA synchronous=FULL"); err != nil {
+				return err
+			}
+			defer func() {
+				if _, err := conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA synchronous="+strconv.Itoa(mode)); err != nil {
+					_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+				}
+			}()
+		}
+		begin = conn.BeginTx
+	}
+	tx, err := begin(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("开启事务失败: %w", err)
 	}
@@ -361,6 +430,9 @@ func (d *DB) Close() error {
 			if err := d.db.Close(); err != nil {
 				errs = append(errs, err)
 			}
+		}
+		if d.beforeUnlock != nil {
+			errs = append(errs, d.beforeUnlock())
 		}
 		if d.lockFile != nil {
 			if err := d.lockFile.Close(); err != nil {

@@ -56,7 +56,7 @@ func TestIntegrationI95ProjectionTurnLateApprovalResultPreservesTheCommittedRece
 		if result["result"] != winner || result["status"] != "approved" {
 			t.Fatalf("late worker replaced the already committed approval receipt: %v", result)
 		}
-		items := fiveHTTP(t, mux, "GET", base+"/files?kind=workspace", nil, 200)["files"].([]any)
+		items := fiveHTTP(t, mux, "GET", base+"/files?kind=artifact", nil, 200)["files"].([]any)
 		if len(items) != 1 || items[0].(map[string]any)["name"] != filename ||
 			generationHTTP(t, mux, items[0].(map[string]any)["downloadUrl"].(string)).Body.String() != contents {
 			t.Fatalf("late worker lost or duplicated the actual output: %v", items)

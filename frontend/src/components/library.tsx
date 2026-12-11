@@ -1,12 +1,13 @@
-import { request } from '../api'
+import { getMetrics, request } from '../api'
 import { MobileFiles, SessionFiles, UploadButton } from './SessionFiles'
 import type { UploadedAttachment } from '../fileApi'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { RefObject } from 'react'
 import type { Artifact, Card, DeliverableGroup, Message, Session, StatsBucket, Task, TaskCounts, TaskDetailPayload, TaskFile, TaskGraphPayload, TaskView } from '../types'
 import { badgeLabel } from '../taskEvents'
 import { DeliverablesTab, TaskBadge, TaskDetailLayer, TaskGraphDialog, TaskMessageCard, TaskSummaryCard, TasksTab, type TaskFilter } from './tasks'
+import { preferenceText, useAppPreferences } from '../preferences'
 
 const CATEGORY_LABEL: Record<string, string> = {
   progress: '进度汇报',
@@ -43,11 +44,16 @@ export function Icon({ name, size = 16 }: { name: string; size?: number }): Reac
   return <svg viewBox="0 0 16 16" width={size} height={size} aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">{paths[name] ?? paths.more}</svg>
 }
 
-export function Segmented({ value, onChange }: { value: 'chat' | 'workbench'; onChange: (value: 'chat' | 'workbench') => void }): React.ReactNode {
+export function Segmented({ value, onChange }: { value: 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools'; onChange: (value: 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools') => void }): React.ReactNode {
+  const { language } = useAppPreferences()
   return (
-    <nav className="nav" aria-label="页面">
-      <button type="button" className={`nav-chip ${value === 'chat' ? 'is-active' : ''}`} onClick={() => onChange('chat')}>对话</button>
-      <button type="button" className={`nav-chip ${value === 'workbench' ? 'is-active' : ''}`} onClick={() => onChange('workbench')}>工作台</button>
+    <nav className="nav" aria-label={language === 'en-US' ? 'Pages' : '页面'}>
+      <button type="button" className={`nav-chip ${value === 'chat' ? 'is-active' : ''}`} onClick={() => onChange('chat')}>{preferenceText('对话', language)}</button>
+      <button type="button" className={`nav-chip ${value === 'workbench' ? 'is-active' : ''}`} onClick={() => onChange('workbench')}>{preferenceText('工作台', language)}</button>
+      <button type="button" className={`nav-chip ${value === 'schedules' ? 'is-active' : ''}`} onClick={() => onChange('schedules')}>{preferenceText('调度', language)}</button>
+      <button type="button" className={`nav-chip ${value === 'team' ? 'is-active' : ''}`} onClick={() => onChange('team')}>{preferenceText('团队与智能体', language)}</button>
+      <button type="button" className={`nav-chip ${value === 'tools' ? 'is-active' : ''}`} onClick={() => onChange('tools')}>{preferenceText('工具与能力', language)}</button>
+      <button type="button" className={`nav-chip ${value === 'settings' ? 'is-active' : ''}`} onClick={() => onChange('settings')}>{preferenceText('设置与系统', language)}</button>
     </nav>
   )
 }
@@ -94,15 +100,34 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
   /** 置顶入口：草稿与主会话不渲染菜单，因此不会触发；成功与否由上层刷新列表/toast 呈现。 */
   onPin: (id: string, pinned: boolean) => void
 }): React.ReactNode {
+  const english = useAppPreferences().language === 'en-US'
+  const text = (zh: string, en: string): string => english ? en : zh
   const [editing, setEditing] = useState<string | null>(null)
   const [showArchived, setShowArchived] = useState(false)
   const [menuId, setMenuId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   // 展开/折叠沿用既有树的交互语义：默认全展开，折叠只影响后代行，不改变选中态和数据。
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => { if (editing) inputRef.current?.focus() }, [editing])
+  const renameInputState = useRef<{
+    focused: boolean
+    selection?: [start: number, end: number, direction: 'forward' | 'backward' | 'none']
+  }>({ focused: true })
+  const renameInputRef = useCallback((input: HTMLInputElement | null) => {
+    if (!input) return
+    const state = renameInputState.current
+    if (state.focused) {
+      input.focus()
+      if (state.selection) input.setSelectionRange(...state.selection)
+    }
+    // 会话树可能把编辑行移到另一个父节点。卸载前保存同一次编辑的焦点和选区。
+    return () => {
+      state.focused = document.activeElement === input
+      const { selectionStart, selectionEnd, selectionDirection } = input
+      if (state.focused && selectionStart !== null && selectionEnd !== null) {
+        state.selection = [selectionStart, selectionEnd, selectionDirection ?? 'none']
+      }
+    }
+  }, [])
 
   async function commit(id: string): Promise<void> {
     const value = draft.trim()
@@ -137,7 +162,11 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
       aria-current={activeId === session.id ? 'page' : undefined}
       data-depth={depth}
       style={depth > 0 ? { paddingLeft: `calc(var(--sp-8) + ${depth * 16}px)` } : undefined}
-      onDoubleClick={() => { setEditing(session.id); setDraft(session.title) }}
+      onDoubleClick={() => {
+        if (editing !== session.id) renameInputState.current = { focused: true }
+        setEditing(session.id)
+        setDraft(session.title)
+      }}
       onClick={() => onSelect(session.id)}
       role="button"
       tabIndex={0}
@@ -149,7 +178,7 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
     >
       {hasChildren ? (
         <button type="button" className="session-toggle" aria-expanded={!collapsed.has(session.id)}
-          aria-label={`${collapsed.has(session.id) ? '展开' : '折叠'}子会话：${session.title}`}
+          aria-label={`${collapsed.has(session.id) ? text('展开', 'Expand') : text('折叠', 'Collapse')} ${text('子会话', 'child sessions')}: ${session.title}`}
           onClick={(event) => { event.stopPropagation(); toggleCollapse(session.id) }}>
           {collapsed.has(session.id) ? '▸' : '▾'}
         </button>
@@ -157,7 +186,7 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
       <span className="session-dot" aria-hidden="true" />
       {editing === session.id ? (
         <input
-          ref={inputRef}
+          ref={renameInputRef}
           className="session-rename"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
@@ -168,12 +197,12 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
           }}
           onClick={(event) => event.stopPropagation()}
           onDoubleClick={(event) => event.stopPropagation()}
-          aria-label="重命名会话"
+          aria-label={text('重命名会话', 'Rename session')}
         />
-      ) : <><span className="session-title" title={session.title}>{session.title}</span>{typeof session.messageCount === 'number' && <span className="session-count">{session.messageCount}</span>}{session.hasUnread === true && <span className="session-unread" data-unread="true" aria-label="未读" />}{!isMain && !isDraft && <button type="button" className="session-more" aria-label="会话操作" onClick={(event) => { event.stopPropagation(); setMenuId((value) => value === session.id ? null : session.id) }}>⋯</button>}</>}
+      ) : <><span className="session-title" title={session.title}>{session.title}</span>{typeof session.messageCount === 'number' && <span className="session-count">{session.messageCount}</span>}{session.hasUnread === true && <span className="session-unread" data-unread="true" aria-label={text('未读', 'Unread')} />}{!isMain && !isDraft && <button type="button" className="session-more" aria-label={text('会话操作', 'Session actions')} onClick={(event) => { event.stopPropagation(); setMenuId((value) => value === session.id ? null : session.id) }}>⋯</button>}</>}
       {/* 主会话不可归档：菜单整体不出现（本轮也没有删除入口——产品裁决只允许归档）。 */}
       {/* AC-CONV-001-04：仅未归档会话可置顶，归档行菜单只保留「恢复」。 */}
-      {menuId === session.id && !isMain && !isDraft && <div className="session-menu">{!session.archived && <button type="button" onClick={(event) => { event.stopPropagation(); onPin(session.id, !session.pinned); setMenuId(null) }}>{session.pinned ? '取消置顶' : '置顶'}</button>}<button type="button" onClick={(event) => { event.stopPropagation(); onArchive(session.id, !session.archived); setMenuId(null) }}>{session.archived ? '恢复' : '归档'}</button></div>}
+      {menuId === session.id && !isMain && !isDraft && <div className="session-menu">{!session.archived && <button type="button" onClick={(event) => { event.stopPropagation(); onPin(session.id, !session.pinned); setMenuId(null) }}>{session.pinned ? text('取消置顶', 'Unpin') : text('置顶', 'Pin')}</button>}<button type="button" onClick={(event) => { event.stopPropagation(); onArchive(session.id, !session.archived); setMenuId(null) }}>{session.archived ? text('恢复', 'Restore') : text('归档', 'Archive')}</button></div>}
     </div>
   )
   }
@@ -211,37 +240,38 @@ export function Sidebar({ sessions, activeId, onSelect, onRename, onCreate, onRe
     <>
       <div className="ws">
         <i>S</i>
-        <div><b>主工作区</b><span>{connection === 'open' ? '本地环境' : connection === 'reconnecting' ? '重连中…' : connection === 'error' ? '订阅失败' : connection === 'closed' ? '已关闭' : '连接中…'}</span></div>
-        <button type="button" title="新建会话" aria-label="新建会话" onClick={onCreate}><Icon name="plus" /></button>
+        <div><b>{text('主工作区', 'Workspace')}</b><span>{connection === 'open' ? text('本地环境', 'Local') : connection === 'reconnecting' ? text('重连中…', 'Reconnecting…') : connection === 'error' ? text('订阅失败', 'Subscription failed') : connection === 'closed' ? text('已关闭', 'Closed') : text('连接中…', 'Connecting…')}</span></div>
+        <button type="button" title={text('新建会话', 'New session')} aria-label={text('新建会话', 'New session')} onClick={onCreate}><Icon name="plus" /></button>
       </div>
       <div className="search">
         <Icon name="search" />
-        <input value={searchQuery} onChange={(event) => onSearch(event.target.value)} placeholder="搜索会话标题…" aria-label="搜索会话" />
+        <input value={searchQuery} onChange={(event) => onSearch(event.target.value)} placeholder={text('搜索会话标题…', 'Search session titles…')} aria-label={text('搜索会话', 'Search sessions')} />
         <kbd>⌘K</kbd>
       </div>
       <div className="sidebar-scroll">
         <div className="side-label">
-          <span className="grow">会话</span>
+          <span className="grow">{text('会话', 'Sessions')}</span>
           {/* 口径：这里只报“当前可见行数”（已按归档/标题过滤、含任意深度）；总数与归档数在底部 quota-note 分开报。 */}
           <span title={`当前可见 ${visibleCount} 个会话（归档 ${archivedCount} 个）`} aria-label={`当前可见 ${visibleCount} 个会话`}>{loading || error ? '—' : visibleCount}</span>
-          <button type="button" aria-pressed={showArchived} onClick={() => setShowArchived((value) => !value)}>显示归档</button>
-          <button type="button" title="刷新会话" aria-label="刷新会话" onClick={onRefresh}><Icon name="refresh" size={12} /></button>
-          <button type="button" title="新建会话" aria-label="新建会话" onClick={onCreate}>＋</button>
+          <button type="button" aria-pressed={showArchived} onClick={() => setShowArchived((value) => !value)}>{text('显示归档', 'Show archived')}</button>
+          <button type="button" title={text('刷新会话', 'Refresh sessions')} aria-label={text('刷新会话', 'Refresh sessions')} onClick={onRefresh}><Icon name="refresh" size={12} /></button>
+          <button type="button" title={text('新建会话', 'New session')} aria-label={text('新建会话', 'New session')} onClick={onCreate}>＋</button>
         </div>
-        {loading && visibleTree.length === 0 && <LoadingState label="会话加载中…" />}
-        {!loading && error && <ErrorState title="会话加载失败" description={error} onRetry={onRefresh} />}
-        {!loading && !error && searchFailed && <ErrorState title="搜索失败，请重试" description={searchError} onRetry={onRetrySearch} />}
-        {!loading && !error && !searchFailed && visibleTree.length === 0 && <div className="side-empty">{searching ? '搜索中…' : term ? '没有匹配的会话' : '暂无会话'}</div>}
+        {loading && visibleTree.length === 0 && <LoadingState label={text('会话加载中…', 'Loading sessions…')} />}
+        {!loading && error && <ErrorState title={text('会话加载失败', 'Could not load sessions')} description={error} onRetry={onRefresh} />}
+        {!loading && !error && searchFailed && <ErrorState title={text('搜索失败，请重试', 'Search failed. Try again.')} description={searchError} onRetry={onRetrySearch} />}
+        {!loading && !error && !searchFailed && visibleTree.length === 0 && <div className="side-empty">{searching ? text('搜索中…', 'Searching…') : term ? text('没有匹配的会话', 'No matching sessions') : text('暂无会话', 'No sessions yet')}</div>}
         {!searchFailed && renderTree(visibleTree, 0)}
       </div>
-      <div className="quota"><div className="quota-row"><span>本月用量</span><span>{usageTotal === null ? '—' : formatTokens(usageTotal)}</span></div><div className="quota-bar"><i className={`q${quotaPct}`} /></div><div className="quota-note">{statsError ? '统计加载失败' : `${sessionCount} 个会话 · 归档 ${archivedCount} · ${messageCount === null ? '—' : messageCount} 条消息`}</div></div>
-      <div className="user"><span className="avatar">Y</span><div><b>本地用户</b><span>主工作区 · Owner</span></div></div>
+      <div className="quota"><div className="quota-row"><span>{text('本月用量', 'Usage this month')}</span><span>{usageTotal === null ? '—' : formatTokens(usageTotal)}</span></div><div className="quota-bar"><i className={`q${quotaPct}`} /></div><div className="quota-note">{statsError ? text('统计加载失败', 'Could not load usage') : english ? `${sessionCount} sessions · ${archivedCount} archived · ${messageCount ?? '—'} messages` : `${sessionCount} 个会话 · 归档 ${archivedCount} · ${messageCount === null ? '—' : messageCount} 条消息`}</div></div>
+      <div className="user"><span className="avatar">Y</span><div><b>{text('本地用户', 'Local user')}</b><span>{text('主工作区', 'Workspace')} · Owner</span></div></div>
     </>
   )
 }
 
 export function StatusBar({ connection }: { connection: string }): React.ReactNode {
-  return <footer className="statusbar"><span>{connection === 'open' ? '就绪' : connection === 'reconnecting' ? '重连中' : connection === 'error' ? '订阅失败' : connection === 'closed' ? '连接已关闭' : '连接中'}</span><span>V4.1 Flash · 读/写权限按策略</span></footer>
+  const english = useAppPreferences().language === 'en-US'
+  return <footer className="statusbar"><span>{connection === 'open' ? (english ? 'Ready' : '就绪') : connection === 'reconnecting' ? (english ? 'Reconnecting' : '重连中') : connection === 'error' ? (english ? 'Subscription failed' : '订阅失败') : connection === 'closed' ? (english ? 'Connection closed' : '连接已关闭') : (english ? 'Connecting' : '连接中')}</span><span>{english ? 'V4.1 Flash · Read/write follows policy' : 'V4.1 Flash · 读/写权限按策略'}</span></footer>
 }
 
 type TableAlign = 'left' | 'center' | 'right'
@@ -1056,18 +1086,43 @@ export function TimelineGroups({ messages, currentSessionId, activeMessageId, on
   )
 }
 
-export function Composer({ session, disabled, streaming, onSend, onStop, sendError, prefill }: { session?: Session; disabled: boolean; streaming: boolean; onSend: (text: string, attachments?: string[]) => Promise<void>; onStop: () => void; sendError?: string; prefill?: { text: string; seq: number } }): React.ReactNode {
-  const [text, setText] = useState('')
+export function Composer({ session, disabled, streaming, onSend, onStop, sendError, prefill, draftValue, onDraftChange }: { session?: Session; disabled: boolean; streaming: boolean; onSend: (text: string, attachments?: string[]) => Promise<void>; onStop: () => void; sendError?: string; prefill?: { text: string; seq: number }; draftValue?: string; onDraftChange?: (value: string) => void }): React.ReactNode {
+  const english = useAppPreferences().language === 'en-US'
+  const [text, setText] = useState(draftValue ?? '')
+  const setDraft = (value: string): void => { setText(value); onDraftChange?.(value) }
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [sending, setSending] = useState(false)
   const [localError, setLocalError] = useState('')
   const [attachments, setAttachments] = useState<UploadedAttachment[]>([])
   const [uploading, setUploading] = useState(false)
+  const onStopRef = useRef(onStop)
+  onStopRef.current = onStop
+  useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false
+      return target.isContentEditable || Boolean(target.closest('input, textarea, select, [contenteditable="true"]'))
+    }
+    const onGlobalKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing || document.querySelector('[role="dialog"]')) return
+      if (event.key.toLowerCase() === 'm' && event.shiftKey && (event.metaKey || event.ctrlKey) && !event.altKey) {
+        if (disabled || isEditableTarget(event.target)) return
+        event.preventDefault()
+        textareaRef.current?.focus()
+        return
+      }
+      if (event.key === 'Escape' && streaming && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        event.preventDefault()
+        onStopRef.current()
+      }
+    }
+    window.addEventListener('keydown', onGlobalKeyDown)
+    return () => window.removeEventListener('keydown', onGlobalKeyDown)
+  }, [disabled, streaming])
   // 失败消息的「重试」只把上一条用户消息填回输入框：后端没有回复级重试接口，
   // 直接重发 /api/chat 会多落一条用户消息（chat/loop.go startTurn 每次新建），所以交给用户确认后发送。
   useEffect(() => {
     if (!prefill) return
-    setText(prefill.text)
+    setDraft(prefill.text)
     setLocalError('')
     const area = textareaRef.current
     if (area) {
@@ -1110,7 +1165,7 @@ export function Composer({ session, disabled, streaming, onSend, onStop, sendErr
   async function submit(): Promise<void> {
     const value = text.trim()
     if (!value || disabled || sending || uploading || streaming) return
-    setText('')
+    setDraft('')
     setLocalError('')
     setSending(true)
     try {
@@ -1118,19 +1173,20 @@ export function Composer({ session, disabled, streaming, onSend, onStop, sendErr
       else await onSend(value)
       setAttachments([])
     } catch (err) {
-      setText(value)
-      setLocalError(err instanceof Error ? err.message : '发送失败，请重试')
+      setDraft(value)
+      setLocalError(err instanceof Error ? err.message : english ? 'Could not send. Try again.' : '发送失败，请重试')
     } finally {
       setSending(false)
     }
   }
-  const hint = sendMode === 'enter' ? 'Enter 发送，Shift+Enter 换行' : 'Enter 换行，Shift+Enter 发送'
-  const ariaAction = sendMode === 'enter' ? '切换发送方式，当前 Enter 发送；按下后改为 Shift+Enter 发送' : '切换发送方式，当前 Shift+Enter 发送；按下后改为 Enter 发送'
+  useEffect(() => { if (draftValue !== undefined) setText(draftValue) }, [draftValue])
+  const hint = english ? (sendMode === 'enter' ? 'Enter to send · Shift+Enter for a new line' : 'Enter for a new line · Shift+Enter to send') : (sendMode === 'enter' ? 'Enter 发送，Shift+Enter 换行' : 'Enter 换行，Shift+Enter 发送')
+  const ariaAction = english ? (sendMode === 'enter' ? 'Change send shortcut; Enter sends now, Shift+Enter will send' : 'Change send shortcut; Shift+Enter sends now, Enter will send') : (sendMode === 'enter' ? '切换发送方式，当前 Enter 发送；按下后改为 Shift+Enter 发送' : '切换发送方式，当前 Shift+Enter 发送；按下后改为 Enter 发送')
   return (
     <div className="composer">
       <div className="composer-box">
-        {attachments.length > 0 && <div className="attachment-chips" aria-label="待发送附件">{attachments.map(file => <span key={file.id}>{file.name}<button type="button" aria-label={`移除 ${file.name}`} disabled={sending} onClick={() => setAttachments(current => current.filter(item => item.id !== file.id))}>×</button></span>)}</div>}
-        <textarea ref={textareaRef} value={text} onChange={(event) => setText(event.target.value)} placeholder="给司墨发消息…" aria-label="消息输入框" disabled={disabled}
+        {attachments.length > 0 && <div className="attachment-chips" aria-label={english ? 'Attachments to send' : '待发送附件'}>{attachments.map(file => <span key={file.id}>{file.name}<button type="button" aria-label={`${english ? 'Remove' : '移除'} ${file.name}`} disabled={sending} onClick={() => setAttachments(current => current.filter(item => item.id !== file.id))}>×</button></span>)}</div>}
+        <textarea ref={textareaRef} value={text} onChange={(event) => setDraft(event.target.value)} placeholder={english ? 'Message SIMO…' : '给司墨发消息…'} aria-label={english ? 'Message input' : '消息输入框'} disabled={disabled}
           onCompositionStart={() => { composingRef.current = true }}
           onCompositionEnd={() => { composingRef.current = false; compositionEndAtRef.current = Date.now() }}
           onKeyDown={(event) => {
@@ -1147,9 +1203,9 @@ export function Composer({ session, disabled, streaming, onSend, onStop, sendErr
         {(localError || sendError) && <p className="composer-error" role="alert">{localError || sendError}</p>}
         <div className="composer-foot">
           <div className="composer-left">{session && <>
-            <UploadButton sessionId={session.id} label="添加附件" remaining={5 - attachments.length} disabled={disabled || sending || attachments.length >= 5} onBusy={setUploading} onUploaded={files => setAttachments(current => [...current, ...files])} />
+            <UploadButton sessionId={session.id} label={english ? 'Add attachment' : '添加附件'} remaining={5 - attachments.length} disabled={disabled || sending || attachments.length >= 5} onBusy={setUploading} onUploaded={files => setAttachments(current => [...current, ...files])} />
             <MobileFiles session={session} renderMarkdown={renderFileMarkdown} />
-          </>}<span className="composer-format-hint">支持 Markdown 格式</span></div>
+          </>}<span className="composer-format-hint">{english ? 'Markdown supported' : '支持 Markdown 格式'}</span></div>
           <div className="composer-right">
             <span className="composer-hint-group">
               {!disabled && <button className="composer-hint-icon" type="button" aria-pressed={sendMode === 'shift-enter'} aria-label={ariaAction} onClick={() => setMode(sendMode === 'enter' ? 'shift-enter' : 'enter')}>
@@ -1157,8 +1213,8 @@ export function Composer({ session, disabled, streaming, onSend, onStop, sendErr
               </button>}
               <span className="composer-hint composer-send-mode-hint" aria-live="polite">{hint}</span>
             </span>
-            {streaming && <button className="btn sm composer-stop" type="button" onClick={onStop}>停止</button>}
-            <button className="send" type="button" disabled={disabled || sending || uploading || streaming || !text.trim()} onClick={() => void submit()}>{sending ? '发送中…' : '发送'}</button>
+            {streaming && <button className="btn sm composer-stop" type="button" onClick={onStop}>{english ? 'Stop' : '停止'}</button>}
+            <button className="send" type="button" disabled={disabled || sending || uploading || streaming || !text.trim()} onClick={() => void submit()}>{sending ? (english ? 'Sending…' : '发送中…') : (english ? 'Send' : '发送')}</button>
           </div>
         </div>
       </div>
@@ -1225,44 +1281,64 @@ export function DeliverableItem({ artifact, onOpen, downloadUrl }: { artifact: A
 }
 
 export function ExecutionGroup({ title, tasks, total, defaultCount, tone, emptyTitle, emptyDescription, onTaskClick, onExpandAll, groupError, onRetryGroup, sessionId }: { sessionId?: string; title: string; tasks: ExecutionTask[]; total?: number; defaultCount: number; tone: 'done' | 'running' | 'pending'; emptyTitle: string; emptyDescription: string; onTaskClick?: (task: ExecutionTask) => void; onExpandAll?: () => void; groupError?: string; onRetryGroup?: () => void }): React.ReactNode {
+  const english = useAppPreferences().language === 'en-US'
   const [expanded, setExpanded] = useState(false)
-  // Only the opened group needs extra pages. A failed page keeps all rows already read.
-  const [extra, setExtra] = useState<{ base: ExecutionTask[]; rows: ExecutionTask[]; complete: boolean } | null>(null)
+  const [pageIndex, setPageIndex] = useState(0)
+  const [extra, setExtra] = useState<{ key: string; pages: ExecutionTask[][] } | null>(null)
+  const [pageBusy, setPageBusy] = useState(false)
   const [pageError, setPageError] = useState('')
-  const [retry, setRetry] = useState(0)
-  const cursor = useRef<{ base: ExecutionTask[]; rows: ExecutionTask[]; after: string } | null>(null)
-  useEffect(() => {
+  const cursor = useRef<{ key: string; after: string } | null>(null)
+  const pageRequest = useRef<AbortController | null>(null)
+  const pageKey = `${sessionId ?? ''}:${tasks.length}:${tasks[0]?.id ?? ''}:${tasks[tasks.length - 1]?.id ?? ''}`
+  // Reset the cursor before the new rows and their Next button can be used.
+  useLayoutEffect(() => {
+    pageRequest.current?.abort()
+    pageRequest.current = null
     setPageError('')
-    if (!expanded || !sessionId || tasks.length !== 50 || (total ?? 0) <= tasks.length) return
-    if (cursor.current?.base !== tasks) cursor.current = { base: tasks, rows: [], after: tasks[tasks.length - 1].id }
-    const current = cursor.current
-    const controller = new AbortController()
-    const load = async () => {
-      while (current.after && !controller.signal.aborted) {
-        const url = `/api/sessions/${encodeURIComponent(sessionId)}/spec-projection/tasks/${tone}?after=${encodeURIComponent(current.after)}`
-        const page = await request<{items: ExecutionTask[]; nextAfter: string}>(url, { signal: controller.signal })
-        if (controller.signal.aborted) return
-        if (page.nextAfter && page.nextAfter === current.after) throw new Error('任务列表未前进，请重试')
-        current.rows = [...current.rows, ...page.items]
-        current.after = page.nextAfter
-        setExtra({ base: tasks, rows: current.rows, complete: !current.after })
-      }
-    }
-    void load().catch((err: unknown) => {
-      if (!controller.signal.aborted) setPageError(err instanceof Error ? err.message : '读取更多任务失败')
-    })
-    return () => controller.abort()
-  }, [expanded, sessionId, tasks, total, tone, retry])
-  const all = extra?.base === tasks ? [...tasks, ...extra.rows] : tasks
-  const totalCount = extra?.base === tasks && extra.complete ? all.length : Math.max(total ?? tasks.length, all.length)
-  const visible = expanded ? all : tasks.slice(0, defaultCount)
+    setPageBusy(false)
+    setPageIndex(0)
+    setExtra(null)
+    cursor.current = tasks.length ? { key: pageKey, after: tasks.length >= 50 ? tasks[tasks.length - 1].id : '' } : null
+    return () => pageRequest.current?.abort()
+  }, [pageKey])
+  const pages = extra?.key === pageKey ? extra.pages : []
+  const visible = !expanded ? tasks.slice(0, defaultCount) : pageIndex === 0 ? tasks.slice(0, 50) : (pages[pageIndex - 1] ?? [])
+  const totalCount = Math.max(total ?? tasks.length, tasks.length + pages.reduce((count, page) => count + page.length, 0))
+  const canLoadNext = Boolean(sessionId && tasks.length >= 50 && (cursor.current?.key === pageKey ? cursor.current.after : tasks[tasks.length - 1]?.id) && (total ?? 0) > tasks.length + pages.reduce((count, page) => count + page.length, 0))
   const shown = visible.length
   const error = groupError || pageError
-  // 展开时若接口只返回了首页（total > items），先请上层按合同上限补取；补取后展开态沿用，计数随 items 变为 n/n。
+  const loadNextPage = async (): Promise<void> => {
+    if (pageBusy) return
+    if (pageIndex < pages.length) { setPageIndex((index) => index + 1); return }
+    if (!canLoadNext || !sessionId) return
+    const current = cursor.current?.key === pageKey ? cursor.current : { key: pageKey, after: tasks[tasks.length - 1].id }
+    const controller = new AbortController()
+    pageRequest.current = controller
+    setPageBusy(true)
+    setPageError('')
+    try {
+      const url = `/api/sessions/${encodeURIComponent(sessionId)}/spec-projection/tasks/${tone}?after=${encodeURIComponent(current.after)}`
+      const result = await request<{items: ExecutionTask[]; nextAfter: string}>(url, { signal: controller.signal })
+      if (controller.signal.aborted || cursor.current?.key !== pageKey) return
+      if (!result.items?.length || (result.nextAfter && result.nextAfter === current.after)) throw new Error('任务列表未前进，请重试')
+      cursor.current = { key: pageKey, after: result.nextAfter }
+      setExtra((previous) => {
+        const prior = previous?.key === pageKey ? previous.pages : []
+        return { key: pageKey, pages: [...prior, result.items] }
+      })
+      setPageIndex((index) => index + 1)
+    } catch (err) {
+      if (!controller.signal.aborted) setPageError(err instanceof Error ? err.message : '读取更多任务失败')
+    } finally {
+      if (!controller.signal.aborted) setPageBusy(false)
+    }
+  }
+  const hasNextPage = pageIndex < pages.length || canLoadNext
   const toggle = (): void => {
     const next = !expanded
     setExpanded(next)
-    if (next && tasks.length < totalCount) onExpandAll?.()
+    if (next && tasks.length < 50 && tasks.length < totalCount) onExpandAll?.()
+    if (!next) setPageIndex(0)
   }
   return (
     <div className={`exec-group ${expanded ? 'is-expanded' : ''}`}>
@@ -1272,12 +1348,17 @@ export function ExecutionGroup({ title, tasks, total, defaultCount, tone, emptyT
       {error && (
         <div className="exec-group-error" role="alert">
           <span className="exec-group-error-text">{error}</span>
-          {(pageError || onRetryGroup) && <button className="btn sm" type="button" onClick={pageError ? () => setRetry((n) => n + 1) : onRetryGroup}>重试</button>}
+          {(pageError || onRetryGroup) && <button className="btn sm" type="button" onClick={pageError ? () => void loadNextPage() : onRetryGroup}>{english ? 'Retry' : '重试'}</button>}
         </div>
       )}
       {visible.length === 0 ? <EmptyState title={emptyTitle} description={emptyDescription} /> : (
         <List>{visible.map((task) => <TaskItem key={task.id} task={task} tone={tone} onClick={onTaskClick ? () => onTaskClick(task) : undefined} />)}</List>
       )}
+      {expanded && totalCount > 50 && <nav className="exec-pagination" aria-label={english ? `${title} task pagination` : `${title}任务分页`}>
+        <button className="btn sm" type="button" disabled={pageIndex === 0 || pageBusy} onClick={() => { setPageError(''); setPageIndex((index) => Math.max(0, index - 1)) }}>{english ? 'Previous page' : '上一页'}</button>
+        <span aria-live="polite">{english ? `Page ${pageIndex + 1} · ${shown} items · ${totalCount} total` : `第 ${pageIndex + 1} 页 · 本页 ${shown} 项 · 共 ${totalCount} 项`}</span>
+        <button className="btn sm" type="button" disabled={!hasNextPage || pageBusy} onClick={() => void loadNextPage()}>{pageBusy ? (english ? 'Loading…' : '读取中…') : (english ? 'Next page' : '下一页')}</button>
+      </nav>}
     </div>
   )
 }
@@ -1303,6 +1384,7 @@ export function ConversationPanel({ timeline, children, state = 'ready', empty, 
 }
 
 export type RightTab = 'overview' | 'tasks' | 'deliverables'
+export type RightTaskGroup = keyof import('../types').SessionSpecProjection['tasks']
 export const RIGHT_TABS: Array<{ key: RightTab; label: string; icon: string }> = [
   { key: 'overview', label: '概览', icon: '☰' },
   { key: 'tasks', label: '任务', icon: '◷' },
@@ -1576,9 +1658,8 @@ type RightPanelProps = React.ComponentProps<typeof OverviewContent> & {
   onCloseGraph?: () => void
   onRetryGraph?: () => void
   /** 任务标签的分组视图按需补取本会话投影。 */
-  onExpandGroup?: (kind: string) => void
-  groupError?: { group: string; message: string } | null
-  onRetryGroup?: () => void
+  onExpandGroup?: (kind: RightTaskGroup) => void
+  groupErrors?: Partial<Record<RightTaskGroup, string>>
 }
 
 /** 760–1023 右栏只留竖条，面板改抽屉；其余档位抽屉样式不生效，状态是空操作。 */
@@ -1742,11 +1823,12 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
             <section aria-label="按执行状态分组">
               {([['done', '已完成'], ['running', '进行中'], ['pending', '未开始']] as const).map(([state, label]) => {
                 const group = props.projection!.tasks[state]
+                const expand = props.onExpandGroup
+                const loadGroup = expand && (() => expand(state))
                 return <ExecutionGroup key={state} sessionId={session?.id} tone={state} title={label} defaultCount={3}
                   tasks={group.items} total={group.total} emptyTitle={`暂无${label}任务`} emptyDescription=""
-                  onTaskClick={props.onTaskClick} onExpandAll={() => props.onExpandGroup?.(state)}
-                  groupError={props.groupError?.group === state ? props.groupError.message : undefined}
-                  onRetryGroup={props.onRetryGroup}
+                  onTaskClick={props.onTaskClick} onExpandAll={loadGroup}
+                  groupError={props.groupErrors?.[state]} onRetryGroup={loadGroup}
                 />
               })}
             </section>
@@ -1849,13 +1931,16 @@ export interface MetricsDashboardData {
   tables?: Record<string, Array<Record<string, unknown>>>
 }
 
-export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, onWindowChange, onRetry }: {
+export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, errorMessage, onWindowChange, onRetry }: {
   state?: 'ready' | 'loading' | 'empty' | 'error' | 'partial'
   windowKind?: '7d' | '30d'
   data?: MetricsDashboardData
+  errorMessage?: string
   onWindowChange?: (value: '7d' | '30d') => void
   onRetry?: () => void
 }): React.ReactNode {
+  const english = useAppPreferences().language === 'en-US'
+  const text = (zh: string, en: string): string => english ? en : zh
   const ms = (value: number | null | undefined): string => value == null ? '—' : `${value}ms`
   const latency = (key: 'replySpeed' | 'ttft', latencyKey: 'reply' | 'ttft'): { value: string; note: string } => {
     const avail = data?.availability?.[key]
@@ -1868,12 +1953,37 @@ export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, onW
   const reply = latency('replySpeed', 'reply')
   const ttft = latency('ttft', 'ttft')
   const fresh = data?.series ?? []
+  const [compare, setCompare] = useState<MetricsDashboardData | null>(null)
+  const [compareEnabled, setCompareEnabled] = useState(false)
+  const [alertMetric, setAlertMetric] = useState<'failures' | 'replyP90' | 'ttftP90'>(() => {
+    const stored = localStorage.getItem('simo.metrics.alertMetric')
+    return stored === 'replyP90' || stored === 'ttftP90' ? stored : 'failures'
+  })
+  const [alertLimit, setAlertLimit] = useState(() => Number(localStorage.getItem('simo.metrics.failureAlert') ?? 0))
+  useEffect(() => {
+    if (!compareEnabled) return
+    let cancelled = false
+    void getMetrics(windowKind === '7d' ? '30d' : '7d').then((value) => { if (!cancelled) setCompare(value as MetricsDashboardData) }).catch(() => { if (!cancelled) setCompare(null) })
+    return () => { cancelled = true }
+  }, [windowKind, compareEnabled])
+  const exportRows = (): void => {
+    if (!data || state === 'error' || state === 'loading') return
+    const fields = ['date','messages','turns','tasks','failures','totalTokens']
+    const csv = [fields.join(','), ...fresh.map(day => fields.map(field => JSON.stringify((day as unknown as Record<string, unknown>)[field] ?? '')).join(','))].join('\r\n')
+    const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }))
+    const link = document.createElement('a'); link.href = url; link.download = `simo-metrics-${data.range}-${data.timezone.replaceAll('/', '-')}.csv`; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  const setFailureAlert = (value: number): void => { setAlertLimit(value); localStorage.setItem('simo.metrics.failureAlert', String(value)) }
+  const setAlertTarget = (value: 'failures' | 'replyP90' | 'ttftP90'): void => { setAlertMetric(value); localStorage.setItem('simo.metrics.alertMetric', value) }
+  const alertValue = alertMetric === 'failures' ? data?.totals.failures : alertMetric === 'replyP90' ? data?.totals.durationP90Ms : data?.totals.ttftP90Ms
+  const alertLabel = alertMetric === 'failures' ? '失败数' : alertMetric === 'replyP90' ? '回复耗时 p90' : 'TTFT p90'
   return (
-    <section className="metrics-dashboard" aria-label="指标仪表盘">
-      <div className="metrics-head"><div><h3 className="insp-label">指标仪表盘</h3><p className="insp-text">{data ? `${data.range} · ${data.timezone} · ${new Date(data.from).toLocaleDateString('zh-CN')} → ${new Date(data.to).toLocaleString('zh-CN')}${data.partialToday ? ' · 今日未完整' : ''}` : '7/30 天窗口 · 只读聚合'}</p></div><div className="metrics-window" role="group" aria-label="指标窗口"><button type="button" className={windowKind === '7d' ? 'active' : ''} onClick={() => onWindowChange?.('7d')}>7天</button><button type="button" className={windowKind === '30d' ? 'active' : ''} onClick={() => onWindowChange?.('30d')}>30天</button></div></div>
-      {state === 'loading' && <LoadingState label="指标加载中…" />}
-      {state === 'error' && <ErrorState title="指标加载失败" onRetry={onRetry} />}
-      {state === 'empty' && <EmptyState title="窗口内暂无指标" description="有 turn/消息/任务后这里会显示聚合数据。" />}
+    <section className="metrics-dashboard" aria-label={text('指标仪表盘', 'Metrics dashboard')}>
+      <div className="metrics-head"><div><h3 className="insp-label">{text('指标仪表盘', 'Metrics dashboard')}</h3><p className="insp-text">{data ? `${data.range} · ${data.timezone} · ${new Date(data.from).toLocaleDateString(english ? 'en-US' : 'zh-CN')} → ${new Date(data.to).toLocaleString(english ? 'en-US' : 'zh-CN')}${data.partialToday ? text(' · 今日未完整', ' · Today is incomplete') : ''}` : text('7/30 天窗口 · 只读聚合', '7/30 day window · read-only aggregates')}</p></div><div className="metrics-head-actions"><div className="metrics-window" role="group" aria-label={text('指标窗口', 'Metrics range')}><button type="button" className={windowKind === '7d' ? 'active' : ''} onClick={() => onWindowChange?.('7d')}>{text('7天', '7 days')}</button><button type="button" className={windowKind === '30d' ? 'active' : ''} onClick={() => onWindowChange?.('30d')}>{text('30天', '30 days')}</button></div><button type="button" className="btn sm" onClick={() => setCompareEnabled(value => !value)} aria-pressed={compareEnabled}>{compareEnabled ? text('关闭对比', 'Close comparison') : text('对比周期', 'Compare periods')}</button><button type="button" className="btn sm" onClick={exportRows} disabled={!data || state === 'error' || state === 'loading'}>{text('导出 CSV', 'Export CSV')}</button><button type="button" className="btn sm" onClick={onRetry} disabled={!onRetry}>{text('刷新指标', 'Refresh metrics')}</button></div></div>
+      {alertLimit > 0 && alertValue != null && alertValue >= alertLimit && <p className="metrics-alert" role="alert">{alertLabel}达到告警阈值：{alertValue} / {alertLimit}</p>}
+      {state === 'loading' && <LoadingState label={text('指标加载中…', 'Loading metrics…')} />}
+      {state === 'error' && <ErrorState title={text('指标暂不可用', 'Metrics unavailable')} description={errorMessage ?? text('无法读取指标，请重试。', 'Could not read metrics. Try again.')} onRetry={onRetry} />}
+      {state === 'empty' && <EmptyState title={text('窗口内暂无指标', 'No metrics in this window')} description={text('有 turn/消息/任务后这里会显示聚合数据。', 'Aggregates will appear after turns, messages, or tasks are recorded.')} />}
       {data?.availability && Object.values(data.availability).some((value) => value === 'missing') && <p className="insp-text">待埋点：{Object.entries(data.availability).filter(([, value]) => value === 'missing').map(([key]) => ({ replySpeed: '回复耗时', ttft: '首字延迟', taskReopen: '任务重开', taskAttempts: '任务尝试', taskCompletion: '任务完成', topics: '话题', sessions: '会话', taskQuality: '任务质量', tokens: 'Token' } as Record<string,string>)[key] ?? key).join('、')}</p>}
       {data?.availability && Object.values(data.availability).some((value) => value === 'partial') && <p className="insp-text">部分数据：{Object.entries(data.availability).filter(([, value]) => value === 'partial').map(([key]) => ({ replySpeed: '回复耗时', ttft: '首字延迟', taskReopen: '任务重开', taskAttempts: '任务尝试', taskCompletion: '任务完成', sessions: '会话' } as Record<string,string>)[key] ?? key).join('、')}</p>}
       {(state === 'ready' || state === 'partial') && (
@@ -1887,6 +1997,7 @@ export function MetricsDashboard({ state = 'ready', windowKind = '7d', data, onW
             <div className="metric-card"><span>TTFT p50 / p90</span><b>{ttft.value}</b><small>{ttft.note}</small></div>
           </div>
           <div className="section-title"><h2>每日趋势</h2><span>{fresh.length} 天</span></div>
+          <div className="metrics-compare" aria-label="窗口对比"><b>指标告警</b><label>监测项<select aria-label="告警指标" value={alertMetric} onChange={e=>setAlertTarget(e.target.value as 'failures'|'replyP90'|'ttftP90')}><option value="failures">失败数</option><option value="replyP90">回复耗时 p90</option><option value="ttftP90">TTFT p90</option></select></label><label>阈值<input aria-label="告警阈值" type="number" min="0" value={alertLimit} onChange={e => setFailureAlert(Math.max(0, Number(e.target.value)))} /><small>0 表示关闭</small></label>{compareEnabled && <div className="metrics-compare-table"><b>窗口对比</b>{!compare ? <span role="status">正在读取对比周期…</span> : <table aria-label="指标窗口对比"><thead><tr><th>指标</th><th>{data?.range ?? windowKind}</th><th>{compare.range}</th></tr></thead><tbody>{([['消息', data?.totals.messages, compare.totals.messages], ['任务', data?.totals.tasks, compare.totals.tasks], ['失败', data?.totals.failures, compare.totals.failures], ['Token', data?.totals.totalTokens, compare.totals.totalTokens], ['回复 p50 (ms)', data?.totals.durationP50Ms, compare.totals.durationP50Ms], ['TTFT p50 (ms)', data?.totals.ttftP50Ms, compare.totals.ttftP50Ms]] as Array<[string, number | null | undefined, number | null | undefined]>).map(([label,current,previous])=><tr key={label}><th>{label}</th><td>{current ?? '无样本'}</td><td>{previous ?? '无样本'}</td></tr>)}</tbody></table>}</div>}</div>
           {fresh.length === 0 ? <EmptyState title="暂无趋势数据" /> : <div className="metrics-bars">{fresh.map((day) => { const max = Math.max(1, ...fresh.map((item) => item.messages)); return <div className="metrics-bar" key={day.date}><i style={{ height: `${Math.max(day.messages === 0 ? 1 : 4, Math.round(day.messages / max * 80))}px` }} /><span>{day.date.slice(5)}</span></div> })}</div>}
           <div className="section-title"><h2>任务质量</h2><span>分母为 0 不计算</span></div>
           <div className="metrics-rates">

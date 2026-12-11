@@ -205,7 +205,7 @@ func TestIntegrationI95ApprovedPythonPreservesNativeStreamsAndExitStatus(t *test
 import sys
 record = " | ".join(sys.argv[1:])
 p = Path("runner-summary.txt")
-with p.open("a", encoding="utf-8") as handle:
+with p.open("a", encoding="utf-8", newline="\n") as handle:
     handle.write(record + "\n")
 sys.stdout.write(record)
 sys.stderr.write("validation incomplete")

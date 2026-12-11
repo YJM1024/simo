@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,18 @@ func TestUnitSol95ToolShellAndPythonPreserveOutputAndExitCode(t *testing.T) {
 			m.pythonPath = exe
 			var stagedScript string
 			var args map[string]any
+			var shell string
 			if tool == "pwsh" {
+				directory := t.TempDir()
+				t.Setenv("PATH", directory)
+				shell = filepath.Join(directory, "pwsh")
+				if runtime.GOOS == "windows" {
+					shell += ".exe"
+					t.Setenv("PATHEXT", ".EXE")
+				}
+				if err := os.WriteFile(shell, nil, 0700); err != nil {
+					t.Fatal(err)
+				}
 				args = map[string]any{"command": "Get-Date"}
 			} else {
 				args = map[string]any{"code": "print('approved test data')", "args": []any{"one", float64(2)}}
@@ -77,7 +89,7 @@ func TestUnitSol95ToolShellAndPythonPreserveOutputAndExitCode(t *testing.T) {
 				}
 				switch tool {
 				case "pwsh":
-					if command.executable != "powershell.exe" ||
+					if !strings.EqualFold(filepath.Clean(command.executable), shell) ||
 						!reflect.DeepEqual(command.args, []string{"-NoProfile", "-NonInteractive", "-Command", "Get-Date"}) {
 						t.Fatalf("shell command options = %+v", command)
 					}
@@ -179,8 +191,13 @@ func expectGeneratedArtifact(f loopFixture, sessionID, owner, relative, filename
 	f.sql.ExpectQuery("SELECT EXISTS").
 		WithArgs(relative, coreTask.ArtifactDeliveryKindUser, filename, owner, "session:"+sessionID, sessionID).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	f.record("INSERT INTO task_artifacts", id, owner, filename, mime, length, sqlmock.AnyArg(),
-		coreTask.ArtifactDeliveryKindUser, relative)
+	if owner == "session:"+sessionID {
+		f.record("INSERT INTO task_artifacts", id, owner, filename, mime, length, sqlmock.AnyArg(),
+			coreTask.ArtifactDeliveryKindUser, relative)
+	} else {
+		f.record("INSERT INTO task_artifacts", id, owner, filename, sqlmock.AnyArg(), mime, length, sqlmock.AnyArg(),
+			coreTask.ArtifactDeliveryKindUser, coreTask.ArtifactStorageArtifacts)
+	}
 	f.sql.ExpectCommit()
 	return id
 }
@@ -189,12 +206,17 @@ func assertGeneratedArtifact(t *testing.T, m *Module, result, relative, filename
 	t.Helper()
 	doc := sol30ToolResult(t, result)
 	artifact := sol30Object(t, doc["artifact"])
-	if doc["ok"] != true || artifact["id"] != id.id || artifact["path"] != "workspace/"+relative ||
+	scope, root := coreTask.ArtifactStorageWorkspace, m.sandbox.Workspace
+	if strings.Contains(relative, "/tasks/") {
+		scope, root = coreTask.ArtifactStorageArtifacts, m.sandbox.Artifacts
+		relative = filepath.ToSlash(filepath.Join(filepath.Dir(filepath.FromSlash(relative)), id.id))
+	}
+	if doc["ok"] != true || artifact["id"] != id.id || artifact["path"] != scope+"/"+relative ||
 		artifact["name"] != filename || artifact["size"] != float64(len(expected)) ||
 		artifact["previewUrl"] != "/api/artifacts/"+id.id+"/content" {
 		t.Fatalf("generated artifact result = %v", doc)
 	}
-	contents, err := os.ReadFile(filepath.Join(m.sandbox.Workspace, filepath.FromSlash(relative)))
+	contents, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
 	if err != nil || !bytes.Equal(contents, expected) {
 		t.Fatalf("published artifact contents = %v (%v)", len(contents), err)
 	}
@@ -217,15 +239,16 @@ func TestUnitSol95PDFGeneratorUsesIsolatedInputAndPublishesOutput(t *testing.T) 
 	const relative = "main/tasks/task-5/output/Review.pdf"
 	id := expectGeneratedArtifact(f, session, task, relative, name, "application/pdf", len(payload))
 	ctx := context.WithValue(t.Context(), deliveryTaskKey{}, task)
+	var browserTemp string
 	f.m.launchTool = func(ctx context.Context, options toolCommand) toolProcess {
 		return fakeToolProcess{run: func() error {
 			target := commandOption(options.args, "--print-to-pdf=")
 			input, err := url.Parse(options.args[len(options.args)-1])
 			if err != nil || target == "" || input.Scheme != "file" ||
-				filepath.Base(input.Path) != "input.html" || commandOption(options.args, "--user-data-dir=") != filepath.Join(filepath.Dir(target), "profile") ||
-				commandOption(options.env, "TMPDIR=") != filepath.Join(f.m.sandbox.Home, "tmp") {
+				filepath.Base(input.Path) != "input.html" || commandOption(options.args, "--user-data-dir=") != filepath.Join(filepath.Dir(target), "profile") {
 				t.Fatalf("renderer crossed staging boundary: args=%v, input=%v (%v)", options.args, input, err)
 			}
+			browserTemp = assertChromeTemp(t, options, filepath.Join(f.m.sandbox.Home, "tmp"))
 			doc, err := os.ReadFile(filepath.Join(filepath.Dir(target), "input.html"))
 			if err != nil || !bytes.HasPrefix(doc, []byte("<!doctype html><meta")) ||
 				!bytes.Contains(doc, []byte("default-src 'none'")) || bytes.Contains(doc, []byte("discard()")) ||
@@ -237,6 +260,22 @@ func TestUnitSol95PDFGeneratorUsesIsolatedInputAndPublishesOutput(t *testing.T) 
 	}
 	result := f.m.toolMakePDF(ctx, session, map[string]any{"filename": "Review", "html": "<!DOCTYPE html><p>Approved summary</p><script>discard()</script>"})
 	assertGeneratedArtifact(t, f.m, result, relative, name, id, payload)
+	if _, err := os.Stat(browserTemp); !os.IsNotExist(err) {
+		t.Fatalf("Chrome scratch path was retained after PDF publication: %v", err)
+	}
+}
+
+func assertChromeTemp(t *testing.T, options toolCommand, appTemp string) string {
+	t.Helper()
+	dir := commandOption(options.env, "TMPDIR=")
+	if filepath.Dir(dir) != filepath.Clean(os.TempDir()) || dir == appTemp ||
+		commandOption(options.env, "TMP=") != dir || commandOption(options.env, "TEMP=") != dir {
+		t.Fatalf("Chrome must receive an isolated system temporary directory, got %q", dir)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "browser-helper-state"), []byte("temporary native state"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func TestUnitSol95SVGOfficeGeneratorPreservesCanvasAndProvenance(t *testing.T) {
@@ -254,6 +293,7 @@ func TestUnitSol95SVGOfficeGeneratorPreservesCanvasAndProvenance(t *testing.T) {
 	const raw = `<svg xmlns="http://www.w3.org/2000/svg" width="12" viewBox="0 0 6 4"><rect width="6" height="4"/></svg>`
 	id := expectGeneratedArtifact(f, "main", "session:main", "main/output/chart.png", "chart.png", "image/png", raster.Len())
 	calls := make([]string, 0, 2)
+	var browserTemp string
 	f.m.launchTool = func(ctx context.Context, options toolCommand) toolProcess {
 		return fakeToolProcess{run: func() error {
 			if options.stdin == nil {
@@ -262,6 +302,7 @@ func TestUnitSol95SVGOfficeGeneratorPreservesCanvasAndProvenance(t *testing.T) {
 				if commandOption(options.args, "--window-size=") != "12,8" || filepath.Base(target) != "raster.png" {
 					t.Fatalf("rasterization canvas or staging path incorrect: %v", options.args)
 				}
+				browserTemp = assertChromeTemp(t, options, filepath.Join(f.m.sandbox.Home, "tmp"))
 				doc, err := os.ReadFile(filepath.Join(filepath.Dir(target), "image.html"))
 				if err != nil || !bytes.Contains(doc, []byte("img-src data:")) ||
 					!bytes.Contains(doc, []byte("data:image/svg+xml;base64,")) || bytes.Contains(doc, []byte("<svg ")) {
@@ -276,10 +317,18 @@ func TestUnitSol95SVGOfficeGeneratorPreservesCanvasAndProvenance(t *testing.T) {
 			}
 			source, ok := args["raster_input"].(string)
 			output := args["output"].(string)
-			if !ok || filepath.Dir(source) != filepath.Dir(output) || filepath.Base(source) != "raster.png" ||
+			outputDir := filepath.Dir(output)
+			if !ok || filepath.Dir(source) != outputDir || filepath.Base(source) != "raster.png" ||
 				args["kind"] != "image" || args["private_extra"] != nil ||
 				filepath.Base(options.args[0]) != "office_helper.py" {
 				t.Fatalf("helper got unchecked input: %v / %v", args, options.args)
+			}
+			if commandOption(options.env, "TMPDIR=") != outputDir || commandOption(options.env, "TMP=") != outputDir ||
+				commandOption(options.env, "TEMP=") != outputDir {
+				t.Fatalf("Python scratch path escaped the Office staging directory %q", outputDir)
+			}
+			if err := os.WriteFile(filepath.Join(outputDir, "python-helper-state"), []byte("temporary native state"), 0600); err != nil {
+				t.Fatal(err)
 			}
 			body, err := os.ReadFile(source)
 			if err != nil {
@@ -294,6 +343,9 @@ func TestUnitSol95SVGOfficeGeneratorPreservesCanvasAndProvenance(t *testing.T) {
 	}
 	result := f.m.toolMakeOffice(t.Context(), "main", "make_image", map[string]any{"filename": "chart", "svg": raw, "private_extra": "discard"})
 	assertGeneratedArtifact(t, f.m, result, "main/output/chart.png", "chart.png", id, raster.Bytes())
+	if _, err := os.Stat(browserTemp); !os.IsNotExist(err) {
+		t.Fatalf("Chrome scratch path was retained after SVG publication: %v", err)
+	}
 	if !reflect.DeepEqual(calls, []string{"raster", "helper"}) {
 		t.Fatalf("unexpected generation process sequence: %v", calls)
 	}
@@ -306,6 +358,7 @@ func TestUnitSol95GeneratorsFailBeforePublishingAndCleanupStaging(t *testing.T) 
 		{"invalid helper reply", "helper_failed"},
 		{"invalid helper parameters", "bad_arguments"},
 		{"render process error", "pdf_failed"},
+		{"browser scratch unavailable", "pdf_failed"},
 		{"SVG invalid dimensions", "svg_failed"},
 		{"SVG missing browser", "chrome_missing"},
 		{"temporary root unavailable", "io_error"},
@@ -320,11 +373,15 @@ func TestUnitSol95GeneratorsFailBeforePublishingAndCleanupStaging(t *testing.T) 
 			}
 			f.m.chromePath, f.m.pythonPath = exe, exe
 			launches := 0
+			var browserTemp string
 			f.m.launchTool = func(ctx context.Context, options toolCommand) toolProcess {
 				launches++
 				return fakeToolProcess{run: func() error {
 					switch tc.label {
 					case "helper startup", "render process error":
+						if tc.label == "render process error" {
+							browserTemp = assertChromeTemp(t, options, filepath.Join(f.m.sandbox.Home, "tmp"))
+						}
 						io.WriteString(options.stderr, "disk full "+strings.Repeat("长", 600))
 						return errors.New("simulated I/O error")
 					case "invalid helper reply":
@@ -343,6 +400,15 @@ func TestUnitSol95GeneratorsFailBeforePublishingAndCleanupStaging(t *testing.T) 
 				res = f.m.toolMakeOffice(t.Context(), "main", "bad_tool", nil)
 			case "render process error":
 				res = f.m.toolMakePDF(t.Context(), "main", map[string]any{"markdown": "# Summary"})
+			case "browser scratch unavailable":
+				unavailable := filepath.Join(t.TempDir(), "missing")
+				for _, key := range []string{"TMP", "TEMP", "TMPDIR"} {
+					t.Setenv(key, unavailable)
+				}
+				res = f.m.toolMakePDF(t.Context(), "main", map[string]any{"markdown": "# Summary"})
+				if launches != 0 || !strings.Contains(res, "创建 Chrome 临时目录失败") {
+					t.Fatalf("Chrome launched without isolated scratch storage: %d / %q", launches, res)
+				}
 			case "SVG invalid dimensions":
 				res = f.m.toolMakeOffice(t.Context(), "main", "make_image", map[string]any{"svg": `<svg xmlns="http://www.w3.org/2000/svg" width="40000"/>`})
 			case "SVG missing browser":
@@ -362,6 +428,11 @@ func TestUnitSol95GeneratorsFailBeforePublishingAndCleanupStaging(t *testing.T) 
 			if tc.label == "helper startup" || tc.label == "render process error" {
 				if launches != 1 || !strings.Contains(res, "disk full") || strings.Contains(res, strings.Repeat("长", 400)) {
 					t.Fatalf("bounded renderer diagnostic = %q (launches=%d)", res, launches)
+				}
+			}
+			if browserTemp != "" {
+				if _, err := os.Stat(browserTemp); !os.IsNotExist(err) {
+					t.Fatalf("failed Chrome render left helper files: %v", err)
 				}
 			}
 			if f.m.sandbox != nil {

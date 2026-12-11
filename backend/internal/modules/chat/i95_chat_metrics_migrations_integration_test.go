@@ -9,6 +9,7 @@ import (
 
 	"simo/internal/core/eventlog"
 	coretask "simo/internal/core/task"
+	"simo/internal/modules/tasks"
 	"simo/internal/platform/llm"
 	"simo/internal/platform/tokenmeter"
 )
@@ -137,6 +138,16 @@ func TestIntegrationI95MetricsKeepsJournalUsageAndSummariesWhenDetailStorageFail
 
 func TestIntegrationI95MetricsAndStatsRejectIncompleteDataSourcesThenRecoverExactTotals(t *testing.T) {
 	m, mux := generationSite(t)
+	worker := m.taskSvc.(*tasks.Module)
+	if err := worker.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// The reports below describe admitted tasks. Keep task execution stopped
+	// while feeding the real task service and checking each storage fault, so a
+	// task's progress messages cannot race the snapshot or schema changes.
+	if err := worker.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	first := i95ChatSession(t, mux, "main", "Forecast review")
 	second := i95ChatSession(t, mux, "main", "Risk review")
 	model := llm.NewMockWithScripts(llm.MockScript{
@@ -146,13 +157,19 @@ func TestIntegrationI95MetricsAndStatsRejectIncompleteDataSourcesThenRecoverExac
 	m.provider = model
 	t.Cleanup(m.wg.Wait)
 	messages := make(map[string]string)
+	taskIDs := make([]string, 0, 2)
 	for _, session := range []string{first, second} {
 		sent := fiveHTTP(t, mux, "POST", "/api/chat", map[string]any{"sessionId": session, "text": "Please review the evidence"}, 202)
 		messages[session] = stringArg(sent, "messageId")
 		m.wg.Wait()
-		if _, err := m.taskSvc.Create(t.Context(), coretask.NewTask{SessionID: session, Title: "Confirm source evidence"}); err != nil {
+		task, err := worker.Create(t.Context(), coretask.NewTask{SessionID: session, Title: "Confirm source evidence"})
+		if err != nil {
 			t.Fatal(err)
 		}
+		taskIDs = append(taskIDs, task.ID)
+	}
+	if err := worker.Stop(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	archived := i95ChatSession(t, mux, "main", "Previous reporting period")
 	i95ChatObjectAction(t, mux, "session.archive", map[string]any{"id": archived})
@@ -162,6 +179,13 @@ func TestIntegrationI95MetricsAndStatsRejectIncompleteDataSourcesThenRecoverExac
 	const dashboard = "/api/metrics/dashboard?range=7d&timezone=America%2FNew_York"
 	assertSnapshot := func() {
 		t.Helper()
+		for _, id := range taskIDs {
+			task, err := worker.Get(t.Context(), id)
+			if err != nil || task.Status != coretask.StatusQueued || task.Attempt != 1 ||
+				task.StartedAt != 0 || task.ReportMessageID != "" || task.EndMessageID != "" {
+				t.Fatalf("metrics fixture task is no longer an admitted task awaiting dispatch: %+v, err=%v", task, err)
+			}
+		}
 		metrics := fiveHTTP(t, mux, "GET", dashboard, nil, 200)
 		totals := sol30Object(t, metrics["totals"])
 		if metrics["timezone"] != "America/New_York" || totals["messages"] != float64(4) || totals["totalTokens"] != float64(24) || totals["reasoningTokens"] != float64(2) {
@@ -486,7 +510,7 @@ func TestIntegrationI95ChatRuntimeUpgradeDoesNotApplyAnExpiryToLegacyPendingAppr
 		t.Fatalf("new approval did not receive an expiry: %d (%v)", newDeadline, err)
 	}
 	m.runtimeCfg.FakeNowMs = newDeadline
-	m.expireApprovals()
+	m.expireApprovals(t.Context())
 	for id, status := range map[string]string{"legacy-pending": "pending", newID: "expired"} {
 		state := sol30Object(t, fiveHTTP(t, mux, "GET", approvals+"/"+id, nil, 200)["approval"])
 		if state["status"] != status {

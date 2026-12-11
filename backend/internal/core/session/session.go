@@ -3,6 +3,7 @@ package session
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 )
 
@@ -42,6 +43,22 @@ type DraftService interface {
 	CreateDraft(ctx context.Context, parentID, title string) (Session, error)
 	MaterializeDraft(ctx context.Context, id string) (Session, bool, error)
 	IsDraft(ctx context.Context, id string) bool
+}
+
+// ChildCreation describes a child session whose owner is known before it is
+// exposed. OwnerAgentID accepts the same built-in and team-scoped identities as
+// the normal session owner operation.
+type ChildCreation struct {
+	Title        string
+	OwnerAgentID string
+}
+
+// AtomicChildCreator creates child sessions/specs and the caller's related
+// records in one store transaction. The caller must defer external events and
+// projections until the method returns successfully.
+type AtomicChildCreator interface {
+	CreateChildrenWith(ctx context.Context, parentID string, children []ChildCreation,
+		write func(*sql.Tx, []Session) error) ([]Session, error)
 }
 
 // UnreadSource 提供会话级未读投影（chat 实现，sessions 列表/树读取）。

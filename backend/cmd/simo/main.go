@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -37,6 +38,7 @@ import (
 	"simo/internal/platform/llm"
 	platformlog "simo/internal/platform/log"
 	"simo/internal/platform/sqlite"
+	platformsystem "simo/internal/platform/system"
 	"simo/internal/platform/tokenmeter"
 	"simo/internal/platform/workspace"
 	"simo/internal/webui"
@@ -62,7 +64,7 @@ func main() {
 	}
 	switch args[0] {
 	case "version":
-		fmt.Println("simo m1")
+		fmt.Println("simo " + platformsystem.Version)
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -96,6 +98,7 @@ serve flags（优先级：flag > env > config.local.json > 默认值）:
 type app struct {
 	cfg      config.Config
 	db       *sqlite.DB
+	events   *eventlog.Logger
 	registry *module.Registry
 	handler  http.Handler
 	logger   *slog.Logger
@@ -132,10 +135,23 @@ func providerForConfig(cfg config.Config) (llm.Provider, error) {
 
 // buildAppWithProvider 允许测试注入脚本化 mock provider（生产走 buildApp）。
 func buildAppWithProvider(ctx context.Context, cfg config.Config, logger *slog.Logger, provider llm.Provider) (*app, error) {
-	return buildAppWithDatabaseOpener(ctx, cfg, logger, provider, sqlite.Open)
+	recovery := platformsystem.NewRecovery(cfg)
+	a, err := buildAppWithDatabaseOpener(ctx, cfg, logger, provider, func(path string) (*sqlite.DB, error) {
+		return sqlite.OpenWithMaintenance(path, func(locked string) error { return recovery.Prepare(ctx, locked) }, recovery.RollbackUncommitted)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := recovery.Commit(); err != nil {
+		return nil, errors.Join(err, a.Close())
+	}
+	if err := recovery.Record(ctx, eventlog.New(store.New(a.db))); err != nil {
+		logger.Warn("写入恢复审计失败", "err", err)
+	}
+	return a, nil
 }
 
-func buildAppWithDatabaseOpener(ctx context.Context, cfg config.Config, logger *slog.Logger, provider llm.Provider, open func(string) (*sqlite.DB, error)) (*app, error) {
+func buildAppWithDatabaseOpener(ctx context.Context, cfg config.Config, logger *slog.Logger, provider llm.Provider, open func(string) (*sqlite.DB, error)) (_ *app, startupErr error) {
 	db, err := open(cfg.DBPath)
 	if err != nil {
 		return nil, err
@@ -143,10 +159,14 @@ func buildAppWithDatabaseOpener(ctx context.Context, cfg config.Config, logger *
 	ok := false
 	defer func() {
 		if !ok {
-			_ = db.Close()
+			if closeErr := db.Close(); closeErr != nil {
+				startupErr = errors.Join(startupErr, closeErr)
+			}
 		}
 	}()
 
+	runtimeLogs := platformsystem.NewRuntimeLogs(cfg.LLM.APIKey, cfg.AccessToken)
+	logger = runtimeLogs.Attach(logger)
 	st := store.New(db)
 	events := eventlog.New(st)
 	if err := db.Migrate(ctx, "core/eventlog", eventlog.Migrations()); err != nil {
@@ -215,6 +235,7 @@ func buildAppWithDatabaseOpener(ctx context.Context, cfg config.Config, logger *
 	}
 	// M10.1：只有真实模型模式用 LLM 执行器；mock 评测继续走确定性 Mock 执行器。
 	if cfg.ModelMode == config.ModelReal && tasksMod != nil {
+		tasksMod.StartDelay = 0
 		tasksMod.SetExecutor(chatMod)
 	}
 	known := map[string]bool{"sessions": true, "chat": true, "tasks": true, "memory": true}
@@ -266,6 +287,9 @@ func buildAppWithDatabaseOpener(ctx context.Context, cfg config.Config, logger *
 
 	mux := http.NewServeMux()
 	registry.RegisterRoutes(mux)
+	system := platformsystem.New(cfg, db, events)
+	system.SetRuntimeLogs(runtimeLogs)
+	system.Register(mux)
 
 	dist, err := fs.Sub(webui.Dist, "dist")
 	if err != nil {
@@ -291,7 +315,7 @@ func buildAppWithDatabaseOpener(ctx context.Context, cfg config.Config, logger *
 	}, healthFn)
 
 	ok = true
-	return &app{cfg: cfg, db: db, registry: registry, handler: handler, logger: logger, sandbox: sandbox}, nil
+	return &app{cfg: cfg, db: db, events: events, registry: registry, handler: handler, logger: logger, sandbox: sandbox}, nil
 }
 
 func (a *app) Stop(ctx context.Context) error {
@@ -358,6 +382,9 @@ func serveWithRuntime(args []string, logger *slog.Logger, runtime serveRuntime) 
 		return 1
 	}
 	defer func() { _ = app.Close() }()
+	if app.logger != nil {
+		logger = app.logger
+	}
 
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	defer cancelRun()
@@ -380,7 +407,8 @@ func serveWithRuntime(args []string, logger *slog.Logger, runtime serveRuntime) 
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           app.handler,
+		Handler:           httpserver.ProtectOperator(app.handler, cfg.AccessToken),
+		BaseContext:       func(net.Listener) context.Context { return runCtx },
 		ReadHeaderTimeout: 5 * time.Second,
 		// 不设 Read/WriteTimeout：/api/ws 是长连接；普通 HTTP 由 handler 的
 		// RequestTimeout + 请求体上限约束，避免误杀 WebSocket。
@@ -400,6 +428,7 @@ func serveWithRuntime(args []string, logger *slog.Logger, runtime serveRuntime) 
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("HTTP 服务异常", "err", err)
+			cancelRun()
 			_ = app.Stop(context.Background())
 			return 1
 		}
@@ -409,15 +438,21 @@ func serveWithRuntime(args []string, logger *slog.Logger, runtime serveRuntime) 
 
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelShutdown()
-	if err := runtime.shutdown(srv, shutdownCtx); err != nil {
-		logger.Warn("HTTP 关闭时出错", "err", err)
+	shutdownErr := runtime.shutdown(srv, shutdownCtx)
+	cancelRun()
+	if shutdownErr != nil {
+		logger.Warn("HTTP 关闭时出错", "err", shutdownErr)
+		if closeErr := srv.Close(); closeErr != nil {
+			logger.Warn("强制关闭 HTTP 连接失败", "err", closeErr)
+		}
 	}
 	if err := app.Stop(shutdownCtx); err != nil {
 		logger.Warn("模块关闭时出错", "err", err)
 	}
-	if err := app.Close(); err != nil {
-		logger.Warn("资源关闭时出错", "err", err)
+	closeErr := app.Close()
+	if closeErr != nil {
+		logger.Warn("资源关闭时出错", "err", closeErr)
 	}
-	logger.Info("已退出", "lockReleased", true)
+	logger.Info("已退出", "lockReleased", closeErr == nil)
 	return 0
 }

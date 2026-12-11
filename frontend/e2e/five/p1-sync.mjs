@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 const composer = tab => tab.getByRole('textbox', { name: '消息输入框' })
 const mode = tab => tab.getByRole('button', { name: /^切换发送方式/ })
@@ -53,6 +55,28 @@ async function setMode(tab, useShift) {
 export async function run({ page, context, baseURL, check, snapshot }) {
   const stamp = Date.now().toString(36)
   const marker = label => label + ' ' + stamp
+  const installUnreadClock = () => {
+    const frames = new Map()
+    window.unreadAcceptance = { frames }
+    const NativeWebSocket = window.WebSocket
+    window.WebSocket = class extends NativeWebSocket {
+      constructor(...args) {
+        super(...args)
+        this.addEventListener('message', event => {
+          let frame
+          try { frame = JSON.parse(event.data) } catch { return }
+          const id = frame.data?.sessionId
+          if (frame.type === 'session_unread' && typeof id === 'string' && !frames.has(id)) {
+            frames.set(id, { frame, at: performance.now() })
+          }
+        })
+      }
+    }
+  }
+  // New session switches open a real socket on this page. Track browser events
+  // in the DOM clock too, including after any ordinary reload in this suite.
+  await page.addInitScript(installUnreadClock)
+  await page.evaluate(installUnreadClock)
   const first = await newSession(page, marker('午后问候'))
   const second = await newSession(page, marker('傍晚问候'))
   const peer = await context.newPage()
@@ -65,7 +89,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
   peer.setDefaultTimeout(5000)
   other.setDefaultTimeout(5000)
 
-  async function unreadCycle(label, crossTab) {
+  async function unreadCycle(label) {
     // A separate source session starts the work. Neither the sender nor either observing tab has visited B.
     // Watching a reply finish after leaving B is insufficient: its assistant row may already be read.
     await select(other, second)
@@ -88,14 +112,14 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     assert.equal(added.length, 1)
     const background = added[0]
     await unread(page, background).waitFor({ timeout: 5000 })
+    assert.equal(await unread(page,background).count(),1)
     for (const tab of [page, peer]) assert.equal(await active(tab, first).count(), 1)
     assert.equal(await active(other, second).count(), 1)
     assert.equal(await unread(page, first).count(), 0, 'The unrelated foreground session should stay read')
     await snapshot('后台工作会话出现未读-' + label)
-    const reader = crossTab ? peer : page
-    await row(reader, background).waitFor()
+    await row(peer, background).waitFor()
     const at = Date.now()
-    await select(reader, background)
+    await select(peer, background)
     await active(page, background).waitFor({ timeout: 500 })
     await unread(page, background).waitFor({ state: 'hidden', timeout: 500 })
     const readMs = Date.now() - at
@@ -106,6 +130,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     await page.reload()
     await row(page, background).waitFor()
     assert.equal(await unread(page, background).count(), 0, 'The new child should remain read after reload')
+    await snapshot('刷新后未读点仍已清除-'+label)
     return { message: label, foreground: first, source: second, background, readMs, observed }
   }
 
@@ -165,26 +190,87 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       return { entered: 'newline', pressedAfterReload: await mode(page).getAttribute('aria-pressed') }
     } })
 
-    await check({ id: 'AC-SYNC-003-02', title: '另一标签修改发送方式后，本页偏好同步、未发草稿保留', scope: 'partial', run: async () => {
+    await check({ id: 'AC-SYNC-003-02', title: '真实双标签只广播一次发送偏好，通道不可用时仍同步、持久且保留草稿', scope: 'full', run: async () => {
       await select(page, first)
       await active(peer, first).waitFor()
       const draft = marker('留在本页的草稿')
       await composer(page).fill(draft)
       const pressed = await mode(page).getAttribute('aria-pressed')
       await peer.locator('.composer button[aria-pressed="' + pressed + '"]').waitFor()
+      await peer.evaluate(()=>{
+        const send=BroadcastChannel.prototype.postMessage
+        window.qaPreferencesBroadcast=[]
+        BroadcastChannel.prototype.postMessage=function update(payload) {
+          if(this.name==='simo.composer.sendMode.v1') window.qaPreferencesBroadcast.push({payload,at:Date.now()})
+          return send.call(this,payload)
+        }
+      })
       await setMode(peer, pressed !== 'true')
       await page.locator('.composer button[aria-pressed="' + (pressed === 'true' ? 'false' : 'true') + '"]').waitFor({ timeout: 500 })
       assert.equal(await composer(page).inputValue(), draft)
+      const arrived=Date.now()
+      const broadcast=await peer.evaluate(()=>window.qaPreferencesBroadcast)
+      assert.equal(broadcast.length,1)
+      assert.equal(broadcast[0].payload,pressed==='true'?'enter':'shift-enter')
+      const deliveryMs=arrived-broadcast[0].at
+      assert(deliveryMs>=0 && deliveryMs<=500)
       await snapshot('发送偏好同步且草稿仍在')
       await composer(page).fill('')
-      return { draft, mode: await mode(page).getAttribute('aria-pressed') }
+      const fallback=await context.browser().newContext({locale:'zh-CN',viewport:{width:1600,height:1000}})
+      const errors=[]
+      try {
+        await fallback.addInitScript(()=>{
+          window.qaBlockedChannelAttempts=0
+          window.BroadcastChannel=new Proxy(window.BroadcastChannel,{
+            construct(target,args,newTarget){
+              if(args[0]==='simo.composer.sendMode.v1') {
+                window.qaBlockedChannelAttempts++
+                throw new Error('isolated preference channel unavailable')
+              }
+              return Reflect.construct(target,args,newTarget)
+            }
+          })
+        })
+        const fallbackA=await fallback.newPage()
+        const fallbackB=await fallback.newPage()
+        for(const tab of [fallbackA,fallbackB]) {
+          tab.on('pageerror',error=>errors.push(error.message))
+          await tab.goto(baseURL)
+          await tab.locator('.composer button[aria-pressed="false"]').waitFor()
+        }
+        await setMode(fallbackA,true)
+        await fallbackB.locator('.composer button[aria-pressed="true"]').waitFor({timeout:500})
+        const unavailable=await fallbackA.evaluate(()=>({failed:window.qaBlockedChannelAttempts,stored:localStorage.getItem('simo.composer.sendMode')}))
+        assert(unavailable.failed>=2)
+        assert.equal(unavailable.stored,'shift-enter')
+        await fallbackB.reload()
+        await fallbackB.locator('.composer button[aria-pressed="true"]').waitFor()
+        assert.deepEqual(errors,[])
+        await snapshot('偏好通道不可用时由真实存储事件同步且刷新保留',fallbackB)
+        return {draft, broadcastCount:broadcast.length, deliveryMs, fallback:unavailable, uncaughtErrors:errors.length}
+      } finally { await fallback.close() }
     } })
 
-    await check({ id: 'AC-CONV-006-01', title: '两种偏好分别验证 Enter、Shift/Ctrl/Command+Enter 的实际发送或换行', scope: 'partial', run: async () => {
+    await check({ id: 'AC-CONV-006-01', title: '两种发送偏好的八组按键、请求数和刷新持久化', scope: 'full', run: async () => {
       await select(page, first)
+      await page.evaluate(() => {
+        const probe=[]
+        Object.defineProperty(window,'composerKeyRequests',{value:probe,configurable:true})
+        document.addEventListener('keydown',event=>{
+          if (event.key==='Enter' && event.target?.closest('.composer')) probe.push({kind:'key',ms:performance.now()})
+        },true)
+        const fetch=window.fetch
+        window.fetch=(resource,init)=>{
+          const url=new URL(resource instanceof Request ? resource.url : resource,location.href)
+          if(url.pathname==='/api/chat' && (init?.method || resource?.method)==='POST') probe.push({kind:'request',ms:performance.now()})
+          return fetch.call(window,resource,init)
+        }
+      })
       const outcomes = []
       for (const shiftMode of [false, true]) {
         await setMode(page, shiftMode)
+        assert.equal(await mode(page).getAttribute('aria-pressed'),String(shiftMode))
+        assert.equal(await page.evaluate(()=>localStorage.getItem('simo.composer.sendMode')),shiftMode?'shift-enter':'enter')
         for (const key of ['Enter', 'Shift+Enter', 'Control+Enter', 'Meta+Enter']) {
           const text = marker((shiftMode ? '乙' : '甲') + '方问候 ' + key)
           const sends = key === (shiftMode ? 'Shift+Enter' : 'Enter') || ['Control+Enter', 'Meta+Enter'].includes(key)
@@ -201,8 +287,23 @@ export async function run({ page, context, baseURL, check, snapshot }) {
           outcomes.push({ shiftMode, key, sends })
         }
       }
-      await snapshot('两种偏好的快捷键')
-      return { outcomes }
+      const events=await page.evaluate(()=>window.composerKeyRequests)
+      const keyEvents=events.flatMap((event,index)=>event.kind==='key'?[index]:[])
+      assert.equal(keyEvents.length,outcomes.length)
+      for (const [index,outcome] of outcomes.entries()) {
+        const start=keyEvents[index]
+        const requests=events.slice(start+1,keyEvents[index+1]).filter(event=>event.kind==='request')
+        assert.equal(requests.length,outcome.sends?1:0,outcome.key)
+        if (requests.length) {
+          outcome.requestMs=requests[0].ms-events[start].ms
+          assert(outcome.requestMs<=100,outcome.key+' did not dispatch within 100 ms')
+        }
+      }
+      await page.reload()
+      await page.locator('.composer button[aria-pressed="true"]').waitFor()
+      assert.equal(await page.evaluate(()=>localStorage.getItem('simo.composer.sendMode')),'shift-enter')
+      await snapshot('两种快捷键验证后刷新保持发送偏好')
+      return { outcomes, storedAfterReload:'shift-enter' }
     } })
 
     await check({ id: 'AC-CONV-006-02', title: '中文组合输入时 Enter 不发消息，离线发送保留原文、联网可重发', scope: 'partial', run: async () => {
@@ -249,6 +350,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       await page.getByRole('button', { name: '停止', exact: true }).waitFor({ state: 'hidden' })
       assert.equal(await composer(page).inputValue(), '')
       await composer(page).fill(marker('可以继续输入'))
+      await page.getByRole('button', { name: '发送', exact: true }).and(page.locator('button:enabled')).waitFor()
       assert(await page.getByRole('button', { name: '发送', exact: true }).isEnabled())
       await snapshot('停止后可继续输入')
       await composer(page).fill('')
@@ -278,9 +380,164 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       return { recoveredMessage: gap, copies: await userMessage(page, gap).count() }
     } })
 
-    await check({ id: 'AC-SYNC-004-01', title: '后台会话收到消息后显示未读，点进后清除，刷新仍为已读', scope: 'partial', run: () => unreadCycle(marker('后台未读消息一'), false) })
-    await check({ id: 'AC-SYNC-004-02', title: '另一标签阅读后，本页未读点同步清除，刷新仍清除', scope: 'partial', run: () => unreadCycle(marker('后台未读消息二'), true) })
-    await check({ id: 'AC-SYNC-004-03', title: '所有浏览器停留在别处，后台工作子会话有新消息，进入后可观察读游标变化', scope: 'partial', run: () => unreadCycle(marker('后台未读消息三'), false) })
+    await check({ id: 'AC-SYNC-004-01', title: '后台会话的实际 WebSocket 帧触发未读，进入后清除且刷新仍已读', scope: 'full', run: async()=>{
+      for (const tab of [page,peer,other]) await select(tab,first)
+      await unread(page,second).waitFor({state:'hidden'})
+      await page.evaluate(id=>{
+        const observation=window.unreadAcceptance
+        observation.frames.delete(id)
+        observation.markedAt=undefined
+        const watch=new MutationObserver(()=>{
+          if (document.querySelector('.session-row[data-session-id="'+id+'"] .session-unread')) {
+            observation.markedAt=performance.now()
+            watch.disconnect()
+          }
+        })
+        watch.observe(document.body,{childList:true,subtree:true,attributes:true})
+      },second)
+      // A legitimate chat request leaves every visible participant in the foreground session.
+      const response=await page.request.post(baseURL+'/api/chat',{data:{sessionId:second,text:marker('后台会话收到问候')}})
+      assert(response.ok())
+      await unread(page,second).waitFor({timeout:5000})
+      assert.equal(await unread(page,second).count(),1)
+      assert.equal(await unread(page,first).count(),0)
+      const timeline=await page.evaluate(id=>{
+        const observation=window.unreadAcceptance
+        return { frame:observation.frames.get(id),markedAt:observation.markedAt }
+      },second)
+      assert(Number.isFinite(timeline.markedAt)&&Number.isFinite(timeline.frame?.at),'Recorded unread marker and its live WebSocket frame must both exist')
+      const markedMs=timeline.markedAt-timeline.frame.at
+      assert(markedMs>=0&&markedMs<=500,'Unread marker appeared '+markedMs+' ms after the live frame')
+      await snapshot('后台会话实际收到未读帧')
+      const start=Date.now()
+      await select(page,second)
+      await unread(page,second).waitFor({state:'hidden',timeout:500})
+      const clearMs=Date.now()-start
+      assert(clearMs<=500)
+      await page.reload()
+      await row(page,second).waitFor()
+      assert.equal(await unread(page,second).count(),0)
+      await snapshot('进入和刷新均保持同一会话已读')
+      return {second,first,markedMs,clearMs,timeline}
+    } })
+    await check({ id: 'AC-SYNC-004-02', title: '另一标签阅读后，本页未读点同步清除，刷新仍清除', scope: 'partial', run: () => unreadCycle(marker('后台未读消息二')) })
+    await check({ id: 'AC-SYNC-004-03', title: '进入后台会话标读同一条持久消息，刷新保持已读并显示随后到达的新消息', scope: 'full', run: async () => {
+      const background = await newSession(page, marker('你好，准备未读游标验收。'))
+      for (const tab of [page,peer,other]) await select(tab,first)
+      await row(page,background).waitFor()
+      assert.equal(await unread(page,background).count(),0)
+
+      async function visibleReply(text) {
+        const response=await page.request.post(baseURL+'/api/chat',{data:{sessionId:background,text}})
+        assert.equal(response.status(),202)
+        const {messageId}=await response.json()
+        assert(messageId,'The real chat request should return a durable user message ID')
+        const deadline=Date.now()+30000
+        while(Date.now()<deadline) {
+          const result=await page.request.get(baseURL+'/api/messages',{params:{sessionId:background,limit:50},timeout:Math.max(1,deadline-Date.now())})
+          assert.equal(result.status(),200)
+          const {messages}=await result.json()
+          const sent=messages.find(message=>message.id===messageId)
+          const agent=sent && messages.find(message=>message.role==='agent' && message.status==='done' &&
+            message.sessionId===background && message.sequence>sent.sequence && message.text.trim())
+          if(agent) return {userId:messageId,id:agent.id,at:agent.at}
+          await new Promise(resolve=>setTimeout(resolve,Math.min(100,Math.max(0,deadline-Date.now()))))
+        }
+        throw new Error('The real background reply must finish under the exact session and after its accepted user message: '+messageId)
+      }
+
+      function readState(target) {
+        const database=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+        try {
+          const message=database.prepare('SELECT id,at,rowid AS position FROM messages WHERE session_id=? AND id=? AND role=? AND internal=0').get(background,target.id,'agent')
+          const cursor=database.prepare(`SELECT last_read_message_id AS id,last_read_at AS at,updated_at AS committedAt,
+            (SELECT rowid FROM messages WHERE id=last_read_message_id) AS position FROM session_read_cursors WHERE session_id=?`).get(background)
+          assert.equal(message?.at,target.at,'The exact public history message must match its persisted creation time')
+          return {message,cursor}
+        } finally { database.close() }
+      }
+      async function treeUnread() {
+        const response=await page.request.get(baseURL+'/api/sessions/tree')
+        assert.equal(response.status(),200)
+        const {sessions}=await response.json()
+        const exact=sessions.find(session=>session.id===background)
+        assert(exact,'The real session tree should include the exact session')
+        return {hasUnread:exact.hasUnread===true,observedAt:Date.now()}
+      }
+      const covers=(cursor,message)=>Boolean(cursor?.id) &&
+        (cursor.at>message.at || (cursor.at===message.at && cursor.position>=message.position))
+      const target=await visibleReply(marker('你好，请给后台会话留一句已读验收用的问候。'))
+      await unread(page,background).waitFor({timeout:5000})
+      assert.equal(await unread(page,background).count(),1)
+      assert.equal(await active(page,first).count(),1)
+      const before={...readState(target),tree:await treeUnread()}
+      assert.equal(before.tree.hasUnread,true)
+      assert(!covers(before.cursor,before.message),'The durable cursor must still precede the exact unread target')
+      await snapshot('读游标验收：进入前的真实未读点')
+
+      const readResponse=page.waitForResponse(response=>response.request().method()==='POST' &&
+        new URL(response.url()).pathname==='/api/sessions/'+background+'/read',{timeout:5000})
+      await page.evaluate(id=>{
+        const target=document.querySelector('.session-row[data-session-id="'+id+'"]')
+        const dots=()=>target.parentElement.querySelectorAll('.session-row[data-session-id="'+id+'"] .session-unread').length
+        const trace={clickedAt:null,marks:[]}
+        window.cursorAcceptance=trace
+        const observer=new MutationObserver(()=>{
+          const value=dots()
+          if(trace.clickedAt!==null && trace.marks.at(-1)?.dots!==value) trace.marks.push({at:Date.now(),dots:value})
+        })
+        document.addEventListener('click',function onRead(event){
+          if(!event.isTrusted || event.target.closest('.session-row')?.dataset.sessionId!==id) return
+          document.removeEventListener('click',onRead,true)
+          trace.clickedAt=Date.now()
+          trace.marks.push({at:trace.clickedAt,dots:dots()})
+          setTimeout(()=>observer.disconnect(),500)
+        },true)
+        observer.observe(document.body,{childList:true,subtree:true,attributes:true})
+      },background)
+      const [response]=await Promise.all([readResponse,select(page,background)])
+      const readResponseAt=Date.now()
+      assert.equal(response.status(),200)
+      const receipt=await response.json()
+      assert.deepEqual({ok:receipt.ok,sessionId:receipt.sessionId,hasUnread:receipt.hasUnread},{ok:true,sessionId:background,hasUnread:false})
+      if(receipt.position) assert.deepEqual(receipt.position,{at:before.message.at,order:before.message.position})
+      await page.waitForFunction(()=>window.cursorAcceptance.clickedAt!==null && Date.now()>=window.cursorAcceptance.clickedAt+500)
+      const readWindow=await page.evaluate(()=>{
+        const {clickedAt,marks}=window.cursorAcceptance
+        return {clickedAt,marks,sampledAt:Date.now(),dotsAtDeadline:marks.filter(mark=>mark.at<=clickedAt+500).at(-1)?.dots}
+      })
+      assert.equal(readWindow.marks[0]?.dots,1,'There must be one marker at the trusted activation')
+      assert.equal(readWindow.dotsAtDeadline,0,'There must be zero markers 500 ms after the trusted activation')
+      const clearMs=readWindow.marks.find(mark=>mark.dots===0).at-readWindow.clickedAt
+      assert(clearMs>=0 && clearMs<=500)
+      const after={...readState(target),tree:await treeUnread()}
+      assert.equal(after.tree.hasUnread,false)
+      assert(covers(after.cursor,after.message),'The durable cursor must cover the same message identified before clicking')
+      assert.equal(after.cursor.id,target.id,'A completed single reply is the last visible message at the first explicit read')
+      await page.locator('.conversation-scroll .from-agent[data-message-id="'+target.id+'"]').waitFor()
+      assert.equal(await unread(page,background).count(),0)
+      await page.reload()
+      await row(page,background).waitFor()
+      assert.equal(await unread(page,background).count(),0)
+      const reloaded={...readState(target),tree:await treeUnread()}
+      assert.equal(reloaded.tree.hasUnread,false)
+      assert.equal(reloaded.cursor.id,target.id)
+      assert.equal(reloaded.cursor.at,target.at)
+      await snapshot('同一回复标读后刷新仍为零个未读点')
+
+      for (const tab of [page,peer,other]) await select(tab,first)
+      const later=await visibleReply(marker('你好，这是已读后另外到达的一句问候。'))
+      assert.notEqual(later.id,target.id)
+      const newUnread={...readState(later),tree:await treeUnread()}
+      assert.equal(newUnread.tree.hasUnread,true)
+      assert.equal(newUnread.cursor.id,target.id)
+      assert(!covers(newUnread.cursor,newUnread.message),'A distinct newer message must remain beyond the existing read cursor')
+      await unread(page,background).waitFor({timeout:5000})
+      assert.equal(await unread(page,background).count(),1)
+      await snapshot('同一会话收到独立新消息，保留一个未读点')
+      return {background,target,before,after,reloaded,later,newUnread,clearMs,readWindow,
+        readRequestAt:response.request().timing().startTime,readResponseAt,readStatus:response.status(),readPosition:receipt.position}
+    } })
 
     await check({ id: 'AC-CONV-007-01', title: '从实际派生的会话加载上级历史，另一标签同步显示同一条来源消息且没有重复', scope: 'partial', run: async () => {
       await select(page, first)

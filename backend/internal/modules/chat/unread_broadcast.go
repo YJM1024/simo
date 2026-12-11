@@ -2,7 +2,9 @@ package chat
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -21,9 +23,10 @@ const (
 	unreadBroadcastWindow = 200 * time.Millisecond
 )
 
-// sessionUnreadEvent 是 session_unread 帧载荷；前端只按 sessionId 点亮红点。
+// A hint identifies the committed message that was unread at lookup time.
 type sessionUnreadEvent struct {
-	SessionID string `json:"sessionId"`
+	SessionID string          `json:"sessionId"`
+	Position  messagePosition `json:"position"`
 }
 
 // unreadHub 持有本进程内所有已连接 WS 客户端的发送通道，与"是否订阅某会话"无关。
@@ -67,7 +70,7 @@ func (h *unreadHub) unregister(id int) {
 
 // broadcast 向所有连接非阻塞投递 session_unread；同一会话窗口内的重复帧被丢弃。
 // 返回是否真的广播（false 表示被去抖窗口合并）。
-func (h *unreadHub) broadcast(sessionID string) bool {
+func (h *unreadHub) broadcast(sessionID string, position messagePosition) bool {
 	if sessionID == "" {
 		return false
 	}
@@ -84,7 +87,7 @@ func (h *unreadHub) broadcast(sessionID string) bool {
 		}
 	}
 	h.lastSent[sessionID] = now
-	env := wsEnvelope{Type: wsFrameSessionUnread, Data: sessionUnreadEvent{SessionID: sessionID}}
+	env := wsEnvelope{Type: wsFrameSessionUnread, Data: sessionUnreadEvent{SessionID: sessionID, Position: position}}
 	for _, out := range h.subs {
 		select {
 		case out <- env:
@@ -125,23 +128,25 @@ func (m *Module) consumeUnreadEvents(ch <-chan eventlog.Event) {
 		if msg.Internal || (msg.Role != "" && msg.Role != RoleAgent) {
 			continue
 		}
-		unread, err := m.sessionMessageUnread(context.Background(), msg.SessionID, msg.ID)
+		position, err := m.unreadMessagePosition(context.Background(), msg.SessionID, msg.ID)
 		if err != nil {
 			m.log.Warn("判定会话未读失败", "err", err, "sessionId", msg.SessionID)
 			continue
 		}
-		if unread {
-			m.unread.broadcast(msg.SessionID)
+		if position != nil {
+			m.unread.broadcast(msg.SessionID, *position)
 		}
 	}
 }
 
 // 按消息主键检查归属、可见性和位置，包含同毫秒的后续消息。
-func (m *Module) sessionMessageUnread(ctx context.Context, sessionID, messageID string) (bool, error) {
-	var unread bool
-	err := m.store.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM messages m WHERE m.id = ? AND m.session_id = ?
-		  AND m.role = ? AND m.internal = 0 AND `+unreadMessagePredicate+`
-	)`, messageID, sessionID, RoleAgent).Scan(&unread)
-	return unread, err
+func (m *Module) unreadMessagePosition(ctx context.Context, sessionID, messageID string) (*messagePosition, error) {
+	var position messagePosition
+	err := m.store.QueryRow(ctx, `SELECT m.at, m.rowid FROM messages m WHERE m.id = ? AND m.session_id = ?
+		  AND m.role = ? AND m.internal = 0 AND `+unreadMessagePredicate,
+		messageID, sessionID, RoleAgent).Scan(&position.At, &position.Order)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &position, err
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	coresession "simo/internal/core/session"
+	coretask "simo/internal/core/task"
 	"simo/internal/platform/httpserver"
 	"simo/internal/platform/workspace"
 )
@@ -77,13 +78,19 @@ func (m *Module) listSessionFiles(ctx context.Context, sessionID, kind string) (
 			}
 			var sourcePath string
 			switch storageScope {
-			case "workspace":
+			case coretask.ArtifactStorageWorkspace:
 				area, _, err := workspace.ArtifactArea(workspaceRel, sessionID, taskID)
 				if err != nil || area != "output" {
 					continue
 				}
 				sourcePath = "workspace/" + filepathToSlash(workspaceRel)
-			case "", "legacy_artifacts":
+			case coretask.ArtifactStorageArtifacts:
+				area, taskScoped, err := workspace.ArtifactArea(relPath, sessionID, taskID)
+				if err != nil || !taskScoped || area != "output" {
+					continue
+				}
+				sourcePath = "artifacts/" + filepathToSlash(relPath)
+			case "", coretask.ArtifactStorageLegacy:
 				if !workspace.ValidArtifactPath(filepathToSlash(relPath)) {
 					continue
 				}
