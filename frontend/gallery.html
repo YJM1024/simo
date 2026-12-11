@@ -1,651 +1,416 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="gallery-doc">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>司墨 · 组件画廊</title>
+<link rel="stylesheet" href="prototype/tokens.css?v=m71">
+<link rel="stylesheet" href="prototype/components.css?v=m71">
 <style>
-:root {
-  --paper: #FAF9F6;
-  --surface: #FFFFFF;
-  --surface-2: #F4F3EF;
-  --line: #E6E4DE;
-  --ink: #16171B;
-  --ink-2: #3A3C43;
-  --muted: #686B73;
-  --faint: #9A9CA4;
-  --accent: #3D3DE0;
-  --accent-soft: #EEEEFC;
-  --font-11: 11px;
-  --font-12: 12px;
-  --font-13: 13px;
-  --font-14: 14px;
-  --font-20: 20px;
-  --sans: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --mono: Consolas, "SF Mono", monospace;
-  --nav-w: 236px;
-}
-
 * { box-sizing: border-box; }
-
-html {
-  scroll-behavior: smooth;
-  scroll-padding-top: 20px;
-}
-
-body {
-  margin: 0;
-  background: var(--paper);
-  color: var(--ink);
-  font: var(--font-13)/1.75 var(--sans);
-}
-
-code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--surface-2);
-  color: var(--ink-2);
-  font: var(--font-11)/1.5 var(--mono);
-  overflow-wrap: anywhere;
-}
-
-.nav {
-  position: fixed;
-  inset: 0 auto 0 0;
-  width: var(--nav-w);
-  padding: 22px 14px 40px 18px;
-  overflow-y: auto;
-  background: var(--surface);
-  border-right: 1px solid var(--line);
-}
-
-.nav-title { margin: 0; font-size: var(--font-14); font-weight: 600; }
-.nav-count { margin: 2px 0 18px; font: var(--font-11)/1.6 var(--mono); color: var(--faint); }
-.nav-group { margin-bottom: 16px; }
-.nav-label {
-  display: block;
-  margin: 0 0 4px;
-  padding-left: 8px;
-  color: var(--faint);
-  font: 600 var(--font-11)/1.6 var(--mono);
-  letter-spacing: .08em;
-}
-
-.nav a {
-  display: flex;
-  gap: 8px;
-  padding: 4px 8px;
-  border-radius: 4px;
-  color: var(--ink-2);
-  font-size: var(--font-12);
-  line-height: 1.6;
-  text-decoration: none;
-}
-.nav a:hover { background: var(--surface-2); color: var(--ink); }
-.nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-.nav .no { flex: none; width: 18px; color: var(--faint); font: 500 var(--font-11)/1.6 var(--mono); }
-.nav a.active .no { color: var(--accent); }
-.nav .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nav-note { margin: 18px 8px 0; font-size: var(--font-11); line-height: 1.7; color: var(--muted); }
-
-.top { margin-left: var(--nav-w); background: var(--surface); border-bottom: 1px solid var(--line); }
-.top-inner { max-width: 880px; margin: 0 auto; padding: 26px 40px 22px; }
-.kicker { margin: 0 0 8px; color: var(--faint); font: 600 var(--font-11)/1.6 var(--mono); letter-spacing: .08em; }
-.top h1 { margin: 0 0 10px; font-size: var(--font-20); font-weight: 600; }
-.rule { margin: 0 0 6px; font-size: var(--font-13); color: var(--ink-2); }
-.top-meta { margin: 0; color: var(--muted); font: var(--font-11)/1.7 var(--mono); }
-
-.main { margin-left: var(--nav-w); padding: 0 0 80px; }
-.wrap { max-width: 880px; margin: 0 auto; padding: 0 40px; }
-
-.spec { padding: 22px 0 24px; border-bottom: 1px solid var(--line); }
-.spec:last-of-type { border-bottom: 0; }
-.spec-head { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; }
-.no {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font: 600 var(--font-11)/1.6 var(--mono);
-}
-.spec-head h2 { margin: 0; font-size: var(--font-14); font-weight: 600; }
-.use { margin: 0 0 8px; color: var(--ink-2); }
-.meta { display: grid; grid-template-columns: 52px 1fr; gap: 2px 12px; margin: 0; }
-.meta dt { color: var(--faint); font: var(--font-11)/1.9 var(--mono); }
-.meta dd { margin: 0; font-size: var(--font-12); line-height: 1.9; color: var(--muted); }
-.meta dd code { margin-right: 4px; white-space: nowrap; }
-
-.foot { padding: 20px 0 0; border-top: 1px solid var(--line); }
-.foot p { margin: 0 0 8px; font-size: var(--font-12); line-height: 1.8; color: var(--muted); }
-.foot p:last-child { margin-bottom: 0; }
-
-@media (max-width: 860px) {
-  html { scroll-padding-top: 64px; }
-  .nav {
-    position: sticky;
-    top: 0;
-    z-index: 10;
-    width: auto;
-    padding: 0;
-    overflow: visible;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-  }
-  .nav-inner { display: flex; gap: 4px; padding: 8px 12px; overflow-x: auto; }
-  .nav-title, .nav-count, .nav-label, .nav-note { display: none; }
-  .nav-group { display: flex; gap: 2px; margin: 0; }
-  .nav a { white-space: nowrap; }
-  .nav .no { width: auto; }
-  .top, .main { margin-left: 0; }
-  .top-inner { padding: 20px 18px 18px; }
-  .main { padding: 0 0 56px; }
-  .wrap { padding: 0 18px; }
-}
+.gallery-rule { margin: 6px 0 0; font-size: 11px; line-height: 1.6; color: var(--accent); }
+.gallery-group { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.gallery-group > strong { padding: 8px 10px 2px; font: 500 10px/1.4 var(--mono); letter-spacing: .04em; color: var(--faint); }
+.spec-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; }
+.spec-no { padding: 1px 6px; border-radius: var(--r-4); background: var(--accent-soft); color: var(--accent); font: 600 10px/1.6 var(--mono); }
+.spec h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.spec-use { margin: 0 0 4px; font-size: 12px; line-height: 1.7; color: var(--ink-2); }
+.spec-meta { margin: 0 0 10px; font-size: 11px; line-height: 1.7; color: var(--muted); }
+.spec-meta b { color: var(--ink-2); font-weight: 600; }
+.spec-nostate { margin: 10px 0 0; font-size: 11px; color: var(--faint); }
+.spec-note { margin: 0 0 10px; font-size: 11px; line-height: 1.7; color: var(--ink-2); }
+.spec-note code { padding: 1px 4px; border-radius: var(--r-4); background: var(--surface-2); font: 10px var(--mono); }
+.demo-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.demo-row:last-child { margin-bottom: 0; }
+.demo-cell { display: inline-flex; align-items: center; gap: 6px; }
+.demo-label { font: 500 10px/1.5 var(--mono); color: var(--faint); }
+.demo-mt { margin-top: 12px; }
+.stage--center { display: flex; justify-content: center; }
+.stage--sidebar { display: flex; justify-content: center; width: fit-content; margin: 0 auto; padding: 0; overflow: hidden; }
+.stage--sidebar .sidebar { width: var(--sidebar); height: 560px; border-right: 0; }
+.stage--panel { display: flex; justify-content: center; width: fit-content; margin: 0 auto; padding: 0; overflow: hidden; }
+.stage--panel .inspector { width: var(--rail); height: 430px; border-left: 0; border: 1px solid var(--line); border-radius: var(--r-10); overflow: hidden; }
+.stage--convo { padding: 0; overflow: hidden; }
+.stage--convo .chat { width: min(var(--chat-width), 100%); height: 520px; margin: 0 auto; }
+.stage--convo .chat-tabs { padding: 8px 16px; }
+.stage--tip { position: relative; }
+.stage--tip .tl-tip { position: static; margin: 0 auto; }
+.stage--tracks { display: flex; gap: 32px; align-items: flex-start; }
+.demo-track { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.stage .timeline { display: flex; }
+.stage .inspector { display: flex; }
+.demo-states { display: grid; grid-template-columns: repeat(8, minmax(104px, 1fr)); gap: 6px; margin-top: 12px; padding-bottom: 4px; overflow-x: auto; }
+.demo-state { min-height: 124px; display: flex; flex-direction: column; gap: 6px; padding: 6px; border: 1px solid var(--line-soft); border-radius: var(--r-6); background: var(--surface); }
+.demo-state-name { font: 500 10px/1.4 var(--mono); color: var(--faint); }
+.demo-state-body { flex: 1; min-height: 88px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; overflow: hidden; }
+.demo-state-body .msg { padding: 0; }
+.demo-state-body .chat-inner { padding: 0; }
+.demo-state-body .card-block { margin: 0; }
+.demo-na { font-size: 10px; color: var(--faint); }
+.demo-timeline { height: 96px; }
+/* 仅供画廊静态展示，组件 CSS 变更时同步改这里 */
+.demo-hover.btn { background: var(--surface-2); }
+.demo-hover.btn.primary { background: #24262C; }
+.demo-hover.btn.ghost { background: var(--surface-2); color: var(--ink); }
+.demo-hover.send { background: #24262C; }
+.demo-hover.icon-btn { background: var(--surface-2); color: var(--ink); }
+.demo-hover.session { background: var(--surface-2); }
+.demo-hover.tl-bar { width: var(--size-24); opacity: 1; }
+.demo-focus { outline: var(--border-2) solid var(--accent); outline-offset: var(--size-2); }
+.demo-focus.input, .demo-focus.textarea { outline: 0; border-color: var(--accent); box-shadow: var(--focus); }
+.demo-focus.composer-box { outline: 0; border-color: var(--accent-line); box-shadow: var(--shadow-float), var(--focus); }
+@media (max-width: 56.25em) { .demo-states { grid-template-columns: repeat(8, 104px); } }
+@media (max-width: 47.5em) { .gallery-group { display: contents; } .gallery-group > strong { display: none; } }
 </style>
 </head>
-<body>
-<nav class="nav" id="nav" aria-label="组件画廊导航">
-<div class="nav-inner">
-<p class="nav-title">组件画廊</p>
-<p class="nav-count">35 个组件 · 2026-12-12</p>
-
-<div class="nav-group">
-<span class="nav-label">基础</span>
-<a href="#c-01"><span class="no">01</span><span class="name">Icon</span></a>
-<a href="#c-02"><span class="no">02</span><span class="name">Section</span></a>
-<a href="#c-03"><span class="no">03</span><span class="name">SectionHeader</span></a>
-<a href="#c-04"><span class="no">04</span><span class="name">List</span></a>
-<a href="#c-05"><span class="no">05</span><span class="name">StatusDot</span></a>
-<a href="#c-06"><span class="no">06</span><span class="name">EmptyState</span></a>
-<a href="#c-07"><span class="no">07</span><span class="name">LoadingState</span></a>
-<a href="#c-08"><span class="no">08</span><span class="name">ErrorState</span></a>
-<a href="#c-09"><span class="no">09</span><span class="name">TaskBadge</span></a>
-<a href="#c-10"><span class="no">10</span><span class="name">DeliverableItem</span></a>
-</div>
-
-<div class="nav-group">
-<span class="nav-label">业务</span>
-<a href="#c-11"><span class="no">11</span><span class="name">Segmented</span></a>
-<a href="#c-12"><span class="no">12</span><span class="name">Sidebar</span></a>
-<a href="#c-13"><span class="no">13</span><span class="name">StatusBar</span></a>
-<a href="#c-14"><span class="no">14</span><span class="name">WorkbenchChart</span></a>
-<a href="#c-15"><span class="no">15</span><span class="name">RightPanel</span></a>
-<a href="#c-16"><span class="no">16</span><span class="name">OverviewPanel</span></a>
-<a href="#c-17"><span class="no">17</span><span class="name">OverviewContent</span></a>
-<a href="#c-18"><span class="no">18</span><span class="name">ExecutionGroup</span></a>
-<a href="#c-19"><span class="no">19</span><span class="name">MetricsDashboard</span></a>
-</div>
-
-<div class="nav-group">
-<span class="nav-label">任务</span>
-<a href="#c-20"><span class="no">20</span><span class="name">TaskFilterBar</span></a>
-<a href="#c-21"><span class="no">21</span><span class="name">TasksTab</span></a>
-<a href="#c-22"><span class="no">22</span><span class="name">TaskCard</span></a>
-<a href="#c-23"><span class="no">23</span><span class="name">TaskItem</span></a>
-<a href="#c-24"><span class="no">24</span><span class="name">TaskMessageCard</span></a>
-<a href="#c-25"><span class="no">25</span><span class="name">TaskSummaryCard</span></a>
-<a href="#c-26"><span class="no">26</span><span class="name">DeliverablesTab</span></a>
-<a href="#c-27"><span class="no">27</span><span class="name">TaskDetailLayer</span></a>
-<a href="#c-28"><span class="no">28</span><span class="name">TaskGraphDialog</span></a>
-</div>
-
-<div class="nav-group">
-<span class="nav-label">会话</span>
-<a href="#c-29"><span class="no">29</span><span class="name">MessageItem</span></a>
-<a href="#c-30"><span class="no">30</span><span class="name">CardBlock</span></a>
-<a href="#c-31"><span class="no">31</span><span class="name">Composer</span></a>
-<a href="#c-32"><span class="no">32</span><span class="name">Timeline</span></a>
-<a href="#c-33"><span class="no">33</span><span class="name">TimelineTip</span></a>
-<a href="#c-34"><span class="no">34</span><span class="name">TimelineGroups</span></a>
-<a href="#c-35"><span class="no">35</span><span class="name">ConversationPanel</span></a>
-</div>
-
-<p class="nav-note">新增组件或改一个变体时，同一批更新组件清单、本页与设计长期树 FP-F04-007。</p>
-</div>
-</nav>
-
-<header class="top">
-<div class="top-inner">
-<p class="kicker">司墨 · 设计基线</p>
-<h1>组件画廊</h1>
-<p class="rule">本文件是组件画廊，组件必须登记在这里并出现在页面组合中，未出现不得使用。</p>
-<p class="top-meta">收录 35 个组件：基础 10、业务 9、任务 9、会话 7。每节写编号、名称、用途、变体与样式类；八态暂不写入本页。</p>
-</div>
-</header>
-
-<main class="main">
-<div class="wrap">
-
+<body class="gallery-page">
+<div class="gallery-shell">
+  <aside class="gallery-nav">
+    <div class="gallery-brand">
+      <h1>组件画廊</h1>
+      <p>唯一视觉基准：组件先登记再使用，页面只组合，不写临时样式。</p>
+      <p class="gallery-rule">组件必须登记在这里并出现在页面组合中，未出现不得使用。</p>
+    </div>
+    <nav class="gallery-links" aria-label="组件画廊导航"><div class="gallery-group"><strong>基础</strong><a href="#c-01">01 Icon</a><a href="#c-02">02 Section</a><a href="#c-03">03 SectionHeader</a><a href="#c-04">04 List</a><a href="#c-05">05 StatusDot</a><a href="#c-06">06 EmptyState</a><a href="#c-07">07 LoadingState</a><a href="#c-08">08 ErrorState</a><a href="#c-09">09 Badge</a><a href="#c-10">10 Button</a><a href="#c-11">11 Input</a><a href="#c-12">12 Tabs</a><a href="#c-13">13 Segmented</a><a href="#c-14">14 Card</a><a href="#c-15">15 Skeleton</a><a href="#c-16">16 Empty</a></div><div class="gallery-group"><strong>业务</strong><a href="#c-17">17 Sidebar</a><a href="#c-18">18 StatusBar</a><a href="#c-19">19 WorkbenchChart</a><a href="#c-20">20 RightPanel</a><a href="#c-21">21 OverviewPanel</a><a href="#c-22">22 MetricsDashboard</a></div><div class="gallery-group"><strong>任务</strong><a href="#c-23">23 ExecutionGroup</a><a href="#c-24">24 TaskItem</a><a href="#c-25">25 DeliverableItem</a></div><div class="gallery-group"><strong>会话</strong><a href="#c-26">26 MessageItem</a><a href="#c-27">27 CardBlock</a><a href="#c-28">28 Composer</a><a href="#c-29">29 Timeline</a><a href="#c-30">30 TimelineTip</a><a href="#c-31">31 TimelineGroups</a><a href="#c-32">32 ConversationPanel</a></div></nav>
+  </aside>
+  <main class="gallery-main" id="gallery-main">
+    <div class="gallery">
 <section class="spec" id="c-01">
-<div class="spec-head"><span class="no">C-01</span><h2>Icon</h2></div>
-<p class="use">用同一套 16 栅格线条图形表示操作与对象类型，图形由 name 选择，颜色继承所在元素。</p>
-<dl class="meta">
-<dt>变体</dt><dd>尺寸 16、20、24；图形 search、plus、more、gear、bell、file、send、tools、refresh；未登记的名称回退到 more。</dd>
-<dt>样式类</dt><dd><code>svg[viewBox="0 0 16 16"]</code> <code>aria-hidden="true"</code>，颜色取 currentColor。</dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-01</span><h2>Icon 图标</h2></div>
+<p class="spec-use">用同一套 16 栅格线条图形表示操作与对象类型，颜色继承所在元素。</p>
+<p class="spec-meta"><b>变体</b> 16、20、24；<b>状态</b> stateless。</p>
 
+<div class="stage"><div class="demo-row"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg><span class="demo-label">16</span><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg><span class="demo-label">20</span><svg viewBox="0 0 16 16" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg><span class="demo-label">24</span></div><div class="demo-row"><span class="demo-cell"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg><span class="demo-label">search</span></span><span class="demo-cell"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3 8h10" /></svg><span class="demo-label">plus</span></span><span class="demo-cell"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="3.5" cy="8" r=".8" /><circle cx="8" cy="8" r=".8" /><circle cx="12.5" cy="8" r=".8" /></svg><span class="demo-label">more</span></span><span class="demo-cell"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2" /><path d="M8 1.8v1.3M8 12.9v1.3M1.8 8h1.3M12.9 8h1.3M3.6 3.6l.9.9M11.5 11.5l.9.9M12.4 3.6l-.9.9M4.5 11.5l-.9.9" /><circle cx="8" cy="8" r="4.6" /></svg><span class="demo-label">gear</span></span><span class="demo-cell"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11h8l-1-2V6a3 3 0 0 0-6 0v3Z" /><path d="M6.5 13a1.5 1.5 0 0 0 3 0" /></svg><span class="demo-label">bell</span></span><span class="demo-cell"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 2h4l3 3v9H5Z" /><path d="M9 2v3h3" /></svg><span class="demo-label">file</span></span><span class="demo-cell"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8l10-5-3 10-2-4-5-1Z" /></svg><span class="demo-label">send</span></span><span class="demo-cell"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="m3 13 4-4" /><path d="m8 4 4 4" /><path d="M3 3l10 10" /></svg><span class="demo-label">tools</span></span><span class="demo-cell"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.5" /><path d="M13 2v3h-3" /></svg><span class="demo-label">refresh</span></span></div></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-02">
-<div class="spec-head"><span class="no">C-02</span><h2>Section</h2></div>
-<p class="use">右栏内按主题分组的块级容器，标题与内容一起出现。</p>
-<dl class="meta">
-<dt>变体</dt><dd>单一结构，清单记为 overview，没有第二变体。</dd>
-<dt>样式类</dt><dd><code>.insp-block</code> <code>.insp-label</code> <code>.insp-text</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-02</span><h2>Section 区块</h2></div>
+<p class="spec-use">右栏内按主题分组的块级容器，标题与内容一起出现。</p>
+<p class="spec-meta"><b>变体</b> overview；<b>状态</b> stateless。</p>
 
+<div class="stage"><section class="insp-section"><span class="label">目标</span><p>整理本周成交量，输出对比表。</p></section><section class="insp-section"><span class="label">输入</span><p>workspace/行情.csv · 1 个文件</p></section></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-03">
-<div class="spec-head"><span class="no">C-03</span><h2>SectionHeader</h2></div>
-<p class="use">块标题行，左侧标题、右侧附带说明或计数。</p>
-<dl class="meta">
-<dt>变体</dt><dd>标题加可选右侧说明，清单记为 default。</dd>
-<dt>样式类</dt><dd><code>.insp-head</code> <code>.insp-head--tight</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-03</span><h2>SectionHeader 区块标题</h2></div>
+<p class="spec-use">块标题行，左侧标题、右侧附带说明或计数。</p>
+<p class="spec-meta"><b>变体</b> default；<b>状态</b> stateless。</p>
 
+<div class="stage"><div class="insp-head"><b>已完成</b><span>3/3</span></div><div class="insp-head insp-head--tight"><b>进行中</b><span>2/5</span></div></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-04">
-<div class="spec-head"><span class="no">C-04</span><h2>List</h2></div>
-<p class="use">任务行或交付物行的纵向列表容器，只负责行间距与堆叠。</p>
-<dl class="meta">
-<dt>变体</dt><dd>任务行列表、交付物行列表，清单记为 task 与 deliverable。</dd>
-<dt>样式类</dt><dd><code>.exec-list</code> <code>.exec-row.task-row</code> <code>.deliverable-row</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-04</span><h2>List 列表</h2></div>
+<p class="spec-use">任务行或交付物行的纵向列表容器，只负责行间距与堆叠。</p>
+<p class="spec-meta"><b>变体</b> task、deliverable；<b>状态</b> stateless。</p>
 
+<div class="stage split"><div><span class="demo-label">task</span><div class="exec-list"><div class="exec-row"><i class="exec-dot running"></i><span class="exec-title">汇总成交量</span><span class="exec-time">进行中</span></div><div class="exec-row"><i class="exec-dot pending"></i><span class="exec-title">生成对比表</span><span class="exec-time">未开始</span></div></div></div><div><span class="demo-label">deliverable</span><div class="list"><div class="row"><span class="kind">产物</span><span class="title">report.md</span><span class="time">10:32</span></div><div class="row"><span class="kind">上传</span><span class="title">行情.csv</span><span class="time">09:10</span></div></div></div></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-05">
-<div class="spec-head"><span class="no">C-05</span><h2>StatusDot</h2></div>
-<p class="use">用 6px 圆点表示任务状态，颜色区分已完成、进行中与未开始。</p>
-<dl class="meta">
-<dt>变体</dt><dd>done、running、pending 三种 tone。</dd>
-<dt>样式类</dt><dd><code>.exec-dot</code> <code>.exec-dot.done</code> <code>.exec-dot.running</code> <code>.exec-dot.pending</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-05</span><h2>StatusDot 状态点</h2></div>
+<p class="spec-use">用 6px 圆点表示任务状态，颜色区分已完成、进行中与未开始。</p>
+<p class="spec-meta"><b>变体</b> done、running、pending；<b>状态</b> stateless。</p>
 
+<div class="stage"><div class="demo-row"><span class="demo-cell"><span class="exec-dot done"></span><span class="demo-label">done</span></span><span class="demo-cell"><span class="exec-dot running"></span><span class="demo-label">running</span></span><span class="demo-cell"><span class="exec-dot pending"></span><span class="demo-label">pending</span></span></div></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-06">
-<div class="spec-head"><span class="no">C-06</span><h2>EmptyState</h2></div>
-<p class="use">在列表或面板里说明当前没有内容，并给出下一步动作。</p>
-<dl class="meta">
-<dt>变体</dt><dd>标题单行、标题加说明、标题加说明加动作按钮；清单记为 group 与 deliverable，实现上只有一套结构，动作由 action 插槽承载。</dd>
-<dt>样式类</dt><dd><code>.overview-empty</code> <code>.overview-empty-mark</code>，动作按钮用 <code>.btn.sm</code>。</dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-06</span><h2>EmptyState 空状态</h2></div>
+<p class="spec-use">在列表或面板里说明当前没有内容，并给出下一步动作。</p>
+<p class="spec-meta"><b>变体</b> group、deliverable；<b>状态</b> stateless。</p>
 
+<div class="stage split"><div><span class="demo-label">group</span><div class="exec-empty">暂无任务</div></div><div><span class="demo-label">deliverable</span><div class="empty empty--compact"><p>暂无交付物</p></div></div></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-07">
-<div class="spec-head"><span class="no">C-07</span><h2>LoadingState</h2></div>
-<p class="use">内容未到达时占位，说明正在加载。</p>
-<dl class="meta">
-<dt>变体</dt><dd>默认文案「加载中…」，可用 label 换成会话加载中、消息加载中、指标加载中。</dd>
-<dt>样式类</dt><dd><code>.state-block</code> <code>.state-loading</code> <code>.state-mark</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-07</span><h2>LoadingState 加载态</h2></div>
+<p class="spec-use">内容未到达时占位，说明正在加载。</p>
+<p class="spec-meta"><b>变体</b> default；<b>状态</b> loading。</p>
 
+<div class="stage"><div class="loading">加载中…</div><div class="loading loading--gallery">消息加载中…</div></div>
+
+<p class="spec-nostate">状态少于三种，不设八态条</p>
+</section>
 <section class="spec" id="c-08">
-<div class="spec-head"><span class="no">C-08</span><h2>ErrorState</h2></div>
-<p class="use">加载失败时说明原因并给出重试。</p>
-<dl class="meta">
-<dt>变体</dt><dd>带重试按钮与不带重试按钮；标题可替换，默认「加载失败」。</dd>
-<dt>样式类</dt><dd><code>.state-block</code> <code>.state-error</code> <code>.state-mark</code>，重试用 <code>.btn.sm</code>。</dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-08</span><h2>ErrorState 错误态</h2></div>
+<p class="spec-use">加载失败时说明原因并给出重试。</p>
+<p class="spec-meta"><b>变体</b> default；<b>状态</b> error。</p>
 
+<div class="stage"><p class="err-text">加载失败：接口不可用。</p><button class="btn sm btn--mt8" type="button">重试</button></div>
+
+<p class="spec-nostate">状态少于三种，不设八态条</p>
+</section>
 <section class="spec" id="c-09">
-<div class="spec-head"><span class="no">C-09</span><h2>TaskBadge</h2></div>
-<p class="use">在右栏任务标签上显示进行中任务数，0 不显示。</p>
-<dl class="meta">
-<dt>变体</dt><dd>1 至 9 显示数字，10 及以上显示 9+，0 返回空；数值口径由 badgeText 统一。</dd>
-<dt>样式类</dt><dd><code>.insp-badge</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-09</span><h2>Badge 徽标</h2></div>
+<p class="spec-use">用底色与文字色区分状态与分类的小标签。</p>
+<p class="spec-meta"><b>变体</b> default、accent、success、warning、danger；<b>状态</b> stateless。</p>
 
+<div class="stage"><div class="demo-row"><span class="badge">默认</span><span class="badge accent">进行中</span><span class="badge success">已完成</span><span class="badge warning">待确认</span><span class="badge danger">失败</span></div></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-10">
-<div class="spec-head"><span class="no">C-10</span><h2>DeliverableItem</h2></div>
-<p class="use">交付物列表的一行，文件名、生成时间与可选下载入口。</p>
-<dl class="meta">
-<dt>变体</dt><dd>可点开、带下载链接、无入口只读。</dd>
-<dt>样式类</dt><dd><code>.deliverable-line</code> <code>.deliverable-row</code> <code>.deliverable-icon</code> <code>.download-link</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-10</span><h2>Button 按钮</h2></div>
+<p class="spec-use">页面里的主要、次要、幽灵、小号与发送按钮。</p>
+<p class="spec-meta"><b>变体</b> primary、secondary、ghost、sm、send；<b>状态</b> default、hover、disabled、busy。</p>
 
+<div class="stage"><div class="demo-row"><button class="btn primary" type="button">主要操作</button><button class="btn" type="button">次要操作</button><button class="btn ghost" type="button">幽灵按钮</button><button class="btn" type="button" disabled>禁用</button><button class="send" type="button">发送</button><button class="send" type="button" disabled>发送禁用</button></div><div class="demo-row"><button class="btn sm" type="button">小按钮</button><button class="btn sm primary" type="button">小主按钮</button><button class="icon-btn" type="button" title="设置">⚙</button><button class="icon-btn" type="button" title="通知">◔</button></div></div>
+<div class="demo-states"><div class="demo-state"><span class="demo-state-name">默认</span><div class="demo-state-body"><button class="btn" type="button">按钮</button></div></div><div class="demo-state"><span class="demo-state-name">悬停</span><div class="demo-state-body"><button class="btn demo-hover" type="button">按钮</button></div></div><div class="demo-state"><span class="demo-state-name">聚焦</span><div class="demo-state-body"><button class="btn demo-focus" type="button">按钮</button></div></div><div class="demo-state"><span class="demo-state-name">按下</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">禁用</span><div class="demo-state-body"><button class="btn" type="button" disabled>按钮</button></div></div><div class="demo-state"><span class="demo-state-name">加载</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">空</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">错误</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div></div>
+
+</section>
 <section class="spec" id="c-11">
-<div class="spec-head"><span class="no">C-11</span><h2>Segmented</h2></div>
-<p class="use">顶部页面切换，在对话与工作台之间二选一。</p>
-<dl class="meta">
-<dt>变体</dt><dd>chat、workbench 两个值，选中片加 is-active。</dd>
-<dt>样式类</dt><dd><code>.nav</code> <code>.nav-chip</code> <code>.nav-chip.is-active</code>，容器在 <code>.topbar</code> 内。</dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-11</span><h2>Input 输入</h2></div>
+<p class="spec-use">单行、下拉与多行输入，聚焦时描边强调。</p>
+<p class="spec-meta"><b>变体</b> text、select、textarea；<b>状态</b> default、focus、error、disabled。</p>
 
+<div class="stage split"><div><label class="kicker" for="g-name">默认</label><input class="input" id="g-name" placeholder="请输入名称"></div><div><label class="kicker" for="g-focus">聚焦</label><input class="input" id="g-focus" value="已聚焦"></div><div><label class="kicker" for="g-dis">禁用</label><input class="input" id="g-dis" value="不可编辑" disabled></div><div><label class="kicker" for="g-sel">下拉</label><select class="select" id="g-sel"><option>请选择…</option><option>A</option></select></div><div><label class="kicker" for="g-ta">多行</label><textarea class="textarea" id="g-ta" placeholder="输入多行内容"></textarea></div><div><label class="kicker" for="g-err">错误</label><input class="input" id="g-err" value="字段不合法" aria-invalid="true"><p class="err-text">名称不能为空</p></div></div>
+<div class="demo-states"><div class="demo-state"><span class="demo-state-name">默认</span><div class="demo-state-body"><input class="input" value="示例输入" aria-label="示例输入"></div></div><div class="demo-state"><span class="demo-state-name">悬停</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">聚焦</span><div class="demo-state-body"><input class="input demo-focus" value="示例输入" aria-label="示例输入"></div></div><div class="demo-state"><span class="demo-state-name">按下</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">禁用</span><div class="demo-state-body"><input class="input" value="示例输入" aria-label="示例输入" disabled></div></div><div class="demo-state"><span class="demo-state-name">加载</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">空</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">错误</span><div class="demo-state-body"><input class="input" value="示例输入" aria-label="示例输入" aria-invalid="true"><span class="err-text">必填</span></div></div></div>
+
+</section>
 <section class="spec" id="c-12">
-<div class="spec-head"><span class="no">C-12</span><h2>Sidebar</h2></div>
-<p class="use">左栏会话目录，包含工作区头、搜索、会话树、配额与用户块。</p>
-<dl class="meta">
-<dt>变体</dt><dd>工作区头、搜索、会话树（选中、子级、归档、草稿、重命名）、行尾菜单、配额、用户块；清单记 workspace、session-tree、quota、user 四项。</dd>
-<dt>样式类</dt><dd><code>.sidebar</code> <code>.sidebar-scroll</code> <code>.ws</code> <code>.search</code> <code>.session-row</code>、<code>.session-row.is-active</code>、<code>.session-row.child</code>、<code>.session-row.is-archived</code> <code>.quota</code> <code>.quota-bar</code> <code>.user</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-12</span><h2>Tabs 选项卡</h2></div>
+<p class="spec-use">同层内容之间切换的标签行。</p>
+<p class="spec-meta"><b>变体</b> sm；<b>状态</b> active、inactive。</p>
 
+<div class="stage"><div class="tabs tabs--short"><button class="active" type="button">对话</button><button type="button">工作台</button></div></div>
+
+<p class="spec-nostate">状态少于三种，不设八态条</p>
+</section>
 <section class="spec" id="c-13">
-<div class="spec-head"><span class="no">C-13</span><h2>StatusBar</h2></div>
-<p class="use">页面底栏，左侧连接状态、右侧模型与权限说明。</p>
-<dl class="meta">
-<dt>变体</dt><dd>连接态五值 open、reconnecting、error、closed 与其他，分别显示就绪、重连中、订阅失败、连接已关闭、连接中。</dd>
-<dt>样式类</dt><dd><code>.statusbar</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-13</span><h2>Segmented 分段切换</h2></div>
+<p class="spec-use">顶部页面切换，在对话与工作台之间二选一。</p>
+<p class="spec-meta"><b>变体</b> top-nav；<b>状态</b> chat、workbench。</p>
 
+<div class="stage"><div class="demo-row"><span class="demo-label">chat</span><span class="seg"><button class="active" type="button">仅本会话</button><button type="button">含子会话</button></span></div><div class="demo-row"><span class="demo-label">workbench</span><span class="seg"><button type="button">对话</button><button class="active" type="button">工作台</button></span></div></div>
+
+<p class="spec-nostate">状态少于三种，不设八态条</p>
+</section>
 <section class="spec" id="c-14">
-<div class="spec-head"><span class="no">C-14</span><h2>WorkbenchChart</h2></div>
-<p class="use">工作台的每日消息柱状图，一天一根，高度按窗口内最大值换算成百分比。</p>
-<dl class="meta">
-<dt>变体</dt><dd>只有 daily-messages 一种；数据为空时由页面改渲染 EmptyState。</dd>
-<dt>样式类</dt><dd><code>.chart</code> <code>.chart .bar</code> <code>.chart .bar i</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-14</span><h2>Card 卡片</h2></div>
+<p class="spec-use">工作台里的指标卡，包住一个数字和一条说明。</p>
+<p class="spec-meta"><b>变体</b> metric；<b>状态</b> stateless。</p>
 
+<div class="stage"><div class="grid-2"><div class="card"><span class="kicker">Token</span><div class="metric">46.2k</div><p>输入 28.3k · 输出 12.6k · 推理 5.2k</p></div><div class="card"><span class="kicker">会话</span><div class="metric">3</div><p>13 条消息 · 1 个任务</p></div></div></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-15">
-<div class="spec-head"><span class="no">C-15</span><h2>RightPanel</h2></div>
-<p class="use">会话右栏外壳，图标条加内容面板，三个标签是概览、任务、交付物；760 至 1023 宽改用抽屉。</p>
-<dl class="meta">
-<dt>变体</dt><dd>overview、tasks、deliverables 三个标签；展开与收起；浮层与抽屉两种布局；任务标签在零任务时可禁用。</dd>
-<dt>样式类</dt><dd><code>.inspector</code> <code>.insp-rail</code> <code>.insp-panel</code> <code>.insp-body</code> <code>.insp-head</code> <code>.insp-block</code> <code>.insp-collapse</code> <code>.insp-foot</code>，标签与布局记在 data-tab、data-layout。</dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-15</span><h2>Skeleton 骨架</h2></div>
+<p class="spec-use">内容到达前的占位线，占住最终行高。</p>
+<p class="spec-meta"><b>变体</b> line、block；<b>状态</b> stateless。</p>
 
+<div class="stage"><div class="skeleton skeleton--w90"></div><div class="skeleton skeleton--w75"></div><div class="skeleton skeleton--w60"></div></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-16">
-<div class="spec-head"><span class="no">C-16</span><h2>OverviewPanel</h2></div>
-<p class="use">只有概览一个标签的右栏外壳，供只读会话页直接使用。</p>
-<dl class="meta">
-<dt>变体</dt><dd>单一 overview，内容组件是 OverviewContent。</dd>
-<dt>样式类</dt><dd><code>.inspector</code> <code>.insp-rail</code> <code>.insp-panel</code> <code>.insp-body</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-16</span><h2>Empty 空态</h2></div>
+<p class="spec-use">面板或页面内的空态，标题、说明与可选动作。</p>
+<p class="spec-meta"><b>变体</b> page、inline；<b>状态</b> stateless。</p>
 
+<div class="stage"><div class="empty"><div class="empty-mark empty-mark--gallery"></div><h3>还不会话</h3><p>说需求、记信息、派任务。</p><button class="btn sm" type="button">开始对话</button></div><div class="empty empty--compact"><p>暂无交付物</p></div></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-17">
-<div class="spec-head"><span class="no">C-17</span><h2>OverviewContent</h2></div>
-<p class="use">概览标签的内容，按状态、目标、输入、任务、交付物排布，四块可折叠并按会话记忆。</p>
-<dl class="meta">
-<dt>变体</dt><dd>ready、loading、empty、error 四种；草稿会话显示「目标与执行态待生成」；折叠块组合按会话持久化。</dd>
-<dt>样式类</dt><dd><code>.insp-spec-status</code> <code>.insp-block</code> <code>.insp-block-head</code> <code>.insp-block-body</code> <code>.insp-task-counts</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-17</span><h2>Sidebar 侧栏</h2></div>
+<p class="spec-use">左栏会话目录，包含工作区头、搜索、会话树、配额与用户块。</p>
+<p class="spec-meta"><b>变体</b> workspace、session-tree、quota、user；<b>状态</b> active、renaming、empty、connected、connecting。</p>
 
+<div class="stage stage--sidebar"><aside class="sidebar"><div class="brand"><span class="mark"></span><b>司墨</b><span>v4.1</span></div><div class="ws"><i>S</i><div><b>主工作区</b><span>本地环境</span></div><button title="新建会话">+</button></div><div class="search"><span>⌕</span><input placeholder="搜索会话、消息…"><kbd>⌘K</kbd></div><div class="side-scroll"><div class="side-label"><span class="grow">会话</span><span>4</span><button>显示归档</button><button>↻</button><button>＋</button></div><div class="session active"><span class="dot"></span><span class="title">主会话</span><span class="count">12</span></div><div class="session child"><span class="dot"></span><span class="title">A 股行情分析</span></div><div class="session draft"><span class="dot"></span><span class="title">新会话 · 草稿</span></div><div class="session archived"><span class="dot"></span><span class="title">已归档会话</span></div></div><div class="quota"><div class="quota-row"><span>本月用量</span><span>46.2k</span></div><div class="quota-bar"><i class="is-42"></i></div><div class="quota-note">3 个会话 · 13 条消息</div></div><div class="user"><span class="avatar">Y</span><div><b>本地用户</b><span>主工作区 · Owner</span></div></div></aside></div>
+<div class="demo-states"><div class="demo-state"><span class="demo-state-name">默认</span><div class="demo-state-body"><div class="session active" tabindex="0"><span class="dot"></span><span class="title">主会话</span><span class="count">12</span></div></div></div><div class="demo-state"><span class="demo-state-name">悬停</span><div class="demo-state-body"><div class="session active demo-hover" tabindex="0"><span class="dot"></span><span class="title">主会话</span><span class="count">12</span></div></div></div><div class="demo-state"><span class="demo-state-name">聚焦</span><div class="demo-state-body"><div class="session active demo-focus" tabindex="0"><span class="dot"></span><span class="title">主会话</span><span class="count">12</span></div></div></div><div class="demo-state"><span class="demo-state-name">按下</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">禁用</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">加载</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">空</span><div class="demo-state-body"><div class="side-scroll"><div class="exec-empty">暂无会话</div></div></div></div><div class="demo-state"><span class="demo-state-name">错误</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div></div>
+
+</section>
 <section class="spec" id="c-18">
-<div class="spec-head"><span class="no">C-18</span><h2>ExecutionGroup</h2></div>
-<p class="use">右栏执行组，标题加计数、展开收起、任务行列表，空组与组错误各有出口。</p>
-<dl class="meta">
-<dt>变体</dt><dd>tone 取 done、running、pending（清单写 queued）；折叠与展开；有组错误与无组错误。</dd>
-<dt>样式类</dt><dd><code>.exec-group</code> <code>.exec-head</code> <code>.exec-count</code> <code>.exec-list</code> <code>.exec-row.task-row</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-18</span><h2>StatusBar 状态栏</h2></div>
+<p class="spec-use">页面底栏，左侧连接状态、右侧模型与权限说明。</p>
+<p class="spec-meta"><b>变体</b> global；<b>状态</b> ready、connecting。</p>
+<p class="spec-note">清单里 <code>StatusBar</code> 与 <code>Statusbar</code> 是大小写重复条目，应合并为一条，画廊按一个组件展示。</p>
+<div class="stage"><div class="statusbar statusbar--preview"><span>连接中…</span><span>V4.1 Flash · 读/写权限按策略</span></div></div>
 
+<p class="spec-nostate">状态少于三种，不设八态条</p>
+</section>
 <section class="spec" id="c-19">
-<div class="spec-head"><span class="no">C-19</span><h2>MetricsDashboard</h2></div>
-<p class="use">指标页，KPI 卡片、每日趋势、任务质量与明细表，窗口可在 7 天与 30 天之间切换。</p>
-<dl class="meta">
-<dt>变体</dt><dd>7d、30d；ready、loading、empty、error、partial 五种状态；埋点缺失与部分数据各有提示行。</dd>
-<dt>样式类</dt><dd><code>.metrics-dashboard</code> <code>.metrics-head</code> <code>.metrics-kpis</code> <code>.metric-card</code> <code>.metrics-window</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-19</span><h2>WorkbenchChart 工作台图表</h2></div>
+<p class="spec-use">工作台的每日消息柱状图，一天一根，高度按窗口内最大值换算。</p>
+<p class="spec-meta"><b>变体</b> daily-messages；<b>状态</b> empty、data。</p>
 
+<div class="stage"><div class="chart" aria-label="每日消息"><div class="bar bar--h18"><i></i><span>06-01</span></div><div class="bar bar--h34"><i></i><span>06-04</span></div><div class="bar bar--h12"><i></i><span>06-07</span></div><div class="bar bar--h56"><i></i><span>06-10</span></div><div class="bar bar--h28"><i></i><span>06-13</span></div><div class="bar bar--h72"><i></i><span>06-16</span></div><div class="bar bar--h46"><i></i><span>06-19</span></div><div class="bar bar--h64"><i></i><span>06-22</span></div><div class="bar bar--h38"><i></i><span>06-25</span></div><div class="bar bar--h82"><i></i><span>06-28</span></div></div></div>
+
+<p class="spec-nostate">状态少于三种，不设八态条</p>
+</section>
 <section class="spec" id="c-20">
-<div class="spec-head"><span class="no">C-20</span><h2>TaskFilterBar</h2></div>
-<p class="use">任务标签的筛选片，全部、进行中、失败、已完成，各带计数。</p>
-<dl class="meta">
-<dt>变体</dt><dd>四个筛选项，选中片加 is-active；计数随任务数变化。</dd>
-<dt>样式类</dt><dd><code>.task-filter</code> <code>.task-filter-chip</code> <code>.task-filter-chip.is-active</code> <code>.task-filter-count</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-20</span><h2>RightPanel 右栏</h2></div>
+<p class="spec-use">会话右栏外壳，图标条加内容面板，状态差异由内部内容承担。</p>
+<p class="spec-meta"><b>变体</b> overview；<b>状态</b> loading、empty、ready。</p>
 
+<div class="stage stage--panel"><aside class="inspector"><div class="insp-body"><section class="insp-block"><h3 class="insp-label">目标</h3><p class="insp-text">整理本周成交量，输出对比表。</p></section><section class="insp-block"><div class="insp-head insp-head--tight"><b>任务</b><span>2</span></div><div class="exec-group is-expanded"><div class="exec-head"><span class="exec-toggle">▾</span><span class="exec-name">进行中</span><b class="exec-count">1/2</b></div><div class="exec-list"><div class="exec-row"><i class="exec-dot running"></i><span class="exec-title">汇总成交量</span><span class="exec-time">进行中</span></div><div class="exec-row is-default"><i class="exec-dot pending"></i><span class="exec-title">生成对比表</span><span class="exec-time">未开始</span></div></div></div></section><section class="insp-block insp-block--last"><div class="insp-head insp-head--tight"><b>交付物</b><span>1</span></div><div class="list"><div class="row"><span class="kind">产物</span><span class="title">report.md</span><span class="time">10:32</span></div></div></section></div><div class="insp-rail"><button class="active" type="button" title="概览">☰</button><button type="button" title="任务">◷</button><button type="button" title="交付物">▤</button></div></aside></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-21">
-<div class="spec-head"><span class="no">C-21</span><h2>TasksTab</h2></div>
-<p class="use">任务标签的列表容器，负责筛选、骨架、空态、错误态与加载更多。</p>
-<dl class="meta">
-<dt>变体</dt><dd>filter 四值；loading、error、empty、list、hasMore 五种呈现；跳转落点加 is-jump-target。</dd>
-<dt>样式类</dt><dd><code>.task-panel</code> <code>.task-filter</code> <code>.task-list</code> <code>.task-card</code> <code>.task-progress</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-21</span><h2>OverviewPanel 概览面板</h2></div>
+<p class="spec-use">只有概览一个标签的右栏外壳，供只读会话页直接使用。</p>
+<p class="spec-meta"><b>变体</b> overview；<b>状态</b> loading、empty、ready。</p>
 
+<div class="stage stage--panel"><aside class="inspector"><div class="insp-body"><section class="insp-block"><h3 class="insp-label">目标</h3><p class="insp-text">整理本周成交量，输出对比表。</p></section><section class="insp-block"><h3 class="insp-label">输入</h3><p class="insp-text">workspace/行情.csv · 1 个文件</p></section><section class="insp-block insp-block--last"><h3 class="insp-label">交付物</h3><p class="insp-text">report.md · 10:32</p></section></div><div class="insp-rail"><button class="active" type="button" title="概览">☰</button></div></aside></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-22">
-<div class="spec-head"><span class="no">C-22</span><h2>TaskCard</h2></div>
-<p class="use">任务厚卡，标题、状态、模式、尝试次数、步骤刻度、进度与失败原因；四态都可点开只读详情。</p>
-<dl class="meta">
-<dt>变体</dt><dd>running、done、failed、pending 四种执行态；plan 与 explore 两种模式；跳转目标加 is-jump-target。</dd>
-<dt>样式类</dt><dd><code>.task-card</code> <code>.task-card-top</code> <code>.task-card-state.is-running</code> <code>.task-card-state.is-failed</code> <code>.task-card-mode</code> <code>.task-ticks</code> <code>.task-progress</code> <code>.task-card-fail</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-22</span><h2>MetricsDashboard 指标页</h2></div>
+<p class="spec-use">指标页，KPI 卡片、每日趋势、任务质量与明细表。</p>
+<p class="spec-meta"><b>变体</b> 7d、30d；<b>状态</b> ready、loading、empty、error、partial。</p>
 
+<div class="stage"><div class="grid-3"><div class="card"><span class="kicker">任务</span><div class="metric">12</div><p>完成 9 · 失败 1 · 进行中 2</p></div><div class="card"><span class="kicker">消息</span><div class="metric">86</div><p>用户 34 · 智能体 52</p></div><div class="card"><span class="kicker">交付物</span><div class="metric">7</div><p>产物 5 · 上传 2</p></div></div><div class="chart"><div class="bar bar--h22"><i></i><span>06-01</span></div><div class="bar bar--h48"><i></i><span>06-04</span></div><div class="bar bar--h34"><i></i><span>06-07</span></div><div class="bar bar--h66"><i></i><span>06-10</span></div><div class="bar bar--h58"><i></i><span>06-13</span></div><div class="bar bar--h82"><i></i><span>06-16</span></div></div><div class="list demo-mt"><div class="row"><span class="kind">任务</span><span class="title">汇总成交量</span><span class="time">10:32</span></div><div class="row"><span class="kind">任务</span><span class="title">生成对比表</span><span class="time">10:20</span></div></div></div>
+<div class="demo-states"><div class="demo-state"><span class="demo-state-name">默认</span><div class="demo-state-body"><div class="card"><span class="kicker">任务</span><div class="metric">12</div><p>完成 9 · 进行中 2</p></div></div></div><div class="demo-state"><span class="demo-state-name">悬停</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">聚焦</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">按下</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">禁用</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">加载</span><div class="demo-state-body"><div class="loading">指标加载中…</div></div></div><div class="demo-state"><span class="demo-state-name">空</span><div class="demo-state-body"><div class="exec-empty">暂无指标数据</div></div></div><div class="demo-state"><span class="demo-state-name">错误</span><div class="demo-state-body"><p class="err-text">指标加载失败。</p><button class="btn sm" type="button">重试</button></div></div></div>
+
+</section>
 <section class="spec" id="c-23">
-<div class="spec-head"><span class="no">C-23</span><h2>TaskItem</h2></div>
-<p class="use">执行组里的一行任务，状态点、标题与创建时间。</p>
-<dl class="meta">
-<dt>变体</dt><dd>tone 取 done、running、pending；可点击定位与不可点击只读两种。</dd>
-<dt>样式类</dt><dd><code>.exec-row</code> <code>.task-row</code> <code>.exec-dot</code> <code>.exec-title</code> <code>.exec-time</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-23</span><h2>ExecutionGroup 执行组</h2></div>
+<p class="spec-use">右栏执行组，标题加计数、展开收起、任务行列表。</p>
+<p class="spec-meta"><b>变体</b> done、running、queued；<b>状态</b> collapsed、expanded、empty。</p>
 
+<div class="stage split"><div><span class="demo-label">expanded</span><div class="exec-group is-expanded"><div class="exec-head"><span class="exec-toggle">▾</span><span class="exec-name">进行中</span><b class="exec-count">2/3</b></div><div class="exec-list"><div class="exec-row"><i class="exec-dot running"></i><span class="exec-title">汇总成交量</span><span class="exec-time">10:32</span></div><div class="exec-row"><i class="exec-dot running"></i><span class="exec-title">生成对比表</span><span class="exec-time">10:40</span></div><div class="exec-row"><i class="exec-dot pending"></i><span class="exec-title">复核结论</span><span class="exec-time">10:52</span></div></div></div></div><div><span class="demo-label">collapsed</span><div class="exec-group"><div class="exec-head"><span class="exec-toggle">▸</span><span class="exec-name">已完成</span><b class="exec-count">3/12</b></div><div class="exec-list"><div class="exec-row is-default"><i class="exec-dot done"></i><span class="exec-title">确认会话目标</span><span class="exec-time">09:20</span></div><div class="exec-row is-default"><i class="exec-dot done"></i><span class="exec-title">读取行情文件</span><span class="exec-time">09:32</span></div><div class="exec-row"><i class="exec-dot done"></i><span class="exec-title">校验字段结构</span><span class="exec-time">09:44</span></div></div></div><span class="demo-label">empty</span><div class="exec-empty">暂无任务</div></div></div>
+
+<p class="spec-nostate">折叠、展开、空见样张</p>
+</section>
 <section class="spec" id="c-24">
-<div class="spec-head"><span class="no">C-24</span><h2>TaskMessageCard</h2></div>
-<p class="use">消息流里的单任务卡，唯一打开入口是「查看任务」，等待确认或资源时给内联动作。</p>
-<dl class="meta">
-<dt>变体</dt><dd>按任务状态换左边条；等待确认时给确认与取消，等待资源时给恢复；忙碌与错误各有呈现。</dd>
-<dt>样式类</dt><dd><code>.msg-task-card</code> <code>.msg-task-head</code> <code>.msg-task-kind</code> <code>.msg-task-meta</code> <code>.msg-task-actions</code> <code>.msg-task-waiting</code> <code>.task-status</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-24</span><h2>TaskItem 任务行</h2></div>
+<p class="spec-use">执行组里的一行任务，状态点、标题与创建时间。</p>
+<p class="spec-meta"><b>变体</b> done、running、pending；<b>状态</b> stateless。</p>
 
+<div class="stage"><div class="exec-list"><div class="exec-row"><i class="exec-dot done"></i><span class="exec-title">确认会话目标</span><span class="exec-time">09:20</span></div><div class="exec-row"><i class="exec-dot running"></i><span class="exec-title">汇总成交量</span><span class="exec-time">10:32</span></div><div class="exec-row"><i class="exec-dot pending"></i><span class="exec-title">生成对比表</span><span class="exec-time">未开始</span></div></div></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-25">
-<div class="spec-head"><span class="no">C-25</span><h2>TaskSummaryCard</h2></div>
-<p class="use">批量任务汇总卡，头行写「已创建 N 个任务」，默认平铺 10 条，超出部分收进「还有 N 条」。</p>
-<dl class="meta">
-<dt>变体</dt><dd>整卡可点、只有任务行可点、纯展示三种；展开与收起；汇总加载错误。</dd>
-<dt>样式类</dt><dd><code>.msg-task-summary</code> <code>.msg-task-summary.is-clickable</code> <code>.msg-task-summary-list</code> <code>.msg-task-summary-item</code> <code>.task-summary-more</code> <code>.task-summary-toggle</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-25</span><h2>DeliverableItem 交付物行</h2></div>
+<p class="spec-use">交付物列表的一行，文件名、类型与时间。</p>
+<p class="spec-meta"><b>变体</b> default；<b>状态</b> stateless。</p>
 
+<div class="stage"><div class="list"><div class="row"><span class="kind">产物</span><span class="title">report.md</span><span class="time">10:32</span></div><div class="row"><span class="kind">上传</span><span class="title">行情.csv</span><span class="time">09:10</span></div><div class="row"><span class="kind">工作区</span><span class="title">notes/plan.md</span><span class="time">08:40</span></div></div></div>
+
+<p class="spec-nostate">无状态差异</p>
+</section>
 <section class="spec" id="c-26">
-<div class="spec-head"><span class="no">C-26</span><h2>DeliverablesTab</h2></div>
-<p class="use">交付物标签，按任务分组列文件，含类型、时间、大小与打开入口，空组与空会话各有文案。</p>
-<dl class="meta">
-<dt>变体</dt><dd>loading、error、empty、分组列表、hasMore；单个任务下无文件时按任务状态给不同说明。</dd>
-<dt>样式类</dt><dd><code>.deliverables-panel</code> <code>.deliverable-group</code> <code>.deliverable-file</code> <code>.deliverable-badge</code> <code>.deliverable-open</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-26</span><h2>MessageItem 消息</h2></div>
+<p class="spec-use">消息流的一条消息，用户与智能体两种角色，可带分类标签与交互卡片。</p>
+<p class="spec-meta"><b>变体</b> user、agent；<b>状态</b> done、streaming、failed、with-card。</p>
 
+<div class="stage"><div class="chat-inner"><article class="msg from-user"><span class="msg-avatar">你</span><div class="msg-body"><div class="msg-meta"><b>你</b><span>·</span><span>主会话</span><span>·</span><span>10:24</span></div><div class="msg-text"><p>先看大盘，用我给的 csv。</p></div></div></article><article class="msg from-agent"><span class="msg-avatar">墨</span><div class="msg-body"><div class="msg-meta"><b>司墨</b><span>·</span><span class="tag">需求澄清</span><span>·</span><span>10:25</span></div><div class="msg-text"><p>可以。先确认三件事：</p><ul><li>范围：大盘还是行业</li><li>数据：本地文件还是联网</li><li>产出：结论还是报告</li></ul></div></div></article><article class="msg from-agent"><span class="msg-avatar">墨</span><div class="msg-body"><div class="msg-meta"><b>司墨</b><span>·</span><span class="tag">确认</span><span>·</span><span>10:34</span></div><div class="msg-text"><p>请选择数据来源并确认：</p></div><div class="card-block"><div class="card-head"><b>选择数据来源</b><span class="state">进行中</span></div><div class="card-field"><select class="select"><option>请选择…</option><option>A · 使用 workspace 里的 csv</option></select></div><div class="card-actions"><button class="btn" type="button">取消</button><button class="send" type="button">确认</button></div></div></div></article><div class="typing">司墨正在整理方案</div><article class="msg from-agent"><span class="msg-avatar">墨</span><div class="msg-body"><div class="msg-meta"><b>司墨</b><span>·</span><span>10:40</span></div><div class="msg-text"><p class="err-text">回复中断：模型响应超时。</p><button class="btn sm btn--mt8" type="button">重试</button></div></div></article></div></div>
+<div class="demo-states"><div class="demo-state"><span class="demo-state-name">默认</span><div class="demo-state-body"><article class="msg from-agent"><div class="msg-body"><div class="msg-meta"><b>司墨</b><span>·</span><span>10:25</span></div><div class="msg-text"><p>已整理完成。</p></div></div></article></div></div><div class="demo-state"><span class="demo-state-name">悬停</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">聚焦</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">按下</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">禁用</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">加载</span><div class="demo-state-body"><div class="typing">司墨正在回复</div></div></div><div class="demo-state"><span class="demo-state-name">空</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">错误</span><div class="demo-state-body"><article class="msg from-agent"><div class="msg-body"><div class="msg-meta"><b>司墨</b><span>·</span><span>10:25</span></div><div class="msg-text"><p>回复中断。</p><p class="err-text">模型响应超时。</p><button class="btn sm" type="button">重试</button></div></div></article></div></div></div>
+
+</section>
 <section class="spec" id="c-27">
-<div class="spec-head"><span class="no">C-27</span><h2>TaskDetailLayer</h2></div>
-<p class="use">任务详情浮层，计划模式列步骤与轨迹，边做边想模式列循环轨迹，整层只读。</p>
-<dl class="meta">
-<dt>变体</dt><dd>overlay 与 drawer 两种布局；plan 与 explore 两种模式；loading、error、ready；资源等待可恢复；跳转落点加高亮。</dd>
-<dt>样式类</dt><dd><code>.task-detail</code> <code>.task-detail-head</code> <code>.task-detail-body</code> <code>.task-detail-section</code> <code>.task-steps</code> <code>.task-step</code>，布局与模式记在 data-layout、data-mode。</dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-27</span><h2>CardBlock 交互卡片</h2></div>
+<p class="spec-use">智能体消息里的交互卡片，标题、说明、字段与取消、确认两个动作。</p>
+<p class="spec-meta"><b>变体</b> select、input、textarea、multi-field；<b>状态</b> active、busy、submitted、disabled、error。</p>
 
+<div class="stage"><div class="card-block card-block--gallery"><div class="card-head"><b>选择数据来源</b><span class="state">进行中 · v1</span></div><p class="card-text">请选择后确认；确认前不会执行。</p><div class="card-field"><label for="g-source">数据来源</label><select class="select" id="g-source"><option>请选择…</option><option>A · workspace csv</option><option>B · 联网抓取</option></select></div><div class="card-actions"><button class="btn" type="button">取消</button><button class="send" type="button">确认</button></div></div><div class="card-block card-block--gallery demo-mt"><div class="card-head"><b>补充说明</b><span class="state">待提交</span></div><div class="card-field"><label for="g-note">说明</label><input class="input" id="g-note" placeholder="一句话说明目标"></div><div class="card-field"><label for="g-extra">补充</label><textarea class="textarea" id="g-extra" placeholder="可选"></textarea></div><div class="card-actions"><button class="btn" type="button">取消</button><button class="send" type="button">提交</button></div></div></div>
+<div class="demo-states"><div class="demo-state"><span class="demo-state-name">默认</span><div class="demo-state-body"><div class="card-block card-block--gallery"><div class="card-head"><b>选择数据来源</b><span class="state">进行中</span></div><div class="card-field"><label>数据来源</label><select class="select"><option>请选择…</option></select></div><div class="card-actions"><button class="btn" type="button">取消</button><button class="send" type="button">确认</button></div></div></div></div><div class="demo-state"><span class="demo-state-name">悬停</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">聚焦</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">按下</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">禁用</span><div class="demo-state-body"><div class="card-block card-block--gallery"><div class="card-head"><b>选择数据来源</b><span class="state">进行中</span></div><div class="card-field"><label>数据来源</label><select class="select" disabled><option>请选择…</option></select></div><div class="card-actions"><button class="btn" type="button" disabled>取消</button><button class="send" type="button" disabled>确认</button></div></div></div></div><div class="demo-state"><span class="demo-state-name">加载</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">空</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">错误</span><div class="demo-state-body"><div class="card-block card-block--gallery"><div class="card-head"><b>选择数据来源</b><span class="state">进行中</span></div><div class="card-field"><label>数据来源</label><select class="select"><option>请选择…</option></select></div><div class="card-actions"><button class="btn" type="button">取消</button><button class="send" type="button">确认</button></div><span class="err-text">提交失败，请重试。</span></div></div></div></div>
+
+</section>
 <section class="spec" id="c-28">
-<div class="spec-head"><span class="no">C-28</span><h2>TaskGraphDialog</h2></div>
-<p class="use">任务图弹窗，按层排布节点、画依赖边并标出失败下游。</p>
-<dl class="meta">
-<dt>变体</dt><dd>loading、error、empty、ready 四种；节点四态；边分实线与虚线（失败下游）。</dd>
-<dt>样式类</dt><dd><code>.task-graph-backdrop</code> <code>.task-graph-dialog</code> <code>.task-graph-legend</code> <code>.task-graph-node</code> <code>.task-graph-edge</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-28</span><h2>Composer 输入区</h2></div>
+<p class="spec-use">吸底输入区，多行输入、发送按钮与输入提示。</p>
+<p class="spec-meta"><b>变体</b> default；<b>状态</b> idle、sending、disabled。</p>
 
+<div class="stage"><div class="composer composer--flush"><div class="composer-box"><textarea placeholder="给司墨发消息…"></textarea><div class="composer-foot"><div class="composer-left">▤ <span>支持 Markdown 格式</span></div><div class="composer-right"><span class="composer-hint">Enter 发送 · Shift+Enter 换行</span><button class="send" type="button">发送</button></div></div></div></div><div class="composer composer--flush demo-mt"><div class="composer-box"><textarea placeholder="已达到发送上限…"></textarea><div class="composer-foot"><div class="composer-left">▤ <span>支持 Markdown 格式</span></div><div class="composer-right"><span class="composer-hint">等待上一条完成</span><button class="send" type="button" disabled>发送</button></div></div></div></div></div>
+<div class="demo-states"><div class="demo-state"><span class="demo-state-name">默认</span><div class="demo-state-body"><div class="composer composer--flush"><div class="composer-box"><textarea placeholder="给司墨发消息…"></textarea><div class="composer-foot"><div class="composer-left">▤ <span>支持 Markdown</span></div><div class="composer-right"><button class="send" type="button">发送</button></div></div></div></div></div></div><div class="demo-state"><span class="demo-state-name">悬停</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">聚焦</span><div class="demo-state-body"><div class="composer composer--flush"><div class="composer-box demo-focus"><textarea placeholder="给司墨发消息…"></textarea><div class="composer-foot"><div class="composer-left">▤ <span>支持 Markdown</span></div><div class="composer-right"><button class="send" type="button">发送</button></div></div></div></div></div></div><div class="demo-state"><span class="demo-state-name">按下</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">禁用</span><div class="demo-state-body"><div class="composer composer--flush"><div class="composer-box"><textarea placeholder="给司墨发消息…" disabled></textarea><div class="composer-foot"><div class="composer-left">▤ <span>支持 Markdown</span></div><div class="composer-right"><button class="send" type="button" disabled>发送</button></div></div></div></div></div></div><div class="demo-state"><span class="demo-state-name">加载</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">空</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">错误</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div></div>
+
+</section>
 <section class="spec" id="c-29">
-<div class="spec-head"><span class="no">C-29</span><h2>MessageItem</h2></div>
-<p class="use">消息流的一条消息，用户与智能体两种角色，带分类标签、流式光标、失败徽标与重试、复制与交互卡片。</p>
-<dl class="meta">
-<dt>变体</dt><dd>user 与 agent；分类 clarification、requirement、progress、consultation；done、streaming、failed、归档只读；带卡片、带任务卡或方案卡。</dd>
-<dt>样式类</dt><dd><code>.msg</code> <code>.msg.from-user</code> <code>.msg.from-agent</code> <code>.msg-meta</code> <code>.msg-text</code> <code>.msg-avatar</code> <code>.msg-copy</code> <code>.msg-tag</code> <code>.stream-caret</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-29</span><h2>Timeline 时间轴</h2></div>
+<p class="spec-use">会话导航缩略时间轴，一条消息一根 20×4 横条，按角色着色。</p>
+<p class="spec-meta"><b>变体</b> minimap；<b>状态</b> active、user、agent。</p>
 
+<div class="stage stage--center"><div class="timeline timeline--gallery"><div class="tl-track"><span class="tl-date">11/12</span><button class="tl-bar is-user" type="button" title="用户"></button><button class="tl-bar is-agent" type="button" title="智能体"></button><button class="tl-bar is-user" type="button" title="用户"></button><button class="tl-bar is-agent active" type="button" title="当前"></button></div></div></div>
+<div class="demo-states"><div class="demo-state"><span class="demo-state-name">默认</span><div class="demo-state-body"><div class="timeline timeline--gallery demo-timeline"><div class="tl-track"><span class="tl-date">12/12</span><button class="tl-bar is-agent" type="button"></button></div></div></div></div><div class="demo-state"><span class="demo-state-name">悬停</span><div class="demo-state-body"><div class="timeline timeline--gallery demo-timeline"><div class="tl-track"><span class="tl-date">12/12</span><button class="tl-bar is-agent demo-hover" type="button"></button></div></div></div></div><div class="demo-state"><span class="demo-state-name">聚焦</span><div class="demo-state-body"><div class="timeline timeline--gallery demo-timeline"><div class="tl-track"><span class="tl-date">12/12</span><button class="tl-bar is-agent demo-focus" type="button"></button></div></div></div></div><div class="demo-state"><span class="demo-state-name">按下</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">禁用</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">加载</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">空</span><div class="demo-state-body"><div class="timeline timeline--gallery demo-timeline"><div class="tl-track"><span class="tl-date">12/12</span></div></div></div></div><div class="demo-state"><span class="demo-state-name">错误</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div></div>
+
+</section>
 <section class="spec" id="c-30">
-<div class="spec-head"><span class="no">C-30</span><h2>CardBlock</h2></div>
-<p class="use">智能体消息里的交互卡片，标题、说明、表单字段与取消、确认两个动作。</p>
-<dl class="meta">
-<dt>变体</dt><dd>字段类型 select、input、textarea 与多字段组合；卡片状态取 status 字段，active 之外一律只读，清单记 active、busy、submitted、disabled、error 五种。</dd>
-<dt>样式类</dt><dd><code>.card-block</code> <code>.card-head</code> <code>.card-text</code> <code>.card-field</code> <code>.card-fields</code> <code>.card-actions</code> <code>.state</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-30</span><h2>TimelineTip 时间轴提示</h2></div>
+<p class="spec-use">时间轴的消息预览浮层，悬停或聚焦刻度后出现。</p>
+<p class="spec-meta"><b>变体</b> visible、edge-clamped；<b>状态</b> hidden、visible、edge-clamped。</p>
 
+<div class="stage stage--tip"><div class="tl-tip" role="tooltip"><div class="tl-tip-top"><b>司墨</b><span class="sep">·</span><span>主会话</span><span class="sep">·</span><span>14:21</span></div><div class="tl-tip-body">可以。先确认三件事，方案会按选择结果定。</div></div></div>
+
+<p class="spec-nostate">隐藏、可见、贴边见样张</p>
+</section>
 <section class="spec" id="c-31">
-<div class="spec-head"><span class="no">C-31</span><h2>Composer</h2></div>
-<p class="use">吸底输入区，多行输入、发送与停止、发送方式提示与错误行。</p>
-<dl class="meta">
-<dt>变体</dt><dd>idle、sending、streaming、disabled；prefill 回填；sendError 与本地发送错误；两种发送方式提示文案。</dd>
-<dt>样式类</dt><dd><code>.composer</code> <code>.composer-box</code> <code>.composer-foot</code> <code>.composer-hint</code> <code>.composer-left</code> <code>.composer-right</code> <code>.send</code></dd>
-</dl>
-</section>
+<div class="spec-head"><span class="spec-no">C-31</span><h2>TimelineGroups 时间轴分组</h2></div>
+<p class="spec-use">按会话分组的整级时间轴，当前会话与上级会话分组显示。</p>
+<p class="spec-meta"><b>变体</b> single-session、current-and-ancestor；<b>状态</b> default、hover、focus、active、ancestor、edge。</p>
 
+<div class="stage stage--tracks"><div class="demo-track"><span class="demo-label">当前会话</span><div class="timeline timeline--gallery"><div class="tl-track"><span class="tl-date">12/12</span><button class="tl-bar is-user" type="button"></button><button class="tl-bar is-agent active" type="button"></button><button class="tl-bar is-user" type="button"></button></div></div></div><div class="demo-track"><span class="demo-label">上级会话</span><div class="timeline timeline--gallery"><div class="tl-track"><span class="tl-date">12/11</span><button class="tl-bar is-agent" type="button"></button><button class="tl-bar is-user" type="button"></button><button class="tl-bar is-agent" type="button"></button></div></div></div></div>
+<div class="demo-states"><div class="demo-state"><span class="demo-state-name">默认</span><div class="demo-state-body"><div class="timeline timeline--gallery demo-timeline"><div class="tl-track"><span class="tl-date">12/12</span><button class="tl-bar is-user" type="button"></button><button class="tl-bar is-agent active" type="button"></button></div></div></div></div><div class="demo-state"><span class="demo-state-name">悬停</span><div class="demo-state-body"><div class="timeline timeline--gallery demo-timeline"><div class="tl-track"><span class="tl-date">12/12</span><button class="tl-bar is-user" type="button"></button><button class="tl-bar is-agent active demo-hover" type="button"></button></div></div></div></div><div class="demo-state"><span class="demo-state-name">聚焦</span><div class="demo-state-body"><div class="timeline timeline--gallery demo-timeline"><div class="tl-track"><span class="tl-date">12/12</span><button class="tl-bar is-user" type="button"></button><button class="tl-bar is-agent active demo-focus" type="button"></button></div></div></div></div><div class="demo-state"><span class="demo-state-name">按下</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">禁用</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">加载</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">空</span><div class="demo-state-body"><div class="timeline timeline--gallery demo-timeline"><div class="tl-track"><span class="tl-date">12/12</span></div></div></div></div><div class="demo-state"><span class="demo-state-name">错误</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div></div>
+
+</section>
 <section class="spec" id="c-32">
-<div class="spec-head"><span class="no">C-32</span><h2>Timeline</h2></div>
-<p class="use">会话导航缩略时间轴，一条消息一根 20×4 横条，按角色着色，当前条加宽。</p>
-<dl class="meta">
-<dt>变体</dt><dd>user、agent 两种角色；当前条 is-current；按日期分组。</dd>
-<dt>样式类</dt><dd><code>.timeline</code> <code>.tl-track</code> <code>.tl-bar.is-user</code> <code>.tl-bar.is-agent</code> <code>.tl-bar.is-current</code> <code>.tl-date</code></dd>
-</dl>
+<div class="spec-head"><span class="spec-no">C-32</span><h2>ConversationPanel 会话面板</h2></div>
+<p class="spec-use">会话面板容器，时间轴挂左侧，中间滚动消息，四态共用同一外壳。</p>
+<p class="spec-meta"><b>变体</b> ready、loading、empty、error；<b>状态</b> ready、loading、empty、error。</p>
+
+<div class="stage stage--convo"><div class="chat"><div class="chat-col"><div class="chat-tabs"><button class="active" type="button">对话</button></div><div class="chat-body"><div class="chat-content"><div class="timeline" aria-label="消息时间轴"><div class="tl-track"><span class="tl-date">12/12</span><button class="tl-bar is-user" type="button"></button><button class="tl-bar is-agent active" type="button"></button></div></div><div class="scroll"><div class="chat-inner"><article class="msg from-user"><span class="msg-avatar">你</span><div class="msg-body"><div class="msg-meta"><b>你</b><span>·</span><span>14:20</span></div><div class="msg-text"><p>先做一份数据核查。</p></div></div></article><article class="msg from-agent"><span class="msg-avatar">墨</span><div class="msg-body"><div class="msg-meta"><b>司墨</b><span>·</span><span>14:21</span></div><div class="msg-text"><p>可以。先确认三件事，方案会按选择结果定。</p></div></div></article></div></div></div></div></div></div></div>
+<div class="demo-states"><div class="demo-state"><span class="demo-state-name">默认</span><div class="demo-state-body"><div class="chat-inner"><article class="msg from-agent"><div class="msg-body"><div class="msg-text"><p>先确认三件事。</p></div></div></article></div></div></div><div class="demo-state"><span class="demo-state-name">悬停</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">聚焦</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">按下</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">禁用</span><div class="demo-state-body"><span class="demo-na">不适用</span></div></div><div class="demo-state"><span class="demo-state-name">加载</span><div class="demo-state-body"><div class="loading">消息加载中…</div></div></div><div class="demo-state"><span class="demo-state-name">空</span><div class="demo-state-body"><div class="empty empty--compact"><p>暂无消息</p></div></div></div><div class="demo-state"><span class="demo-state-name">错误</span><div class="demo-state-body"><p class="err-text">消息加载失败。</p><button class="btn sm" type="button">重试</button></div></div></div>
+
 </section>
-
-<section class="spec" id="c-33">
-<div class="spec-head"><span class="no">C-33</span><h2>TimelineTip</h2></div>
-<p class="use">时间轴的消息预览浮层，悬停或聚焦刻度后出现，靠右翻左并在贴边时夹住。</p>
-<dl class="meta">
-<dt>变体</dt><dd>hidden、visible、edge-clamped 三种状态。</dd>
-<dt>样式类</dt><dd><code>.timeline-tip-surface</code> <code>.timeline-tip-meta</code> <code>.timeline-tip-summary</code>，定位在 body 上，宽度取 --tip-width。</dd>
-</dl>
-</section>
-
-<section class="spec" id="c-34">
-<div class="spec-head"><span class="no">C-34</span><h2>TimelineGroups</h2></div>
-<p class="use">按会话分组的整级时间轴，当前会话全亮，上级会话整组降透明，支持键盘漫游。</p>
-<dl class="meta">
-<dt>变体</dt><dd>single-session 与 current-and-ancestor 两种数据形态；当前组与上级组两种表现。</dd>
-<dt>样式类</dt><dd><code>.timeline.timeline-groups</code> <code>.tlg-track</code> <code>.tlg-session.is-current-session</code> <code>.tlg-session.is-ancestor-session</code></dd>
-</dl>
-</section>
-
-<section class="spec" id="c-35">
-<div class="spec-head"><span class="no">C-35</span><h2>ConversationPanel</h2></div>
-<p class="use">会话面板容器，时间轴挂左侧，中间滚动消息，ready、loading、empty、error 四态共用同一外壳。</p>
-<dl class="meta">
-<dt>变体</dt><dd>ready、loading、empty、error；normal 与 compact 两种密度；timeline 与 children 两个插槽。</dd>
-<dt>样式类</dt><dd><code>.conversation-panel.is-ready</code> <code>.conversation-panel.is-loading</code> <code>.conversation-panel.is-empty</code> <code>.conversation-panel.is-error</code> <code>.conversation-panel.is-compact</code> <code>.conversation-scroll</code> <code>.conversation-state</code> <code>.conversation-panel &gt; .timeline</code></dd>
-</dl>
-</section>
-
-<footer class="foot">
-<p>待修差异：清单里 8 条没有对应实现（Button、Input、Tabs、Badge、Card、Empty、Skeleton、重复的 Statusbar），代码里 10 个导出没有写进清单（TaskBadge、TaskFilterBar、TasksTab、TaskCard、TaskMessageCard、TaskSummaryCard、DeliverablesTab、TaskDetailLayer、TaskGraphDialog、OverviewContent），另有若干变体与状态取值口径不一致，以本页与代码为准，修清单时一并订正。</p>
-<p>维护：新增组件或改一个变体时，同一批更新组件清单 manifest.json、本页与设计长期树 specs/contract/design/F04-文件与交付物/INDEX.md 的 FP-F04-007。</p>
-</footer>
-
+    </div>
+  </main>
 </div>
-</main>
-
 <script>
-(function () {
-  var nav = document.getElementById('nav');
-  var links = Array.prototype.slice.call(document.querySelectorAll('.nav a[href^="#"]'));
-  var items = links.map(function (link) {
-    return { link: link, el: document.getElementById(link.getAttribute('href').slice(1)) };
-  }).filter(function (item) { return item.el; });
-
-  var active = -1;
-  var pinned = -1;
-  var releaseTimer = 0;
-  var mark = 80;
-
-  function setActive(index) {
-    if (index < 0 || index >= items.length || index === active) return;
-    active = index;
-    items.forEach(function (item, i) {
-      var on = i === index;
-      item.link.classList.toggle('active', on);
-      if (on) item.link.setAttribute('aria-current', 'location');
-      else item.link.removeAttribute('aria-current');
+(() => {
+  const main = document.getElementById('gallery-main');
+  const links = [...document.querySelectorAll('.gallery-links a')];
+  const sections = links.map((link) => document.getElementById(link.getAttribute('href').slice(1))).filter(Boolean);
+  if (!main || !sections.length) return;
+  const activate = (link) => {
+    links.forEach((item) => {
+      const on = item === link;
+      item.classList.toggle('active', on);
+      if (on) item.setAttribute('aria-current', 'location');
+      else item.removeAttribute('aria-current');
     });
-    if (!nav) return;
-    var link = items[index].link;
-    var inner = nav.querySelector('.nav-inner');
-    if (inner && inner.scrollWidth > inner.clientWidth) {
-      if (link.offsetLeft - 12 < inner.scrollLeft) inner.scrollLeft = link.offsetLeft - 12;
-      else if (link.offsetLeft + link.offsetWidth + 12 > inner.scrollLeft + inner.clientWidth) {
-        inner.scrollLeft = link.offsetLeft + link.offsetWidth + 12 - inner.clientWidth;
+  };
+  let ticking = false;
+  const spy = () => {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => {
+      const top = main.getBoundingClientRect().top;
+      let current = sections[0];
+      for (const section of sections) {
+        if (section.getBoundingClientRect().top - top <= 72) current = section;
       }
-      return;
-    }
-    if (link.offsetTop < nav.scrollTop) nav.scrollTop = link.offsetTop - 12;
-    else if (link.offsetTop + link.offsetHeight > nav.scrollTop + nav.clientHeight) {
-      nav.scrollTop = link.offsetTop + link.offsetHeight - nav.clientHeight + 12;
-    }
-  }
-
-  function current() {
-    var index = 0;
-    for (var i = 0; i < items.length; i += 1) {
-      if (items[i].el.getBoundingClientRect().top <= mark) index = i;
-    }
-    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) {
-      index = items.length - 1;
-    }
-    return index;
-  }
-
-  var queued = false;
-
-  function release() {
-    pinned = -1;
-    window.clearTimeout(releaseTimer);
-    releaseTimer = 0;
-  }
-
-  function spy() {
-    if (pinned >= 0) {
-      window.clearTimeout(releaseTimer);
-      releaseTimer = window.setTimeout(release, 500);
-      return;
-    }
-    if (queued) return;
-    queued = true;
-    window.requestAnimationFrame(function () {
-      queued = false;
-      setActive(current());
+      if (main.scrollTop + main.clientHeight >= main.scrollHeight - 2) current = sections[sections.length - 1];
+      const link = links.find((item) => item.getAttribute('href') === '#' + current.id);
+      if (link) activate(link);
+      ticking = false;
     });
-  }
-
-  function measure() {
-    var padding = parseFloat(window.getComputedStyle(document.documentElement).scrollPaddingTop);
-    mark = (isNaN(padding) ? 20 : padding) + 60;
-  }
-
-  items.forEach(function (item, index) {
-    item.link.addEventListener('click', function () {
-      pinned = index;
-      setActive(index);
-      window.clearTimeout(releaseTimer);
-      releaseTimer = window.setTimeout(release, 500);
+  };
+  main.addEventListener('scroll', spy, { passive: true });
+  links.forEach((link) => {
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      const section = document.getElementById(link.getAttribute('href').slice(1));
+      if (!section) return;
+      const y = section.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop - 12;
+      main.scrollTo({ top: y, behavior: 'smooth' });
+      activate(link);
     });
   });
-
-  ['wheel', 'touchmove'].forEach(function (type) {
-    window.addEventListener(type, function () {
-      if (pinned < 0) return;
-      release();
-      spy();
-    }, { passive: true });
-  });
-
-  window.addEventListener('scroll', spy, { passive: true });
-  window.addEventListener('resize', measure);
-
-  var start = 0;
-  var hash = window.location.hash.slice(1);
-  items.forEach(function (item, index) {
-    if (hash && item.el.id === hash) start = index;
-  });
-
-  measure();
-  setActive(start || current());
-  window.addEventListener('load', function () { setActive(start || current()); });
+  window.addEventListener('load', spy);
+  spy();
+  const focusInput = document.getElementById('g-focus');
+  if (focusInput) focusInput.focus({ preventScroll: true });
 })();
 </script>
 </body>
