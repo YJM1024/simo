@@ -5,7 +5,7 @@
 | 对象 | `F04` |
 | 文件类型 | `分类 INDEX` |
 | owner 角色 | 设计 |
-| 版本 | `v1.2` |
+| 版本 | `v1.3` |
 | 最近变更号 | `DIRECT-20261212` |
 | 更新时间 | `2026-12-12` |
 
@@ -115,8 +115,8 @@
 
 - 组件登记：组件以 `frontend/src/components/manifest.json` 的组件名为键登记，条目至少含名称、变体、状态与 owner 四个字段，并在 `frontend/gallery.html` 有对应一节；未登记或未出现在画廊里的组件不算可用，页面不得引用。新增组件、新增变体、改动公开 API、改动视觉规则四类触发，以及变更 spec 的组件登记四项（组件名、组件编号、变体、截图路径），按 `moxian-framework/docs/framework/rules/STANDARD-DESIGN-FLOW.md` 第二步判定与书写，不在此重复。既有页面已经引用的未登记导出，随清单修正补登记，不要求先回退页面。来源：`frontend/src/components/manifest.json`、`frontend/gallery.html`、`DESIGN.md:139`。
 - 页面组合：页面只组合画廊里出现的组件，不定义组件、不复制组件实现、不写页面级 CSS 与内联样式，不用 className 覆盖组件外观。页面需要新形态时先回第二步补组件或变体，登记并进画廊后再用。来源：`moxian-framework/docs/framework/rules/STANDARD-DESIGN-FLOW.md` 第三步、`DESIGN.md:139`。
-- 唯一视觉来源：组件的外观、变体与八态以 `frontend/gallery.html` 为准，设计 spec、原型与页面实现引用它，不另建第二份组件清单或视觉说明。八态与变体的细则口径引用 `STANDARD-DESIGN-FLOW.md` 第二步，本节点只写登记、组合、来源与更新时机四条约束，不抄细则。来源：`moxian-framework/docs/framework/rules/STANDARD-DESIGN-FLOW.md:41-63`、`frontend/gallery.html`。
-- 画廊路径与更新时机：画廊文件是 `frontend/gallery.html`，单文件、离线可开，样式从 `frontend/src/styles/tokens.css` 与 `frontend/src/components/components.css` 原样转录，不引外部 CSS 与 JS；本项目用静态单文件实现画廊，替代框架示例里的 React 路由。组件新增、变体或状态规则变化、清单字段修正、令牌或组件样式变化四类命中任意一类时，画廊、清单与组件代码在同一批更新。旧版 `frontend/src/gallery.tsx` 的 `/#gallery` 路由与 `frontend/prototype/gallery.html` 保留但不再更新，视觉以本文件为准，下线另行安排。清单与实现的差异逐条列在画廊文末「清单待修」，修清单时照此对照。来源：`frontend/gallery.html`、`frontend/src/gallery.tsx`、`frontend/prototype/gallery.html`。
+- 唯一视觉来源：组件的外观、变体与样式类以 `frontend/gallery.html` 为准，设计 spec、原型与页面实现引用它，不另建第二份组件清单或视觉说明。画廊只登记编号、名称、用途、变体与样式类，八态暂不写入画廊，八态与变体的细则口径仍按 `STANDARD-DESIGN-FLOW.md` 第二步执行，恢复时再补进画廊。本节点只写登记、组合、来源与更新时机四条约束，不抄细则。来源：`moxian-framework/docs/framework/rules/STANDARD-DESIGN-FLOW.md:41-63`、`frontend/gallery.html`。
+- 画廊路径与更新时机：画廊文件是 `frontend/gallery.html`，单文件、离线可开，只抄用到的颜色与字号令牌，不引外部 CSS、JS 与网络资源；本项目用静态单文件实现画廊，替代框架示例里的 React 路由。组件新增、变体或状态规则变化、清单字段修正、令牌或组件样式变化四类命中任意一类时，画廊、清单与组件代码在同一批更新。旧版 `frontend/src/gallery.tsx` 的 `/#gallery` 路由与 `frontend/prototype/gallery.html` 保留但不再更新，视觉以本文件为准，下线另行安排。清单与实现的主要差异在画廊文末用一句话概述，即 8 条清单条目无对应实现、10 个导出未写进清单、另有个别变体与状态取值不一致；逐条对照以清单和代码为准。来源：`frontend/gallery.html`、`frontend/src/gallery.tsx`、`frontend/prototype/gallery.html`。
 - 变更时应引用：本节四条与 `STANDARD-DESIGN-FLOW.md` 第二步、第三步；具体组件表、变体与八态不在此重复。
 
 ## 本域稳定事实
@@ -188,3 +188,4 @@
 | `CHG-MIG-001` | `2026-12-10` | 建立 F04 分类 INDEX：6 个功能点均登记为 N/A（无现有设计材料）。 |
 | `CHG-FILE-162` | `2026-12-11` | 由 `CHG-FILE-145` 至 `CHG-FILE-162` 共 18 份设计 spec 回写：`FP-F04-001` 写入六项设计口径与设计目标，其余 5 个功能点写明设计归属与缺口；新增 22 条本域稳定事实、8 条不进长期树的差异、15 条待裁定；版本升到 `v1.1`。 |
 | `DIRECT-20261212` | `2026-12-12` | 按用户要求直接写入长期树，不建变更包：登记跨分类功能点 `FP-F04-007` 组件库与组件画廊，新增四条长期约束并把八态与变体细则指向标准设计流程第二步；F04 功能点数由 6 改为 7，版本升到 `v1.2`。 |
+| `DIRECT-20261212` | `2026-12-12` | 按用户要求把组件画廊 `frontend/gallery.html` 改回左侧导航加右侧列表的简洁版：删去 35 张八态表（280 行状态行）与「清单待修」整节，单文件体积从 262,779 字节降到 32,208 字节；`FP-F04-007` 的「唯一视觉来源」与「画廊路径与更新时机」两条口径同步调整，八态暂不写入画廊、清单与实现的差异改为文末一句概述；版本升到 `v1.3`。 |
