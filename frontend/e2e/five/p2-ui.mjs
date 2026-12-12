@@ -284,7 +284,7 @@ export async function run({page,baseURL,check,snapshot}) {
       await rail.locator('.insp-spec-status').getByText('待确认超时',{exact:true}).waitFor()
       await verifyNoExecution()
       await snapshot('12小时概览只标记且方案仍待用户决策')
-      await tab('tasks')
+      assert.equal(await rail.locator('button[data-tab="tasks"]').getAttribute('aria-disabled'),'true')
       await card.getByRole('button',{name:'拒绝'}).click()
       await page.locator('.conversation-scroll .msg-plan-card[data-plan-id="'+planId+'"][data-status="rejected"]').waitFor()
       const result=stored()

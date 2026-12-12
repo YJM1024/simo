@@ -106,6 +106,12 @@ export async function run({ page, baseURL, check, snapshot }) {
       assert.deepEqual(resumedSteps.map(step => step.id), stepsAtPause.map(step => step.id))
       assert.equal(resumed.currentStepId, currentStepAtPause, 'resuming must continue the same normalized task step')
       assert(resumed.task.progress >= progressAtPause)
+      // The loopback model starts recovery normally, but sends its next usage frame
+      // only after the public read has observed the just-reset budget.
+      const release = await fetch(new URL('/acceptance/release-token-recovery', process.env.SIMO_BASE_URL), {
+        method: 'POST', signal: AbortSignal.timeout(2000),
+      })
+      assert.equal(release.status, 204)
       await detail.locator('.task-detail-title-row .task-status[data-status="done"]').waitFor({ timeout: 30000 })
       const final = await request(taskEndpoint)
       assert.equal(final.task.status, 'done')

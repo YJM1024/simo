@@ -14,10 +14,20 @@ export async function startFixture(scenario,browserTarget) {
   let followupReceipts=[]
   let childExecutions=0
   let p2TokenCalls=0
+  let releaseP2Recovery
+  const p2RecoveryGate=new Promise(resolve=>{releaseP2Recovery=resolve})
+  let p2RecoveryReleased=false
   let p2TokenUsage=0
   const frame=(payload,finish=null)=>'data: '+JSON.stringify({id:'local-fixture',object:'chat.completion.chunk',
     model:'local-fixture',choices:[{index:0,delta:payload,finish_reason:finish}]})+'\n\n'
   const server=http.createServer(async(req,res)=>{
+    if(scenario==='p2-token-budget' && req.method==='POST' && req.url==='/acceptance/release-token-recovery') {
+      if(p2RecoveryReleased) { res.writeHead(409).end(); return }
+      p2RecoveryReleased=true
+      releaseP2Recovery()
+      res.writeHead(204).end()
+      return
+    }
     if(scenario==='p1-progress' && req.method==='GET' && req.url==='/acceptance/followup-context') {
       res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(observedFollowup??null))
       return
@@ -99,6 +109,10 @@ export async function startFixture(scenario,browserTarget) {
       else if(scenario==='p1-queues') delta={content:'已归并本次明确提供的验收输入。'}
       else if(scenario==='p2-token-budget' && system.includes('任务执行器')) {
         p2TokenCalls++
+        if(p2TokenCalls===3 && !p2RecoveryReleased) {
+          await Promise.race([p2RecoveryGate, new Promise(resolve=>res.once('close',resolve))])
+          if(res.destroyed) return
+        }
         p2TokenUsage=p2TokenCalls===1?6:p2TokenCalls===2?7:1
         delta=p2TokenCalls===1
           ?call('token-budget-read','read',{file_path:'main/acceptance/allowed.txt'})
