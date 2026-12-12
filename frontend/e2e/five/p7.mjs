@@ -278,6 +278,10 @@ export async function run({page, check, snapshot}) {
     assert(await refresh.evaluate(btn=>btn.scrollWidth<=btn.clientWidth+1 && btn.scrollHeight<=btn.clientHeight+1 &&
       getComputedStyle(btn).whiteSpace==='nowrap'), 'narrow refresh should remain legible on one line')
     await page.keyboard.press('Tab')
+    assert(await page.locator('.topbar .nav-chip.is-active').evaluate(button=>{
+      const tab=button.getBoundingClientRect(),bounds=button.parentElement.getBoundingClientRect()
+      return tab.left>=bounds.left && tab.right<=bounds.right
+    }),'schedule tab should remain visible after keyboard focus leaves navigation')
     await snapshot('P7窄屏键盘状态')
     return {horizontalOverflow:overflow,navOverflow:navStyle.overflowX,labelsWrap:navStyle.wrap,keyboard:true,timezoneList:await page.locator('.schedule-card').count()}
     } finally {

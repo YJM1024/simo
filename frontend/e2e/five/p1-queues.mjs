@@ -1,6 +1,31 @@
 import assert from 'node:assert/strict'
 import {setTimeout as wait} from 'node:timers/promises'
 
+// Start on the first authoritative timestamp. A slow detail GET must not
+// prevent an earlier persisted task.updated event from arming the browser.
+export function predecessorSample(session, predecessor, sample) {
+  let pending
+  function arm(finishedAt,source) {
+    if(!pending) pending=sample(finishedAt).then(
+      result=>({result:{...result,source}}), error=>({error}))
+  }
+  return {
+    event(frame) {
+      const task=frame.data
+      if(frame.type==='task.updated' && task?.sessionId===session && task.id===predecessor &&
+          task.status==='done' && Number.isFinite(task.finishedAt) && task.finishedAt>0)
+        arm(task.finishedAt,'websocket')
+    },
+    async confirmed(finishedAt) {
+      arm(finishedAt,'http')
+      const {result,error}=await pending
+      if(error) throw error
+      assert.equal(result.triggerEpochMs,finishedAt,'task event disagrees with persisted predecessor time')
+      return result
+    },
+  }
+}
+
 export async function run({page,baseURL,check,snapshot}) {
   const request=(method,url,data)=>page.request.fetch(baseURL+url,{method,...(data?{data}:{})})
   const body=async(method,url,status,data)=>{
@@ -106,9 +131,11 @@ export async function run({page,baseURL,check,snapshot}) {
     const observations=[]
     let watchedTask
     let terminalFrame
+    let predecessor
     page.on('websocket',socket=>socket.on('framereceived',({payload})=>{
       try{
         const frame=JSON.parse(String(payload))
+        predecessor?.event(frame)
         if(!terminalFrame && watchedTask && frame.type==='task.updated' &&
             frame.data?.id===watchedTask && frame.data.status==='done') terminalFrame=frame
       }catch{}
@@ -153,6 +180,7 @@ export async function run({page,baseURL,check,snapshot}) {
       const attempts=[]
       const deadlineSamples=[]
       for(const [index,key] of keys.entries()){
+        predecessor=predecessorSample(session,created[index].id,time=>sampleTaskAt(time,session,joined.id))
         const release=await fetch(new URL('/acceptance/release/'+key,model),{method:'POST',signal:AbortSignal.timeout(2000)})
         assert.equal(release.status,204)
         const before=await poll(async()=>{
@@ -162,7 +190,7 @@ export async function run({page,baseURL,check,snapshot}) {
         finished.push(before.finishedAt)
         const mustRun=mode==='each' || mode==='all' && index===2 || mode==='any' && index===0
         const expected=mode==='each'?index+1:mode==='any'||index===2?1:0
-        const [sample]=await Promise.all([sampleTaskAt(before.finishedAt,session,joined.id),(async()=>{
+        const [sample]=await Promise.all([predecessor.confirmed(before.finishedAt),(async()=>{
           if(mustRun){
             const complete=await poll(async()=>{
               const task=await loaded()
@@ -177,6 +205,7 @@ export async function run({page,baseURL,check,snapshot}) {
             assert.equal(task.waitingReason,'dependency')
           }
         })()])
+        predecessor=undefined
         const sampledTask=sample.state.task
         assert.equal(sampledTask.id,joined.id)
         assert.equal(sampledTask.triggerCount??0,expected,JSON.stringify(sample))
