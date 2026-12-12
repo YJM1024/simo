@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { createRequire } from 'node:module'
 import net from 'node:net'
+import {gunzipSync} from 'node:zlib'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -91,6 +92,15 @@ for (const [index,suite] of suites.entries()) {
   if (restart) assert(restartHomes.has(initialSuite),'Run '+initialSuite+' before '+suite)
   const home=restart?restartHomes.get(initialSuite):fs.mkdtempSync(path.join(os.tmpdir(),'simo-five-'+suite+'-'))
   if (upgrade && !restart) installHistoricalFixture(home)
+  if(suite==='p1-content'){
+    const artifact=new URL('./fixtures/legacy-card.sqlite.gz',import.meta.url)
+    const metadata=JSON.parse(fs.readFileSync(new URL('./fixtures/legacy-card.json',import.meta.url),'utf8'))
+    const input=fs.readFileSync(artifact)
+    assert.equal(createHash('sha256').update(input).digest('hex'),metadata.gzipSHA256)
+    const db=gunzipSync(input)
+    assert.equal(createHash('sha256').update(db).digest('hex'),metadata.databaseSHA256)
+    fs.writeFileSync(path.join(home,'simo.db'),db,{flag:'wx',mode:0o600})
+  }
   if (!restart) restartHomes.set(suite,home)
   const env={...process.env,...build.env,SIMO_HOME:home,SIMO_MODEL:'mock',SIMO_LLM:'mock',SIMO_TEST_MODEL:'mock'}
   if(suite==='p8'&&!restart){
@@ -114,12 +124,13 @@ for (const [index,suite] of suites.entries()) {
   if (suite==='p5-ranking') Object.assign(env,{SIMO_RECALL_R2:'0',SIMO_RECALL_VECTOR:'0'})
   const modelFixture=suite==='p2-recovery-restart'?'p2-recovery':suite==='p9-boundaries'?'p9':suite==='p1-overview'?'p1-content':suite==='p8-entry'?'p1-stop':suite
   const productURL='http://'+address
-  const provider=['p1-progress','p1-content','p1-stop','p1-wire','p1-queues','p2-file','p2-recovery','p4-more','p8','p9'].includes(modelFixture)
+  const provider=['p1-progress','p1-content','p1-stop','p1-wire','p1-queues','p1-task-boundaries','p2-token-budget','p2-file','p2-recovery','p4-more','p4-invalid-generation','p8','p9'].includes(modelFixture)
     ?await startFixture(modelFixture,suite==='p1-stop'?productURL:undefined):null
   if (provider && suite!=='p8') Object.assign(env,{SIMO_BASE_URL:provider.url,SIMO_API_KEY:'fixture-only',SIMO_MODEL:'real',SIMO_LLM:'real',SIMO_LLM_MODEL:'local-fixture',
     SIMO_TEST_MODEL:'scripted-loopback',SIMO_PROVIDER:'deepseek',DEEPSEEK_BASE_URL:provider.url,DEEPSEEK_API_KEY:'fixture-only'})
   if (suite==='p8') fs.writeFileSync(path.join(home,'config.local.json'),JSON.stringify({llm:'real',provider:'deepseek',baseURL:provider.url,apiKey:'fixture-only',model:'local-fixture'}),{mode:0o600})
   if (suite==='p2-budget') env.SIMO_TASK_MAX_STEPS='1'
+  if (suite==='p2-token-budget') env.SIMO_TASK_MAX_TOKENS='10'
   if (suite==='p2-states') env.SIMO_TASK_MAX_STEPS='9'
   if (suite==='p5-r1' || suite==='p5-r2') {
     const enabled=suite==='p5-r2'?'1':'0'
@@ -158,8 +169,30 @@ for (const [index,suite] of suites.entries()) {
       summary.comparison={r1:'http://'+address,r2:'http://'+peer,r2Home:otherHome,assets:served,buildId:build.buildId}
     }
     const moduleName=restart?initialSuite:suite==='p5-ranking'?'p5-more':suite.startsWith('p5-r')?'p5':suite
+    const canRestart = suite==='p1-resilience' || suite==='p1-sync'
     const child=spawn(process.execPath,[runner,'--domains',domain,'--suite',moduleName,
-      '--base',provider?.browserURL??productURL,'--out',dir,'--build',path.resolve(buildFile)],{env,stdio:'inherit'})
+      '--base',provider?.browserURL??productURL,'--out',dir,'--build',path.resolve(buildFile)],{env,stdio:canRestart?['inherit','inherit','inherit','ipc']:'inherit'})
+    if(canRestart) {
+      let restarting=false
+      child.on('message',async request=>{
+        if(request?.type!=='restart-isolated-product'||restarting)return
+        restarting=true
+        try {
+          const oldPid=server.pid
+          await stop(server,exited,'SIGKILL')
+          const log=fs.openSync(path.join(dir,'verified-restart.log'),'a')
+          try { server=spawn(binary,serveArgs,{env,stdio:['ignore',log,log]}) } finally { fs.closeSync(log) }
+          exited=once(server,'exit')
+          const assets=await verifyService(server,address)
+          const observation={oldPid,newPid:server.pid,buildId:build.buildId,assets}
+          assert.notEqual(oldPid,server.pid)
+          ;(summary.observedRestarts??=[]).push(observation)
+          child.send({type:'restart-isolated-result',observation})
+        } catch(error) {
+          if(child.connected)child.send({type:'restart-isolated-result',error:String(error)})
+        } finally { restarting=false }
+      })
+    }
     const [code]=await once(child,'exit')
     summary.exit=code
     const report=JSON.parse(fs.readFileSync(path.join(dir,'report.json'),'utf8'))

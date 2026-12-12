@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { restartIsolatedProduct } from './restart-isolated.mjs'
 
 export async function run({page,context,baseURL,check,snapshot}) {
   const normal='浏览器操作与页面观察'
@@ -17,57 +18,48 @@ export async function run({page,context,baseURL,check,snapshot}) {
   }
   const row=id=>rows.and(page.locator('[data-session-id="'+id+'"]'))
   const current=()=>row(id)
-  await test('AC-CONV-001-02','冷启动在真实慢网时显示会话加载，完成后实际根行出现且加载提示消失','partial',normal,async()=>{
-    const cdp=await context.newCDPSession(page)
-    const speed=latency=>cdp.send('Network.emulateNetworkConditions',{offline:false,latency,downloadThroughput:-1,uploadThroughput:-1})
-    try {
-      await cdp.send('Network.enable')
-      await speed(1100)
-      const reload=page.reload({waitUntil:'commit'})
-      await reload
-      const busy=side.getByText('会话加载中…',{exact:true})
-      await busy.waitFor({timeout:18000})
-      assert.equal(await busy.count(),1)
-      assert.equal(await rows.count(),0)
-      await snapshot('首次真实慢网等待会话树')
-      await row('main').waitFor({timeout:15000})
-      assert.equal(await busy.count(),0)
-      await snapshot('真实会话树载入')
-      return {during:0,after:await rows.count()}
-    } finally { await speed(0);await cdp.detach() }
-  })
-  await test('AC-CONV-002-02','正常新建、改名、归档和恢复分别遇到一次受控 500，用户再次操作后成功且行数不重复','partial',controlled,async()=>{
+  await test('AC-CONV-002-02','正常新建、改名、归档和恢复分别遇到一次受控 500，用户再次操作后成功且行数不重复','full',controlled,async()=>{
     const expectedErrors=[]
     async function failOnce(path,verb,action,retry,inspectFailure,inspectSuccess) {
       const match=u=>u.pathname===path
       const marker='验收阶段 '+verb+' '+path
       let calls=0
+      const payloads=[]
       const routeHandler=async route=>{
         if(route.request().method()!==verb) return route.continue()
         calls++
+        payloads.push(route.request().postDataJSON())
         if(calls===1) return route.fulfill({status:500,json:{ok:false,error:{message:marker}}})
         return route.continue()
       }
       await page.route(match,routeHandler)
       try {
-        const count=await rows.count()
+        const before=await rows.evaluateAll(items=>items.map(item=>[item.dataset.sessionId,item.dataset.archived]).sort())
+        const failed=page.waitForResponse(r=>match(new URL(r.url()))&&r.status()===500&&r.request().method()===verb).then(()=>Date.now())
         await action()
+        const at=await failed
         const toast=page.locator('button.toast[role=alert]').filter({hasText:'请求失败（500）'})
         await toast.waitFor()
-        await page.waitForTimeout(500)
+        await page.waitForTimeout(Math.max(0,at+500-Date.now()))
         assert.equal(await toast.count(),1)
-        assert.equal(await rows.count(),count)
+        assert.deepEqual(await rows.evaluateAll(items=>items.map(item=>[item.dataset.sessionId,item.dataset.archived]).sort()),before)
         await inspectFailure()
         await snapshot('请求失败保留原状态-'+path.split('/').at(-1))
         await retry()
         await inspectSuccess()
         assert.equal(calls,2)
-        expectedErrors.push({path,verb,calls})
+        assert.deepEqual(payloads[0],payloads[1])
+        if(path==='/api/sessions')assert.deepEqual(payloads[0],{parentId:'main',title:'新会话'})
+        expectedErrors.push({path,verb,calls,payload:payloads[0]})
       } finally {await page.unroute(match,routeHandler)}
     }
     const newSession=()=>button('新建会话').first().click()
+    const draftText='保留这条尚未发送的文字'
+    await box.fill(draftText)
     await failOnce('/api/sessions','POST',newSession,newSession,async()=>{
       assert.equal(await rows.count(),1)
+      assert.equal(await box.inputValue(),draftText)
+      assert.equal(await page.locator('.session-row.is-active').getAttribute('data-session-id'),'main')
     },async()=>{
       const active=page.locator('.session-row.is-active:not([data-session-id="main"])')
       await active.waitFor()
@@ -204,5 +196,114 @@ export async function run({page,context,baseURL,check,snapshot}) {
       await snapshot('原会话条件读取304保留修订与内容')
       return {session:id,invalid,absentStatus:absent.status(),revision,etag:tag,cachedBytes:0,reopenedStatus:res.status(),loadingFrames:observed}
     } finally {await watch.evaluate(obj=>obj.observer.disconnect());await watch.dispose()}
+  })
+  await test('AC-CONV-001-02','首屏四态、取消更名、重启后草稿清理及三级父链守卫','full',controlled,async()=>{
+    const tree=url=>url.pathname==='/api/sessions/tree'
+    const stats=url=>url.pathname==='/api/stats'
+    const observations=[]
+    for(const kind of ['loading','empty','error','stats-null']){
+      const profile=await context.browser().newContext({locale:'zh-CN',viewport:{width:1600,height:1000}})
+      let release
+      const gate=new Promise(resolve=>{release=resolve})
+      const start=await profile.newPage()
+      try{
+        const routeInput=async route=>{
+          if(kind==='loading'){await gate;return route.continue().catch(()=>{})}
+          if(kind==='empty')return route.fulfill({status:200,json:{sessions:[]}})
+          if(kind==='error')return route.fulfill({status:500,json:{error:'受控的会话树读取失败'}})
+          return route.fulfill({status:200,json:{buckets:[],totals:null}})
+        }
+        const endpoint=kind==='stats-null'?stats:tree
+        await start.route(endpoint,routeInput)
+        const seenInput=start.waitForRequest(req=>endpoint(new URL(req.url())))
+        await start.goto(baseURL,{waitUntil:'domcontentloaded'})
+        await seenInput
+        const area=start.locator('.sidebar-scroll')
+        const placeholder=kind==='loading'?area.getByText('会话加载中…',{exact:true}):
+          kind==='empty'?area.getByText('暂无会话',{exact:true}):
+          kind==='error'?area.getByText('会话加载失败',{exact:true}):
+          start.locator('.quota-note')
+        if(kind==='stats-null')await start.locator('.session-row[data-session-id="main"]').waitFor()
+        await placeholder.waitFor()
+        const sample=async()=>{
+          assert.equal(await placeholder.count(),1)
+          const value=(await placeholder.innerText()).trim()
+          assert(!/\b0\s*(条消息|tokens?)/i.test(value),'未知统计不能渲染为实测零')
+          if(kind!=='stats-null'){
+            assert.equal(await area.locator('.session-row').count(),0)
+            for(const text of ['会话加载中…','暂无会话','会话加载失败'])assert.equal(await area.getByText(text,{exact:true}).count(),text===value?1:0)
+          }else{
+            assert.match(value,/统计加载失败|暂无统计数据|— 条消息/)
+            assert.equal(await start.locator('.quota-note').count(),1)
+          }
+          return value
+        }
+        const first=await sample()
+        await start.waitForTimeout(1000)
+        const second=await sample()
+        await snapshot('会话树四态-'+kind,start)
+        release()
+        await start.unroute(endpoint,routeInput)
+        if(kind==='error'){
+          await area.getByRole('button',{name:/重试/}).click()
+          await start.locator('.session-row[data-session-id="main"]').waitFor()
+        }
+        observations.push({kind,first,afterOneSecond:second})
+      }finally{release();await profile.close()}
+    }
+    const drafts=page.locator('.session-row.is-active:not([data-session-id="main"])')
+    await row('main').locator('.session-title').click()
+    await button('新建会话').first().click()
+    await drafts.waitFor()
+    const discarded=await drafts.getAttribute('data-session-id')
+    const restart=await restartIsolatedProduct()
+    await page.reload()
+    await row('main').waitFor()
+    await page.waitForTimeout(1000)
+    assert.equal(await row(discarded).count(),0)
+    const createMember=async(parentId,title)=>{
+      const response=await page.request.post(baseURL+'/api/sessions',{data:{parentId,title,draft:false}})
+      assert.equal(response.status(),201)
+      return (await response.json()).session.id
+    }
+    const father=await createMember('main','供核对的父会话')
+    const leaf=await createMember(father,'供核对的叶会话')
+    await button('刷新会话').first().click()
+    await row(leaf).waitFor()
+    const renamed=[]
+    const endpoint='/api/sessions/'+leaf
+    const observe=req=>{if(new URL(req.url()).pathname===endpoint&&['PUT','PATCH'].includes(req.method()))renamed.push(req.method())}
+    page.on('request',observe)
+    try{
+      await row(leaf).locator('.session-title').dblclick()
+      const edit=page.getByRole('textbox',{name:'重命名会话'})
+      await edit.fill('放弃的名称')
+      await edit.press('Escape')
+      await page.waitForTimeout(500)
+      assert.deepEqual(renamed,[])
+      assert.equal(await row(leaf).locator('.session-title').innerText(),'供核对的叶会话')
+    }finally{page.off('request',observe)}
+    const pathToLeaf=async()=>{
+      const res=await page.request.get(baseURL+'/api/sessions/tree')
+      assert.equal(res.status(),200)
+      const payload=await res.json()
+      function walk(list,path){
+        for(const node of list){
+          const ids=[...path,node.id]
+          if(node.id===leaf)return ids
+          const nested=walk(node.children||[],ids)
+          if(nested)return nested
+        }
+      }
+      return walk(payload.tree||payload.sessions,[])
+    }
+    const expected=['main',father,leaf]
+    assert.deepEqual(await pathToLeaf(),expected)
+    const rejected=await page.request.patch(baseURL+'/api/sessions/'+father,{data:{title:'供核对的父会话',parentId:leaf}})
+    assert(rejected.status()>=400 && rejected.status()<500,'父链成环请求必须被明确拒绝')
+    assert.deepEqual(await pathToLeaf(),expected)
+    await row(leaf).locator('.session-title').click()
+    await snapshot('三级父链保持、放弃改名后未写入')
+    return {observations,restart,discarded,expected,unchanged:true,renameRequests:renamed,cycleStatus:rejected.status()}
   })
 }

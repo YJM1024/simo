@@ -172,8 +172,8 @@ func (m *Module) handleWorkflowRuntime(w http.ResponseWriter, r *http.Request) {
 			done++
 		}
 	}
+	workflowBudget := runtimeWorkflowBudget(wf.Tasks, m.runtimeConfigSnapshot().WorkflowTokenBudget)
 	now := m.runtimeNow().UnixMilli()
-	cfg := m.runtimeConfigSnapshot()
 	stallState := ""
 	if wf.Status == "paused" {
 		stallState = "paused"
@@ -212,10 +212,27 @@ func (m *Module) handleWorkflowRuntime(w http.ResponseWriter, r *http.Request) {
 			"progress":  map[string]any{"done": done, "total": len(wf.Tasks), "percent": percentage(done, len(wf.Tasks))},
 			"startedAt": wf.CreatedAt, "elapsedMs": now - wf.CreatedAt,
 			"nextAction": next, "etaHint": eta, "stallState": stallState, "stall": stallState != "",
-			"budget":     map[string]any{"workflowTokenBudget": cfg.WorkflowTokenBudget, "remaining": cfg.WorkflowTokenBudget, "used": 0},
+			"budget":     workflowBudget,
 			"checkpoint": checkpoint, "lastCheckpointAt": checkpoint["at"],
 		},
 	})
+}
+
+func runtimeWorkflowBudget(tasks []coretask.Task, maxTokens int64) map[string]any {
+	used := 0
+	for _, task := range tasks {
+		_, taskUsed := runtimeTaskBudgetFromJSON(task.BudgetJSON)
+		used += taskUsed
+	}
+	max := int(maxTokens)
+	if max < 0 {
+		max = 0
+	}
+	remaining := max - used
+	if remaining < 0 {
+		remaining = 0
+	}
+	return map[string]any{"workflowTokenBudget": max, "remaining": remaining, "used": used}
 }
 
 func (m *Module) handleTaskRuntime(w http.ResponseWriter, r *http.Request) {
@@ -231,12 +248,53 @@ func (m *Module) handleTaskRuntime(w http.ResponseWriter, r *http.Request) {
 	checkpoint := m.latestCheckpoint(r.Context(), "task", task.ID)
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
-		"runtime": buildTaskRuntime(task, checkpoint, m.runtimeNow().UnixMilli()),
+		"runtime": buildTaskRuntimeWithBudget(task, checkpoint, m.runtimeNow().UnixMilli(), runtimeTaskBudget(m.taskSvc, task)),
 	})
 }
 
 // buildTaskRuntime 固定任务 runtime 契约；保留旧字段，新增 step/stepsSummary 等。
 func buildTaskRuntime(task coretask.Task, checkpoint map[string]any, now int64) map[string]any {
+	return buildTaskRuntimeWithBudget(task, checkpoint, now, runtimeTaskBudget(nil, task))
+}
+
+type taskRuntimeBudgetProvider interface {
+	RuntimeBudget(coretask.Task) (maxTokens, usedTokens int)
+}
+
+func runtimeTaskBudget(service coretask.Service, task coretask.Task) map[string]any {
+	maxTokens, usedTokens := runtimeTaskBudgetFromJSON(task.BudgetJSON)
+	if provider, ok := service.(taskRuntimeBudgetProvider); ok {
+		maxTokens, usedTokens = provider.RuntimeBudget(task)
+	}
+	if maxTokens < 0 {
+		maxTokens = 0
+	}
+	if usedTokens < 0 {
+		usedTokens = 0
+	}
+	remaining := maxTokens - usedTokens
+	if remaining < 0 {
+		remaining = 0
+	}
+	return map[string]any{"taskTokenBudget": maxTokens, "remaining": remaining, "used": usedTokens}
+}
+
+func runtimeTaskBudgetFromJSON(raw string) (maxTokens, usedTokens int) {
+	maxTokens = 12000
+	var persisted map[string]any
+	if json.Unmarshal([]byte(raw), &persisted) != nil {
+		return maxTokens, 0
+	}
+	if value, ok := persisted["maxTokens"].(float64); ok && value > 0 {
+		maxTokens = int(value)
+	}
+	if value, ok := persisted["usedTokens"].(float64); ok && value > 0 {
+		usedTokens = int(value)
+	}
+	return maxTokens, usedTokens
+}
+
+func buildTaskRuntimeWithBudget(task coretask.Task, checkpoint map[string]any, now int64, budget map[string]any) map[string]any {
 	stepsSummary := make([]map[string]any, 0, len(task.Steps))
 	for _, step := range task.Steps {
 		stepsSummary = append(stepsSummary, map[string]any{
@@ -324,7 +382,7 @@ func buildTaskRuntime(task coretask.Task, checkpoint map[string]any, now int64) 
 		"step": stepView, "stepIndex": stepIndex, "totalSteps": len(task.Steps),
 		"stepsSummary": stepsSummary,
 		"checkpoint":   checkpoint, "lastCheckpointAt": checkpoint["at"],
-		"budget": map[string]any{"taskTokenBudget": 200000, "remaining": 200000, "used": 0},
+		"budget": budget,
 	}
 }
 

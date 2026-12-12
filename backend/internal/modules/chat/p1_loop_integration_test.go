@@ -822,6 +822,11 @@ func TestIntegrationP1LoopCanceledBeforeRoutingDoesNotAdmitMessage(t *testing.T)
 type checkpointFault struct{ chatEvents }
 
 func (p checkpointFault) AppendWith(ctx context.Context, entries []eventlog.Entry, write func(*sql.Tx) error) ([]eventlog.Event, error) {
+	// Inject the post-commit failure at admission, independently of subsequent
+	// stream batches written by the accepted turn.
+	if write == nil {
+		return p.chatEvents.AppendWith(ctx, entries, nil)
+	}
 	durable, err := p.chatEvents.AppendWith(ctx, entries, write)
 	if err != nil {
 		return durable, err

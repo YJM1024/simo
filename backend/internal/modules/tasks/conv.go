@@ -1375,6 +1375,13 @@ func (m *Module) budgetFor(task coretask.Task) map[string]any {
 	return parseBudgetWith(task.BudgetJSON, steps, tokens)
 }
 
+// RuntimeBudget exposes the persisted per-task token budget to diagnostic
+// surfaces without duplicating the task module's legacy/configured defaults.
+func (m *Module) RuntimeBudget(task coretask.Task) (maxTokens, usedTokens int) {
+	budget := m.budgetFor(task)
+	return budgetInt(budget, "maxTokens", defaultBudgetTokens), budgetInt(budget, "usedTokens", 0)
+}
+
 // budgetInt 从 budget map 取整数值，兼容 JSON 解出来的 float64 与历史字符串。
 func budgetInt(budget map[string]any, key string, fallback int) int {
 	if budget == nil {
@@ -1799,9 +1806,7 @@ func (m *Module) stopTaskWithOutcomePrepared(
 ) (coretask.Task, bool, error) {
 	var task coretask.Task
 	changed, progressChanged := false, false
-	// Synchronize the cancellation fence and its receipts when committing the
-	// WAL transaction so responding need not wait for a full database checkpoint.
-	persisted, err := events.AppendPrepared(eventlog.WithSynchronousCommit(ctx), func(tx *sql.Tx) ([]eventlog.Entry, error) {
+	persisted, err := events.AppendPrepared(ctx, func(tx *sql.Tx) ([]eventlog.Entry, error) {
 		var err error
 		task, err = scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", id))
 		if err != nil || task.Attempt != attempt || isTerminalStatus(task.Status) {
@@ -2549,7 +2554,7 @@ func (m *Module) startReminderLoop(ctx context.Context) {
 	if ctx == nil {
 		return
 	}
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(deadlineReminderScanInterval)
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -2564,6 +2569,11 @@ func (m *Module) startReminderLoop(ctx context.Context) {
 		}
 	}()
 }
+
+// deadlineReminderScanInterval bounds how late a persisted deadline reminder
+// can be discovered after it becomes due. The deadline itself remains the
+// eligibility boundary; polling only affects delivery latency.
+const deadlineReminderScanInterval = 5 * time.Second
 
 // scanDeadlines 对到期待提醒任务各发一条 task.reminder，并写 deadline_reminded_at。
 func (m *Module) scanDeadlines(ctx context.Context) int {
@@ -2585,29 +2595,60 @@ func (m *Module) scanDeadlines(ctx context.Context) int {
 	rows.Close()
 	emitted := 0
 	for _, task := range tasks {
-		var claimed int64
-		if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-			result, err := tx.ExecContext(ctx, `UPDATE tasks SET deadline_reminded_at = ?
-				WHERE id = ? AND attempt = ? AND status = ? AND deadline_at = ? AND deadline_reminded_at = 0`,
-				now, task.ID, task.Attempt, task.Status, task.DeadlineAt)
-			if err != nil {
-				return err
-			}
-			claimed, err = result.RowsAffected()
-			return err
-		}); err != nil || claimed == 0 {
-			continue
-		}
-		m.emit(ctx, eventlog.TypeTaskReminder, map[string]any{
+		payload := map[string]any{
 			"taskId": task.ID, "sessionId": task.SessionID, "title": task.Title,
 			"status": task.Status, "displayStatus": displayStatus(task.Status),
 			"deadlineAt": task.DeadlineAt, "at": now,
-		})
+		}
+		entry := eventlog.Entry{Type: eventlog.TypeTaskReminder, Payload: payload}
+		if batched, ok := m.events.(batchTaskEvents); ok {
+			claimed := false
+			_, err := batched.AppendWith(ctx, []eventlog.Entry{entry}, func(tx *sql.Tx) error {
+				result, err := tx.ExecContext(ctx, `UPDATE tasks SET deadline_reminded_at = ?
+					WHERE id = ? AND attempt = ? AND status = ? AND deadline_at = ? AND deadline_reminded_at = 0`,
+					now, task.ID, task.Attempt, task.Status, task.DeadlineAt)
+				if err != nil {
+					return err
+				}
+				count, err := result.RowsAffected()
+				claimed = count == 1
+				if err != nil {
+					return err
+				}
+				if !claimed {
+					return errDeadlineReminderClaimLost
+				}
+				return nil
+			})
+			if err != nil {
+				if !errors.Is(err, errDeadlineReminderClaimLost) {
+					m.log.Error("保存任务截止提醒失败", "err", err, "taskId", task.ID)
+				}
+				continue
+			}
+		} else {
+			var claimed int64
+			if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+				result, err := tx.ExecContext(ctx, `UPDATE tasks SET deadline_reminded_at = ?
+					WHERE id = ? AND attempt = ? AND status = ? AND deadline_at = ? AND deadline_reminded_at = 0`,
+					now, task.ID, task.Attempt, task.Status, task.DeadlineAt)
+				if err != nil {
+					return err
+				}
+				claimed, err = result.RowsAffected()
+				return err
+			}); err != nil || claimed == 0 {
+				continue
+			}
+			m.emit(ctx, entry.Type, entry.Payload)
+		}
 		// 同一任务最多一条提醒。
 		emitted++
 	}
 	return emitted
 }
+
+var errDeadlineReminderClaimLost = errors.New("deadline reminder claim lost")
 
 // ---- 执行器接入 ----
 //
@@ -2789,9 +2830,6 @@ func (m *Module) triggerConvAttemptWithEvents(ctx context.Context, observed core
 	}
 	task.UpdatedAt = time.Now().UnixMilli()
 	entry := eventlog.Entry{Type: eventlog.TypeTaskUpdated, Payload: m.taskEventV2(ctx, task, changed)}
-	if m.executor != nil && task.WorkflowID == "" {
-		ctx = eventlog.WithSynchronousCommit(ctx)
-	}
 	_, err := events.AppendWith(ctx, []eventlog.Entry{entry}, func(tx *sql.Tx) error {
 		current, err := scanTask(tx.QueryRowContext(ctx, taskSelect+" WHERE id=?", observed.ID))
 		if err != nil {

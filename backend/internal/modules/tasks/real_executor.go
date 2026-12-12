@@ -137,8 +137,18 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 		return
 	}
 	// 权限拒绝不终止任务，只记 403 observe 轨迹（CT-CONV-511/512/513）。
+	permissionStepID := ""
+	if stepEvent != nil {
+		permissionStepID = stepEvent.ID
+	}
+	for _, step := range task.Steps {
+		if permissionStepID == "" && step.Status == "running" {
+			permissionStepID = step.ID
+			break
+		}
+	}
 	for _, denied := range result.Permissions {
-		_, _ = m.recordPermissionDenied(ctx, task, "", denied.Tool, denied.Path, denied.Reason)
+		_, _ = m.recordPermissionDenied(ctx, task, permissionStepID, denied.Tool, denied.Path, denied.Reason)
 	}
 	if result.Budget {
 		// P1-CONV-009：预算耗尽转 resource 等待，不落 blocked，也不结束执行。
@@ -204,9 +214,6 @@ func (m *Module) runRealAttemptWithDelay(ctx context.Context, id string, attempt
 		task.Steps[i].Status = "done"
 	}
 	task.UpdatedAt = clock.NowUnixMilli()
-	if task.WorkflowID == "" {
-		ctx = eventlog.WithSynchronousCommit(ctx)
-	}
 	if !m.saveExecutionWithQueueWake(ctx, &task, 0, &result.Report, true, false) {
 		return
 	}

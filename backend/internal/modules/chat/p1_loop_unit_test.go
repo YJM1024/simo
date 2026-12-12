@@ -67,17 +67,25 @@ func (s *loopEvents) Append(ctx context.Context, typ string, data any) (eventlog
 	return eventlog.Event{}, nil
 }
 func (s *loopEvents) AppendWith(ctx context.Context, entries []eventlog.Entry, write func(*sql.Tx) error) ([]eventlog.Event, error) {
-	err := s.store.Write(ctx, func(tx *sql.Tx) error {
-		if err := write(tx); err != nil {
-			return err
-		}
+	validate := func() error {
 		for _, e := range entries {
 			if e.Type == s.fail {
-				return errors.New("journal unavailable")
+				return errors.New("journal unavailable: " + e.Type)
 			}
 		}
-		return nil
-	})
+		return ctx.Err()
+	}
+	var err error
+	if write == nil {
+		err = validate()
+	} else {
+		err = s.store.Write(ctx, func(tx *sql.Tx) error {
+			if err := write(tx); err != nil {
+				return err
+			}
+			return validate()
+		})
+	}
 	if err != nil {
 		return nil, err
 	}

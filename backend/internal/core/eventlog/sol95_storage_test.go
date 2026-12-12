@@ -94,7 +94,7 @@ func TestUnitSynchronousEventBatchPublishesOnlyAfterACommittedWrite(t *testing.T
 		writes++
 	}}
 	log.now = func() int64 { return 81 }
-	ctx := WithSynchronousCommit(t.Context())
+	ctx := t.Context()
 	mock.ExpectBegin()
 	mock.ExpectExec("INSERT INTO events").WithArgs(81, TypeTaskUpdated, `"blocked"`).WillReturnResult(sqlmock.NewResult(11, 1))
 	fault := errors.New("cannot commit")
@@ -326,11 +326,13 @@ func TestUnitEventLoggerUsesTheProvidedStoreThroughThePublicConstructor(t *testi
 	defer logger.Close()
 	live, cancel := logger.Subscribe(nil)
 	defer cancel()
+	mock.ExpectQuery("PRAGMA synchronous").WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"synchronous"}).AddRow(1))
+	mock.ExpectExec("PRAGMA synchronous=FULL").WithoutArgs().WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectBegin()
 	mock.ExpectExec("INSERT INTO events").WithArgs(sqlmock.AnyArg(), TypeSessionRead, `{"sessionId":"owner"}`).
 		WillReturnResult(sqlmock.NewResult(20, 1))
 	mock.ExpectCommit()
-	mock.ExpectExec("PRAGMA wal_checkpoint").WithoutArgs().WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("PRAGMA synchronous=1").WithoutArgs().WillReturnResult(sqlmock.NewResult(0, 0))
 	ev, err := logger.Append(t.Context(), TypeSessionRead, map[string]string{"sessionId": "owner"})
 	if err != nil || ev.ID != 20 || ev.Type != TypeSessionRead {
 		t.Fatalf("committed event = %+v, %v", ev, err)

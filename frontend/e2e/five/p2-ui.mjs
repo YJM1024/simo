@@ -56,25 +56,61 @@ export async function run({page,baseURL,check,snapshot}) {
     await snapshot('上级自有工作与C3待审')
     return {parent,parentTask,c3:'pending'}
   })
-  await testcase('004-02','浏览器时钟推进一分钟，C3 不自动执行且仍能手动确认',async()=>{
-    assert(parentTask)
-    const c3=page.locator('.msg-plan-card[data-status="pending"][data-complexity="C3"]')
+  await testcase('004-02','C3真实等待一分钟仍未自动执行，用户确认后才创建子会话',async()=>{
+    await select('main')
+    await buttons('新建会话').first().click()
+    const active=rows.and(page.locator('.is-active:not([data-session-id="main"])'))
+    await active.waitFor()
+    const session=await active.getAttribute('data-session-id')
+    await page.locator('aside.inspector[data-session="'+session+'"]').waitFor()
+    await send(childWork+' 首次确认必须由用户操作')
+    const c3=page.locator('.conversation-scroll .msg[data-session-id="'+session+'"] .msg-plan-card[data-status="pending"][data-complexity="C3"]')
+    await c3.waitFor()
+    const planId=await c3.getAttribute('data-plan-id')
+    const inspect=()=>{
+      const archive=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+      try { return {
+        plan:archive.prepare('SELECT status,attempt FROM task_plans WHERE id=?').get(planId),
+        parentTasks:archive.prepare('SELECT COUNT(*) count FROM tasks WHERE session_id=?').get(session).count,
+        children:archive.prepare('SELECT id FROM sessions WHERE parent_id=?').all(session),
+      } } finally { archive.close() }
+    }
+    const assertEmpty=async()=>{
+      const state=inspect()
+      assert.equal(state.plan.status,'pending')
+      assert.equal(state.plan.attempt,0)
+      assert.equal(state.parentTasks,0)
+      assert.equal(state.children.length,0)
+      const files=await page.request.get(baseURL+'/api/sessions/'+encodeURIComponent(session)+'/files')
+      assert.equal(files.status(),200)
+      assert.equal((await files.json()).total,0)
+    }
+    await assertEmpty()
     await tab('overview')
     const before=await rows.evaluateAll(nodes=>nodes.map(n=>n.getAttribute('data-session-id')))
-    await page.clock.install()
-    await page.clock.fastForward(60000)
-    await c3.waitFor()
+    const startedAt=Date.now()
+    await page.waitForTimeout(60000)
+    const actualWaitMs=Date.now()-startedAt
+    assert(actualWaitMs>=60000)
+    await assertEmpty()
     assert.equal(await c3.getByRole('button',{name:'确认执行'}).count(),1)
     assert.equal(await c3.getByRole('button',{name:'拒绝'}).count(),1)
     assert.deepEqual(await rows.evaluateAll(nodes=>nodes.map(n=>n.getAttribute('data-session-id'))),before)
     assert.equal(await rail.locator('.insp-children-toggle').count(),0)
     await snapshot('C3待确认一分钟')
     await c3.getByRole('button',{name:'确认执行'}).click()
-    const entry=rail.getByRole('button',{name:'含 1 个子会话'})
-    await entry.waitFor({timeout:15000})
+    await page.locator('.conversation-scroll .msg[data-session-id="'+session+'"] .msg-plan-card[data-status="confirmed"]').waitFor()
+    const confirmedState=inspect()
+    const children=confirmedState.children
+    assert.equal(children.length,1)
+    assert.equal(confirmedState.parentTasks,0)
+    const archive=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+    const childTasks=archive.prepare('SELECT COUNT(*) count FROM tasks WHERE session_id=?').get(children[0].id).count
+    archive.close()
+    assert.equal(childTasks,1)
     await snapshot('确认后出现直接子会话')
-    return {browserClockAdvancedMs:60000,before:0,after:1}
-  })
+    return {actualWaitMs,session,planId,children:children.map(row=>row.id)}
+  },'full')
   await testcase('005-02','父级只显示自身任务，从含一个子会话的入口跳转到不同任务',async()=>{
     await tab('tasks')
     assert.deepEqual(await rail.locator('button.task-card').evaluateAll(nodes=>nodes.map(n=>n.dataset.taskId)),[parentTask])
@@ -200,5 +236,56 @@ export async function run({page,baseURL,check,snapshot}) {
     assert.equal(events[0].plan,events[1].plan)
     await snapshot('C4确认方案与持久化审计对应')
     return {session:highest.session,events}
+  },'full')
+
+  await testcase('004-02','30分钟提醒与12小时概览只标记，等待方案仍可由用户拒绝',async()=>{
+    await select('main')
+    await buttons('新建会话').first().click()
+    const active=rows.and(page.locator('.is-active:not([data-session-id="main"])'))
+    await active.waitFor()
+    const session=await active.getAttribute('data-session-id')
+    await page.locator('aside.inspector[data-session="'+session+'"]').waitFor()
+    await send(childWork+' 等待超时只提示')
+    const card=page.locator('.conversation-scroll .msg[data-session-id="'+session+'"] .msg-plan-card[data-complexity="C3"][data-status="pending"]')
+    await card.waitFor()
+    const planId=await card.getAttribute('data-plan-id')
+    const archive=new DatabaseSync(path.join(process.env.SIMO_HOME,'simo.db'),{readOnly:true})
+    const stored=()=>archive.prepare('SELECT status,attempt,created_at FROM task_plans WHERE id=?').get(planId)
+    const verifyNoExecution=async()=>{
+      const plan=stored()
+      assert.equal(plan.status,'pending')
+      assert.equal(plan.attempt,0)
+      assert.equal((await ownedTasks(session)).length,0)
+      assert.equal(archive.prepare('SELECT COUNT(*) count FROM sessions WHERE parent_id=?').get(session).count,0)
+      const files=await read('/api/sessions/'+encodeURIComponent(session)+'/files')
+      assert.equal(files.total,0)
+      return plan
+    }
+    try {
+      const plan=await verifyNoExecution()
+      await page.clock.install({time:new Date(plan.created_at)})
+      await page.clock.fastForward(30*60*1000+1000)
+      await card.getByRole('status').filter({hasText:/已等待 30 分钟未确认/}).waitFor()
+      assert.equal(await card.getByRole('button',{name:'确认执行'}).count(),1)
+      assert.equal(await verifyNoExecution().then(result=>result.status),'pending')
+      await snapshot('30分钟真实产品时间门槛只显示提示')
+      await page.clock.fastForward(11*60*60*1000+30*60*1000+1000)
+      await card.getByRole('status').filter({hasText:/待确认超时（超过 12 小时）/}).waitFor()
+      await tab('overview')
+      await rail.locator('.insp-spec-status').getByText('待确认超时',{exact:true}).waitFor()
+      await verifyNoExecution()
+      await snapshot('12小时概览只标记且方案仍待用户决策')
+      await tab('tasks')
+      await card.getByRole('button',{name:'拒绝'}).click()
+      await page.locator('.conversation-scroll .msg[data-session-id="'+session+'"] .msg-plan-card[data-complexity="C3"][data-status="rejected"]').waitFor()
+      const result=stored()
+      assert.equal(result.status,'rejected')
+      assert.equal(result.attempt,0)
+      assert.equal((await ownedTasks(session)).length,0)
+      assert.equal(archive.prepare('SELECT COUNT(*) count FROM sessions WHERE parent_id=?').get(session).count,0)
+      assert.equal((await read('/api/sessions/'+encodeURIComponent(session)+'/files')).total,0)
+      await snapshot('12小时后手动拒绝仍不创建执行对象')
+      return {session,planId,createdAt:plan.created_at,status:result.status,attempt:result.attempt}
+    } finally { archive.close() }
   },'full')
 }

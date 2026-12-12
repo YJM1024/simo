@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"simo/internal/core/eventlog"
 	coresession "simo/internal/core/session"
 	coretask "simo/internal/core/task"
 	"simo/internal/modules/chat"
@@ -25,20 +28,48 @@ func TestIntegrationWorkflowUsesConfiguredExecutorAndPublishesFromSessionOwner(t
 		t.Fatal("session creation did not return an owner scope")
 	}
 	i95Command(t, "agent", "set-owner", "--session", owner.ID, "--agent", "builder").require(t, 0, "builder")
+	// Observe completion even when the first workflow finishes before the
+	// POST returns. Only a real HTTP readback can satisfy the assertion.
+	stream, unsubscribe := site.events.Subscribe(t.Context())
+	defer unsubscribe()
 	i95HTTP(t, site, "POST", "/api/chat", map[string]string{
 		"sessionId": owner.ID, "text": "mock:workflow 帮我做一次季度复盘。",
 	}, 202)
 
-	var result coretask.Workflow
-	i95Await(t, "owned conversation workflow to reach a durable terminal state", func() bool {
-		workflows := i95Decode[struct{ Workflows []coretask.Workflow }](t, i95HTTP(t, site,
-			"GET", "/api/workflows?sessionId="+owner.ID, nil, 200)).Workflows
-		if len(workflows) != 1 {
-			return false
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	fallback := time.NewTicker(250 * time.Millisecond)
+	defer fallback.Stop()
+	read := func(path string) []byte {
+		t.Helper()
+		code, body, err := i95HTTPCall(ctx, site, http.MethodGet, path, nil)
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("read workflow %s: HTTP %d, %v, %s", path, code, err, body)
 		}
-		result = i95WorkflowHTTP(t, site, workflows[0].ID)
-		return result.Status == "done"
-	})
+		return body
+	}
+	var result coretask.Workflow
+	for result.Status != "done" {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("owned workflow did not reach a durable terminal state within 8s: %+v", result)
+		case event, open := <-stream:
+			if !open {
+				t.Fatal("workflow event stream closed before completion")
+			}
+			if event.Type != eventlog.TypeWorkflowDone {
+				continue
+			}
+		case <-fallback.C:
+		}
+		workflows := i95Decode[struct{ Workflows []coretask.Workflow }](t, read("/api/workflows?sessionId="+owner.ID)).Workflows
+		if len(workflows) == 1 {
+			result = i95Decode[struct{ Workflow coretask.Workflow }](t, read("/api/workflows/"+workflows[0].ID)).Workflow
+			if result.ID != workflows[0].ID {
+				t.Fatalf("workflow detail belongs to %s, list returned %s", result.ID, workflows[0].ID)
+			}
+		}
+	}
 	if result.SessionID != owner.ID || result.Progress != 100 || len(result.Tasks) != 3 {
 		t.Fatalf("owned workflow = %+v", result)
 	}

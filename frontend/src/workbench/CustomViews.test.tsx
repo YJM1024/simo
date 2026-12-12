@@ -165,3 +165,20 @@ it('详情与绑定版本不同拒绝混合，列表重试、取消与图片索�
   fireEvent.click(screen.getByText('取消'))
   await waitFor(() => expect(screen.queryByLabelText('视图名称')).toBeNull())
 })
+
+it('保留其他块，图片目录读取失败时在该块反馈并可重试', async () => {
+  name = '附图视图'
+  version = 1
+  stubs.files.mockRejectedValueOnce(Error('没有访问文件的权限'))
+  render(<CustomViews sessionId="s" goToChat={() => {}} />)
+  fireEvent.click(await screen.findByRole('button', { name }))
+  const view = await screen.findByRole('region', { name: '视图内容' })
+  const image = within(view.querySelector('[data-block-type="image"]') as HTMLElement)
+  expect(await image.findByRole('alert')).toHaveTextContent('没有访问文件的权限')
+  expect(image.queryByText(/无可用图片/)).toBeNull()
+  expect(within(view).getByRole('button', { name: '取文件' })).toBeEnabled()
+  fireEvent.click(image.getByRole('button', { name: '重试读取图片' }))
+  expect(await image.findByRole('img', { name: '图' })).toBeVisible()
+  expect(image.queryByRole('alert')).toBeNull()
+  expect(stubs.write).not.toHaveBeenCalled()
+})

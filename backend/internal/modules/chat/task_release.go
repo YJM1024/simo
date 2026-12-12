@@ -148,6 +148,7 @@ func (m *Module) resumeTaskTools(ctx context.Context, task coretask.Task, onActi
 	}
 	var history []llm.Message
 	for _, op := range operations {
+		canonical := canonicalToolName(op.tool)
 		if op.state == "executing" {
 			return nil, errors.New("之前的审批执行结果尚未确认，已停止自动重试")
 		}
@@ -170,7 +171,6 @@ func (m *Module) resumeTaskTools(ctx context.Context, task coretask.Task, onActi
 			if err := json.Unmarshal([]byte(op.raw), &args); err != nil {
 				return nil, err
 			}
-			canonical := canonicalToolName(op.tool)
 			op.result = m.runApprovedTool(withUserDelivery(ctx), op.tool, args, op.sandbox, task.SessionID)
 			if err := m.finishApproval(context.WithoutCancel(ctx), op.id, op.result); err != nil {
 				return nil, err
@@ -189,6 +189,9 @@ func (m *Module) resumeTaskTools(ctx context.Context, task coretask.Task, onActi
 		}
 		call := llm.ToolCall{ID: op.id, Type: "function", Function: llm.FunctionCall{Name: op.tool, Arguments: op.raw}}
 		history = append(history, llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}, llm.Message{Role: "tool", ToolCallID: op.id, Content: op.result})
+		if op.status == "approved" && isFileGenerator(canonical) && strings.HasPrefix(strings.TrimSpace(op.result), "Error:") {
+			return nil, fmt.Errorf("文件生成失败: %s", op.result)
+		}
 	}
 	return history, nil
 }

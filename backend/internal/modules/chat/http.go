@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -599,7 +600,16 @@ func eventEnvelope(ev eventlog.Event) wsEnvelope {
 }
 
 func suppressWSEvent(ev eventlog.Event) bool {
-	if ev.Type != eventlog.TypeMessageCreated {
+	switch ev.Type {
+	case eventlog.TypeMessageCreated:
+	case eventlog.TypeMessageDelta, eventlog.TypeMessageDone, eventlog.TypeReplyCreated, eventlog.TypeReplyDelta,
+		eventlog.TypeReplyDone, eventlog.TypeReplyRetracted, eventlog.TypeTraceReasoning:
+		// Normal streaming deltas have no visibility flag. Only parse the
+		// explicit metadata on legacy control fragments.
+		if !bytes.Contains(ev.Payload, []byte(`"internal"`)) {
+			return false
+		}
+	default:
 		return false
 	}
 	var msg struct {
@@ -610,7 +620,7 @@ func suppressWSEvent(ev eventlog.Event) bool {
 	if err := json.Unmarshal(ev.Payload, &msg); err != nil {
 		return false
 	}
-	return msg.Internal || ((msg.Role == RoleUser || msg.Role == "system") && isInternalControlText(msg.Text))
+	return msg.Internal || (ev.Type == eventlog.TypeMessageCreated && (msg.Role == RoleUser || msg.Role == "system") && isInternalControlText(msg.Text))
 }
 
 func (m *Module) wsSend(ctx context.Context, out chan<- wsEnvelope, env wsEnvelope) bool {

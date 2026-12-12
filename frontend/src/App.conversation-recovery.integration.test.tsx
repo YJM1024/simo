@@ -800,3 +800,42 @@ it('活动会话在搜索结果中标读失败仍可打开，实时刷新保留�
   await waitFor(() => expect(within(row('child')).queryByLabelText('未读')).toBeNull())
   expect(unreadWrites).toBe(2)
 })
+
+it('会话树加载完成但统计源无数据时提示不可用，不把缺失数据写成零', async () => {
+  server.use(http.get('/api/stats', () => HttpResponse.json({ buckets: null, totals: null })))
+  await launch()
+  const panel = sidebar()
+  const quota = within(panel.getByText('本月用量').closest('.quota') as HTMLElement)
+  expect(await quota.findByText('统计加载失败')).toBeVisible()
+  expect(quota.getByText('—')).toBeVisible()
+  expect(quota.queryByText(/0 条消息|归档 0|^0$/)).toBeNull()
+  expect(row('main')).toBeVisible()
+})
+
+it('一键新建失败保留当前会话和未发文字，一次人工重试选中唯一新草稿', async () => {
+  const id = 'created-after-failure'
+  const original = '没有发出的核对说明'
+  const bodies: unknown[] = []
+  server.use(http.post('/api/sessions', async ({ request }) => {
+    bodies.push(await request.json())
+    if (bodies.length === 1) return HttpResponse.json({ error: 'new session unavailable' }, { status: 500 })
+    return HttpResponse.json({ session: { id }, draft: true }, { status: 201 })
+  }))
+  await launch()
+  fireEvent.change(editor(), { target: { value: original } })
+  const initialRows = document.querySelectorAll('.session-row').length
+  const create = sidebar().getAllByRole('button', { name: '新建会话' })[0]
+  fireEvent.click(create)
+  await screen.findByText(/请求失败（500）/)
+  expect(screen.getAllByText(/请求失败（500）/)).toHaveLength(1)
+  expect(row('main')).toHaveAttribute('aria-current', 'page')
+  expect(editor()).toHaveValue(original)
+  expect(document.querySelectorAll('.session-row')).toHaveLength(initialRows)
+  expect(bodies).toEqual([{ parentId: 'main', title: '新会话' }])
+
+  fireEvent.click(create)
+  await waitFor(() => expect(row(id)).toHaveAttribute('aria-current', 'page'))
+  expect(screen.queryByText(/请求失败（500）/)).toBeNull()
+  expect(document.querySelectorAll('.session-row')).toHaveLength(initialRows + 1)
+  expect(bodies).toEqual([{ parentId: 'main', title: '新会话' }, { parentId: 'main', title: '新会话' }])
+})

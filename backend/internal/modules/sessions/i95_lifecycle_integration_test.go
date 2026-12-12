@@ -675,3 +675,35 @@ func TestIntegrationI95SpecMirrorRecoversFromFilesystemFaultWithoutChangingDatab
 		t.Fatalf("restarted projection lost archived authority: %+v", restored)
 	}
 }
+
+func TestIntegrationP1SessionRenameRejectsDescendantAsParentWithoutChangingTitleOrTree(t *testing.T) {
+	a := i95OpenSessions(t, t.TempDir())
+	parent := a.create(t, "main", "原父级", false)
+	child := a.create(t, parent.ID, "第二层", false)
+	leaf := a.create(t, child.ID, "第三层", false)
+	type treeResponse struct{ Tree []sessionView }
+	const treePath = "/api/sessions/tree"
+	var initial treeResponse
+	a.request(t, http.MethodGet, treePath, "", http.StatusOK, &initial)
+	etag := a.request(t, http.MethodGet, "/api/sessions", "", http.StatusOK, nil).Get("ETag")
+	if etag == "" || len(initial.Tree) != 1 || len(initial.Tree[0].Children) != 1 {
+		t.Fatalf("expected a persisted three-level branch: %+v", initial)
+	}
+	var denied sol30SessionError
+	base := "/api/sessions/" + parent.ID
+	// A valid different title ensures the request reaches the parent policy.
+	a.request(t, http.MethodPatch, base, fmt.Sprintf(`{"title":"不能一起写入","parentId":%q}`, leaf.ID), http.StatusBadRequest, &denied)
+	if denied.Code != "session_parent_immutable" {
+		t.Fatalf("reparent rejection lacks its stable code: %+v", denied)
+	}
+	var unchanged treeResponse
+	a.request(t, http.MethodGet, treePath, "", http.StatusOK, &unchanged)
+	if measured := a.request(t, http.MethodGet, "/api/sessions", "", http.StatusOK, nil).Get("ETag"); measured != etag || !reflect.DeepEqual(unchanged, initial) {
+		t.Fatalf("rejected reparenting changed the authoritative tree: %+v", unchanged)
+	}
+	var renamed struct{ Session Session }
+	a.request(t, http.MethodPatch, base, `{"title":"允许单独更名"}`, http.StatusOK, &renamed)
+	if renamed.Session.ID != parent.ID || renamed.Session.Title != "允许单独更名" || renamed.Session.ParentID != "main" {
+		t.Fatalf("legitimate rename changed parentage or failed: %+v", renamed)
+	}
+}

@@ -23,7 +23,7 @@ func TestUnitAppArchiveKeepsChildTaskReadableInItsOwnSession(t *testing.T) {
 	sol95Schema(mock, "core/eventlog", 1)
 	for range 2 {
 		sol95Schema(mock, "sessions", 7)
-		sol95Schema(mock, "tasks", 14)
+		sol95Schema(mock, "tasks", 15)
 	}
 	a, err := buildAppWithDatabaseOpener(t.Context(), cfg, slog.New(slog.DiscardHandler), llm.NewMock(), open)
 	if err != nil {

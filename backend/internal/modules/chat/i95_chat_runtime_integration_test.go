@@ -64,6 +64,13 @@ func TestIntegrationI95RuntimeWorkflowTasksAndSessionDiagnosticsAgreeWithStorage
 	state(doneTask.ID, "done", done, 100)
 	state(remaining.ID, "running", running, 50)
 	state(separate.ID, "queued", pending, 0)
+	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE tasks SET budget_json=? WHERE id=?`,
+			`{"maxTokens":900,"usedTokens":275,"maxSteps":8,"usedSteps":3}`, tracked.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	now := workflow.CreatedAt + 30000
 	patched := sol30Object(t, fiveHTTP(t, diag, "POST", "/api/debug/runtime/config", map[string]any{
@@ -167,6 +174,10 @@ func TestIntegrationI95RuntimeWorkflowTasksAndSessionDiagnosticsAgreeWithStorage
 		step["id"] != "share" || active["stepIndex"] != float64(2) || active["stallState"] != "stall_warning" ||
 		active["lastHeartbeatAt"] != float64(now) || active["progress"] != float64(50) {
 		t.Fatal(active)
+	}
+	if budget := sol30Object(t, active["budget"]); budget["taskTokenBudget"] != float64(900) ||
+		budget["used"] != float64(275) || budget["remaining"] != float64(625) {
+		t.Fatalf("task runtime did not reflect persisted token budget: %v", budget)
 	}
 
 	for _, entry := range []struct{ status, steps, phrase, resume string }{

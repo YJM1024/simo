@@ -100,7 +100,10 @@
 - AC：
   - `AC-CONV-002-01` 主语=`data-archived`、`.composer` 与 `sessions.name`；条件=新会话走新建→重命名→归档→恢复；动作=依次提交四步；判据=每步后 500ms 列表态与中栏态同源：归档后 `disabled` 1 个、恢复后 0 个，重启后 `name` 与 `archived` 逐字段相等（容差 ±0）；判定=`自动`；脚本=scripts/ac/AC-CONV-002-01.mjs。
     证据：`Sidebar.test.tsx`（archive/restore）、`TestM6ArchiveReadonlyAndUnarchive`、`TestM6ArchivedChatWSReturnsErrorNotReply`、`TestM6CanArchiveGateBlocksRunningTask`、`TestM70DraftNotPersistedThenMaterialized`。
-  - `AC-CONV-002-02` 主语=四个端点失败响应与列表行数；条件=创建/重命名/归档/恢复各返回 500；动作=失败后手动重试 1 次（不要求自动重试）；判据=错误提示节点 1 个、创建/重命名失败后输入框值等于提交值、列表行数差 0、`archived` 不变（采样=失败响应后 500ms，容差 ±0）；判定=`自动`；脚本=scripts/ac/AC-CONV-002-02.mjs；待拆：创建/重命名/归档/恢复四种失败各要一次取样。
+  - `AC-CONV-002-02` 新建、重命名、归档、恢复各返回一次 HTTP 500。每个请求失败后 500ms 采样（容差 ±0），显示一条错误提示，列表行数差为 0，原归档状态保持。用户手动重试一次后只发生一次成功变更。
+    1. 点“新建会话”直接提交所选父会话和默认标题“新会话”。失败后仍选中原会话并保留原有输入。再次点击后提交相同父会话和默认标题，仅新增并选中一个草稿。
+    2. 在行内提交新标题失败后，编辑框保持打开且值等于此次提交值，持久标题保持原值。重试成功后只更新对应会话。
+    3. 归档失败时该行继续出现在活动列表；恢复失败时该行继续出现在归档列表。分别重试成功后再变更对应行状态。四种操作分别记录请求、界面和结果。自动验收见 [TC-P1-CONV-006](../../test/P1-CONV/test-plan.md#tc-p1-002)。
     证据：`App.operation-errors.test.tsx:49/75/96/115`、`Sidebar.test.tsx:77`、`app.tsx:465-476`（toggleArchive）、`:552-562`（rename）；重试计数 POST /api/sessions 2、archive 2、unarchive 2、read 2。
   - 删除会话不在本 PRD 验收面：显式非目标，见 §2.1 `REQ-CONV-002-03`（backlog）。
 

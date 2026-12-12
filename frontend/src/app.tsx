@@ -388,7 +388,8 @@ export default function App(): React.ReactNode {
   activeSessionRef.current = activeSession
 
   const applyStats = useCallback((data: { buckets?: StatsBucket[]; totals?: StatsTotals }): void => {
-    const buckets = data.buckets ?? []
+    const buckets = data?.buckets ?? []
+    if (!data?.totals && buckets.length === 0) throw new Error('统计加载失败')
     const summed = buckets.reduce((acc, bucket) => ({
       tokens: acc.tokens + (bucket.tokens ?? 0),
       messages: acc.messages + (bucket.messages ?? 0),

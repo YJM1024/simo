@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { restartIsolatedProduct } from './restart-isolated.mjs'
 
 const composer = tab => tab.getByRole('textbox', { name: '消息输入框' })
 const mode = tab => tab.getByRole('button', { name: /^切换发送方式/ })
@@ -89,7 +90,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
   peer.setDefaultTimeout(5000)
   other.setDefaultTimeout(5000)
 
-  async function unreadCycle(label) {
+  async function unreadCycle(label,{verifyRestart=false}={}) {
     // A separate source session starts the work. Neither the sender nor either observing tab has visited B.
     // Watching a reply finish after leaving B is insufficient: its assistant row may already be read.
     await select(other, second)
@@ -117,6 +118,37 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     assert.equal(await active(other, second).count(), 1)
     assert.equal(await unread(page, first).count(), 0, 'The unrelated foreground session should stay read')
     await snapshot('后台工作会话出现未读-' + label)
+    let restart, failedRead
+    if(verifyRestart){
+      restart=await restartIsolatedProduct()
+      await Promise.all([page.reload(),peer.reload()])
+      await status(page,'已连接').waitFor()
+      await row(page,background).waitFor()
+      await page.waitForTimeout(1000)
+      assert.equal(await unread(page,first).count(),0)
+      assert.equal(await unread(page,background).count(),1)
+      await snapshot('进程重启后一秒原会话已读、后台会话未读')
+      const isolated=await context.browser().newContext({locale:'zh-CN',viewport:{width:1600,height:1000}})
+      try {
+        const tab=await isolated.newPage()
+        await tab.goto(baseURL)
+        await unread(tab,background).waitFor()
+        const readPath='/api/sessions/'+background+'/read'
+        const match=url=>url.pathname===readPath
+        await tab.route(match,route=>route.fulfill({status:500,json:{error:'受控读游标失败'}}))
+        const response=tab.waitForResponse(r=>match(new URL(r.url()))&&r.request().method()==='POST').then(r=>({status:r.status(),at:Date.now()}))
+        await select(tab,background)
+        failedRead=await response
+        assert.equal(failedRead.status,500)
+        await tab.waitForTimeout(Math.max(0,failedRead.at+500-Date.now()))
+        assert.equal(await unread(tab,background).count(),1)
+        const error=tab.locator('button.toast[role="alert"]')
+        assert.equal(await error.count(),1)
+        assert.match(await error.innerText(),/失败/)
+        await snapshot('读游标写入失败后原未读点和唯一错误',tab)
+      } finally {await isolated.close()}
+      assert.equal(await unread(page,background).count(),1)
+    }
     await row(peer, background).waitFor()
     const at = Date.now()
     await select(peer, background)
@@ -131,7 +163,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     await row(page, background).waitFor()
     assert.equal(await unread(page, background).count(), 0, 'The new child should remain read after reload')
     await snapshot('刷新后未读点仍已清除-'+label)
-    return { message: label, foreground: first, source: second, background, readMs, observed }
+    return {message:label,foreground:first,source:second,background,readMs,observed,restart,failedRead}
   }
 
   try {
@@ -306,37 +338,77 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       return { outcomes, storedAfterReload:'shift-enter' }
     } })
 
-    await check({ id: 'AC-CONV-006-02', title: '中文组合输入时 Enter 不发消息，离线发送保留原文、联网可重发', scope: 'partial', run: async () => {
-      await select(page, first)
-      await setMode(page, false)
-      await composer(page).fill('')
-      await composer(page).focus()
-      const imeText = '拼音候选' + stamp
-      const keyboard = await context.newCDPSession(page)
+    await check({ id:'AC-CONV-006-02',title:'组合态按键、HTTP500与手动重发、无选中会话禁发、五千字完整输入',scope:'full',run:async()=>{
+      await select(page,first)
+      await setMode(page,false)
+      const box=composer(page)
+      await box.fill('')
+      await box.focus()
+      const keyboard=await context.newCDPSession(page)
+      const posts=[]
+      const observe=request=>{if(request.method()==='POST' && new URL(request.url()).pathname==='/api/chat')posts.push(request.postDataJSON())}
+      page.on('request',observe)
+      const match=url=>url.pathname==='/api/chat'
+      const retryText=marker('保持原文后再次发送')
+      const accepted=[]
       try {
-        await keyboard.send('Input.imeSetComposition', { text: imeText, selectionStart: imeText.length, selectionEnd: imeText.length })
-        await composer(page).press('Enter')
-        assert.equal(await userMessage(page, imeText).count(), 0)
-        assert((await composer(page).inputValue()).includes(imeText))
-        await keyboard.send('Input.insertText', { text: imeText })
-      } finally {
-        await keyboard.detach()
-      }
-      const retry = marker('暂存后重新发送')
-      await composer(page).fill(retry)
-      await context.setOffline(true)
-      try {
-        await page.getByRole('button', { name: '发送', exact: true }).click()
-        await page.locator('.composer [role="alert"]').waitFor()
-        assert.equal(await composer(page).inputValue(), retry)
-        assert.equal(await userMessage(page, retry).count(), 0)
-        await snapshot('发送失败后保留原文')
-      } finally {
-        await context.setOffline(false)
-      }
-      await send(page, retry)
-      await finished(page, retry)
-      return { ime: 'Chromium Input.imeSetComposition', retriedMessage: retry }
+        await box.evaluate(input=>input.addEventListener('keydown',event=>{
+          if(event.key==='Enter')window.lastCompositionEnter=event.isComposing
+        },true))
+        await keyboard.send('Input.imeSetComposition',{text:'拼音候选',selectionStart:4,selectionEnd:4})
+        await box.press('Enter')
+        await page.waitForTimeout(100)
+        assert.equal(await page.evaluate(()=>window.lastCompositionEnter),true)
+        assert.equal(posts.length,0)
+        assert((await box.inputValue()).includes('拼音候选'))
+        await snapshot('中文候选组合时按回车仍在编辑')
+        await keyboard.send('Input.insertText',{text:'拼音候选'})
+        await box.fill(retryText)
+        const fail=route=>route.fulfill({status:500,json:{error:'受控发送失败'}})
+        await page.route(match,fail)
+        try {
+          const failed=page.waitForResponse(r=>match(new URL(r.url()))&&r.status()===500).then(()=>Date.now())
+          await page.getByRole('button',{name:'发送',exact:true}).click()
+          const at=await failed
+          await page.waitForTimeout(Math.max(0,at+100-Date.now()))
+          assert.equal(await page.locator('.composer [role="alert"]').count(),1)
+          assert.equal(await box.inputValue(),retryText)
+          assert.equal(await userMessage(page,retryText).count(),0)
+          await snapshot('响应500后一百毫秒仍只有一条错误且原文未丢')
+        } finally {await page.unroute(match,fail)}
+        await send(page,retryText)
+        await finished(page,retryText)
+        assert.equal(posts.length,2)
+        assert.equal(posts[0].text,retryText)
+        assert.equal(posts[1].text,retryText)
+        assert.equal(posts[0].clientMutationId,posts[1].clientMutationId)
+        const text='日常近况。'.repeat(1000)
+        await box.fill(text)
+        const observed=await box.evaluate(input=>({characters:[...input.value].length,scrollHeight:input.scrollHeight,clientHeight:input.clientHeight}))
+        assert.equal(observed.characters,5000)
+        assert.equal(await box.inputValue(),text)
+        assert(observed.scrollHeight>=observed.clientHeight)
+        // The 5,000-character requirement is an editor interaction. The API separately limits a sent message to 4,000 characters.
+        await snapshot('五千字全文保留于可滚动的输入框')
+        await box.fill('')
+        accepted.push(posts[1].clientMutationId)
+        const empty=await context.browser().newContext({locale:'zh-CN',viewport:{width:1600,height:1000}})
+        try {
+          const tab=await empty.newPage()
+          await tab.route(url=>url.pathname==='/api/sessions/tree',route=>route.fulfill({status:200,json:{sessions:[],tree:[]}}))
+          const emptyPosts=[]
+          tab.on('request',r=>{if(r.method()==='POST'&&match(new URL(r.url())))emptyPosts.push(r.url())})
+          await tab.goto(baseURL)
+          await tab.getByText('暂无会话',{exact:true}).first().waitFor()
+          await tab.waitForTimeout(100)
+          assert.equal(await tab.locator('.session-row.is-active').count(),0)
+          assert(await composer(tab).isDisabled())
+          assert(await tab.getByRole('button',{name:'发送',exact:true}).isDisabled())
+          assert.deepEqual(emptyPosts,[])
+          await snapshot('未选择会话时输入框与发送均禁用',tab)
+        } finally {await empty.close()}
+        return {isComposing:true,compositionSends:0,failedStatus:500,retryMutationIds:accepted,observed,disabled:true}
+      } finally {await keyboard.detach();page.off('request',observe)}
     } })
 
     await check({ id: 'AC-CONV-005-01', title: '一次发送只产生一个气泡，增量显示期间能停止并重新输入', scope: 'partial', run: async () => {
@@ -420,7 +492,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       await snapshot('进入和刷新均保持同一会话已读')
       return {second,first,markedMs,clearMs,timeline}
     } })
-    await check({ id: 'AC-SYNC-004-02', title: '另一标签阅读后，本页未读点同步清除，刷新仍清除', scope: 'partial', run: () => unreadCycle(marker('后台未读消息二')) })
+    await check({ id: 'AC-SYNC-004-02', title:'实际重启保留已读和未读；写游标500时保留点与唯一错误，另一标签阅读后刷新仍清除',scope:'full',run:()=>unreadCycle(marker('后台未读消息二'),{verifyRestart:true}) })
     await check({ id: 'AC-SYNC-004-03', title: '进入后台会话标读同一条持久消息，刷新保持已读并显示随后到达的新消息', scope: 'full', run: async () => {
       const background = await newSession(page, marker('你好，准备未读游标验收。'))
       for (const tab of [page,peer,other]) await select(tab,first)

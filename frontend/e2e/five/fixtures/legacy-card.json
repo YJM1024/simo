@@ -1,0 +1,58 @@
+{
+  "sourceRevision": "27e01733dcbef738112997b6a4f6bbe017160d84",
+  "sourceSession": "main",
+  "sourceCardId": "card-25d44708918e982a",
+  "sourceControlMessageId": "msg-ef5da91a03d03078",
+  "requests": [
+    {
+      "method": "POST",
+      "path": "/api/actions/chat.send_card",
+      "body": {
+        "sessionId": "main",
+        "fallbackText": "旧版确认回执",
+        "schema": {
+          "title": "历史验证",
+          "equivalence": {
+            "chatPrompt": "请确认归档"
+          },
+          "blocks": [
+            {
+              "id": "receipt",
+              "type": "form",
+              "props": {
+                "fields": [
+                  {
+                    "kind": "text",
+                    "name": "operator",
+                    "label": "代号"
+                  }
+                ]
+              },
+              "actions": [
+                {
+                  "id": "confirm",
+                  "action": "chat.send",
+                  "label": "确认",
+                  "route": "agent"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/cards/card-25d44708918e982a/actions/confirm",
+      "body": {
+        "payload": {
+          "operator": "legacy-fixture"
+        }
+      }
+    }
+  ],
+  "legacyRowCount": 1,
+  "databaseSHA256": "4d7e0b433f9d95932e1e2e91452a0e37b68f6a2e6e9a4e3c25fe5c5bac6fc84e",
+  "gzipSHA256": "9d1c86f5b205ad00a8502da6d7d39056aca724cf4bc254d285f69c9ec7397255",
+  "size": 25105
+}

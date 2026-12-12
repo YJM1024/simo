@@ -268,11 +268,15 @@ export function ViewBlockContent({
   block,
   binding,
   files,
+  filesError,
+  retryFiles,
   invoke,
 }: {
   block: ViewBlock
   binding?: BindingResult
   files: SessionFile[]
+  filesError?: string
+  retryFiles?: () => void
   invoke: Invoke
 }) {
   const props = block.props ?? {},
@@ -313,6 +317,12 @@ export function ViewBlockContent({
       const ref = props.src ?? record(data).src,
         image = sessionImage(ref, files),
         alt = valueText(props.alt) || '会话图片'
+      if (ref && filesError) {
+        return <div role="alert">
+          <p>{alt} · {filesError}</p>
+          <button type="button" className="btn sm" onClick={retryFiles}>重试读取图片</button>
+        </div>
+      }
       return image ? (
         <a href={image} target="_blank" rel="noopener noreferrer">
           <img src={image} alt={alt} style={{ objectFit: props.fit === 'cover' ? 'cover' : 'contain' }} />

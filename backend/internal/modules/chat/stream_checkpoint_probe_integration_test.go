@@ -111,6 +111,9 @@ func (c *deltaProbeConnection) ExecContext(ctx context.Context, query string, ar
 	}
 	if c.active != nil && strings.HasPrefix(query, "INSERT INTO events(") && len(args) > 1 {
 		c.active.delta = args[1].Value == eventlog.TypeReplyDelta || args[1].Value == eventlog.TypeMessageDelta
+		if cancel, ok := ctx.Value(cancelAfterPrimary{}).(context.CancelFunc); ok && args[1].Value == eventlog.TypeReplyDelta {
+			cancel()
+		}
 	}
 	return result, nil
 }
@@ -188,7 +191,7 @@ func TestIntegrationAncestorReplyStreamsThroughSlowExplicitCheckpoints(t *testin
 			case eventlog.TypeMessageDelta:
 				liveDeltas = append(liveDeltas, event)
 				var companion deltaPayload
-				if err := json.Unmarshal(event.Payload, &companion); err != nil || companion != pendingPayload {
+				if err := json.Unmarshal(event.Payload, &companion); err != nil || companion != pendingPayload || len(liveDeltas) < 2 || event.ID != liveDeltas[len(liveDeltas)-2].ID+1 {
 					t.Fatalf("unpaired compatibility delta %+v != %+v: %v", companion, pendingPayload, err)
 				}
 				pendingPayload = deltaPayload{}
@@ -262,8 +265,8 @@ func TestIntegrationAncestorReplyStreamsThroughSlowExplicitCheckpoints(t *testin
 	if elapsed := done.Sub(first); elapsed > 8*time.Second {
 		t.Fatalf("stream did not finish within the browser's 8s after the first visible delta: %s", elapsed)
 	}
-	if commits := probe.deltaCommits.Load(); commits != int64(len(replayedDeltas)) ||
-		probe.synchronousDeltaCommits.Load() != commits || probe.checkpoints.Load() != 0 {
+	if commits := probe.deltaCommits.Load(); commits != probe.bodyCommits.Load() || 2*commits != int64(len(replayedDeltas)) ||
+		probe.synchronousDeltaCommits.Load() != commits || probe.checkpoints.Load() != 0 || probe.allCheckpoints.Load() != 0 {
 		t.Fatal("delta events must be synchronized in the WAL without explicit whole-database checkpoints")
 	}
 	previous := probe.allCheckpoints.Load()
@@ -294,7 +297,7 @@ func TestIntegrationInterruptedProcessRecoversBothLiveDeltasFromTheWAL(t *testin
 		if err := m.emitDelta(ctx, &activeTurn{SessionID: "main", ReplyID: replyID}, body); err != nil {
 			t.Fatal(err)
 		}
-		if probe.allCheckpoints.Load() != checkpointsBeforeDelta || probe.synchronousDeltaCommits.Load() != 2 {
+		if probe.allCheckpoints.Load() != checkpointsBeforeDelta || probe.synchronousDeltaCommits.Load() != 1 {
 			t.Fatal("streaming unexpectedly checkpointed before interruption")
 		}
 		// Leave the database and its process lock open to exercise uncheckpointed restart.
@@ -338,3 +341,74 @@ func TestIntegrationInterruptedProcessRecoversBothLiveDeltasFromTheWAL(t *testin
 		}
 	}
 }
+
+// A reader recovering by cursor must never see just the first wire format.
+// Abort after the first successful insert, both via context cancellation and
+// a real SQLite rejection of the companion row.
+func TestIntegrationDeltaPairRollbackKeepsCommittedBodyAndNoHalfReplay(t *testing.T) {
+	for _, failure := range []string{"cancel", "reject companion"} {
+		t.Run(failure, func(t *testing.T) {
+			probe := &deltaCheckpointProbe{}
+			m, _ := generationSiteWithDatabase(t, probe.open)
+			ctx := t.Context()
+			const id = "interrupted-pair"
+			if err := m.createMessage(ctx, Message{
+				ID: id, SessionID: "main", Role: RoleAgent, Status: StatusStreaming,
+				At: time.Now().UnixMilli(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if failure == "reject companion" {
+				i95ChatExec(t, m, `CREATE TRIGGER reject_companion BEFORE INSERT ON events
+					WHEN NEW.type='message.delta' BEGIN SELECT RAISE(ABORT, 'legacy write failed'); END`)
+			}
+			live, unsubscribe := m.events.Subscribe(ctx)
+			defer unsubscribe()
+			writeCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			if failure == "cancel" {
+				writeCtx = context.WithValue(writeCtx, cancelAfterPrimary{}, cancel)
+			}
+			turn := &activeTurn{SessionID: "main", ReplyID: id}
+			if err := m.emitDelta(writeCtx, turn, "已存正文"); err == nil {
+				t.Fatal("failed delta pair reported success")
+			}
+			if failure == "cancel" && writeCtx.Err() != context.Canceled {
+				t.Fatal("did not cancel after inserting the primary delta")
+			}
+			assertDeliveryCount(t, m, "SELECT count(*) FROM messages WHERE id=? AND text=?", 1, id, "已存正文")
+			if replay, err := m.events.Replay(ctx, 0); err != nil || len(replay) != 0 {
+				t.Fatalf("half of a failed pair reached replay: %+v, %v", replay, err)
+			}
+			select {
+			case e := <-live:
+				t.Fatalf("uncommitted event published: %+v", e)
+			default:
+			}
+			if failure == "reject companion" {
+				i95ChatExec(t, m, "DROP TRIGGER reject_companion")
+			}
+			if err := m.emitDelta(ctx, turn, "继续"); err != nil {
+				t.Fatal(err)
+			}
+			replay, err := m.events.Replay(ctx, 0)
+			if err != nil || len(replay) != 2 || replay[0].Type != eventlog.TypeReplyDelta ||
+				replay[1].Type != eventlog.TypeMessageDelta || replay[1].ID != replay[0].ID+1 {
+				t.Fatalf("recovery did not publish exactly one new pair: %+v, %v", replay, err)
+			}
+			assertDeliveryCount(t, m, "SELECT count(*) FROM messages WHERE id=? AND text=?", 1, id, "已存正文继续")
+			for _, want := range replay {
+				select {
+				case got := <-live:
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("published %+v, replayed %+v", got, want)
+					}
+				default:
+					t.Fatalf("missing committed event %d", want.ID)
+				}
+			}
+		})
+	}
+}
+
+type cancelAfterPrimary struct{}

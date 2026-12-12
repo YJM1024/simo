@@ -363,11 +363,7 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 		decision = DecisionEnvelope{Kind: DecisionAnswer, Reason: "memory write"}
 	}
 	intent := m.buildIntentFrame(ctx, sessionID, user.ID, text, class)
-	// These records follow an already durable admission. Commit them with SQLite
-	// WAL synchronous=FULL rather than running a passive whole-database checkpoint
-	// after each individual event; preserve event order and publish only post-commit.
-	preRunEventCtx := eventlog.WithSynchronousCommit(ctx)
-	m.persistIntentFrame(preRunEventCtx, turn.ID, intent)
+	m.persistIntentFrame(ctx, turn.ID, intent)
 
 	payload, _ := json.Marshal(map[string]any{"envelope": decision, "class": class})
 	if err := m.createDecision(ctx, DecisionRecord{
@@ -379,11 +375,11 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 	}); err != nil {
 		m.log.Error("写 decision 失败", "err", err, "turn", turn.ID)
 	}
-	m.emitInternal(preRunEventCtx, eventlog.TypeDecisionRecord, map[string]any{
+	m.emitInternal(ctx, eventlog.TypeDecisionRecord, map[string]any{
 		"turnId": turn.ID, "kind": decision.Kind, "payload": payload,
 	})
 
-	if _, err := m.events.Append(preRunEventCtx, eventlog.TypeStatus, statusPayload{State: "thinking", SessionID: sessionID}); err != nil {
+	if _, err := m.events.Append(ctx, eventlog.TypeStatus, statusPayload{State: "thinking", SessionID: sessionID}); err != nil {
 		m.log.Warn("写 status(thinking) 失败", "err", err)
 	}
 
@@ -1193,16 +1189,14 @@ func (m *Module) emitDelta(ctx context.Context, active *activeTurn, delta string
 		// 只回了分类标记行也按空回复处理。
 		active.replyRunes.Add(int64(utf8.RuneCountInString(delta)))
 	}
-	// Keep the committed text readable if either notification fails. Sync
-	// each event in the WAL before publishing instead of checkpointing the
-	// entire database for every small piece of the reply.
-	ctx = eventlog.WithSynchronousCommit(ctx)
-	if _, err := m.events.Append(ctx, eventlog.TypeReplyDelta, deltaPayload{SessionID: active.SessionID, ID: active.ReplyID, Delta: delta}); err != nil {
-		return fmt.Errorf("写 reply.delta 失败: %w", err)
-	}
-	// M1 兼容事件。
-	if _, err := m.events.Append(ctx, eventlog.TypeMessageDelta, deltaPayload{SessionID: active.SessionID, ID: active.ReplyID, Delta: delta}); err != nil {
-		return fmt.Errorf("写 message.delta 失败: %w", err)
+	// Keep committed text readable if the journal fails. A single synchronous
+	// transaction makes both wire formats durable together, in cursor order.
+	payload := deltaPayload{SessionID: active.SessionID, ID: active.ReplyID, Delta: delta}
+	if _, err := m.events.AppendWith(ctx, []eventlog.Entry{
+		{Type: eventlog.TypeReplyDelta, Payload: payload},
+		{Type: eventlog.TypeMessageDelta, Payload: payload},
+	}, nil); err != nil {
+		return fmt.Errorf("写回复增量事件失败: %w", err)
 	}
 	return nil
 }

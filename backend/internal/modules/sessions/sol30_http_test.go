@@ -56,6 +56,8 @@ func TestUnitSol30SessionHTTPRejectsInvalidInputBeforeStorage(t *testing.T) {
 		{"malformed rename", "PATCH", "/api/sessions/child", `{"title":[]}`, 400, "bad_request", "请求体不是合法 JSON"},
 		{"over-limit rename", "PATCH", "/api/sessions/child", oversize, 413, "body_too_large", "请求体过大"},
 		{"blank title", "PATCH", "/api/sessions/child", `{"title":"  "}`, 400, "bad_request", "标题不能为空"},
+		{"rename cannot move a session", "PATCH", "/api/sessions/child", `{"title":"合法标题","parentId":"child"}`, 400, "session_parent_immutable", "会话父级不可修改"},
+		{"rename cannot detach a session", "PATCH", "/api/sessions/child", `{"title":"合法标题","parentId":null}`, 400, "session_parent_immutable", "会话父级不可修改"},
 		{"malformed owner", "PUT", "/api/sessions/child/owner", `{"agentId":13}`, 400, "bad_request", "请求体不是合法 JSON"},
 		{"unknown owner", "PUT", "/api/sessions/child/owner", `{"agentId":"unregistered"}`, 400, "bad_request", ""},
 		{"blank projection scope", "GET", "/api/sessions/%20/spec-projection", "", 400, "bad_request", "sessionId 不能为空"},

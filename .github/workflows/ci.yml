@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, master, codex/simo-last-five]
+    branches: [main, master, codex/simo-last-five, codex/simo-complete-five]
   pull_request:
   workflow_dispatch:
 
@@ -56,6 +56,7 @@ jobs:
           cp -R dist/. ../backend/internal/webui/dist/
 
       - name: Setup Go
+        id: linux-go
         uses: actions/setup-go@v5
         with:
           # backend/go.mod 声明 go 1.27；1.24 无法构建本仓库，按实际版本锁定。
@@ -70,6 +71,25 @@ jobs:
           # packages; those host capabilities are covered by the Windows job.
           go test ./... -skip '^(TestM12PDFGenerationApprovalAndPreview|TestM12DocxAndXlsxHelpers|TestM9PwshApprovalAndExitCode|TestM9PwshEnvTimeoutAndSpill)$'
 
+      - name: Verify the native Linux download and launcher
+        if: ${{ !cancelled() && steps.linux-go.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p .tmp/linux-portable
+          go -C backend build -trimpath -buildvcs=false -ldflags "-s -w -X simo/internal/platform/system.Version=${GITHUB_SHA:0:12}" -o ../.tmp/linux-portable/simo ./cmd/simo
+          node frontend/e2e/five/unix-portable.mjs .tmp/linux-portable/simo .tmp/linux-portable/report 2>&1 | tee .tmp/linux-portable/native-smoke.log
+
+      - name: Upload Linux portable evidence
+        if: ${{ !cancelled() && steps.linux-go.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-portable-acceptance
+          path: |
+            .tmp/linux-portable/report/
+            .tmp/linux-portable/native-smoke.log
+          if-no-files-found: warn
+          retention-days: 14
+
   build-test:
     name: windows / go + web + mock evals + package
     runs-on: windows-latest
@@ -79,6 +99,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Go
+        id: windows-go
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -117,6 +138,36 @@ jobs:
           $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
           if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required for native Go media tests' }
           powershell -NoProfile -ExecutionPolicy Bypass -File deploy\ci.ps1 -GoPackageJobs 2 -GoTestTimeout 20m -GoLayerCoverage
+
+      - name: Replay previously intermittent native integration tests
+        if: ${{ !cancelled() && github.ref == 'refs/heads/codex/simo-complete-five' && steps.windows-go.outcome == 'success' }}
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:GITHUB_WORKSPACE '.tmp/windows-native-stability'
+          New-Item -ItemType Directory -Path $report -Force | Out-Null
+          $names = @(
+            'TestIntegrationOfflineEffectReceiptRequiresSuccessfulTaskAdmission',
+            'TestIntegrationWorkflowUsesConfiguredExecutorAndPublishesFromSessionOwner',
+            'TestIntegrationP1SessionAncestorHistoryAndCrossSessionQuote'
+          )
+          $pattern = '^(' + ($names -join '|') + ')$'
+          go test -C backend -json -count=3 -shuffle=on -p 2 -run $pattern ./cmd/simo | Tee-Object -FilePath (Join-Path $report 'go.jsonl')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $results = Get-Content (Join-Path $report 'go.jsonl') | ForEach-Object { $_ | ConvertFrom-Json }
+          foreach ($name in $names) {
+            $passes = @($results | Where-Object { $_.Action -eq 'pass' -and $_.Test -eq $name }).Count
+            if ($passes -ne 3) { throw "Expected 3 passes for ${name}; got $passes" }
+          }
+
+      - name: Upload native integration replay evidence
+        if: ${{ !cancelled() && github.ref == 'refs/heads/codex/simo-complete-five' && steps.windows-go.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-stability
+          path: .tmp/windows-native-stability/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload portable package
         if: always()

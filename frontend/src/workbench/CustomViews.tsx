@@ -23,6 +23,7 @@ interface PageData {
   bindings: BindingResult[]
   versions: { version: number }[]
   files: SessionFile[]
+  filesError: string
 }
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : '视图加载失败'
@@ -41,15 +42,23 @@ async function loadPage(id: string, sessionId: string, signal: AbortSignal): Pro
   ])
   if (page.sessionId !== sessionId || state.sessionId !== sessionId || page.version !== state.version)
     throw new Error('会话或视图版本已变化，请刷新视图')
-  const files = page.schema.blocks.some((b) => b.type === 'image')
-    ? await listSessionFiles(sessionId, '', signal).catch(() => [])
-    : []
+  let files: SessionFile[] = []
+  let filesError = ''
+  if (page.schema.blocks.some((b) => b.type === 'image')) {
+    try {
+      files = await listSessionFiles(sessionId, '', signal)
+    } catch (error) {
+      if (signal.aborted) throw error
+      filesError = errorText(error)
+    }
+  }
   return {
     version: page.version,
     schema: page.schema,
     bindings: state.bindings,
     versions: history.versions,
     files,
+    filesError,
   }
 }
 
@@ -386,6 +395,8 @@ function ViewDetail({
               block={block}
               binding={page.bindings.find((b) => b.blockId === block.id)}
               files={page.files}
+              filesError={page.filesError}
+              retryFiles={() => setTurn((t) => t + 1)}
               invoke={(a, v) => invoke(block.id, a, v)}
             />
           </BlockCard>

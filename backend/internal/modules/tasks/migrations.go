@@ -338,5 +338,14 @@ func migrations() []sqlite.Migration {
 			},
 		},
 		{Version: 14, Name: "order follow-up evidence by actual dispatch", Up: migrateFollowupInputs},
+		{
+			Version: 15,
+			Name:    "index unannounced task deadlines",
+			Up: func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_tasks_deadline_reminder
+					ON tasks(deadline_at) WHERE deadline_at > 0 AND deadline_reminded_at = 0`)
+				return err
+			},
+		},
 	}
 }

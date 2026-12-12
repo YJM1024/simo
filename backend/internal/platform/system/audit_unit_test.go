@@ -93,6 +93,12 @@ func TestUnitSystemAuditProjectionFailsClosedOnStorageFaultsAndHidesUnapprovedFi
 	}
 }
 
+func expectAuditCommitMode(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery("PRAGMA synchronous").WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"synchronous"}).AddRow(1))
+	mock.ExpectExec("PRAGMA synchronous=FULL").WithoutArgs().WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectBegin()
+}
+
 func TestUnitSystemRecoveryAuditRecordsOneSafeDecisionForEachFinalResult(t *testing.T) {
 	database, mock := openUnitSystemDatabase(t, filepath.Join(t.TempDir(), "audit.db"))
 	events := eventlog.New(store.New(database))
@@ -108,10 +114,10 @@ func TestUnitSystemRecoveryAuditRecordsOneSafeDecisionForEachFinalResult(t *test
 		{true, `{"action":"backup.restore","decision":"applied"}`},
 		{false, `{"action":"backup.restore","decision":"failed"}`},
 	} {
-		mock.ExpectBegin()
+		expectAuditCommitMode(mock)
 		mock.ExpectExec("INSERT INTO events").WithArgs(sqlmock.AnyArg(), eventlog.TypeBackupApplied, tc.payload).WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
-		mock.ExpectExec(`PRAGMA wal_checkpoint\(PASSIVE\)`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("PRAGMA synchronous=1").WillReturnResult(sqlmock.NewResult(0, 0))
 		recovery.result = &recoveryResult{Success: tc.success, Kind: "restore", Error: "private local path"}
 		if err := recovery.Record(t.Context(), events); err != nil {
 			t.Fatal(err)
@@ -152,24 +158,26 @@ func TestUnitP8RecoveryAuditRetriesAfterStorageFailureWithoutRepeatingAnAttempt(
 	}
 	const query = "SELECT EXISTS"
 	fault := errors.New("temporary audit storage failure")
-	mock.ExpectBegin()
+	expectAuditCommitMode(mock)
 	mock.ExpectQuery(query).WithArgs(eventlog.TypeBackupApplied, result.Attempt).WillReturnError(fault)
 	mock.ExpectRollback()
+	mock.ExpectExec("PRAGMA synchronous=1").WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := record(); !errors.Is(err, fault) {
 		t.Fatalf("failed audit operation reported unrelated error: %v", err)
 	}
-	mock.ExpectBegin()
+	expectAuditCommitMode(mock)
 	mock.ExpectQuery(query).WithArgs(eventlog.TypeBackupApplied, result.Attempt).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	payload := `{"action":"backup.restore","attempt":"` + result.Attempt + `","decision":"failed"}`
 	mock.ExpectExec("INSERT INTO events").WithArgs(sqlmock.AnyArg(), eventlog.TypeBackupApplied, payload).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
-	mock.ExpectExec(`PRAGMA wal_checkpoint\(PASSIVE\)`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("PRAGMA synchronous=1").WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := record(); err != nil {
 		t.Fatalf("audit did not recover after a temporary storage failure: %v", err)
 	}
-	mock.ExpectBegin()
+	expectAuditCommitMode(mock)
 	mock.ExpectQuery(query).WithArgs(eventlog.TypeBackupApplied, result.Attempt).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	mock.ExpectRollback()
+	mock.ExpectExec("PRAGMA synchronous=1").WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := record(); err != nil {
 		t.Fatalf("reopening an audited attempt returned an error: %v", err)
 	}

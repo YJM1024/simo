@@ -126,11 +126,56 @@ export async function run({ page, context, baseURL, check, snapshot }) {
   const stamp=Date.now().toString(36)
   const viewTitle = '跟进表单-'+stamp
   let session
-  await check({id:'AC-WORK-005-02',scope:'partial',title:'普通编辑器的非法问题选项得到具体反馈，更正、切会话与重试只保存一份',run:async()=>{
+  await check({id:'AC-WORK-005-02',scope:'full',title:'自定义视图空库、加载、请求失败与权限拒绝可恢复，普通编辑器校验失败不写入，成功后只有一个版本',run:async()=>{
     await chat()
     session = await newSession()
     await send('为本会话安排跟进 '+stamp)
-    await work()
+    const apiList = async () => {
+      const response = await page.request.get(baseURL + '/api/views', {params:{sessionId:session}})
+      assert.equal(response.status(),200)
+      return (await response.json()).views
+    }
+    const matchList = url => url.pathname === '/api/views' && url.searchParams.get('sessionId') === session
+    let release
+    const gate = new Promise(resolve=>{release=resolve})
+    const held=[]
+    const hold = route => {
+      const pending=gate.then(()=>route.continue())
+      held.push(pending)
+      return pending
+    }
+    await page.route(matchList,hold)
+    try {
+      await work()
+      const pending=views.getByText('视图列表加载中…',{exact:true})
+      await pending.waitFor()
+      assert.equal(await emptyViews.count(),0)
+      await snapshotAt(pending,'载入当前会话的真实视图目录')
+    } finally { release(); await Promise.all(held); await page.unroute(matchList,hold) }
+    await emptyViews.waitFor()
+    assert.deepEqual(await apiList(),[])
+    await snapshotAt(emptyViews,'创建前的空库与真实目录一致')
+    await chat()
+    try {
+      await context.setOffline(true)
+      await work()
+      const error=views.getByRole('alert')
+      await error.waitFor()
+      assert.equal(await emptyViews.count(),0)
+      await snapshotAt(error,'当前会话断网时的目录错误与重试')
+    } finally { await context.setOffline(false) }
+    await views.getByRole('button',{name:'重试列表'}).click()
+    await emptyViews.waitFor()
+    await chat()
+    const refusal=await verifyDeniedOrigin(page,'/api/views',work,async()=>{
+      const denied=views.getByRole('alert')
+      await denied.waitFor()
+      assert.match(await denied.innerText(),/403|权限|仅允许/)
+      assert.equal(await emptyViews.count(),0)
+      await snapshotAt(denied,'目录因真实服务的权限边界被拒')
+    })
+    await views.getByRole('button',{name:'重试列表'}).click()
+    await emptyViews.waitFor()
     await views.getByRole('button',{name:'新建视图'}).click()
     const form = views.getByRole('form',{name:'新建自定义视图'})
     await form.getByLabel('视图名称').fill(viewTitle)
@@ -141,7 +186,8 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     const failure=form.getByRole('alert')
     await failure.getByText(/选项数量/).waitFor()
     assert.equal(await views.getByRole('button',{name:viewTitle,exact:true}).count(),0)
-    await snapshotAt(failure,'不合法的选项被拒绝')
+    assert.deepEqual(await apiList(),[])
+    await snapshotAt(failure,'不合法的选项被拒绝且目录仍为空')
     await form.getByLabel('选项（以逗号分隔）').fill('继续,稍后')
     await form.getByRole('button',{name:'保存视图'}).click()
     const detail=views.getByRole('region',{name:'视图内容'})
@@ -168,7 +214,14 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     await own.click()
     await detail.getByText('版本 1',{exact:true}).waitFor()
     assert.equal(await own.count(),1)
-    return {session,viewTitle,version:1,isolated:true}
+    const saved=(await apiList()).filter(item=>item.title===viewTitle)
+    assert.equal(saved.length,1)
+    const versions=await page.request.get(baseURL+'/api/views/'+encodeURIComponent(saved[0].id)+'/versions',{params:{sessionId:session}})
+    assert.equal(versions.status(),200)
+    const versionNumbers=(await versions.json()).versions.map(item=>item.version)
+    assert.deepEqual(versionNumbers,[1])
+    await snapshotAt(created,'手动恢复及切换后仍是服务器唯一版本')
+    return {session,viewTitle,refusal,versionNumbers,viewId:saved[0].id,isolated:true}
   }})
   const sourceMessages = () => page.locator('.conversation-scroll article.msg[data-session-id="'+session+'"][data-message-id]')
   async function visibleMessageIds() {

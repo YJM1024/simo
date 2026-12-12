@@ -206,7 +206,8 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handleRename(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	var req struct {
-		Title string `json:"title"`
+		Title    string          `json:"title"`
+		ParentID json.RawMessage `json:"parentId"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		if httpserver.IsBodyTooLarge(err) {
@@ -214,6 +215,10 @@ func (m *Module) handleRename(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		httpserver.WriteError(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	if req.ParentID != nil {
+		httpserver.WriteErrorCode(w, http.StatusBadRequest, "session_parent_immutable", "会话父级不可修改")
 		return
 	}
 	session, err := m.Rename(r.Context(), id, req.Title)

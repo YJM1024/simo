@@ -948,6 +948,10 @@ func TestIntegrationWorkflowRestartOnlyReportsCommittedRecoveryStates(t *testing
 
 func TestIntegrationOfflineEffectReceiptRequiresSuccessfulTaskAdmission(t *testing.T) {
 	site := i95OpenSite(t, i95IsolatedConfig(t, "-debug"))
+	// This tests admission and effect durability. The demonstration executor
+	// otherwise spends the entire 8s readback window on its 3s queue + 5s run.
+	service := i95WorkflowService(t, site)
+	service.StartDelay, service.RunDelay = 0, 40*time.Millisecond
 	i95ExecSQL(t, site.db, `CREATE TRIGGER reject_effect_task BEFORE INSERT ON tasks
 		WHEN NEW.title='幂等副作用校验' BEGIN SELECT RAISE(ABORT, 'effect task intake unavailable'); END`)
 	type effect struct {

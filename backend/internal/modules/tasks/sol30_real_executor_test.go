@@ -150,7 +150,7 @@ func TestUnitRealExecutorSendsOnlyDirectWorkflowInputsAndRecordsStepTrace(t *tes
 			WillReturnError(errors.New("task artifact storage unavailable"))
 		u.expectSteps(task.ID, []driver.Value{"audit-step", task.ID, 1, "核对", "running", "", "", 12, 0})
 		sol30ExpectTrace(u, task.ID, "audit-step", "action", "read_file", "核对前置记录", 1)
-		sol30ExpectTrace(u, task.ID, "", "observe", "write_file", "403 permission_denied: 只读权限 tool=write_file path=summary.txt", 2)
+		sol30ExpectTrace(u, task.ID, "audit-step", "observe", "write_file", "403 permission_denied: 只读权限 tool=write_file path=summary.txt", 2)
 		u.mock.ExpectBegin()
 		u.expectScope(task, coretask.StatusRunning, task.Attempt, "")
 		u.expectTaskSave(map[string]driver.Value{
@@ -204,7 +204,7 @@ func TestUnitRealExecutorSendsOnlyDirectWorkflowInputsAndRecordsStepTrace(t *tes
 			}
 		}
 		if len(traces) != 2 || traces[0].payload["category"] != "action" || traces[0].payload["stepId"] != "audit-step" ||
-			traces[0].payload["seq"] != 1 || traces[1].payload["category"] != "observe" || traces[1].payload["stepId"] != "" ||
+			traces[0].payload["seq"] != 1 || traces[1].payload["category"] != "observe" || traces[1].payload["stepId"] != "audit-step" ||
 			traces[1].payload["seq"] != 2 {
 			t.Errorf("traces = %+v", traces)
 		}

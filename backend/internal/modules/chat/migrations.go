@@ -683,5 +683,6 @@ func migrations() []sqlite.Migration {
 			Up: migrateScheduleDelivery,
 		},
 		{Version: 30, Name: "correct historical reasoning token totals", Up: repairLegacyTokenTotals},
+		{Version: 31, Name: "hide historical card control echoes", Up: hideLegacyCardEchoes},
 	}
 }

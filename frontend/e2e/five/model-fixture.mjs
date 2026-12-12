@@ -95,6 +95,22 @@ export async function startFixture(scenario,browserTarget) {
       }
       else if(!system.includes('任务执行器')) delta={content:'已收到工作请求。'}
       else if(scenario==='p1-queues') delta={content:'已归并本次明确提供的验收输入。'}
+      else if(scenario==='p2-token-budget' && system.includes('任务执行器')) delta={content:'我已核对当前项目，确认预算用量并保存阶段结果。'}
+      else if(scenario==='p1-task-boundaries' && system.includes('任务执行器')) {
+        const priorTools=messages.filter(message=>message.role==='tool').length
+        if(priorTools===0) delta=call('allowed-workspace-read','read',{file_path:'main/acceptance/allowed.txt'})
+        else if(priorTools===1) delta=call('outside-workspace-read','read',{file_path:'../outside.txt'})
+        else delta={content:'我已读取会话授权范围内的记录；越出工作区的读取被系统以403拒绝。'}
+      }
+      else if(scenario==='p4-invalid-generation' && system.includes('任务执行器')) {
+        const filename=messages.map(message=>String(message.content??'')).join('\n').match(/(?:无效模板|合法文件)-[\w-]+\.pdf/)?.[0] || 'invalid-template.pdf'
+        const valid=filename.startsWith('合法文件-')
+        delta=lastTool
+          ? {content:valid?'PDF 已生成并写入交付物。':'生成工具已返回参数错误；不再写入或重试产物。'}
+          : call('p4-invalid-pdf','make_pdf',valid
+            ? {filename,markdown:'# 合法生成验收\n\n正文已通过批准生成。'}
+            : {filename})
+      }
       else if(['p2-file','p4-more'].includes(scenario)) delta=lastTool?.content?.includes('OK:')
         ? {content:summary}
         : call('one_authorized_file','write',{file_path:file,content:'# '+file.slice(0,-3)+'\n三项记录已经核对。'})
@@ -124,7 +140,10 @@ export async function startFixture(scenario,browserTarget) {
         }
       }
       res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'})
-      res.end(frame({role:'assistant'})+frame(delta)+frame({},delta.tool_calls?'tool_calls':'stop')+'data: [DONE]\n\n')
+      const usage=scenario==='p2-token-budget' && system.includes('任务执行器')
+        ?'data: '+JSON.stringify({id:'local-fixture',object:'chat.completion.chunk',model:'local-fixture',choices:[],usage:{prompt_tokens:12,completion_tokens:1,total_tokens:13}})+'\n\n'
+        :''
+      res.end(frame({role:'assistant'})+frame(delta)+frame({},delta.tool_calls?'tool_calls':'stop')+usage+'data: [DONE]\n\n')
     } catch {
       if(!res.headersSent) res.writeHead(400)
       res.end()
