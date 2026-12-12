@@ -1,9 +1,9 @@
 # 你的 Agent（司墨）
 
 > **现状**：本地 Web 应用（Go 单体 + 内嵌 React 前端 + WebSocket + SQLite），**一位司墨 + 一套记忆 + 一段连续对话**。
-> 数据默认落在 `%USERPROFILE%\.simo`（`SIMO_HOME`），**只监听本机 `127.0.0.1:8787`**，无鉴权。
+> 默认只监听本机 `127.0.0.1:8787`。原生便携包把数据保存在应用旁的 `data/`，可通过 `SIMO_HOME` 指定其他目录。本机操作员入口会核验请求身份。
 > 版本：**V1 与 V1.1 已交付，其后各版已上线；UI-1 已验收**；**默认真实模型**（离线体验用 `-model mock`）。
-> 交付二进制名为 **`simo.exe`**（司墨）；内部 Go module 仍叫 `simo`（源码目录已统一到 `backend/`，不影响使用）。
+> Windows 程序名为 `simo.exe`，macOS 和 Linux 程序名为 `simo`。首次使用可直接运行含前端的原生便携包。
 > **目录已拆分**：前端全部在 `frontend/`，可整体交给外部优化；后端全部在 `backend/`。
 > **历史数据自动迁移**：旧路径/旧数据库首次启动自动迁移到 `SIMO_HOME`/`simo.db`，**不删旧数据**。
 
@@ -14,23 +14,24 @@
 | 入口 | 内容 |
 |---|---|
 | [`docs/CONTINUITY.md`](docs/CONTINUITY.md) | **项目完整记录与续接入口**（当前状态、未完成项、工作流程） |
-| [`docs/product/TREE.md`](docs/product/TREE.md) | 产品功能树：P1–P10 能力域、73 个 PRD、状态与 spec/测试链接 |
+| [`docs/product/TREE.md`](docs/product/TREE.md) | 10 个一级功能分类、41 个二级功能分类和 73 个功能点的入口、实现与验收依据 |
 | [`specs/README.md`](specs/README.md) | 规格总索引：产品域 / 变更包 / 域测试计划 / COMP / 模板 |
 | [`docs/framework/README.md`](docs/framework/README.md) | 指针：框架正文已迁至独立仓 [moxian-framework](https://github.com/YJM1024/moxian-framework)（v2.0.0），含获取方式与脚本查找规则 |
 
-## 30 秒启动
+## 首次使用便携包
+<a id="portable-quick-start"></a>
 
-```powershell
-cd backend
-# 默认真实模型：先按 docs/admin-guide.md 配好 Key
-.\simo.exe serve
-```
+从本次交付清单中选择与系统及架构一致的应用 ZIP，核对随包 SHA-256 后完整解压到新目录。在该目录打开终端，先用离线模型启动。
 
-浏览器打开 **http://127.0.0.1:8787**。
+| 系统 | 应用包文件名后缀 | 启动命令 |
+|---|---|---|
+| Windows x64 | `-windows-amd64.zip` | PowerShell 中运行 `.\start.cmd -model mock` |
+| macOS，Apple 芯片 | `-darwin-arm64.zip` | `./start.sh -model mock` |
+| Ubuntu Linux，x86-64 | `-linux-amd64.zip` | `./start.sh -model mock` |
 
-- **默认 `real`**：DeepSeek `deepseek-flash`，启动需要 API Key（没有会启动失败）；
-- **离线体验**：`.\simo.exe serve -model mock`（不联网、无需 Key、确定性）；
-- 停止：`Ctrl+C`；数据不丢，下次启动继续。
+打开 [本机司墨](http://127.0.0.1:8787)，在会话里发一条消息。离线模式在本机生成模拟回复。要使用真实模型，请配置 `DEEPSEEK_API_KEY` 或本地模型配置，将上表命令中的 `mock` 换成 `real` 后重启。前台运行时按 `Ctrl+C` 停止，继续使用同一数据目录即可读回会话。[首次使用与数据目录](docs/user-guide.md#first-portable-start) · [模型配置](docs/admin-guide.md#41-默认真实模型)
+
+Windows 托管安装、备份、升级和回退使用同版本的维护工具包。macOS 与 Linux 原生升级先停服、备份整个数据目录，把新包解压至另一目录并指向原 `SIMO_HOME`。回退时使用此前程序和匹配的升级前备份。[Windows 安装与维护](deploy/INSTALL.md) · [备份、恢复与迁移](docs/admin-guide.md#10-备份恢复与迁移)
 
 ## 文档
 
@@ -137,7 +138,7 @@ cd ..\backend
 > 前端代码统一在 [`frontend/`](frontend/README.md)，可整体交给外部（如 ChatGPT）优化；后端代码与接口在 [`backend/`](backend/README.md)。构建顺序是 `frontend` → 复制 `frontend/dist/` 到 `backend/internal/webui/dist/` → 编译 `backend`。
 
 > 发布包应包含构建好的 `simo.exe`；从源码构建时用上面的命令生成。旧版二进制可被 `start.ps1` 兼容启动。
-> 最终便携包：`deploy/dist/simo-M41-win-x64.zip`（≈11.61 MB，SHA256 `6b62bf3c2a52baf97fd51017dc0e07e212ca5b5d2219ce26b66af45c421b9753`；包内 exe `4905F6C7C932021EF5EC548C0D14093795617E3BEF6ADE4373412EB8C2D89421`）；安装/升级/备份恢复见 [`deploy/INSTALL.md`](deploy/INSTALL.md)。
+> 历史 M41 便携包：`deploy/dist/simo-M41-win-x64.zip`（≈11.61 MB，SHA256 `6b62bf3c2a52baf97fd51017dc0e07e212ca5b5d2219ce26b66af45c421b9753`；包内 exe `4905F6C7C932021EF5EC548C0D14093795617E3BEF6ADE4373412EB8C2D89421`）；安装/升级/备份恢复见 [`deploy/INSTALL.md`](deploy/INSTALL.md)。
 
 ## 验证与门禁
 

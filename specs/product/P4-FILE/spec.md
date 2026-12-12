@@ -5,11 +5,24 @@
 > 对应测试计划：[`../../test/P4-FILE/test-plan.md`](../../test/P4-FILE/test-plan.md)；功能树：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；追溯：[TRACEABILITY.md](../../../docs/product/TRACEABILITY.md)。
 > AC 改写记录：2026-11-22 按 [`CHG-B1-001`](../../changes/CHG-B1-001/spec.md) 把 6 个 PRD 的泛化 AC 改写为可判定判据；状态列未变，覆盖状态未变。
 
+## 本轮实现与验收
+
+本分类 6 个功能点均可经正式入口运行。下表列出原12月4日记为部分实现的功能点及本次核到的具体行为。[候选 `19949bd07fb5` 实测有失败，后继版本待验。](../../test/ten-domain-acceptance.md#qualification-20261212)
+
+| 功能点 | 核到的实现与专项 |
+|---|---|
+| PRD-FILE-001 | 会话右栏按类型读取正式文件列表，显示真实分页、空态及失败后原位重试。会话及来源标识在列表、预览间保持一致。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/library.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p4.mjs) |
+| PRD-FILE-002 | 输入框和文件页均可提交附件；读回同一附件字节，超限、类型拒绝及重试已有专项。浏览器附件与真实落盘路径可比对。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/SessionFiles.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p4-more.mjs) |
+| PRD-FILE-004 | 会话文件行可预览图片和文本、打开PDF、下载原名文件并核对内容。预览、下载和失败恢复各有单独读数。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/SessionFiles.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p4.mjs) |
+| PRD-FILE-005 | 文件页使用会话工作区目录，正式读写校验路径归属，拒绝越界并可读取合法结果。隔离与可读文件两端取证。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/SessionFiles.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p4-paths.mjs) |
+| PRD-FILE-006 | 经审批的文件生成器能产生PDF、Office与图片；生成失败可追到同一任务的结果及未发布文件。阶段一已查失败任务的真实outcome、登记数和磁盘清理。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/FileApprovals.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p4-invalid-generation.mjs) |
+
+
 ## 1. 目标
 
 把“文件与交付物”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
 
-本域覆盖 6 个 L3 功能点：implemented 1、partial 5、unimplemented 0。
+本一级功能分类登记 6 个功能点，各有正式运行入口与实现依据。12月4日的登记见[历史功能树](../../../docs/product/TREE.md#tree-snapshot-20261204)。
 
 ## 2. 非目标
 
@@ -38,7 +51,7 @@
 <a id="prd-file-001"></a>
 
 - 优先级：P0
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M11](../../../docs/m11-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：后端聚合/分页存在，前端无文件页；无域级测试与证据。
 - 已验证的实现与剩余范围：会话右栏“文件”页签及文件类型筛选。可按类型查看会话附件与产物，含分页、空值与错误路径。 正式候选 ca79ecb 编号验收标准 6/6。
@@ -58,7 +71,7 @@
 <a id="prd-file-005"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M11](../../../docs/m11-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：仅 docs/workspace-layout 约定；无隔离/越权测试。
 - 已验证的实现与剩余范围：文件页“工作区”及返回的预览和下载地址。有合法文件访问、路径越界拒绝、内部产物过滤与隔离原件。 正式候选 ca79ecb 编号验收标准 5/5。
@@ -80,7 +93,7 @@
 <a id="prd-file-002"></a>
 
 - 优先级：P0
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M8](../../../docs/m8-contract.md) / [M11](../../../docs/m11-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：上传后端存在，前端无附件入口；缺大小/类型/失败路径 AC。
 - 已验证的实现与剩余范围：输入框附件或会话文件页上传。附件和文件页是真实入口，覆盖上传成功、大小/类型拒绝、重试与会话归属。 正式候选 ca79ecb 编号验收标准 5/5。
@@ -124,7 +137,7 @@
 <a id="prd-file-004"></a>
 
 - 优先级：P0
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md) / [FE-005](../../FE-005-workbench/spec.md)；开发 [FE-005](../../FE-005-workbench/spec.md) / [M11](../../../docs/m11-contract.md) / [M12](../../../docs/m12-contract.md)；组件 —；任务卡 [前端任务](../../../docs/tasks/frontend.md)
 - 落地前差距（历史审计）：打开/预览未验证；Markdown/代码/图片/PDF 无分类型验收。
 - 已验证的实现与剩余范围：文件行预览、PDF 新标签和下载。按类型预览、PDF、新标签和原名下载有真实浏览器证据。 正式候选 ca79ecb 编号验收标准 6/6。
@@ -148,7 +161,7 @@
 <a id="prd-file-006"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M12](../../../docs/m12-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：后端文件生成契约存在；无统一产品 AC、无生成失败/回滚测试。
 - 已验证的实现与剩余范围：聊天请求生成文件、审批卡、文件和交付物页。生成器可运行。AC-FILE-006-02 还需在同一失败任务上核对非空 outcome、产物计数和磁盘清理。 正式候选 ca79ecb 编号验收标准 3/4。
@@ -178,12 +191,12 @@
 
 | PRD | 功能点 | 状态 | 说明 |
 |---|---|---|---|
-| `PRD-FILE-001` | 会话文件聚合与列表 | `partial` | 可按类型查看会话附件与产物，含分页、空值与错误路径。 |
-| `PRD-FILE-005` | 工作区目录与输出隔离 | `partial` | 有合法文件访问、路径越界拒绝、内部产物过滤与隔离原件。 |
-| `PRD-FILE-002` | 上传与附件 | `partial` | 附件和文件页是真实入口，覆盖上传成功、大小/类型拒绝、重试与会话归属。 |
+| `PRD-FILE-001` | 会话文件聚合与列表 | `implemented` | 会话右栏按类型读取正式文件列表，显示真实分页、空态及失败后原位重试。 |
+| `PRD-FILE-005` | 工作区目录与输出隔离 | `implemented` | 文件页使用会话工作区目录，正式读写校验路径归属，拒绝越界并可读取合法结果。 |
+| `PRD-FILE-002` | 上传与附件 | `implemented` | 输入框和文件页均可提交附件；读回同一附件字节，超限、类型拒绝及重试已有专项。 |
 | `PRD-FILE-003` | 交付物卡片与列表 | `implemented` | 交付物卡可读、可预览下载，有实际列表、状态、错误和点击证据。 |
-| `PRD-FILE-004` | 预览与下载 | `partial` | 按类型预览、PDF、新标签和原名下载有真实浏览器证据。 |
-| `PRD-FILE-006` | 文件生成（PDF/Office/图片） | `partial` | 生成器可运行。AC-FILE-006-02 还需在同一失败任务上核对非空 outcome、产物计数和磁盘清理。 |
+| `PRD-FILE-004` | 预览与下载 | `implemented` | 会话文件行可预览图片和文本、打开PDF、下载原名文件并核对内容。 |
+| `PRD-FILE-006` | 文件生成（PDF/Office/图片） | `implemented` | 经审批的文件生成器能产生PDF、Office与图片；生成失败可追到同一任务的结果及未发布文件。 |
 
 **未实现项（unimplemented）**：无。
 

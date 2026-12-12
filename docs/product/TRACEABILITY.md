@@ -1,8 +1,12 @@
 # 司墨产品追溯矩阵（TRACEABILITY）
 
-> 状态：**active**（2026-12-04 按当前可定位的产品规格、测试计划与执行证据复核）。按本表 73 行统计，54 covered / 19 partial / 0 gap；P7–P10 以冻结候选 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c` 的独立证据更新。该候选 macOS 浏览器 312/312、Windows 311/312；唯一未通过为 P1 依赖任务 500ms 启动 SLO，待修复后新候选复验。Windows 安装/升级/回退同 SHA 全通过。正式证据索引：[`ten-domain-acceptance.md`](../../specs/test/ten-domain-acceptance.md)。历史回写见下方带日期的记录。
+> 历史追溯记录（2026-12-04）。按当时73行统计，54 covered / 19 partial / 0 gap；P7–P10 以冻结候选 `1a8c67c2fab14108fa708358ed0d0d02a5739f9c` 的独立证据更新。该候选 macOS 浏览器 312/312、Windows 311/312；唯一未通过为 P1 依赖任务 500ms 启动 SLO，待修复后新候选复验。Windows 安装/升级/回退同 SHA 全通过。正式证据索引：[`ten-domain-acceptance.md`](../../specs/test/ten-domain-acceptance.md)。历史回写见下方带日期的记录。
 > 核心三列：**PRD → CHANGE → TEST**；另附覆盖状态与缺口，避免“有链接=已覆盖”。
 > 产品树：[`TREE.md`](TREE.md)；ID 规则：[`ID-SPEC.md`](ID-SPEC.md)；缺口：[`SPEC-GAP.md`](SPEC-GAP.md)。
+
+## 本次产品源码与追溯
+
+当前实现按[功能树](TREE.md#2-域总览)逐点查阅。下文历史 `covered / partial / gap` 衡量设计、变更、测试与执行证据的关联。2026-12-04 的54／19／0仍保留；后继产品的实现与正式验收各有独立记录。[第3节](#3-prd--change--test)提供73个功能点的追溯键。第二阶段已测候选绑定产品源码 `19949bd07fb52b5f089bb0643553885c12f90fc1`。[当前验收索引](../../specs/test/ten-domain-acceptance.md#qualification-20261212)
 
 ## 1. 覆盖定义
 
@@ -15,7 +19,7 @@
 | `gap` | 无产品 spec，或无可执行 TEST/证据；骨架测试计划本身不算覆盖 |
 | `n/a` | 确实不适用，且理由已写；不得用 n/a 掩盖缺口 |
 
-## 2. 域汇总
+## 2. 2026-12-04 追溯覆盖快照
 
 | 域 | PRD | covered | partial | gap | 产品 spec | TEST |
 |---|---:|---:|---:|---:|---|---|
@@ -31,7 +35,7 @@
 | [`P10`](#p10) | 6 | 6 | 0 | 0 | [spec](../../specs/product/P10-METRIC/spec.md) | [test](../../specs/test/P10-METRIC/test-plan.md) |
 | **合计** | **73** | **54** | **19** | **0** | **10/10** | **10/10** |
 
-> 覆盖状态按本表定义独立于实现状态：`partial` 表示已有产品/测试/执行线索但完整产物链或 AC 执行仍未齐；没有可执行 TEST 或执行证据的项才保留 `gap`。P1 的 011 保持 partial：冻结候选仅剩 500ms 依赖任务启动 SLO 失败，修复候选待复验；P2/P3/P5 仍有部分产物链或 AC 缺口。P7/P8/P9/P10 的六类产物映射及同 SHA 独立验收已齐，分别为 10/10、24/24、14/14、12/12 AC full，四域 PRD 行标记 covered。P4 v11 同 SHA 双平台矩阵有 30/31 full、1 partial，五项产物链齐全的 PRD 标记 covered，FILE-006 保留 partial。
+> 覆盖状态按本表定义独立于实现状态：`partial` 表示已有产品/测试/执行线索但完整产物链或 AC 执行仍未齐；没有可执行 TEST 或执行证据的项才保留 `gap`。P1 的 011 在该快照登记为 partial；当时记录的500ms依赖任务启动问题后来有真实两端样本，其他复用和重启条件按对应候选核实。P2/P3/P5 仍有部分产物链或 AC 缺口。P7/P8/P9/P10 的六类产物映射及同 SHA 独立验收已齐，分别为 10/10、24/24、14/14、12/12 AC full，四域 PRD 行标记 covered。P4 v11 同 SHA 双平台矩阵有 30/31 full、1 partial，五项产物链齐全的 PRD 标记 covered，FILE-006 保留 partial。
 
 > 说明：10 份 test-plan 原为骨架；2026-11-20 已回写 69 个前端单测、11 个 CDP E2E 与 223 个后端测试的**部分执行证据**（见 §2.1）。2026-11-23 补入 `PRD-CONV-009`（会话内任务与编排）；2026-11-26 该 PRD 交付并签发后，全仓覆盖为 **13 covered / 37 partial / 22 gap**，P1 为 **13 / 0 / 0**：P1 原有的 12 个 PRD 具备可复现证据链，全部为 covered（`CONV-005` 停止机制由 `stop_upstream_test.go` 假上游证明，`CONV-006` 由 `IME-EVIDENCE-20261122.md` 的 CDP 合成组合态补证，`CONV-008` 真机 304 由第八轮验收补齐）；33 条既有 AC = 33 pass / 0 partial。2026-11-26 `PRD-CONV-009` 完成交付并签发，26 条 AC 全部 pass（560 条断言），升 covered。其余 9 域维持原口径，不能因“用例跑过一部分”升级。
 >
@@ -58,6 +62,8 @@
 > 结论：本轮把“没有任何执行证据”推进为“前端、E2E 与 P5–P9 后端均有用例级证据”。P1 原有的 12 个 PRD 已于 2026-11-22 收口（12 covered / 0 partial / 0 gap，33 条 AC 全 pass），停止机制、IME、消息定向与投影真机 304 均已补证；2026-11-23 新增 `PRD-CONV-009`（会话内任务与编排），2026-11-26 交付并签发（26 条 AC 全部 pass、560 条断言），P1 计 13/0/0，全仓 13/37/22。其余 9 域 covered/partial/gap 判定未变，后续仍须按 change 包补齐六类产物才允许逐项升级。
 
 ## 3. PRD → CHANGE → TEST
+
+本节保留稳定编号及12月4日的材料链结论。现行实现及可运行入口逐项列于[功能树](TREE.md#3-l2--l3-功能点)。
 
 ### P1 · 会话与消息
 <a id="p1"></a>
@@ -204,7 +210,7 @@
 | `COMP-message-colors` | `COMP-LEGACY-004` | CONV-004 | 同上 |
 | `COMP-composer-send-mode` | `COMP-LEGACY-005` | CONV-006 | 同上 |
 
-## 5. Gap 清单（按域）
+## 5. 2026-12-04 历史缺口
 
 - **P1 会话与消息**：`PRD-CONV-011` 为 partial；冻结候选 `1a8c67c2` 仅 Windows 依赖启动 500ms SLO 失败，其他 P1 浏览器 checks 通过，等待修复候选复验。原 13 个 PRD 为 covered；`PRD-CONV-009`（会话内任务与编排）于 2026-11-26 交付并签发，26 条 AC 全 pass、560 条断言。非阻塞项：`AC-CONV-008-05` 的组件级负路径（G18）仍缺断言；真实厂商 403、跨标签双 WS、断网 e2e 与物理输入法属环境限制。
 - **P2 任务与执行**：`PRD-TASK-001`（implemented）、`PRD-TASK-002`（implemented）、`PRD-TASK-003`（implemented）、`PRD-TASK-005`（implemented）、`PRD-TASK-004`（partial，C3/C4 对话分级证据缺失）、`PRD-TASK-006`（partial，`/runtime` 预算未接线）

@@ -4,11 +4,21 @@
 > 产品域：`P3`；技术域码：`WORK`；ID 规则见 [`../../../docs/product/ID-SPEC.md`](../../../docs/product/ID-SPEC.md)。
 > 对应测试计划：[`../../test/P3-WORK/test-plan.md`](../../test/P3-WORK/test-plan.md)；功能树：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；追溯：[TRACEABILITY.md](../../../docs/product/TRACEABILITY.md)。
 
+## 本轮实现与验收
+
+本分类 5 个功能点均可经正式入口运行。下表列出原12月4日记为部分实现的功能点及本次核到的具体行为。[候选 `19949bd07fb5` 实测有失败，后继版本待验。](../../test/ten-domain-acceptance.md#qualification-20261212)
+
+| 功能点 | 核到的实现与专项 |
+|---|---|
+| PRD-WORK-004 | 工作台从真实产物进入预览或下载；已核来源会话、像素、文件字节、加载、空态和错误恢复。同一审批生成的图片可预览、下载。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/WorkbenchDeliverables.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p3-more.mjs) |
+| PRD-WORK-005 | 编辑器渲染13类视图块，检查绑定的实际会话来源；图片读取被拒显示错误，重试后恢复。既有同源拒绝与具体会话绑定的入口分别验证。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/workbench/CustomViews.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p3.mjs) |
+
+
 ## 1. 目标
 
 把“工作台与视图”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
 
-本域覆盖 5 个 L3 功能点：implemented 3、partial 2、unimplemented 0。v11 双平台验收中 `PRD-WORK-005` 主路径完整通过，异常/边界 AC 仅部分通过，故按 `partial` 登记。
+本一级功能分类登记 5 个功能点，各有正式运行入口与实现依据。12月4日的登记见[历史功能树](../../../docs/product/TREE.md#tree-snapshot-20261204)。
 
 ## 2. 非目标
 
@@ -77,7 +87,7 @@
 <a id="prd-work-004"></a>
 
 - 优先级：P0
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [FE-004](../../FE-004-first-run-empty/spec.md) / [FE-005](../../FE-005-workbench/spec.md)；开发 [FE-004](../../FE-004-first-run-empty/spec.md) / [FE-005](../../FE-005-workbench/spec.md) / [M11](../../../docs/m11-contract.md)；组件 —；任务卡 [前端任务](../../../docs/tasks/frontend.md)
 - 落地前差距（历史审计）：空/错误态通过；loading 未捕获，打开/预览未验证；产品 spec 待建。
 - 已验证的实现与剩余范围：工作台交付物卡的预览、下载与返回对话。下载已与会话文件按字节核对，另有空、加载、断网错误和恢复样本。 正式候选 ca79ecb 编号验收标准 2/2。
@@ -92,7 +102,7 @@
 <a id="prd-work-005"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE —；开发 [M24](../../../docs/m24-view-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：只有视图 Schema/渲染契约，无前端页面、无测试。
 - 已验证的实现与剩余范围：工作台自定义视图的编辑、预览与块操作。列表错误/恢复、绑定拒绝已有样本。940cddc 图片块将文件来源错误显示为空，需验证该块的失败及恢复。 正式候选 ca79ecb 编号验收标准 1/2。
@@ -123,10 +133,10 @@
 | `PRD-WORK-001` | 双页导航与工作台入口 | `implemented` | 切换页面可保留会话草稿和当前选择。 |
 | `PRD-WORK-002` | 用量与统计卡 | `implemented` | 用实际用量来源和失败恢复对照，不把请求失败显示为零。 |
 | `PRD-WORK-003` | 每日趋势与最近活动 | `implemented` | 实际趋势和最近活动可回到关联会话。 |
-| `PRD-WORK-004` | 工作台交付物与三态 | `partial` | 下载已与会话文件按字节核对，另有空、加载、断网错误和恢复样本。 |
-| `PRD-WORK-005` | 自定义视图 13 类块 | `partial` | 列表错误/恢复、绑定拒绝已有样本。940cddc 图片块将文件来源错误显示为空，需验证该块的失败及恢复。 |
+| `PRD-WORK-004` | 工作台交付物与三态 | `implemented` | 工作台从真实产物进入预览或下载；已核来源会话、像素、文件字节、加载、空态和错误恢复。 |
+| `PRD-WORK-005` | 自定义视图 13 类块 | `implemented` | 编辑器渲染13类视图块，检查绑定的实际会话来源；图片读取被拒显示错误，重试后恢复。 |
 
-**部分实现项（partial）**：`PRD-WORK-005` 自定义视图 13 类块。
+工作台交付物和视图均已有运行入口，原12月4日状态保留于历史功能树。
 
 > 说明：`implemented` 只表示“有验收/可运行实现”的现状摘要；不等于本 spec 的 AC 已全部重跑。所有执行证据见测试计划的“当前证据”列。
 

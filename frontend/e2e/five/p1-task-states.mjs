@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import {clickEpochMs, installDeadlineSampler, responseEpochMs} from './deadline-sample.mjs'
+import {clickEpochMs, installDeadlineSampler} from './deadline-sample.mjs'
 
 // Intermediate executor states are deterministic SQLite fixtures. Each session
 // is created first by the running application's session API. No test injects DOM,
@@ -224,24 +224,33 @@ export async function run({page,baseURL,check,snapshot}) {
     const observed=[]
     for(const [label,count,expected] of [['空角标',0,null],['详情',2,'2'],['十个',10,'9+'],['十一个',11,'9+']]) {
       const session=f.sessions[label].id
+      const beforeSelection=await page.evaluate(()=>performance.now())
       const readProjection=page.waitForResponse(response=>response.request().method()==='GET'&&
         new URL(response.url()).pathname==='/api/sessions/'+session+'/spec-projection'&&(response.ok()||response.status()===304))
-      await select(label)
-      const response=await readProjection
-      const epoch=await responseEpochMs(page,response)
-      const dataSample=await page.evaluate(({epoch,session,expected})=>window.simoDeadlineSample(epoch-performance.timeOrigin,5000,()=>{
+      const [response]=await Promise.all([readProjection,select(label)])
+      // Resource Timing and the badge sampler share the same document clock.
+      // Ignore earlier reads of this session from the other subcases.
+      const projectionTiming=await page.waitForFunction(({url,beforeSelection})=>{
+        const entry=performance.getEntriesByName(url,'resource').find(item=>item.initiatorType==='fetch' &&
+          item.startTime>=beforeSelection && item.responseStart>=item.startTime)
+        return entry && {startTime:entry.startTime,responseStart:entry.responseStart,responseEnd:entry.responseEnd}
+      },{url:response.url(),beforeSelection},{timeout:1000})
+      let timing
+      try { timing=await projectionTiming.jsonValue() } finally { await projectionTiming.dispose() }
+      const dataSample=await page.evaluate(({responseStart,session,expected})=>window.simoDeadlineSample(responseStart,5000,()=>{
         const tab=document.querySelector('aside[data-session="'+CSS.escape(session)+'"] button[data-tab="tasks"]')
         const badges=[...(tab?.querySelectorAll('.insp-badge')??[])]
         return {selected:Boolean(tab),badges:badges.map(node=>node.textContent),twoDigit:badges.filter(node=>/^\d{2,}$/.test(node.textContent)).length}
       },state=>state.selected&&state.twoDigit===0&&(expected===null?state.badges.length===0:
-        state.badges.length===1&&state.badges[0]===expected)),{epoch,session,expected})
+        state.badges.length===1&&state.badges[0]===expected)),{responseStart:timing.responseStart,session,expected})
+      assert(dataSample.armedAfterMs>=0,'The scope response must precede the sampled DOM observation')
       const badge=tasksTab.locator('.insp-badge')
       const text=await badge.count()?await badge.innerText():null
       assert.equal(text,expected)
       assert.equal(await badge.count(),expected===null?0:1)
       assert(!/^\d{2,}$/.test(text || ''))
       await snapshot('进行中'+count+'个任务的角标')
-      observed.push({session,running:count,badge:text,dataSample})
+      observed.push({session,running:count,badge:text,projection:{url:response.url(),status:response.status(),...timing},dataSample})
     }
     return observed
   }})

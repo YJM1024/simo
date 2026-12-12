@@ -78,6 +78,24 @@ export async function run({ page, baseURL, check, snapshot }) {
         if (event.isTrusted) view.__p1LastTrustedSearchInput = view.performance.timeOrigin + event.timeStamp
       }, { once: true, capture: true })
     })
+    await page.evaluate(query => {
+      window.__p1OriginalFetch = window.fetch
+      window.__p1SearchIssuePromise = new Promise(resolve => {
+        window.addEventListener('__p1TitleSearchIssued', event => resolve(event.detail), { once: true })
+      })
+      window.fetch = function(input, init) {
+        const rawURL = typeof input === 'string' ? input : input?.url
+        if (rawURL) {
+          const url = new URL(rawURL, location.href)
+          if (url.pathname === '/api/sessions' && url.searchParams.get('q') === query) {
+            window.dispatchEvent(new CustomEvent('__p1TitleSearchIssued', {
+              detail: { epoch: performance.timeOrigin + performance.now() },
+            }))
+          }
+        }
+        return window.__p1OriginalFetch.call(this, input, init)
+      }
+    }, query)
     const requestURLs=[]
     const recordRequest=request=>requestURLs.push(new URL(request.url()))
     page.on('request',recordRequest)
@@ -89,21 +107,34 @@ export async function run({ page, baseURL, check, snapshot }) {
       await search.fill(query)
       const trigger=await page.evaluate(()=>window.__p1LastTrustedSearchInput)
       assert(Number.isFinite(trigger),'title search must start from a trusted input event')
-      const deadlinePromise=page.evaluate(({trigger,query,expectedId})=>window.simoDeadlineSample(
-        trigger-performance.timeOrigin,300,()=>({
-          query:document.querySelector('input[aria-label="搜索会话"]')?.value ?? '',
-          ids:[...document.querySelectorAll('.session-row')].map(item=>item.dataset.sessionId).filter(Boolean).sort(),
-        }),state=>state.query===query && state.ids.length===1 && state.ids[0]===expectedId
-      ),{trigger,query,expectedId})
-      const response=await responsePromise
+      const deadlinePromise=page.evaluate(async ({query,expectedId})=>{
+        const issued=await window.__p1SearchIssuePromise
+        const debounceMs=issued.epoch-window.__p1LastTrustedSearchInput
+        const deadline=await window.simoDeadlineSample(
+          issued.epoch-performance.timeOrigin,300,()=>({
+            query:document.querySelector('input[aria-label="搜索会话"]')?.value ?? '',
+            ids:[...document.querySelectorAll('.session-row')].map(item=>item.dataset.sessionId).filter(Boolean).sort(),
+          }),state=>state.query===query && state.ids.length===1 && state.ids[0]===expectedId
+        )
+        return {debounceMs,deadline}
+      },{query,expectedId})
+      const [response,deadlineSample]=await Promise.all([responsePromise,deadlinePromise])
       const body=await response.json()
-      const deadline=await deadlinePromise
       assert.equal(response.status(),200)
       assert.deepEqual(body.sessions.map(item=>item.id),[expectedId])
       assert.deepEqual(requestURLs.filter(url=>url.pathname==='/api/sessions' && url.searchParams.get('q')===query).length,1)
       assert.equal(requestURLs.filter(url=>url.pathname==='/api/messages/search').length,0)
-      return {body,deadline}
-    } finally { page.off('request',recordRequest) }
+      assert(deadlineSample.debounceMs>=250,`title search request began before the specified 250ms debounce: ${deadlineSample.debounceMs}`)
+      return {body,deadline:deadlineSample.deadline,debounceMs:deadlineSample.debounceMs,
+        inputToResultMs:deadlineSample.debounceMs+deadlineSample.deadline.validAfterMs}
+    } finally {
+      page.off('request',recordRequest)
+      await page.evaluate(() => {
+        if (window.__p1OriginalFetch) window.fetch = window.__p1OriginalFetch
+        delete window.__p1OriginalFetch
+        delete window.__p1SearchIssuePromise
+      }).catch(() => {})
+    }
   }
   async function parentAndStatus(id) {
     await pick(id)
@@ -250,11 +281,11 @@ export async function run({ page, baseURL, check, snapshot }) {
     const triggerEpoch=await clickEpochMs(plan.getByRole('button',{name:'确认执行'}))
     const deadlinePromise=page.evaluate(({triggerEpoch,session})=>window.simoDeadlineSample(
       triggerEpoch-performance.timeOrigin,5000,()=>({
-        tasks:[...document.querySelectorAll('.conversation-scroll article.msg[data-task-id]')].map(item=>({
-          taskId:item.dataset.taskId,session:item.dataset.sessionId,
-        })),
+          tasks:[...document.querySelectorAll('.conversation-scroll .msg-task-card')]
+            .map(card=>({taskId:card.getAttribute('data-task-id')?.trim() ?? '',messageId:card.closest('[data-timeline-message]')?.getAttribute('data-timeline-message') ?? ''})),
+          activeSession:document.querySelector('.session-row.is-active[data-session-id]')?.getAttribute('data-session-id') ?? null,
         count:document.querySelector('aside.inspector[data-session="'+CSS.escape(session)+'"] [data-block="tasks"] .insp-block-head span')?.textContent?.trim() ?? '',
-      }),state=>state.tasks.length===1 && Boolean(state.tasks[0].taskId) && state.tasks[0].session===session && state.count==='1'
+      }),state=>state.tasks.length===1 && Boolean(state.tasks[0].taskId) && Boolean(state.tasks[0].messageId) && state.activeSession===session && state.count==='1'
     ),{triggerEpoch,session:subject})
     await Promise.all([
       confirmed.waitFor({timeout:5000}),
@@ -268,6 +299,14 @@ export async function run({ page, baseURL, check, snapshot }) {
     assert.equal(await taskRows().count(),1)
     workId=await taskRows().first().getAttribute('data-task-id')
     assert.ok(workId)
+    assert.equal(deadline.state.tasks[0].taskId,workId,'the deadline-sampled message card must match the persistent inspector task row')
+    const taskMessagesResponse=await page.request.get(new URL('/api/messages',page.url()).href,{params:{sessionId:subject,limit:100},timeout:readinessMs})
+    assert.equal(taskMessagesResponse.status(),200)
+    const taskMessages=(await taskMessagesResponse.json()).messages
+    const persistedTaskMessage=taskMessages.find(message=>message.id===deadline.state.tasks[0].messageId)
+    assert(persistedTaskMessage,'the deadline-sampled card must resolve to a persistent message in the same session')
+    assert.equal(persistedTaskMessage.sessionId,subject)
+    assert.equal(persistedTaskMessage.taskId,workId)
     assert.equal(await tasksBlock.getByText('本会话还没有任务。',{exact:true}).count(),0)
     await snapshot('已确认且任务出现')
     return {subject,workId,shownMs,deadline,proposalAcceptedMs:proposed.acceptedMs}
@@ -286,10 +325,9 @@ export async function run({ page, baseURL, check, snapshot }) {
       },state=>state.visible && state.taskId===workId && state.buttons.filter(name=>name==='关闭任务详情').length===1 && !state.buttons.some(name=>/重试|取消|编辑|删除/.test(name))
     ),{triggerEpoch,workId})
     const detail=page.getByLabel('任务详情',{exact:true})
-    await detail.locator('.task-detail-title').waitFor()
+    const [,deadline]=await Promise.all([detail.locator('.task-detail-title').waitFor(),deadlinePromise])
     assert.equal(await detail.getByRole('button',{name:/重试|取消|编辑|删除/}).count(),0)
     assert.equal(await detail.getByRole('button',{name:'关闭任务详情'}).count(),1)
-    const deadline=await deadlinePromise
     await snapshot('任务详情与归属')
     await detail.getByRole('button',{name:'关闭任务详情'}).click()
     return {workId,session:subject,deadline}
@@ -310,7 +348,9 @@ export async function run({ page, baseURL, check, snapshot }) {
     })
     await page.addInitScript((expectedSession) => {
       const triggerEpoch = Number(sessionStorage.getItem('__p1ReloadTriggerEpoch'))
+      const triggerMarker = sessionStorage.getItem('__p1ReloadTriggerEpoch')
       sessionStorage.removeItem('__p1ReloadTriggerEpoch')
+      if (triggerMarker === null) return
       const targetEpoch = triggerEpoch + 1000
       const read = () => {
         const active = document.querySelector('.session-row.is-active')
@@ -319,7 +359,7 @@ export async function run({ page, baseURL, check, snapshot }) {
         return { session, sections: [...(panel?.querySelectorAll('.insp-block-head') ?? [])].map(item => item.getAttribute('aria-expanded')) }
       }
       const accepts = state => state.session === expectedSession && state.sections.length === 4 && state.sections.join(',') === 'false,true,true,false'
-      window.__p1ReloadDeadline = new Promise((resolve, reject) => {
+      window.__p1ReloadDeadline = new Promise(resolve => {
         let validSinceEpoch = null
         let animation
         const track = () => {
@@ -329,17 +369,21 @@ export async function run({ page, baseURL, check, snapshot }) {
           } else validSinceEpoch = null
         }
         const finish = () => {
+          const remaining = targetEpoch - (performance.timeOrigin + performance.now())
+          if (remaining > 0) {
+            setTimeout(finish, Math.ceil(remaining))
+            return
+          }
           observer.disconnect()
           if (animation !== undefined) cancelAnimationFrame(animation)
           const state = read()
           const sampledEpochMs = performance.timeOrigin + performance.now()
-          const result = { triggerEpochMs: triggerEpoch, delayMs: 1000, sampledEpochMs,
+          const result = { ok: false, triggerEpochMs: triggerEpoch, delayMs: 1000, sampledEpochMs,
             lagMs: sampledEpochMs - targetEpoch,
             validAfterMs: validSinceEpoch === null ? null : validSinceEpoch - triggerEpoch,
             state }
-          if (!Number.isFinite(triggerEpoch) || validSinceEpoch === null || validSinceEpoch > targetEpoch) {
-            reject(new Error('Reload state missed its one-second deadline: ' + JSON.stringify(result)))
-          } else resolve(result)
+          result.ok = Number.isFinite(triggerEpoch) && accepts(state) && validSinceEpoch !== null && validSinceEpoch <= targetEpoch
+          resolve(result)
         }
         const frame = () => { track(); animation = requestAnimationFrame(frame) }
         const observer = new MutationObserver(track)
@@ -350,7 +394,8 @@ export async function run({ page, baseURL, check, snapshot }) {
       })
     }, subject)
     await page.reload({waitUntil:'domcontentloaded'})
-    const reloadDeadlinePromise=page.evaluate(async()=>await window.__p1ReloadDeadline)
+    await page.evaluate(installDeadlineSampler)
+    const reloadDeadlinePromise=page.evaluate(async()=>await (window.__p1ReloadDeadline ?? {ok:false,reason:'reload deadline marker was not consumed'}))
     const openSections=(id,expected)=>page.waitForFunction(({id,expected})=>{
       const panel=[...document.querySelectorAll('aside.inspector')].find(el=>el.dataset.session===id)
       const values=[...panel?.querySelectorAll('.insp-block-head')??[]].map(el=>el.getAttribute('aria-expanded'))
@@ -358,13 +403,13 @@ export async function run({ page, baseURL, check, snapshot }) {
     },{id,expected},{timeout:1000})
     await Promise.all([openSections(subject,['false','true','true','false']),reloadDeadlinePromise])
     const reloadDeadline=await reloadDeadlinePromise
+    assert.equal(reloadDeadline.ok,true,'reloaded inspector must satisfy its original one-second deadline: '+JSON.stringify(reloadDeadline))
     const mainClickEpoch=await clickEpochMs(row('main'))
     const mainDeadlinePromise=page.evaluate(({mainClickEpoch})=>window.simoDeadlineSample(mainClickEpoch-performance.timeOrigin,1000,()=>({
       active:document.querySelector('.session-row.is-active')?.dataset.sessionId ?? null,
       sections:[...document.querySelector('aside.inspector[data-session="main"]')?.querySelectorAll('.insp-block-head') ?? []].map(item=>item.getAttribute('aria-expanded')),
     }),state=>state.active==='main' && state.sections.length===4 && state.sections.every(value=>value==='true')),{mainClickEpoch})
-    await openSections('main',['true','true','true','true'])
-    const mainDeadline=await mainDeadlinePromise
+    const [,mainDeadline]=await Promise.all([openSections('main',['true','true','true','true']),mainDeadlinePromise])
     assert.deepEqual(await heads.evaluateAll(els=>els.map(el=>el.getAttribute('aria-expanded'))),['true','true','true','true'])
     await snapshot('根会话独立概览')
     await pick(subject)

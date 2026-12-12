@@ -303,6 +303,28 @@ export async function run({page,baseURL,check,snapshot}) {
     })
     await loading.waitFor({state:'hidden'})
     for(const code of [200,500,403]){
+      // Each retry finishes while the child scope remains selected. Move back
+      // through the UI to the real parent policy before requesting the child
+      // again, so the scope blur performs a new GET instead of duplicating one.
+      let currentParent
+      if((await field.inputValue()).trim()!=='main'){
+        const parentRead=page.waitForResponse(res=>request(path)(res)&&new URL(res.url()).searchParams.get('sessionId')==='main')
+        await field.fill('main')
+        await focusedLoad()
+        currentParent=await body(await parentRead)
+      }else{
+        // The global refresh above already returned the UI to its real main
+        // scope. Verify that persisted state directly instead of waiting for
+        // an onBlur request the product correctly suppresses for same-scope.
+        currentParent=await read(scopedPath('main'))
+      }
+      assert.equal(currentParent.sessionId,'main')
+      assert.equal(currentParent.approval,parent.approval)
+      await page.waitForFunction(expected=>{
+        const label=[...document.querySelectorAll('label')].find(el=>el.textContent.includes('操作审批'))
+        const select=label?.querySelector('select')
+        return select?.value===expected&&!select.disabled
+      },parent.approval)
       const match=url=>url.pathname===path && url.searchParams.get('sessionId')===session
       const failure=route=>route.fulfill({status:code,json:code===200?{}:{code:'qa_scoped_permission_status'}})
       await page.route(match,failure)

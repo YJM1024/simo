@@ -35,10 +35,11 @@ type activeRecovery struct {
 }
 
 type recoveryJournal struct {
-	Pending   pendingBackup `json:"pending"`
-	Token     string        `json:"token"`
-	Committed bool          `json:"committed"`
-	Existing  []bool        `json:"existing"`
+	Pending      pendingBackup `json:"pending"`
+	Token        string        `json:"token"`
+	Committed    bool          `json:"committed"`
+	Existing     []bool        `json:"existing"`
+	VolumeGuards bool          `json:"volumeGuards,omitempty"`
 }
 
 type restoreItem struct {
@@ -81,11 +82,31 @@ func (r *Recovery) Prepare(ctx context.Context, dbPath string) error {
 		if err := r.matchLayout(journal.Pending.Roots); err != nil {
 			return err
 		}
+		// An older external root has no volume guard. A token-specific old
+		// or staged entry must still identify it: config may recreate the
+		// same path on a different volume before this restart.
+		if !journal.VolumeGuards {
+			for _, item := range items {
+				if item.entry == "" || backupContainsPath(r.cfg.Home, item.target) {
+					continue
+				}
+				if _, err := os.Lstat(item.privatePath(journal.Token, "old")); errors.Is(err, os.ErrNotExist) {
+					if _, err := os.Lstat(item.privatePath(journal.Token, "new")); err != nil {
+						return errors.New("无法核实旧版恢复使用的外接数据卷，请接回原卷后重试。若旧恢复记录不完整，请保留日志和数据，在独立空目录导入已核对的回退备份")
+					}
+				} else if err != nil {
+					return err
+				}
+			}
+		}
 		if !journal.Committed {
 			if err := rollbackSwaps(items, journal); err != nil {
 				return err
 			}
 			return r.finish(dir, journal, items, errors.New("上次恢复中断，已保留原数据"))
+		}
+		if err := checkRecoveryVolumes(items, journal); err != nil {
+			return err
 		}
 		return r.finish(dir, journal, items, nil)
 	}
@@ -103,9 +124,12 @@ func (r *Recovery) Prepare(ctx context.Context, dbPath string) error {
 	if err := r.prepare(ctx, dir, dbPath, items, journal); err != nil {
 		return r.finish(dir, journal, items, err)
 	}
+	if err := createRecoveryGuards(items, journal); err != nil {
+		return r.finish(dir, journal, items, err)
+	}
 	if err := writeLocalJSON(journalPath, journal); err != nil {
 		cleanupErr := cleanupSwaps(items, journal)
-		return errors.Join(err, cleanupErr)
+		return errors.Join(err, cleanupErr, removeRecoveryGuards(items, journal))
 	}
 	if err := swapData(items, journal); err != nil {
 		if rollbackErr := rollbackSwaps(items, journal); rollbackErr != nil {
@@ -125,6 +149,9 @@ func (r *Recovery) Commit() error {
 	}
 	committed := *current.journal
 	committed.Committed = true
+	if err := checkRecoveryVolumes(current.items, &committed); err != nil {
+		return err
+	}
 	if err := writeLocalJSON(filepath.Join(current.dir, "recovery.json"), committed); err != nil {
 		return err
 	}
@@ -250,6 +277,65 @@ func (item restoreItem) privatePath(token, suffix string) string {
 	return filepath.Join(filepath.Dir(item.target), name)
 }
 
+// A mount point can be replaced by an empty directory during configuration
+// loading. Its name and even the presence of the target cannot identify the
+// volume that holds this attempt's original files. SQLite sidecars share the
+// database parent and do not need separate guards.
+func createRecoveryGuards(items []restoreItem, journal *recoveryJournal) error {
+	for i, item := range items {
+		if item.entry != "" {
+			if err := os.Mkdir(item.privatePath(journal.Token, "guard"), 0700); err != nil {
+				return errors.Join(err, removeRecoveryGuards(items[:i], journal))
+			}
+		}
+	}
+	journal.VolumeGuards = true
+	return nil
+}
+
+func removeRecoveryGuards(items []restoreItem, journal *recoveryJournal) error {
+	var result error
+	for _, item := range items {
+		if item.entry != "" {
+			// Never recursively delete data someone placed in a marker directory.
+			result = errors.Join(result, os.Remove(item.privatePath(journal.Token, "guard")))
+		}
+	}
+	return result
+}
+
+func checkRecoveryVolumes(items []restoreItem, journal *recoveryJournal) error {
+	for i, item := range items {
+		if item.entry == "" {
+			continue
+		}
+		if journal.VolumeGuards {
+			info, err := os.Lstat(item.privatePath(journal.Token, "guard"))
+			if err != nil || !info.IsDir() {
+				return errors.New("无法确认恢复所用的数据卷，请接回原数据卷并检查恢复标记后重试")
+			}
+		}
+		// A guard identifies a parent, not the data. A committed recovery
+		// needs its live target. During rollback the original can still
+		// occupy the old slot or already have been moved back into place.
+		if !journal.Existing[i] && !(journal.VolumeGuards && journal.Committed) {
+			continue
+		}
+		path := item.target
+		if !journal.Committed {
+			path = item.privatePath(journal.Token, "old")
+		}
+		info, err := os.Lstat(path)
+		if !journal.Committed && errors.Is(err, os.ErrNotExist) {
+			info, err = os.Lstat(item.target)
+		}
+		if err != nil || item.entry == "simo.db" && !info.Mode().IsRegular() || item.entry != "simo.db" && !info.IsDir() {
+			return errors.New("无法确认恢复数据，请接回原数据卷并检查原目录后重试")
+		}
+	}
+	return nil
+}
+
 func swapData(items []restoreItem, journal *recoveryJournal) error {
 	for i, item := range items {
 		if journal.Existing[i] {
@@ -267,6 +353,9 @@ func swapData(items []restoreItem, journal *recoveryJournal) error {
 }
 
 func rollbackSwaps(items []restoreItem, journal *recoveryJournal) error {
+	if err := checkRecoveryVolumes(items, journal); err != nil {
+		return err
+	}
 	var result error
 	for i := len(items) - 1; i >= 0; i-- {
 		item := items[i]
@@ -327,6 +416,10 @@ func (r *Recovery) finish(dir string, journal *recoveryJournal, items []restoreI
 		}
 	}
 	r.result = &result
+	// Keep all guards until the durable journal has actually been retired.
+	if journal.VolumeGuards {
+		return removeRecoveryGuards(items, journal)
+	}
 	return nil
 }
 

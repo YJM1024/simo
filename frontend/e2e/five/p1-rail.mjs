@@ -24,9 +24,11 @@ export async function run({page,check,snapshot}) {
     const triggerEpoch=await clickEpochMs(plan.getByRole('button',{name:'确认执行'}))
     const deadlinePromise=page.evaluate(({triggerEpoch,id})=>window.simoDeadlineSample(
       triggerEpoch-performance.timeOrigin,5000,()=>({
-        cards:[...document.querySelectorAll('.conversation-scroll article.msg[data-task-id]')].map(item=>({id:item.dataset.taskId,session:item.dataset.sessionId})),
+        cards:[...document.querySelectorAll('.conversation-scroll .msg-task-card')]
+          .map(card=>({id:card.getAttribute('data-task-id')?.trim() ?? '',messageId:card.closest('[data-timeline-message]')?.getAttribute('data-timeline-message') ?? ''})),
+        activeSession:document.querySelector('.session-row.is-active[data-session-id]')?.getAttribute('data-session-id') ?? null,
         count:document.querySelector('aside.inspector[data-session="'+CSS.escape(id)+'"] [data-block="tasks"] .insp-block-head span')?.textContent?.trim() ?? '',
-      }),state=>state.cards.length===1 && Boolean(state.cards[0].id) && state.cards[0].session===id && state.count==='1'
+      }),state=>state.cards.length===1 && Boolean(state.cards[0].id) && Boolean(state.cards[0].messageId) && state.activeSession===id && state.count==='1'
     ),{triggerEpoch,id})
     const card=page.locator('.msg-task-card[data-task-id]')
     await Promise.all([
@@ -38,6 +40,14 @@ export async function run({page,check,snapshot}) {
     assert.equal(await card.count(),1)
     task=await card.getAttribute('data-task-id')
     assert(task)
+    assert.equal(deadline.state.cards[0].id,task,'the deadline-sampled message card must match the persistent inspector task row')
+    const taskMessagesResponse=await page.request.get(new URL('/api/messages',page.url()).href,{params:{sessionId:id,limit:100},timeout:8000})
+    assert.equal(taskMessagesResponse.status(),200)
+    const taskMessages=(await taskMessagesResponse.json()).messages
+    const persistedTaskMessage=taskMessages.find(message=>message.id===deadline.state.cards[0].messageId)
+    assert(persistedTaskMessage,'the deadline-sampled card must resolve to a message returned for the active session')
+    assert.equal(persistedTaskMessage.sessionId,id)
+    assert.equal(persistedTaskMessage.taskId,task)
     assert(deadline.validAfterMs!==null && deadline.validAfterMs<=5000)
     const n=await count.count() ? await count.innerText() : await title.innerText()
     await snapshot('当前会话任务数从零到一')

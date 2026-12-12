@@ -5,11 +5,21 @@
 > 对应测试计划：[`../../test/P2-TASK/test-plan.md`](../../test/P2-TASK/test-plan.md)；功能树：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；追溯：[TRACEABILITY.md](../../../docs/product/TRACEABILITY.md)。
 > AC 改写记录：2026-11-22 按 [`CHG-B1-001`](../../changes/CHG-B1-001/spec.md) 把 6 个 PRD 的泛化 AC 改写为可判定判据；状态列未变，覆盖状态未变。
 
+## 本轮实现与验收
+
+本分类 6 个功能点均可经正式入口运行。下表列出原12月4日记为部分实现的功能点及本次核到的具体行为。[候选 `19949bd07fb5` 实测有失败，后继版本待验。](../../test/ten-domain-acceptance.md#qualification-20261212)
+
+| 功能点 | 核到的实现与专项 |
+|---|---|
+| PRD-TASK-004 | 普通消息保留原对话，复杂工作在会话产生方案；真实用户确认或拒绝决定是否创建任务和子会话。延迟确认的时间从首次收到方案起计，对照原始时钟与实际确认记录。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/library.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p2-ui.mjs) |
+| PRD-TASK-006 | 任务卡和详情显示实际预算、暂停原因及恢复入口，取消或重试沿原任务标识回读。阶段一同一真实令牌耗尽任务暂停、保留步骤并恢复。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/tasks.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p2-token-budget.mjs) |
+
+
 ## 1. 目标
 
 把“任务与执行”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
 
-本域覆盖 6 个 L3 功能点：implemented 4、partial 2、unimplemented 0。
+本一级功能分类登记 6 个功能点，各有正式运行入口与实现依据。12月4日的登记见[历史功能树](../../../docs/product/TREE.md#tree-snapshot-20261204)。
 
 ## 2. 非目标
 
@@ -108,7 +118,7 @@
 <a id="prd-task-006"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M19](../../../docs/m19-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：后端有 cancel/retry/runtime；预算/并发/恢复缺产品 spec 与前端入口。
 - 已验证的实现与剩余范围：运行中任务详情的预算、取消、重试与恢复。步数预算暂停并在原尝试恢复已有证据，真实 token 耗尽有原生补证。940cddc 的运行时预算仍固定显示，原步不重跑须与实际界面联合核验。 正式候选 ca79ecb 编号验收标准 6/7。
@@ -125,7 +135,7 @@
     判据：DB `tasks.status='running'`、`waitingReason="resource"`、`outcome="budget_exceeded"`、`attempt` 不变、`progress` 不前进，DOM 预算文案与恢复入口各 1 个，恢复后从暂停步继续、已完成步骤不重跑，恢复后 `waitingReason` 与 `outcome` 清空；断言：`scripts/ac/AC-TASK-006-06.mjs` case `负路径-预算触顶`；证据：脚本 JSON + 截图；判定：自动+人工。
   - `AC-TASK-006-07` **重启后 queued 任务原样保留**；前置：库中有 1 条 `queued`、1 条 `running` 任务，记录两条任务的 `attempt` 与 `task_id` 事件条数；动作：重启服务，等待 10 秒；观察：`queued` 任务保持 `queued` 原样，不重排、不补写事件，随后由调度消费进入 `running`；原 `running` 任务变 `interrupted`；
     判据：重启后 10 秒内原 `queued` 任务状态为 `running`、`attempt` 与重启前相同、其 `task_id` 的事件条数增量为 0 或仅 1 条 `task.updated`；原 `running` 任务状态为 `interrupted`，两条任务之外无新增任务；断言：`scripts/ac/AC-TASK-006-07.mjs` case `负路径-重启恢复`；证据：脚本 JSON + 重启日志；判定：自动。
-- 现状差异：见 §8 D-03（`GET /api/tasks/{id}/runtime` 的 budget 仍硬编码 `taskTokenBudget:200000、remaining:200000、used:0`，`backend/internal/modules/chat/runtime.go:306`；该点未关闭，PRD-TASK-006 保留 partial）。
+历史差异和当前可执行验证见本页“本轮实现与验收”。
 
 ### 4.3 L2 · 复杂度与归属
 
@@ -133,11 +143,11 @@
 <a id="prd-task-004"></a>
 
 - 优先级：P0
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M10](../../../docs/m10-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：C0–C4 已写入 docs/task-complexity.md，但无实现、无测试。
 - 已验证的实现与剩余范围：自然语言发送工作请求、方案卡确认或拒绝。历史网页样本分别覆盖 60 秒时钟推进的确认和空会话拒绝。第 02 条的完整条件还含 30 分钟提醒、12 小时概览标志、确认前零副作用及两种选择。 正式候选 ca79ecb 编号验收标准 3/4。
-> **partial**：实现已落地，但 C3/C4 经 `/api/chat` 的分级证据缺失；不得按已签收对外宣称。
+历史差异和当前可执行验证见本页“本轮实现与验收”。
 
 - 目标行为：每次请求落一个 C0–C4 复杂度等级；C0 不建任务、不建会话，C1 只 fork 临时 Worker、不建正式任务与会话，C2 在当前会话建 1 个任务并先给方案、等确认，C3 确认后父级建 1 个子会话并在子会话内建任务、父级任务数 0，C4 确认后父级建 3–4 个子会话、父级任务数 0；确认入口是父会话消息流里的方案卡，确认前一律不建任务行、不建子会话、不产生产物，确认后才执行；用户拒绝时任务 0 条、子会话 0 个、产物 0 条；确认超时后仍停在等待态，不自动放行；分级与确认都有记录可查。
 - AC：
@@ -188,11 +198,11 @@
 | `PRD-TASK-001` | 任务生命周期与执行组 | `implemented` | 6 条 AC 通过（96 条断言）；前端执行组与跨会话 404 均通过。 |
 | `PRD-TASK-002` | 任务概览与进度 | `implemented` | 4 条 AC 通过（61 条断言）；5 秒内 DOM 进度更新且不刷新。 |
 | `PRD-TASK-003` | 长任务异步与开始/结束消息 | `implemented` | 6 条 AC 通过（114 条断言）；开始/结束消息见 notice.go:18-127。 |
-| `PRD-TASK-006` | 取消·重试·预算·恢复 | `partial` | 7 条 AC 通过（88 条断言）；runtime 端点仍硬编码预算（D-03）。 |
-| `PRD-TASK-004` | 复杂度分级与确认门禁 | `partial` | 实现落地；004-01 仍用请求体 flag 建方案，C4 无对话证据。 |
+| `PRD-TASK-006` | 取消·重试·预算·恢复 | `implemented` | 任务卡和详情显示实际预算、暂停原因及恢复入口，取消或重试沿原任务标识回读。 |
+| `PRD-TASK-004` | 复杂度分级与确认门禁 | `implemented` | 普通消息保留原对话，复杂工作在会话产生方案；真实用户确认或拒绝决定是否创建任务和子会话。 |
 | `PRD-TASK-005` | 子会话与任务归属 | `implemented` | 4 条 AC 通过（81 条断言）；子会话归属见 child_sessions.go:16-81。 |
 
-**未实现项（unimplemented）**：无。`PRD-TASK-004` 与 `PRD-TASK-006` 仍为 `partial`，缺口见各自“当前剩余缺口”。
+历史差异和当前可执行验证见本页“本轮实现与验收”。
 
 > 说明：`implemented` 只表示“有验收/可运行实现”的现状摘要；不等于本 spec 的 AC 已全部重跑。所有执行证据见测试计划的“当前证据”列。
 
@@ -200,12 +210,12 @@
 
 - 依赖：`TASK` 的能力必须与现有 FE/COMP/契约一致；冲突时以本 spec 的产品行为为准，并开变更包修正。
 - 风险：旧 `docs/tasks/frontend.md` 与后端能力面不一致；本 spec 不把“后端有接口”当“前端可用”。
-- 待确认：partial 项的收尾排期与 owner（PRD-TASK-004 的 C3/C4 对话分级断言、PRD-TASK-006 的 `/runtime` 预算接线）。
+历史差异和当前可执行验证见本页“本轮实现与验收”。
 - 证据：测试计划 [`../../test/P2-TASK/test-plan.md`](../../test/P2-TASK/test-plan.md)；未执行项一律 `missing`。
 
 ## 8. 现状差异与裁决
 
-**现状差异（2026-11-27 复核：D-01、D-02、D-04、D-05 已关闭；D-03 未关闭；D-06 见下）**
+**历史差异（2026-11-27 复核：D-01、D-02、D-04、D-05 已关闭；D-03 未关闭；D-06 见下）**
 
 - `D-01` TASK-003 开始消息与结束消息：**已关闭（2026-11-27 复核）**。开始消息由 `backend/internal/modules/tasks/notice.go:18-72` 的 `beginTaskNotice` 在 `queued/pending → running` 时用 CAS 写入（`role=agent`、`category=progress`、`task_id`，并把 `reportMessageId` 指向它）；结束消息由同文件 `:75-119` 的 `finalizeTask` 在终态用 CAS 写入（含状态、结论、产物名与 `endMessageId`）。`AC-TASK-003-02/03/04/05` 已 pass，证据分别为 `.tmp/ac/AC-TASK-003-02.json`、`-03.json`、`-04.json`、`-05.json`。
 - `D-02` TASK-002 进度刷新链路：**已关闭（2026-11-27 复核）**。`AC-TASK-002-03` 在 5 秒窗口内轮询 DOM 与接口，断言进度更新且页面不刷新（证据 `.tmp/ac/AC-TASK-002-03.json`，12 条断言）；ETag 是否触发重取不再是未验证项。

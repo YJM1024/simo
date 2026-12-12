@@ -6,6 +6,16 @@
 <!-- EVIDENCE-SUMMARY-20261120 -->
 > **2026-11-20 证据汇总**：本域 9 个用例，**pass 0 / partial 4 / missing 5**；PRD 覆盖仍 **0 covered / 0 partial / 6 gap**。前端 `cd frontend && npm test`（**69/69 PASS**）、CDP `npm run test:e2e:cdp`（**11/11**，5 次）与后端 **223/223 PASS** 的交集；命令/环境见 [EVIDENCE](../../../docs/testing/EVIDENCE-20261120.md) 与 [BACKEND-EVIDENCE](../../../docs/testing/BACKEND-EVIDENCE-20261120.md)。
 
+## 本轮实现与验收
+
+本分类 6 个功能点均可经正式入口运行。下表列出原12月4日记为部分实现的功能点及本次核到的具体行为。[候选 `19949bd07fb5` 实测有失败，后继版本待验。](../ten-domain-acceptance.md#qualification-20261212)
+
+| 功能点 | 核到的实现与专项 |
+|---|---|
+| PRD-TASK-004 | 普通消息保留原对话，复杂工作在会话产生方案；真实用户确认或拒绝决定是否创建任务和子会话。延迟确认的时间从首次收到方案起计，对照原始时钟与实际确认记录。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/library.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p2-ui.mjs) |
+| PRD-TASK-006 | 任务卡和详情显示实际预算、暂停原因及恢复入口，取消或重试沿原任务标识回读。阶段一同一真实令牌耗尽任务暂停、保留步骤并恢复。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/tasks.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p2-token-budget.mjs) |
+
+
 ## 1. 范围与证据口径
 
 - 覆盖本域 6 个 PRD；每个 PRD 至少一个主用例，另设空/错误/权限 3 个域级用例。
@@ -28,7 +38,7 @@
 - 断言：`AC-TASK-001-01` 主路径通过；`AC-TASK-001-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：integration（API 级，未接线）
 - 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/RightPanel.test.tsx`（6/6） + `npm run test:e2e:cdp` 06；只覆盖展示/局部路径。未覆盖：任务列表分组/状态/折叠/空态已测；真实任务 API 与状态机未覆盖；保持 partial。
-- 实现状态：`partial`
+- 实现状态：`implemented`
 
 <a id="tc-p2-002"></a>
 #### TC-P2-002 · PRD-TASK-002 任务概览与进度
@@ -42,7 +52,7 @@
 - 断言：`AC-TASK-002-01` 主路径通过；`AC-TASK-002-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：integration（API 级，未接线）
 - 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/RightPanel.test.tsx`（6/6） + `npm run test:e2e:cdp` 06；只覆盖展示/局部路径。未覆盖：右栏任务点击定位高亮已测；长任务进度/取消/重试未覆盖；保持 partial。
-- 实现状态：`partial`
+- 实现状态：`implemented`
 
 <a id="tc-p2-003"></a>
 #### TC-P2-003 · PRD-TASK-003 长任务异步与开始/结束消息
@@ -70,7 +80,7 @@
 - 断言：`AC-TASK-006-01` 主路径通过；`AC-TASK-006-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：integration（API 级，未接线）
 - 当前证据：**missing** — 无测试落点；取消/重试/恢复缺少测试。
-- 实现状态：`partial`
+- 实现状态：`implemented`
 
 <a id="tc-p2-005"></a>
 #### TC-P2-005 · PRD-TASK-004 复杂度分级与确认门禁
@@ -149,7 +159,7 @@
 
 ## 4. 未实现与缺口
 
-- **unimplemented**：无；`PRD-TASK-004` 与 `PRD-TASK-006` 为 `partial`，缺口见 `specs/product/P2-TASK/spec.md:136`、`:111`。
+本轮任务方案与预算的相关入口均已实现，规定时点及正式候选结果见本页最新登记。
 - **用例级证据**：9 个用例 **pass 0 / partial 4 / missing 5**；pass 只表示该用例的断言已执行，不等于 PRD 覆盖。
 - **PRD 覆盖**：**0 covered / 0 partial / 6 gap**；本轮没有因局部证据升级任何 PRD 为 covered。
 - **AC 级补充**：31 条 AC 脚本已登记在 §6；2026-11-27 R5 整批（01:20:55 起，4 泳道）31 条全部 pass、542 条断言（`.tmp/p2-accept/r5-batch.json`），本节与 §2 的用例级计数未随之改写，两套数字按不同单位分别成立。

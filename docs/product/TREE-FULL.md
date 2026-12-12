@@ -1,5 +1,7 @@
 # TREE-FULL · 全产品功能树与批次方案
 
+> 历史批次方案，以下数量和缺口是当时盘点。2026年12月12日的逐点实现及正式验收进度见[现行功能树](TREE.md#2-域总览)。
+
 本文把 `docs/product/TREE.md` 的 73 个 PRD、`docs/product/TRACEABILITY.md` 的覆盖判定、`docs/product/SPEC-GAP.md` 的缺口记录，与 2026-11-22 对 `backend/`、`frontend/` 的代码实测并到一张表里，给出依赖顺序与四批交付方案。
 
 口径说明三条。状态词只有 `covered` / `partial` / `gap` / `未建` 四个，`covered` 必须同时具备产品 AC、变更包、开发 spec、测试证据，缺一项即 `partial`（依据 `docs/product/TRACEABILITY.md:11-13`）。`未建` 只表示产品 spec 标 `unimplemented` 且代码侧查不到实现，与 `gap`（有实现但无 AC 或无证据）分开计数。代码实况一律用路由与文件名作证，凡本文件未列出证据的"存在"都不成立。

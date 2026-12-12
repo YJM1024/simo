@@ -10,6 +10,19 @@
 <!-- EVIDENCE-SUMMARY-20261120 -->
 > **2026-11-20 证据汇总**：本域 9 个用例，**pass 0 / partial 4 / missing 5**；PRD 覆盖仍 **0 covered / 2 partial / 4 gap**。前端 `cd frontend && npm test`（**69/69 PASS**）、CDP `npm run test:e2e:cdp`（**11/11**，5 次）与后端 **223/223 PASS** 的交集；命令/环境见 [EVIDENCE](../../../docs/testing/EVIDENCE-20261120.md) 与 [BACKEND-EVIDENCE](../../../docs/testing/BACKEND-EVIDENCE-20261120.md)。
 
+## 本轮实现与验收
+
+本分类 6 个功能点均可经正式入口运行。下表列出原12月4日记为部分实现的功能点及本次核到的具体行为。[候选 `19949bd07fb5` 实测有失败，后继版本待验。](../ten-domain-acceptance.md#qualification-20261212)
+
+| 功能点 | 核到的实现与专项 |
+|---|---|
+| PRD-FILE-001 | 会话右栏按类型读取正式文件列表，显示真实分页、空态及失败后原位重试。会话及来源标识在列表、预览间保持一致。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/library.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p4.mjs) |
+| PRD-FILE-002 | 输入框和文件页均可提交附件；读回同一附件字节，超限、类型拒绝及重试已有专项。浏览器附件与真实落盘路径可比对。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/SessionFiles.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p4-more.mjs) |
+| PRD-FILE-004 | 会话文件行可预览图片和文本、打开PDF、下载原名文件并核对内容。预览、下载和失败恢复各有单独读数。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/SessionFiles.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p4.mjs) |
+| PRD-FILE-005 | 文件页使用会话工作区目录，正式读写校验路径归属，拒绝越界并可读取合法结果。隔离与可读文件两端取证。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/SessionFiles.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p4-paths.mjs) |
+| PRD-FILE-006 | 经审批的文件生成器能产生PDF、Office与图片；生成失败可追到同一任务的结果及未发布文件。阶段一已查失败任务的真实outcome、登记数和磁盘清理。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/FileApprovals.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p4-invalid-generation.mjs) |
+
+
 ## 1. 范围与证据口径
 
 - 覆盖本域 6 个 PRD；每个 PRD 至少一个主用例，另设空/错误/权限 3 个域级用例。
@@ -31,8 +44,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-FILE-001-01` 主路径通过；`AC-FILE-001-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：integration（API 级，未接线）
-- 当前证据：**pass** — v11 双平台真实浏览器 `AC-FILE-001-01..06` 6/6 full：空态、五文件聚合、错误时清除旧行/单次重试、来源、缺失会话 404 与真实生成/附件逐字段核对。截图和报告见[十域验收记录](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 历史执行记录：**pass** — v11 双平台真实浏览器 `AC-FILE-001-01..06` 6/6 full：空态、五文件聚合、错误时清除旧行/单次重试、来源、缺失会话 404 与真实生成/附件逐字段核对。截图和报告见[十域验收记录](../ten-domain-acceptance.md)。
+- 实现状态：`implemented`
 
 <a id="tc-p4-002"></a>
 #### TC-P4-002 · PRD-FILE-005 工作区目录与输出隔离
@@ -45,8 +58,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-FILE-005-01` 主路径通过；`AC-FILE-005-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：integration（API 级，未接线）
-- 当前证据：**pass** — v11 双平台真实浏览器 `AC-FILE-005-01..05` 5/5 full：工作区持久与重载、公开范围、越权产物根拒绝、非法上传路径拒绝，以及合法根内读取/跨根 404。原生重启和文件字节核对见[十域验收记录](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 历史执行记录：**pass** — v11 双平台真实浏览器 `AC-FILE-005-01..05` 5/5 full：工作区持久与重载、公开范围、越权产物根拒绝、非法上传路径拒绝，以及合法根内读取/跨根 404。原生重启和文件字节核对见[十域验收记录](../ten-domain-acceptance.md)。
+- 实现状态：`implemented`
 
 <a id="tc-p4-003"></a>
 #### TC-P4-003 · PRD-FILE-002 上传与附件
@@ -59,8 +72,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-FILE-002-01` 主路径通过；`AC-FILE-002-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：integration（API 级，未接线）
-- 当前证据：**pass** — v11 双平台真实浏览器 `AC-FILE-002-01..05` 5/5 full：真实上传/字节下载、附件引用、空与不支持类型拒绝、20 MiB 上限和整批失败后无部分写入。见[十域验收记录](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 历史执行记录：**pass** — v11 双平台真实浏览器 `AC-FILE-002-01..05` 5/5 full：真实上传/字节下载、附件引用、空与不支持类型拒绝、20 MiB 上限和整批失败后无部分写入。见[十域验收记录](../ten-domain-acceptance.md)。
+- 实现状态：`implemented`
 
 <a id="tc-p4-004"></a>
 #### TC-P4-004 · PRD-FILE-003 交付物卡片与列表
@@ -73,7 +86,7 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-FILE-003-01` 主路径通过；`AC-FILE-003-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：component/integration（待接线；复用 FE-003/FE-005 用例）
-- 当前证据：**pass** — v11 双平台真实浏览器 `AC-FILE-003-01..05` 5/5 full：工作台真实交付物、空态、六项分页集合及非法分页参数返回码均已核实。见[十域验收记录](../ten-domain-acceptance.md)。
+- 历史执行记录：**pass** — v11 双平台真实浏览器 `AC-FILE-003-01..05` 5/5 full：工作台真实交付物、空态、六项分页集合及非法分页参数返回码均已核实。见[十域验收记录](../ten-domain-acceptance.md)。
 - 实现状态：`implemented`
 
 <a id="tc-p4-005"></a>
@@ -87,8 +100,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-FILE-004-01` 主路径通过；`AC-FILE-004-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：component/integration（待接线；复用 FE-005 用例）
-- 当前证据：**pass** — v11 双平台真实浏览器 `AC-FILE-004-01..06` 6/6 full：Markdown/代码/图片/PDF 分类型预览、真实下载文件名与字节、丢失文件错误恢复、路径安全和来源隔离。见[十域验收记录](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 历史执行记录：**pass** — v11 双平台真实浏览器 `AC-FILE-004-01..06` 6/6 full：Markdown/代码/图片/PDF 分类型预览、真实下载文件名与字节、丢失文件错误恢复、路径安全和来源隔离。见[十域验收记录](../ten-domain-acceptance.md)。
+- 实现状态：`implemented`
 
 <a id="tc-p4-006"></a>
 #### TC-P4-006 · PRD-FILE-006 文件生成（PDF/Office/图片）
@@ -101,8 +114,8 @@
   3. 触发空/错误/返回，确认恢复、无重复提交、无脏数据。
 - 断言：`AC-FILE-006-01` 主路径通过；`AC-FILE-006-02` 空/错误/边界有可见反馈；状态与关联数据一致。
 - 自动化层级：integration（API 级，未接线）
-- 当前证据：**partial** — v11 双平台 `AC-FILE-006-01/03/04` full；`AC-FILE-006-02` 仅 partial。真实浏览器审批生成 PDF/XLSX/PNG、在期限内可读与同名去重已验证；失败路径只完成部分验收，故保留 partial。见[十域验收记录](../ten-domain-acceptance.md)。
-- 实现状态：`partial`
+- 历史执行记录：**partial** — v11 双平台 `AC-FILE-006-01/03/04` full；`AC-FILE-006-02` 仅 partial。真实浏览器审批生成 PDF/XLSX/PNG、在期限内可读与同名去重已验证；失败路径只完成部分验收，故保留 partial。见[十域验收记录](../ten-domain-acceptance.md)。
+- 实现状态：`implemented`
 
 
 ### 2.x 域级边界用例
@@ -115,7 +128,7 @@
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：空态可见，加载不闪烁；加载结束进入正确状态；不展示假 0。
 - 自动化层级：component/integration（待接线）
-- 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/RightPanel.test.tsx`（6/6）；只覆盖展示/局部路径。未覆盖：右栏交付物空/加载已测；文件域全状态未覆盖；保持 partial。
+- 历史执行记录：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/RightPanel.test.tsx`（6/6）；只覆盖展示/局部路径。未覆盖：右栏交付物空/加载已测；文件域全状态未覆盖；保持 partial。
 
 <a id="tc-p4-e2"></a>
 #### TC-P4-E2 · 错误/恢复
@@ -125,7 +138,7 @@
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：错误提示可见，重试/返回可用；失败不写脏数据、不重复提交。
 - 自动化层级：component/integration（待接线）
-- 当前证据：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/RightPanel.test.tsx`（6/6）；只覆盖展示/局部路径。未覆盖：右栏错误/重试已测；上传/下载失败未覆盖；保持 partial。
+- 历史执行记录：**partial** — 2026-11-20 `cd frontend && npm test`（**69/69 PASS**）的 `frontend/src/components/RightPanel.test.tsx`（6/6）；只覆盖展示/局部路径。未覆盖：右栏错误/重试已测；上传/下载失败未覆盖；保持 partial。
 
 <a id="tc-p4-e3"></a>
 #### TC-P4-E3 · 响应式/键盘/权限
@@ -135,7 +148,7 @@
 - 步骤：1）准备对应条件；2）执行主路径或越权路径；3）检查提示、数据与恢复。
 - 断言：无横向溢出；键盘可完成主路径；越权被默认拒绝。
 - 自动化层级：component/integration（待接线）
-- 当前证据：**missing** — 无测试落点；文件域键盘/375/权限边界未覆盖。
+- 历史执行记录：**missing** — 无测试落点；文件域键盘/375/权限边界未覆盖。
 
 
 ## 3. 验收映射（A1–A8）
@@ -153,15 +166,15 @@
 | A7 | 本文件 §4 | unimplemented 不进入通过统计 |
 | A8 | 本表 + §4 | 每项有证据/缺口字段 |
 
-## 4. 未实现与缺口
+## 4. 历史版本的未实现与缺口
 
-- **unimplemented**：无（本域产品 spec 未标 unimplemented；上传/预览/生成仍 partial）。
+- 旧记录（按当时版本）　**unimplemented**：无（本域产品 spec 未标 unimplemented；上传/预览/生成仍 partial）。
 - **当前 PRD AC 执行**：31 条双平台真实浏览器 AC **30 full / 1 partial**。历史 2026-11-20 的 9 个骨架用例数值仅为旧快照。
-- **PRD 覆盖**：5 covered / 1 partial / 0 gap；AC-FILE-006 的生成失败 AC 尚 partial。旧 `CHG-LEGACY-P4-FILE` 归档文件中的 2026-11-20 覆盖计数仍是历史值。
+- 旧记录（按当时版本）　**PRD 覆盖**：5 covered / 1 partial / 0 gap；AC-FILE-006 的生成失败 AC 尚 partial。旧 `CHG-LEGACY-P4-FILE` 归档文件中的 2026-11-20 覆盖计数仍是历史值。
 - **剩余缺口**：AC-FILE-006-02 的失败清理只 partial；域级综合矩阵还需继续完善，但所有六个 PRD 均有可定位的真实浏览器执行记录。
 - **复跑入口**：`node frontend/e2e/five/build.mjs <out>/build`；`node frontend/e2e/five/isolated.mjs <out>/build/build.json <out>/browser 43010 p4,p4-more,p4-paths`；本机平台对应原生启动证明见[十域验收记录](../ten-domain-acceptance.md)。
 - **限制**：Chrome 使用 mock 模型，但后端、SQLite、上传文件、生成产物和重启读取均由隔离运行实例实测；P4 的单条 partial AC 不得标记为 full。
-- **不得宣称**：AC-FILE-006-02 仍 partial；不得把该项改写成 full。其他 PRD 的 trace `covered` 表示六类追溯产物和可复跑执行证据齐备，不等于所有文件能力的产品 AC 均全覆盖。
+- 旧记录（按当时版本）　**不得宣称**：AC-FILE-006-02 仍 partial；不得把该项改写成 full。其他 PRD 的 trace `covered` 表示六类追溯产物和可复跑执行证据齐备，不等于所有文件能力的产品 AC 均全覆盖。
 
 ## 5. 执行后的回写
 

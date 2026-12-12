@@ -8,13 +8,22 @@
 | 变更来源 | [CHG-CONV-009](../../changes/CHG-CONV-009/spec.md)（负责人跟进，待验）；[`specs/changes/CHG-CONV-006/`](../../changes/CHG-CONV-006/)（20 卡，W1–W5） |
 | 本文件性质 | 长期测试 Spec；随产品 spec 增量维护，不按变更单另开测试文件 |
 | 覆盖 AC | **57 条产品判据**（其中 6 条为 PRD-CONV-011，见 §19）。此前 **51 条**（CONV-001..008、SYNC-001..004、CONV-009；原 SYNC-005 2 条已随 PRD 移除，编号不复用）；`AC-CONV-002-03` 已移出验收面（产品非目标 + backlog）；2026-11-22 新增 `AC-CONV-001-05`、`AC-CONV-008-05`，由 TC-035、TC-036 承接；2026-11-23 并入 `AC-CONV-009-01..18` 共 18 条，由 TC-037..054 承接 |
-| 当前状态汇总 | 产品 AC 共 57 条，既有 51 条沿用历史结果；PRD-CONV-011 六项为 pass 2 / partial 4 / missing 0 / blocked 0（v11 双平台矩阵；完整通过 AC-011-02、04，其余四项有跨平台失败或冲突）。另有 8 条 CHG-CONV-007 变更级回归沿用历史证据。既有 51 条产品判据中，18 条 `AC-CONV-009-01..18` 的断言脚本已于 2026-11-26 全部建成并实跑 `pass`，断言 367 条；2026-11-22 第十轮后收口：`AC-CONV-006-02` 由 IME 证据转 pass，`AC-CONV-005-02` 改按“停止帧后上游 context 取消、不再派发 delta、不落库、回 idle”的机制判据转 pass（`stop_upstream_test.go`，真实厂商 403 只记环境限制）；002-03 移出后不计入；原 SYNC-005 两条 blocked 已移除。 |
+| v11 历史状态汇总 | 产品 AC 共 57 条，既有 51 条沿用历史结果；PRD-CONV-011 六项为 pass 2 / partial 4 / missing 0 / blocked 0（v11 双平台矩阵；完整通过 AC-011-02、04，其余四项有跨平台失败或冲突）。另有 8 条 CHG-CONV-007 变更级回归沿用历史证据。既有 51 条产品判据中，18 条 `AC-CONV-009-01..18` 的断言脚本已于 2026-11-26 全部建成并实跑 `pass`，断言 367 条；2026-11-22 第十轮后收口：`AC-CONV-006-02` 由 IME 证据转 pass，`AC-CONV-005-02` 改按“停止帧后上游 context 取消、不再派发 delta、不落库、回 idle”的机制判据转 pass（`stop_upstream_test.go`，真实厂商 403 只记环境限制）；002-03 移出后不计入；原 SYNC-005 两条 blocked 已移除。 |
 | 最近核对 | 2026-11-22 19:01–19:35（Asia/Shanghai，第十轮严格验收 `ACCEPT-CONV-10`，工作树 `E:\dsh_home\workspaces\agent`）；基线：被测实例 `backend/simo-8787-final10.exe`、buildId `mwrpos0p-d8dkh`、`SIMO_HOME=data`；前端全量 `node node_modules/vitest/vitest.mjs run --pool=threads` = 25 文件 / 260 用例（默认 5 s 超时下 `RightPanelRail.cdp.test.tsx:209` 超时，加 `--testTimeout=20000` 后 25/25、260/260 通过、24.43 s、exit 0）；后端全量 `toolchain\go.ps1 test ./... -count=1` exit 0，26 包 16 ok / 10 无测试文件 / 0 FAIL（`cmd/simo` 259.609 s、`chat` 9.018 s，含 `stop_upstream_test.go`）；B1 回退 grep 六项全 0；`GET /` buildId 与 `frontend/dist`、`backend/internal/webui/dist` 三处字节全等 |
 | 维护者 | 测试 Agent（本文件）；验收 Agent 复核证据 |
 
 > 本文件只描述“怎么证明 AC 成立”。不替代产品 spec，不裁决产品口径；所有产品与代码不一致项集中在 §16.3，由产品/验收裁决。
 
 ---
+
+## 本轮实现与验收
+
+本分类 14 个功能点均可经正式入口运行。下表列出原12月4日记为部分实现的功能点及本次核到的具体行为。[候选 `19949bd07fb5` 实测有失败，后继版本待验。](../ten-domain-acceptance.md#qualification-20261212)
+
+| 功能点 | 核到的实现与专项 |
+|---|---|
+| PRD-CONV-011 | 会话实际接收新消息或后台进展，负责人可创建或复用子会话，来源与结果可回读。跟进变更只读、拒绝、并发及重启的证据分层查阅；同进程重开SQLite的旧原件独立登记。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/SessionFollowups.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p1-progress.mjs) |
+
 
 ## 0. 方法与门禁
 

@@ -51,10 +51,9 @@ export async function run({page,baseURL,check,snapshot}) {
           return {active:current?.dataset.sessionId ?? null,count:item?.querySelector('.session-count')?.textContent?.trim() ?? null,summary,sum}
         },state=>state.active===id && state.count===String(expectedCount) && state.summary===total && state.sum===total
       ),{triggerEpoch,id,expectedCount:values[id],total})
-      await active(id).waitFor({timeout:500})
+      const [,deadline]=await Promise.all([active(id).waitFor({timeout:500}),deadlinePromise])
       assert.equal(await active(id).locator('.session-count').innerText(),String(values[id]))
       assert.match(await note.innerText(),new RegExp(total+' 条消息'))
-      const deadline=await deadlinePromise
       const elapsed=deadline.validAfterMs
       assert(elapsed!==null && elapsed<=500)
       await snapshot(id==='main'?'主会话显示两条、全局六条':'子会话显示四条、全局六条')

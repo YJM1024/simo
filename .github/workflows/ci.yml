@@ -63,26 +63,43 @@ jobs:
           go-version: '1.27.x'
           cache-dependency-path: backend/go.sum
 
-      - name: Setup Python for native image generation
+      - name: Setup Python for native document and image generation
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Install and verify the native image dependency
+      - name: Install and verify native document and image dependencies
         shell: bash
         run: |
           python -m venv "$RUNNER_TEMP/simo-python"
           simo_python="$RUNNER_TEMP/simo-python/bin/python"
-          "$simo_python" -m pip install --disable-pip-version-check 'Pillow==13.0.0'
-          "$simo_python" -c 'import sys, PIL; print("Python", sys.version.split()[0], "Pillow", PIL.__version__)'
+          "$simo_python" -m pip install --disable-pip-version-check \
+            'Pillow==13.0.0' 'python-docx==1.2.0' 'openpyxl==3.1.5' 'python-pptx==1.0.2' 'pypdf==6.21.4'
+          "$simo_python" - <<'PY'
+          import sys
+          from importlib.metadata import version
+          import PIL, docx, openpyxl, pptx, pypdf
+
+          print("Python", sys.version.split()[0])
+          for package in ("Pillow", "python-docx", "openpyxl", "python-pptx", "pypdf"):
+              print(package, version(package))
+          PY
+          if [[ -z "$(fc-list :lang=zh)" ]]; then
+            sudo apt-get update
+            sudo apt-get install -y fonts-noto-cjk
+          fi
+          test -n "$(fc-list :lang=zh)"
+          fc-match :lang=zh
+          simo_chrome=$(command -v google-chrome)
+          "$simo_chrome" --version
           printf 'SIMO_PYTHON=%s\n' "$simo_python" >> "$GITHUB_ENV"
+          printf 'SIMO_CHROME=%s\n' "$simo_chrome" >> "$GITHUB_ENV"
 
       - name: Backend tests
         shell: bash
         run: |
           cd backend
-          # Chrome, PowerShell and Office documents are exercised on Windows.
-          # The Linux job also verifies native PNG generation using Pillow.
+          # These four Windows-specific cases run in the Windows job.
           go test ./... -skip '^(TestM12PDFGenerationApprovalAndPreview|TestM12DocxAndXlsxHelpers|TestM9PwshApprovalAndExitCode|TestM9PwshEnvTimeoutAndSpill)$'
 
       - name: Verify the native Linux download and launcher

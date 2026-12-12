@@ -278,6 +278,10 @@ export async function run({page,context,baseURL,check,snapshot}) {
           start.locator('.quota-note')
         if(kind==='stats-null')await start.locator('.session-row[data-session-id="main"]').waitFor()
         await placeholder.waitFor()
+        // DOMContentLoaded and a visible placeholder can precede the paint
+        // observer callback. Wait for its promise to be armed, then await that
+        // promise below; the sample remains anchored to the real FCP timestamp.
+        await start.waitForFunction(()=>Boolean(window.simoP1InitialSample))
         const deadline=await start.evaluate(()=>window.simoP1InitialSample)
         assert.equal(deadline?.error,undefined,deadline?.error||'first-paint deadline sampler failed')
         assert(deadline?.result,'first-paint+1s state sample is missing')

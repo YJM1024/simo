@@ -4,6 +4,19 @@
 > 产品域：`P5`；技术域码：`MEM`；ID 规则见 [`../../../docs/product/ID-SPEC.md`](../../../docs/product/ID-SPEC.md)。
 > 对应测试计划：[`../../test/P5-MEM/test-plan.md`](../../test/P5-MEM/test-plan.md)；功能树：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；追溯：[TRACEABILITY.md](../../../docs/product/TRACEABILITY.md)。
 
+## 本轮实现与验收
+
+本分类 6 个功能点均可经正式入口运行。下表列出原12月4日记为部分实现的功能点及本次核到的具体行为。[候选 `19949bd07fb5` 实测有失败，后继版本待验。](../../test/ten-domain-acceptance.md#qualification-20261212)
+
+| 功能点 | 核到的实现与专项 |
+|---|---|
+| PRD-MEM-001 | 记忆条目页支持搜索、详情及作用域；501条更新的无关记录之后，旧授权条目仍应经原查询读取。主键详情与可见性先于分页两个入口分别有专项。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/memory/MemoryEntry.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p5.mjs) |
+| PRD-MEM-002 | 实体与关系页读取对应关系和金字塔；模型读发布摘要时按每个真实来源与版本核定会话权限。开发Q比较同一项目的两会话、操作员、来源故障及恢复。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/memory/MemoryEntry.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p5-more.mjs) |
+| PRD-MEM-003 | 争议页保留同一事项的两个版本和来源，显示实际争议状态及恢复结果。争议读取与记忆子域权限分别核对。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/memory/MemoryEntry.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p5-more.mjs) |
+| PRD-MEM-004 | 召回页运行R1或R2，展示实际排序、引用与异常恢复，保留两种模式的观察结果。按已知样本验证排序、引用与作用域。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/memory/MemoryOperations.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p5-more.mjs) |
+| PRD-MEM-005 | 维护页可查看向量召回开关、触发巩固并回读状态及回执，错误反馈可以重试。向量与巩固有各自的读取与维护入口。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/memory/MemoryOperations.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p5.mjs) |
+
+
 ## 1. 目标
 
 把“记忆”从零散接口/旧 FE 规格收敛成可验收的产品能力：明确场景、行为、AC 与实现状态；**未实现的能力标 `unimplemented`，不得写成已完成**。
@@ -33,7 +46,7 @@
 <a id="prd-mem-001"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P5-MEM](../../changes/CHG-LEGACY-P5-MEM/spec.md)；开发 [M3](../../../docs/m3-contract.md) / [M21](../../../docs/m21-memory-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：后端 API 存在，前端无记忆页；无产品 spec 与域测试。
 - 现有证据：记忆页的条目、详情、作用域和搜索可用，来源及错误恢复有网页原件。 ca79ecb 的本功能两条编号验收标准均完整，键盘和窄屏按分类通用标准另验。
@@ -62,7 +75,7 @@
 <a id="prd-mem-002"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P5-MEM](../../changes/CHG-LEGACY-P5-MEM/spec.md)；开发 [M21](../../../docs/m21-memory-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：后端实体/关系/canonical/金字塔 API 存在；无产品行为与可见入口。
 - 现有证据：记忆页支持实体、关系与金字塔，空值、加载、错误和恢复有实测。 ca79ecb 的本功能两条编号验收标准均完整，键盘和窄屏按分类通用标准另验。
@@ -75,7 +88,7 @@
 <a id="prd-mem-003"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P5-MEM](../../changes/CHG-LEGACY-P5-MEM/spec.md)；开发 [M21](../../../docs/m21-memory-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：冲突 API 存在；无冲突解决产品规则、无测试。
 - 现有证据：争议页面保留冲突两方并显示实际状态，相关异常和恢复有原件。 ca79ecb 的本功能两条编号验收标准均完整，键盘和窄屏按分类通用标准另验。
@@ -90,7 +103,7 @@
 <a id="prd-mem-004"></a>
 
 - 优先级：P1
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P5-MEM](../../changes/CHG-LEGACY-P5-MEM/spec.md)；开发 [M22](../../../docs/m22-recall-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：R1/R2 后端存在；召回质量/失败降级无产品验收。
 - 现有证据：召回页对照 R1/R2 的排序、引用、错误与恢复，范围以样本语料为准。 ca79ecb 的本功能两条编号验收标准均完整，键盘和窄屏按分类通用标准另验。
@@ -103,7 +116,7 @@
 <a id="prd-mem-005"></a>
 
 - 优先级：P2
-- 实现状态：`partial`
+- 实现状态：`implemented`
 - 关联：CHANGE [CHG-LEGACY-P5-MEM](../../changes/CHG-LEGACY-P5-MEM/spec.md)；开发 [M22](../../../docs/m22-recall-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：向量/巩固为实验能力；无 UI、无稳定测试。
 - 现有证据：维护页可见向量召回开关、巩固操作与回执，受控用例核恢复与无重复。 ca79ecb 的本功能两条编号验收标准均完整，键盘和窄屏按分类通用标准另验。
@@ -130,12 +143,12 @@
 
 | PRD | 功能点 | 状态 | 说明 |
 |---|---|---|---|
-| `PRD-MEM-001` | 记忆条目·作用域·搜索 | `partial` | 记忆页的条目、详情、作用域和搜索可用，来源及错误恢复有网页原件。 ca79ecb 对应两条编号标准完整。 |
+| `PRD-MEM-001` | 记忆条目·作用域·搜索 | `implemented` | 记忆条目页支持搜索、详情及作用域；501条更新的无关记录之后，旧授权条目仍应经原查询读取。 |
 | `PRD-MEM-006` | 记忆迁移与索引 | `implemented` | v11 双平台 `AC-MEM-006-01/02` 完整通过，包含迁移重启持久性与排行/索引边界；覆盖轴仍按归档变更包规则单独评估。 |
-| `PRD-MEM-002` | 实体·关系·金字塔 | `partial` | 记忆页支持实体、关系与金字塔，空值、加载、错误和恢复有实测。 ca79ecb 对应两条编号标准完整。 |
-| `PRD-MEM-003` | 冲突与争议保留 | `partial` | 争议页面保留冲突两方并显示实际状态，相关异常和恢复有原件。 ca79ecb 对应两条编号标准完整。 |
-| `PRD-MEM-004` | 召回 R1/R2 | `partial` | 召回页对照 R1/R2 的排序、引用、错误与恢复，范围以样本语料为准。 ca79ecb 对应两条编号标准完整。 |
-| `PRD-MEM-005` | 向量召回与巩固 | `partial` | 维护页可见向量召回开关、巩固操作与回执，受控用例核恢复与无重复。 ca79ecb 对应两条编号标准完整。 |
+| `PRD-MEM-002` | 实体·关系·金字塔 | `implemented` | 实体与关系页读取对应关系和金字塔；模型读发布摘要时按每个真实来源与版本核定会话权限。 |
+| `PRD-MEM-003` | 冲突与争议保留 | `implemented` | 争议页保留同一事项的两个版本和来源，显示实际争议状态及恢复结果。 |
+| `PRD-MEM-004` | 召回 R1/R2 | `implemented` | 召回页运行R1或R2，展示实际排序、引用与异常恢复，保留两种模式的观察结果。 |
+| `PRD-MEM-005` | 向量召回与巩固 | `implemented` | 维护页可查看向量召回开关、触发巩固并回读状态及回执，错误反馈可以重试。 |
 
 **历史登记**　2026-12-04 的实现表保留 5 项 partial、1 项 implemented。正式候选六个功能点均有真实记忆页入口与编号验收标准。分类通用标准另验。
 

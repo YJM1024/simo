@@ -5,6 +5,15 @@
 > 对应测试计划：[`../../test/P1-CONV/test-plan.md`](../../test/P1-CONV/test-plan.md)；功能树：[`../../../docs/product/TREE.md`](../../../docs/product/TREE.md)；追溯：[TRACEABILITY.md](../../../docs/product/TRACEABILITY.md)；收口总账：[CONV-CLOSURE.md](../../../docs/product/CONV-CLOSURE.md)。
 > 变更包：[CHG-CONV-001](../../changes/CHG-CONV-001/spec.md)（会话管理）、[CHG-CONV-002](../../changes/CHG-CONV-002/spec.md)（消息与渲染）、[CHG-CONV-003](../../changes/CHG-CONV-003/spec.md)（输入与发送）、[CHG-CONV-004](../../changes/CHG-CONV-004/spec.md)（多标签与同步）、[CHG-CONV-005](../../changes/CHG-CONV-005/spec.md)（未读与通知，blocked）、[CHG-CONV-006](../../changes/CHG-CONV-006/proposal.md)（会话域收口，进行中）、[CHG-CONV-009](../../changes/CHG-CONV-009/spec.md)（会话负责人主动派生与跟进，待实现）。
 
+## 本轮实现与验收
+
+本分类 14 个功能点均可经正式入口运行。下表列出原12月4日记为部分实现的功能点及本次核到的具体行为。[候选 `19949bd07fb5` 实测有失败，后继版本待验。](../../test/ten-domain-acceptance.md#qualification-20261212)
+
+| 功能点 | 核到的实现与专项 |
+|---|---|
+| PRD-CONV-011 | 会话实际接收新消息或后台进展，负责人可创建或复用子会话，来源与结果可回读。跟进变更只读、拒绝、并发及重启的证据分层查阅；同进程重开SQLite的旧原件独立登记。 [实际入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/src/components/SessionFollowups.tsx) · [专项执行入口](https://github.com/YJM1024/simo/blob/19949bd07fb52b5f089bb0643553885c12f90fc1/frontend/e2e/five/p1-progress.mjs) |
+
+
 ## 1. 目标
 
 把“会话与消息”从零散接口/旧 FE 规格收敛成可验收的产品能力：每条 AC 描述**用户在界面上能观察到的行为**（操作 → 预期可见结果），并与真实测试证据一一对应；未实现的能力标 `unimplemented`，缺证据的写 `missing`，不得写成已完成。
@@ -424,7 +433,7 @@
 | `PRD-SYNC-003` | 发送模式/设置跨标签同步 | `implemented`（覆盖 `covered`） | 单标签持久化与跨标签/降级均有测试：`Composer.test.tsx:144/178/198/219`，`test-plan.md:155` 记 pass；真实两标签时序见 §15 M-03 |
 | `PRD-SYNC-004` | 未读与已读游标 | `implemented`（覆盖 `covered`） | 会话级持久化读游标已实现（后端表/接口 + 前端接入）；`AC-SYNC-004-01/02/03` 全 pass。 |
 | `PRD-CONV-009` | 会话内任务与编排 | `implemented`（覆盖 `covered`） | 2026-11-26 交付并签发：26 条 AC 全部 pass、560 条断言，五门禁本包全绿，真机 16/16（验收报告 `docs/testing/ACCEPT-CONV-007-R5-20261126.md`、复盘 `docs/plan/RETRO-CHG-CHG-CONV-007.md`）；形态以原型 `docs/design/task-prototype-v3-20261123.html` 九屏为准；任务执行器与交付物存储分别由 P2-TASK、P4-FILE 承接 |
-| `PRD-CONV-011` | 会话负责人根据进展自动创建或复用子会话跟进 | `partial`（2026-12-04 追溯登记） | 已实现运行路径。正式索引记 6/6。复用的并发、SQLite 重开由同一份 macOS 原生试验补证，独立进程重放与实际工具副作用仍需证据。分类通用条件见第 5 节。 |
+| `PRD-CONV-011` | 会话负责人根据进展自动创建或复用子会话跟进 | `implemented` | 会话实际接收新消息或后台进展，负责人可创建或复用子会话，来源与结果可回读。 |
 
 **历史登记**　2026-12-04 的实现表登记 PRD-CONV-011 为 partial，追溯表 13 covered／1 partial。其后正式候选六条验收标准的更新见上表和[测试计划 §19](../../test/P1-CONV/test-plan.md#followup-conv-011)。删除会话与移动子会话均按 §2.1 处理。
 
