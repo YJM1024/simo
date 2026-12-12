@@ -8,35 +8,50 @@ export function installDeadlineSampler() {
     }
     return new Promise((resolve, reject) => {
       let validSince = null
-      let timer, animation
+      let timer, animation, finished = false
       const track = () => {
         const state = read()
         if (!accepts(state)) validSince = null
         else if (validSince === null) validSince = performance.now()
         return state
       }
-      const observe = new MutationObserver(track)
-      const frame = () => { track(); animation = requestAnimationFrame(frame) }
-      const sample = () => {
-        if (performance.now() < target) {
-          timer = setTimeout(sample, target - performance.now())
-          return
-        }
+      // A browser may coalesce timers while still painting frames. Use the
+      // first wakeup at or after the deadline and retain the actual read time.
+      const sample = via => {
+        if (finished) return
+        finished = true
         observe.disconnect()
         if (animation !== undefined) cancelAnimationFrame(animation)
         clearTimeout(timer)
         const state = track()
         const actual = performance.now()
-        const result = {triggerEpochMs:performance.timeOrigin + trigger, delayMs:delay,
+        const result = {via, triggerEpochMs:performance.timeOrigin + trigger, delayMs:delay,
           sampledEpochMs:performance.timeOrigin + actual, lagMs:actual - target,
           armedAfterMs:armed - trigger, validAfterMs:validSince === null ? null : validSince - trigger, state}
         if (validSince === null || validSince > target) reject(new Error('State did not meet its deadline: ' + JSON.stringify(result)))
         else resolve(result)
       }
+      const observe = new MutationObserver(() => {
+        if (finished) return
+        if (performance.now() >= target) sample('mutation')
+        else track()
+      })
+      const frame = () => {
+        if (finished) return
+        if (performance.now() >= target) return sample('frame')
+        track()
+        animation = requestAnimationFrame(frame)
+      }
+      const timeout = () => {
+        if (finished) return
+        const remaining = target - performance.now()
+        if (remaining > 0) timer = setTimeout(timeout, remaining)
+        else sample('timer')
+      }
       track()
       if (typeof requestAnimationFrame === 'function') animation = requestAnimationFrame(frame)
       observe.observe(document, {subtree:true, childList:true, attributes:true, characterData:true})
-      timer = setTimeout(sample, target - performance.now())
+      timer = setTimeout(timeout, target - performance.now())
     })
   }
 }
