@@ -18,9 +18,10 @@ export function reviewSuite(name, report, processResult, domain = /^p\d+/.exec(n
   const failed = checks.filter(item => item.result === 'failed').length
   const pending = checks.filter(item => !['passed','failed'].includes(item.result) || !item.finishedAt).length
   if (!report || !Array.isArray(report.checks)) problems.push('Missing browser report or case list')
+  if (report?.format !== undefined && report.format !== 2) problems.push('Unsupported browser report format')
   if (!report?.finishedAt) problems.push('Browser report has no final timestamp')
   if (!Number.isInteger(processResult?.code) || processResult.signal || (processResult.code !== 0 && failed === 0)) problems.push('Browser process did not exit successfully')
-  if (!Array.isArray(report?.issues) || report.issues.some(issue => issue.domain === domain && (!issue.suite || issue.suite === module))) {
+  if (!Array.isArray(report?.issues) || report.issues.some(issue => !issue || ((!issue.domain || issue.domain === domain) && (!issue.suite || issue.suite === module)))) {
     problems.push('Browser runner reported an interruption')
   }
   const plan = expectedCases(name, report?.suites?.[module]?.sha256, domain, {...report?.options,model:report?.model})
@@ -51,10 +52,10 @@ export function reviewSuite(name, report, processResult, domain = /^p\d+/.exec(n
 }
 
 export function reviewRun(manifest, loadReport) {
-  const expected = manifest?.replay?.suites
+  const expected = Array.isArray(manifest?.replay?.suites) ? manifest.replay.suites : []
   const rows = Array.isArray(manifest?.suites) ? manifest.suites : []
   const problems = []
-  if (!Array.isArray(expected) || !expected.length || new Set(expected).size !== expected.length) problems.push('Missing or duplicate requested suites')
+  if (!expected.length || new Set(expected).size !== expected.length) problems.push('Missing or duplicate requested suites')
   if (manifest?.format === 2 && (!manifest.finishedAt || manifest.state === 'running')) problems.push('Suite collection did not finish')
   const byName = new Map()
   for (const entry of rows) {

@@ -42,7 +42,7 @@ test('completed failure differs from crash and from an unentered case',()=>{
 })
 test('missing stage, remaining uncompleted case, absent report or missing planned suite fail even with a zero exit',()=>{
   const cases=[r=>{delete r.executions[0].returnedAt},r=>{delete r.executions[0].finishedAt},
-    r=>{r.checks[0].result='running'},r=>{r.checks.push({...r.checks[0]})}]
+    r=>{r.checks[0].result='running'},r=>{r.checks.push({...r.checks[0]})},r=>{r.issues.push({error:'browser close failed'})}]
   for(const damage of cases) {
     const r=completeReport()
     damage(r)
