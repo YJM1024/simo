@@ -468,6 +468,13 @@ func (m *Module) persistExecutionTx(ctx context.Context, tx *sql.Tx, task *coret
 		if err != nil {
 			return "", finishArtifact, false, err
 		}
+		// The step timestamp above marks the executor's return. A successful
+		// task still needs its report (M19). Timestamp the terminal row only
+		// after the file is synced, before the notice, commit and publication.
+		if finishArtifact != nil && final && task.Status == coretask.StatusDone {
+			task.FinishedAt = clock.NowUnixMilli()
+			task.UpdatedAt = task.FinishedAt
+		}
 	}
 	if err := saveTaskConvTx(ctx, tx, *task); err != nil {
 		return "", finishArtifact, false, err

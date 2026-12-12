@@ -255,6 +255,22 @@ export async function run({ page, context, baseURL, check, snapshot }) {
   await check({id:'AC-WORK-003-01',scope:'full',title:'从实际会话消息核对每日数量和空日，凭最近活动返回相同记录',run:async()=>{
     const ids=await visibleMessageIds()
     const title=await selected.locator('.session-title').innerText()
+    // An earlier whole-browser offline test may also have interrupted the
+    // sidebar's tree read. Recover through its visible control before using
+    // recent activity, which depends on that same tree.
+    const sessionError=page.getByText('会话加载失败',{exact:true})
+    const hadSessionError=await sessionError.isVisible()
+    const [tree]=await Promise.all([
+      page.waitForResponse(r=>r.request().method()==='GET' && new URL(r.url()).pathname==='/api/sessions/tree'),
+      page.getByRole('button',{name:'刷新会话',exact:true}).click(),
+    ])
+    assert([200,304].includes(tree.status()))
+    await sessionError.waitFor({state:'hidden'})
+    const persisted=await page.request.get(baseURL+'/api/sessions/tree')
+    assert.equal(persisted.status(),200)
+    const entry=(await persisted.json()).sessions.find(item=>item.id===session)
+    assert.equal(entry.title,title)
+    assert.equal(await rows(),session)
     await work()
     const stats=await page.request.get(baseURL+'/api/stats?metric=messages&granularity=day')
     assert.equal(stats.status(),200)
@@ -282,7 +298,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     await sourceMessages().nth(ids.length-1).waitFor()
     const reopened = await sourceMessages().evaluateAll(nodes=>nodes.map(node=>node.dataset.messageId))
     assert.deepEqual(reopened,ids)
-    return {session,activityTime,messageIds:ids,buckets}
+    return {session,hadSessionError,treeStatus:tree.status(),activityTime,messageIds:ids,buckets}
   }})
   await check({id:'AC-WORK-004-01',scope:'full',title:'审批真实生成文件后，从工作台找到唯一对应卡片、查看真实像素、下载与会话原件逐字节相同',run:async()=>{
     await chat()

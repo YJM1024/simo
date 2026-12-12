@@ -176,17 +176,21 @@ export async function run({page,baseURL,check,snapshot}) {
         const streams=await response.json()
         return keys.every(key=>streams[key]?.openedAt && !streams[key].released)
       },Date.now()+18000,'三个实际前置执行流未各自等在调度点')
+      const releases=[]
       const finished=[]
       const attempts=[]
       const deadlineSamples=[]
       for(const [index,key] of keys.entries()){
         predecessor=predecessorSample(session,created[index].id,time=>sampleTaskAt(time,session,joined.id))
+        const releasedAt=Date.now()
         const release=await fetch(new URL('/acceptance/release/'+key,model),{method:'POST',signal:AbortSignal.timeout(2000)})
         assert.equal(release.status,204)
         const before=await poll(async()=>{
           const {task}=await detail(session,created[index].id)
           return task.status==='done' && task.finishedAt?task:false
         },Date.now()+18000,'释放的实际前置没有结束')
+        releases.push({key,releasedAt,finishedAt:before.finishedAt,detailAt:Date.now(),
+          releaseToFinishMs:before.finishedAt-releasedAt})
         finished.push(before.finishedAt)
         const mustRun=mode==='each' || mode==='all' && index===2 || mode==='any' && index===0
         const expected=mode==='each'?index+1:mode==='any'||index===2?1:0
@@ -197,7 +201,7 @@ export async function run({page,baseURL,check,snapshot}) {
               return task.status==='done' && task.triggerCount===expected?task:false
             },Date.now()+18000,'依赖任务没有完成预期触发 '+mode+' '+expected)
             assert(complete.startedAt>=before.finishedAt)
-            attempts.push({predecessorFinishedAt:before.finishedAt,startedAt:complete.startedAt,
+            attempts.push({releaseToStartMs:complete.startedAt-releasedAt,predecessorFinishedAt:before.finishedAt,startedAt:complete.startedAt,
               delay:complete.startedAt-before.finishedAt,attempt:complete.attempt,triggerCount:complete.triggerCount})
           } else if(mode==='all'){
             const task=await loaded()
@@ -242,10 +246,14 @@ export async function run({page,baseURL,check,snapshot}) {
       const button=page.getByRole('button',{name:'任务图',exact:true})
       await button.click()
       const graph=page.getByRole('dialog',{name:'任务图'})
-      await graph.locator('.task-graph-node').filter({hasText:'依赖合并 '+mode}).waitFor()
+      await graph.locator('.task-graph-node[data-task-id="'+joined.id+'"][data-status="done"]').filter({hasText:'依赖合并 '+mode}).waitFor()
+      const graphAt=Date.now()
+      // Keep end-to-end wall time, including model release, report I/O,
+      // scheduled samples and opening the graph after the third release.
+      const timeline=releases.map(item=>({...item,graphAt,releaseToGraphMs:graphAt-item.releasedAt}))
       await snapshot('三个前置实际结束后的任务依赖图 '+mode)
       await graph.getByRole('button',{name:'关闭任务图'}).click()
-      observations.push({mode,session,joined:joined.id,finished,attempts,deadlineSamples,...(terminalCard?{terminalCard}:{})})
+      observations.push({mode,session,joined:joined.id,finished,timeline,attempts,deadlineSamples,...(terminalCard?{terminalCard}:{})})
     }
     const any=observations.find(item=>item.mode==='any').attempts[0]
     if(any.delay>500) {

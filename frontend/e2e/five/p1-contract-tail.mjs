@@ -40,7 +40,6 @@ async function populatedSession(page,text) {
   await page.locator('.conversation-scroll .from-user').getByText(text,{exact:true}).waitFor()
   await draft.getByRole('button',{name:'会话操作'}).waitFor()
   assert.equal(await draft.getAttribute('data-session-id'),id)
-  assert.equal(await draft.getAttribute('data-depth'),'1','新会话应在主会话下，与其他新会话同级')
   return id
 }
 
@@ -62,6 +61,25 @@ export async function run({page,context,baseURL,check,snapshot}){
   await check({id:'AC-SYNC-002-02',scope:'full',title:'两次真实选择同一时间戳按两种顺序送达，重放保持读点，无通道可重挂并切换',run:async()=>{
     const first=await populatedSession(page,'第一项同步记录')
     const second=await populatedSession(page,'第二项同步记录')
+    // Before reconciliation the active local draft intentionally renders at depth 0.
+    // Do not refresh between the sends: a stale tree must not change the second parent.
+    assert.notEqual(first,second)
+    const response=await page.request.get(baseURL+'/api/sessions/tree')
+    assert.equal(response.status(),200)
+    const main=(await response.json()).tree.find(node=>node.id==='main')
+    const siblings=[first,second].map(id=>{
+      const rows=main.children.filter(node=>node.id===id)
+      assert.equal(rows.length,1,'新会话应是主会话的唯一直接子项：'+id)
+      assert.equal(rows[0].parentId,'main')
+      return {id,parentId:rows[0].parentId}
+    })
+    await page.getByRole('button',{name:'刷新会话',exact:true}).click()
+    for(const {id} of siblings){
+      await row(page,id).and(page.locator('.session-row[data-depth="1"]')).waitFor()
+      assert.equal(await row(page,id).count(),1)
+    }
+    assert.equal(await selected(page).getAttribute('data-session-id'),second)
+    await snapshot('会话树回读后两个真实会话同级且第二项保持选中')
     const unopened=await createUnreadComparison(page)
     const sources=await context.browser().newContext({locale:'zh-CN',viewport:{width:1600,height:1000}})
     let unavailable
@@ -147,7 +165,7 @@ export async function run({page,context,baseURL,check,snapshot}){
       assert.equal(await tab.evaluate(()=>typeof BroadcastChannel),'undefined')
       assert.deepEqual(errors,[])
       await snapshot('无广播通道重挂后仍可切换会话',tab)
-      return {first,second,unopened,expected,at:stamp,outcomes,errors}
+      return {first,second,siblings,unopened,expected,at:stamp,outcomes,errors}
     } finally {
       if(unavailable)await unavailable.close()
       await sources.close()

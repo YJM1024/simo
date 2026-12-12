@@ -218,6 +218,17 @@ func TestUnitTaskResultPublishesInternalReportOnCommitAndRemovesFailedAttemptFil
 	}
 }
 
+type reportTimestamp int64
+
+func (stamp *reportTimestamp) Match(value driver.Value) bool {
+	n, ok := value.(int64)
+	if !ok || (*stamp != 0 && int64(*stamp) != n) {
+		return false
+	}
+	*stamp = reportTimestamp(n)
+	return true
+}
+
 func TestUnitPreparedCompletionRetainsCommittedArtifactWhenEventFlushFails(t *testing.T) {
 	u := taskUnitFixture(t)
 	p := sol95TaskSandbox(t)
@@ -225,20 +236,23 @@ func TestUnitPreparedCompletionRetainsCommittedArtifactWhenEventFlushFails(t *te
 	flushFailure := errors.New("post-commit event flush unavailable")
 	u.events = &unitPreparedTaskEvents{db: u.store.(taskUnitStore).DB, recorded: u.recorded, flushErr: flushFailure}
 	task := unitTaskRow("atomic-report", coretask.StatusDone)
+	// The executor finished its steps at 42. Completion still requires the report.
+	task.FinishedAt, task.UpdatedAt = 42, 42
+	var artifactAt, savedAt reportTimestamp
 	task.Title, task.Attempt, task.Progress, task.Outcome, task.Summary = "月结", 3, 100, "success", "核对完成"
 	content := "# 月结\n\n- 状态：done\n- 进度：100%\n- 尝试：3\n\n结论正文\n"
 	a := sqlmock.AnyArg()
 	id := &generatedTaskID{prefix: "art-"}
 	u.mock.ExpectBegin()
 	u.expectScope(task, coretask.StatusRunning, task.Attempt, "")
-	u.mock.ExpectExec("UPDATE task_steps SET status='done'").WithArgs(0, task.ID).
+	u.mock.ExpectExec("UPDATE task_steps SET status='done'").WithArgs(42, task.ID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	u.mock.ExpectQuery("SELECT COALESCE.*FROM sessions WHERE id").WithArgs(task.SessionID).
 		WillReturnRows(unitRows("parent", []driver.Value{"main"}))
 	u.mock.ExpectExec("INSERT INTO task_artifacts").WithArgs(id, task.ID, "report-attempt-3.md", a,
-		"text/markdown", len(content), a, "internal", coretask.ArtifactStorageArtifacts).
+		"text/markdown", len(content), &artifactAt, "internal", coretask.ArtifactStorageArtifacts).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	u.expectTaskSave(map[string]driver.Value{"id": task.ID, "attempt": 3, "status": "done", "outcome": "success"}).
+	u.expectTaskSave(map[string]driver.Value{"id": task.ID, "attempt": 3, "status": "done", "outcome": "success", "finished_at": &savedAt, "updated_at": &savedAt}).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	u.expectTerminalNotice(task, coretask.StatusDone)
 	u.mock.ExpectCommit()
@@ -251,6 +265,10 @@ func TestUnitPreparedCompletionRetainsCommittedArtifactWhenEventFlushFails(t *te
 	if len(u.recorded.items) != 2 || u.recorded.items[0].kind != eventlog.TypeMessageCreated ||
 		u.recorded.items[1].kind != eventlog.TypeTaskUpdated || task.EndMessageID == "" {
 		t.Fatalf("completion receipt/event sequence = %+v / %+v", task, u.recorded.items)
+	}
+	if artifactAt <= 42 || savedAt < artifactAt || int64(savedAt) != task.FinishedAt ||
+		u.recorded.items[1].payload["finishedAt"] != task.FinishedAt {
+		t.Fatalf("step=42 artifact=%d saved=%d event=%v", artifactAt, savedAt, u.recorded.items[1].payload["finishedAt"])
 	}
 	reportPath := filepath.Join(p.Artifacts, "main", "conversations", "owner", "tasks", task.ID, "_internal", id.value+".md")
 	sol95TaskReadFile(t, reportPath, content)
