@@ -113,7 +113,7 @@ try {
     'LICENSE', 'start.ps1', 'deploy/INSTALL.md', 'deploy/install.ps1', 'deploy/upgrade.ps1',
     'deploy/backup.ps1', 'deploy/restore.ps1', 'deploy/portable-package.ps1'
   )
-  git archive --format=zip "--output=$toolsZip" $build.sourceHead -- $toolFiles
+  git -c core.autocrlf=false -c core.eol=lf archive --format=zip "--output=$toolsZip" $build.sourceHead -- $toolFiles
   $toolsHash = (Get-FileHash -LiteralPath $toolsZip -Algorithm SHA256).Hash.ToLowerInvariant()
   "$toolsHash  $toolsFilename" | Set-Content -LiteralPath ($toolsZip + '.sha256') -Encoding ascii
   Expand-Archive -LiteralPath $toolsZip -DestinationPath $tools
