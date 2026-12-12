@@ -41,6 +41,7 @@ import type { Card, DeliverableGroup, Message, PermissionState, Session, StatsBu
 import { publishTabSync, tabId, useTabSync, winsTabSyncTiebreak } from './tabsync'
 import { compareMessages, mergeMessagePage } from './messageOrder'
 import { appendTrace, mergeTaskStep, mergeTaskStepView, mergeTaskView, preferTaskSnapshot, TaskEventLog } from './taskEvents'
+import { recordTaskDeadlineReminder, taskWithDeadlineReminder, type TaskDeadlineReminders } from './taskDeadline'
 import { normalizeTaskDetail, normalizeTaskGraph, normalizeTaskView, normalizeTrace } from './taskData'
 import { MemoryEntry } from './memory/MemoryEntry'
 import { SessionFollowups, type FollowupLocation } from './components/SessionFollowups'
@@ -299,6 +300,7 @@ export default function App(): React.ReactNode {
   /** 详情打开后要对齐的步骤行：来自图节点或任务卡的跳转；null 时按任务状态落点（§17.7.5）。 */
   const [jumpStepId, setJumpStepId] = useState<string | null>(null)
   const [taskDetail, setTaskDetail] = useState<TaskDetailPayload | null>(null)
+  const [taskDeadlineReminders, setTaskDeadlineReminders] = useState<TaskDeadlineReminders>({})
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState('')
   const [detailNotFound, setDetailNotFound] = useState(false)
@@ -1097,6 +1099,11 @@ export default function App(): React.ReactNode {
     if (event.sessionId && event.sessionId !== activeIdRef.current) return
     const verdict = taskEventLogRef.current.accept(event)
     if (!verdict.applied) return
+    if (event.type === 'task.reminder') {
+      const sessionId = activeIdRef.current
+      setTaskDeadlineReminders(current => recordTaskDeadlineReminder(current, event, sessionId))
+      return
+    }
     if (event.type === 'task.progress' || event.type === 'task.updated' || event.type === 'task.created' || event.type === 'task.report' || event.type === 'task.step') {
       taskEventRevisions.current.set(event.id, ++taskChangeSequence.current)
     }
@@ -1916,6 +1923,8 @@ export default function App(): React.ReactNode {
     }
   }
   const quotaPct = statsTotals?.tokens ? Math.min(100, Math.max(1, Math.round(statsTotals.tokens / 100000 * 100))) : 0
+  const selectedTask = taskDetail?.task ?? tasks.find(task => task.id === detailTaskId && task.sessionId === activeId) ?? null
+  const displayedTask = taskWithDeadlineReminder(selectedTask, taskDeadlineReminders)
   // 行数字直接取会话对象上的 messageCount（后端按会话自身统计），底部汇总仍用 statsTotals.messages。
 
   const taskInfoFor = (message: Message): MessageTaskInfo => {
@@ -2071,8 +2080,8 @@ export default function App(): React.ReactNode {
                 onOpenTaskById={(taskId) => openTaskDetail(taskId)}
                 onOpenFile={openTaskFile}
                 detailTaskId={detailTaskId}
-                detail={taskDetail}
-                detailTask={detailNotFound ? null : (taskDetail?.task ?? tasks.find((task) => task.id === detailTaskId && task.sessionId === activeId) ?? null)}
+                detail={taskDetail && displayedTask && displayedTask !== selectedTask ? { ...taskDetail, task: displayedTask } : taskDetail}
+                detailTask={detailNotFound ? null : displayedTask}
                 detailLoading={detailLoading}
                 detailError={detailError}
                 jumpStepId={jumpStepId}

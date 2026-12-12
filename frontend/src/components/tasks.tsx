@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DeliverableGroup, Message, TaskCounts, TaskDetailPayload, TaskFile, TaskGraphPayload, TaskStep, TaskView, TraceItem } from '../types'
 import { badgeText, currentStepId } from '../taskEvents'
+import { taskOverdueMinutes } from '../taskDeadline'
 
 /** P1-CONV §17 任务域视图组件。样式全部走 components.css 的 `task-*` / `insp-*` 选择器。 */
 
@@ -676,6 +677,7 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
 
   if (!open) return null
   const task = detail?.task
+  const overdueMinutes = taskOverdueMinutes(task)
   const taskMode = task?.mode === 'explore' ? 'explore' : 'plan'
   const steps = detail?.steps ?? []
   const doneSteps = steps.filter((step) => step.status === 'done').length
@@ -730,6 +732,7 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
             <h2 className="task-detail-title">{task?.title ?? '任务详情'}</h2>
             {task && <span className={`task-status task-status-${task.displayStatus}`} data-status={task.status}>{statusLabel(task.status || task.displayStatus)}</span>}
           </div>
+          {overdueMinutes !== null && <p role="status" className="task-detail-note" data-task-deadline-reminder={task?.id}>已超出预计 {overdueMinutes} 分钟</p>}
           <p className="task-detail-meta">
             {task ? `${taskMode === 'explore' ? `循环轨迹 ${totalTraces} 条` : `${steps.length} 步 · 已完成 ${doneSteps}`} · 产出 ${deliverables.length} 个` : ''}
             {task && typeof task.progress === 'number' ? ` · 进度 ${Math.max(0, Math.min(100, task.progress))}%` : ''}

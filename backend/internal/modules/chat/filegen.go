@@ -125,15 +125,34 @@ func (m *Module) renderGeneratedHTML(ctx context.Context, chrome, dir, htmlPath 
 	inputURL := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(htmlPath), "/")}
 	args := []string{"--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--user-data-dir=" + filepath.Join(dir, "profile")}
 	args = append(args, options...)
-	var stderr bytes.Buffer
+	log, err := os.CreateTemp(browserTemp, "chrome-render-*.log")
+	if err != nil {
+		return fmt.Errorf("创建 Chrome 日志失败: %w", err)
+	}
+	logPath := log.Name()
 	cmd := m.toolProcess(cmdCtx, toolCommand{
-		executable: chrome, args: append(args, inputURL.String()), stderr: &stderr,
+		executable: chrome, args: append(args, inputURL.String()), stderr: log,
 		env: append(os.Environ(), "TMP="+browserTemp, "TEMP="+browserTemp, "TMPDIR="+browserTemp),
 	})
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%w %s", err, truncateRunes(stderr.String(), 300))
+	runErr := cmd.Run()
+	closeErr := log.Close()
+	if runErr != nil {
+		stderr, _ := readLimitedFile(logPath, 4096)
+		return fmt.Errorf("%w %s", runErr, truncateRunes(string(stderr), 300))
+	}
+	if closeErr != nil {
+		return fmt.Errorf("关闭 Chrome 日志失败: %w", closeErr)
 	}
 	return nil
+}
+
+func readLimitedFile(path string, limit int64) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(io.LimitReader(file, limit))
 }
 
 func (m *Module) toolMakeOffice(ctx context.Context, sessionID, tool string, args map[string]any) string {

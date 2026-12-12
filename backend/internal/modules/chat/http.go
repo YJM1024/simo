@@ -504,6 +504,11 @@ func (m *Module) pumpWSEvents(ctx context.Context, since int64, replay bool, sco
 // keep their existing semantics. Older persisted deltas can lack a session ID.
 func (m *Module) inSubscription(ctx context.Context, ev eventlog.Event, scope string) bool {
 	switch ev.Type {
+	case eventlog.TypeTaskReminder:
+		var reminder struct {
+			SessionID string `json:"sessionId"`
+		}
+		return scope != "" && json.Unmarshal(ev.Payload, &reminder) == nil && reminder.SessionID == scope
 	case eventlog.TypeStatus:
 		var p statusPayload
 		if json.Unmarshal(ev.Payload, &p) != nil {
@@ -553,7 +558,7 @@ func isWSEventType(typ string) bool {
 	switch typ {
 	case eventlog.TypeMessageCreated, eventlog.TypeMessageDelta, eventlog.TypeMessageDone, eventlog.TypeStatus,
 		eventlog.TypeReplyCreated, eventlog.TypeReplyDelta, eventlog.TypeReplyDone, eventlog.TypeReplyRetracted,
-		eventlog.TypeTaskCreated, eventlog.TypeTaskUpdated, eventlog.TypeTaskProgress, eventlog.TypeTaskReport, eventlog.TypeTraceReasoning,
+		eventlog.TypeTaskCreated, eventlog.TypeTaskUpdated, eventlog.TypeTaskProgress, eventlog.TypeTaskReport, eventlog.TypeTaskReminder, eventlog.TypeTraceReasoning,
 		eventlog.TypeWorkflowCreated, eventlog.TypeWorkflowUpdated, eventlog.TypeWorkflowDone,
 		eventlog.TypeViewUpdated, eventlog.TypeViewRender, eventlog.TypeViewBindingFailed, eventlog.TypeViewRendererError,
 		eventlog.TypeTeamCreated, eventlog.TypeTeamArchived, eventlog.TypeTeamTemplateApplied,

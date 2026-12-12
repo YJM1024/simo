@@ -44,7 +44,8 @@ fs.closeSync(log)
 const exited = once(child, 'exit')
 const report = {
   id: 'AC-CONV-009-18', sourceHead: head, build, platform: process.platform, arch: process.arch,
-  base, home, pid: child.pid, screenshots: [], liveReminders: [], samples: [],
+  base, home, pid: child.pid, screenshots: [], liveReminders: [], otherSessionReminders: [],
+  subscriptions: [], visibleReminders: [], otherSessionVisible: [], samples: [],
 }
 const reportFile = path.join(out, 'report.json')
 const save = () => fs.writeFileSync(reportFile, JSON.stringify(report, null, 2) + '\n')
@@ -71,22 +72,60 @@ try {
     ? { executablePath: process.env.CHROME_BIN, headless: true }
     : { channel: 'chrome', headless: true })
   report.browserVersion = browser.version()
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: 'zh-CN' })
-  page.on('websocket', socket => {
-    socket.on('framereceived', ({ payload }) => {
-      try {
-        const frame = JSON.parse(String(payload))
-        if (frame.type === 'task.reminder') {
-          report.liveReminders.push({ receivedAt: Date.now(), id: frame.id, data: frame.data })
-          save()
+  const options = { viewport: { width: 1280, height: 900 }, locale: 'zh-CN' }
+  const page = await browser.newPage(options)
+  const otherPage = await browser.newPage(options)
+  async function observe(target, label, reminders, notices) {
+    target.on('websocket', socket => {
+      socket.on('framereceived', ({ payload }) => {
+        let frame
+        try { frame = JSON.parse(String(payload)) } catch { return }
+        if (frame.type === 'subscribed') {
+          report.subscriptions.push({ label, at: Date.now(), sessionId: frame.data?.sessionId })
         }
-      } catch {
-        // The real WebSocket also carries non-JSON payloads in some startup states.
+        if (frame.type === 'task.reminder') {
+          reminders.push({ receivedAt: Date.now(), id: frame.id, data: frame.data })
+        }
+        save()
+      })
+    })
+    await target.exposeBinding('simoDeadlineNotice', (_source, notice) => {
+      notices.push(notice)
+      save()
+      if (label === 'task' && notices.length === 1) {
+        void screenshot(target, 'visible-reminder').catch(error => { report.noticeScreenshotError = String(error) })
       }
     })
-  })
-  await page.goto(base, { waitUntil: 'load' })
+    await target.addInitScript(() => {
+      const seen = new WeakSet()
+      const observeNotices = () => {
+        for (const notice of document.querySelectorAll('[data-task-deadline-reminder]')) {
+          if (seen.has(notice) || notice.getClientRects().length === 0) continue
+          if (getComputedStyle(notice).visibility === 'hidden') continue
+          seen.add(notice)
+          void window.simoDeadlineNotice({
+            taskId: notice.getAttribute('data-task-deadline-reminder'),
+            at: Date.now(),
+            text: notice.textContent.trim(),
+          })
+        }
+      }
+      new MutationObserver(observeNotices).observe(document, { childList: true, subtree: true, attributes: true })
+    })
+  }
+  async function waitForSubscription(label, sessionId, after = 0) {
+    const end = Date.now() + 8000
+    while (!report.subscriptions.slice(after).some(item => item.label === label && item.sessionId === sessionId)) {
+      assert(Date.now() < end, 'Chrome did not acknowledge subscription to ' + sessionId)
+      await wait(50)
+    }
+  }
+  await observe(page, 'task', report.liveReminders, report.visibleReminders)
+  await observe(otherPage, 'other-session', report.otherSessionReminders, report.otherSessionVisible)
+  await Promise.all([page.goto(base, { waitUntil: 'load' }), otherPage.goto(base, { waitUntil: 'load' })])
   assert.equal(await page.locator('meta[name="build-id"]').getAttribute('content'), build.buildId)
+  await otherPage.locator('aside[data-session="main"]').waitFor()
+  await waitForSubscription('other-session', 'main')
   const request = async (method, url, status, data) => {
     const response = await page.request.fetch(base + url, {
       method, data, timeout: 8000, headers: { 'cache-control': 'no-store' },
@@ -102,6 +141,7 @@ try {
   await page.getByRole('button', { name: '刷新会话', exact: true }).click()
   await page.locator('.session-row[data-session-id="' + session + '"] .session-title').click()
   await page.locator('aside[data-session="' + session + '"]').waitFor()
+  await waitForSubscription('task', session)
   report.issuedAt = Date.now()
   report.deadlineAt = report.issuedAt + 60000
   const batch = await request('POST', tasks, 201, {
@@ -130,18 +170,51 @@ try {
     const result = { label, at, elapsedMs: performance.now() - origin, rows: rows.all(...ids), events: events.all(...ids, ...ids) }
     result.api = await Promise.all(ids.map(async id => {
       const { task } = await request('GET', tasks + '/' + id, 200)
-      return { id: task.id, status: task.status, attempt: task.attempt, waitingReason: task.waitingReason }
+      return {
+        id: task.id, status: task.status, attempt: task.attempt, waitingReason: task.waitingReason,
+        deadlineAt: task.deadlineAt || 0, deadlineRemindedAt: task.deadlineRemindedAt || 0,
+      }
     }))
     report.samples.push(result)
     save()
     return result
   }
 
+  async function openTimedTask() {
+    const inspector = page.locator('aside[data-session="' + session + '"]')
+    const tab = inspector.locator('button[data-tab="tasks"]')
+    if (await tab.getAttribute('aria-current') !== 'page') {
+      await inspector.locator('.exec-row[data-task-id="' + timed.id + '"]').waitFor({ timeout: 8000 })
+      await tab.click({ timeout: 8000 })
+    }
+    await inspector.locator('button.task-card[data-task-id="' + timed.id + '"]').click({ timeout: 8000 })
+    const detail = page.getByRole('dialog', { name: '任务详情' })
+    await detail.getByRole('heading', { name: timed.title, exact: true }).waitFor({ timeout: 8000 })
+    return detail
+  }
+
+  const initialDetail = await openTimedTask()
+  assert.equal(await initialDetail.locator('[data-task-deadline-reminder]').count(), 0)
   await sample('initial')
   await screenshot(page, 'initial')
   await wait(Math.max(0, report.deadlineAt + 10000 - Date.now()))
   const deadlineSample = await sample('deadline-plus-10s')
   await screenshot(page, 'deadline-plus-10s')
+  const initialLive = report.liveReminders.filter(event => event.data?.taskId === timed.id)
+  const initialVisible = report.visibleReminders.filter(event => event.taskId === timed.id)
+  const beforeReconnect = report.subscriptions.length
+  await page.reload({ waitUntil: 'load' })
+  await page.locator('aside[data-session="' + session + '"]').waitFor()
+  await waitForSubscription('task', session, beforeReconnect)
+  const reopened = await openTimedTask()
+  const restoredNotice = reopened.getByRole('status').and(
+    page.locator('[data-task-deadline-reminder="' + timed.id + '"]')
+  )
+  await restoredNotice.waitFor({ timeout: 8000 }).catch(() => {})
+  const restoredCount = await restoredNotice.count()
+  const restoredText = restoredCount === 1 ? await restoredNotice.innerText() : ''
+  const reconnected = await sample('reconnected')
+  await screenshot(page, 'after-reconnect')
   while (performance.now() - origin < 30 * 60 * 1000) {
     await wait(Math.max(1, Math.min(60000, 30 * 60 * 1000 - (performance.now() - origin))))
     if (performance.now() - origin < 30 * 60 * 1000) await sample('minute-heartbeat')
@@ -152,6 +225,9 @@ try {
   const latestAllowed = report.deadlineAt + 10000
   const persisted = final.events.filter(event => event.reminder_task === timed.id)
   const live = report.liveReminders.filter(event => event.data?.taskId === timed.id)
+  const visible = report.visibleReminders.filter(event => event.taskId === timed.id)
+  const otherSessionDeliveries = report.otherSessionReminders.filter(event => event.data?.taskId === timed.id).length
+  const otherSessionNotices = report.otherSessionVisible.filter(event => event.taskId === timed.id).length
   const waitingUnchanged = report.samples.every(({ api }) => api.length === 2 && api.every(task =>
     task.status === 'pending' && task.waitingReason === 'dependency' && task.attempt === 1
   ))
@@ -161,6 +237,12 @@ try {
     persistedDelayMs: persisted.map(event => event.at - report.deadlineAt),
     liveCount: live.length,
     liveDelayMs: live.map(event => event.receivedAt - report.deadlineAt),
+    visibleDelayMs: visible.map(event => event.at - report.deadlineAt),
+    liveAfterReconnect: live.length - initialLive.length,
+    visibleAfterReconnect: visible.length - initialVisible.length,
+    restoredNotice: { count: restoredCount, text: restoredText },
+    otherSessionDeliveries,
+    otherSessionNotices,
     unlimitedReminders: final.events.filter(event => event.reminder_task === unlimited.id).length,
     automaticTerminalEvents: final.events.filter(event => ['failed', 'cancelled', 'interrupted'].includes(event.status)).length,
     elapsedMs: final.elapsedMs,
@@ -173,8 +255,20 @@ try {
   assert.equal(report.result.unlimitedReminders, 0)
   assert.equal(persisted.length, 1)
   assert(persisted[0].at >= report.deadlineAt && persisted[0].at <= latestAllowed, 'The persisted reminder missed the 10-second window')
-  assert.equal(live.length, 1)
-  assert(live[0].receivedAt >= report.deadlineAt && live[0].receivedAt <= latestAllowed, 'The real Chrome WebSocket reminder missed the 10-second window')
+  assert.equal(initialLive.length, 1)
+  assert(initialLive[0].receivedAt >= report.deadlineAt && initialLive[0].receivedAt <= latestAllowed, 'The real Chrome WebSocket reminder missed the 10-second window')
+  assert.equal(initialVisible.length, 1)
+  assert.match(initialVisible[0].text, /已超出预计\s*\d+\s*分钟/)
+  assert(initialVisible[0].at >= report.deadlineAt && initialVisible[0].at <= latestAllowed, 'The visible reminder missed the 10-second window')
+  assert.equal(report.result.liveAfterReconnect, 0)
+  assert.equal(report.result.visibleAfterReconnect, 1, 'The preserved reminder did not render once when the same task was reopened')
+  assert.equal(restoredCount, 1)
+  assert.match(restoredText, /已超出预计\s*\d+\s*分钟/)
+  const savedReminderAt = deadlineSample.rows.find(row => row.id === timed.id)?.deadline_reminded_at
+  assert(savedReminderAt >= report.deadlineAt && savedReminderAt <= latestAllowed)
+  assert.equal(reconnected.api.find(task => task.id === timed.id)?.deadlineRemindedAt, savedReminderAt)
+  assert.equal(otherSessionDeliveries, 0)
+  assert.equal(otherSessionNotices, 0)
   report.passed = true
 } catch (error) {
   report.passed = false

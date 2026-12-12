@@ -145,10 +145,10 @@ try {
   New-Item -ItemType Directory -Force $embed | Out-Null
   Copy-Item (Join-Path $previous 'frontend/dist/*') $embed -Recurse -Force
   Push-Location (Join-Path $previous 'backend')
-  try { go build -o $previousExe ./cmd/simo } finally { Pop-Location }
+  try { go build -ldflags "-X simo/internal/platform/system.Version=$oldVersion" -o $previousExe ./cmd/simo } finally { Pop-Location }
   $previousHash = (Get-FileHash $previousExe -Algorithm SHA256).Hash.ToLowerInvariant()
   $previousCLI = & $previousExe version
-  if ($previousCLI -notmatch '^simo [A-Za-z0-9._-]+$') { throw 'The verified prior executable did not report its version' }
+  if ($previousCLI -ne "simo $oldVersion") { throw "The prior executable version does not match its source revision: $previousCLI" }
   & powershell -NoProfile -ExecutionPolicy Bypass -File deploy/package.ps1 -SkipBuild -Exe $previousExe -Version $oldVersion -OutDir $packages
   $priorPackage = Join-Path $packages "simo-$oldVersion-win-x64.zip"
   $priorZipHash = (Get-FileHash -LiteralPath $priorPackage -Algorithm SHA256).Hash.ToLowerInvariant()

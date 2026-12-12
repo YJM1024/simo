@@ -209,6 +209,7 @@ export interface TaskView {
   startedAt?: number
   finishedAt?: number
   deadlineAt?: number
+  deadlineRemindedAt?: number
   executorAgentId?: string
   messageId?: string
   /** 列表与投影里随任务带出的步骤摘要（后端 task.Task.Steps 直出，见 §17.4.2 步骤刻度）。 */
