@@ -107,6 +107,8 @@ export async function run({page,baseURL,check,snapshot,out}) {
     const before=await read(endpoint)
     const sandbox=page.getByLabel('文件与命令沙盒')
     const approval=page.getByLabel('操作审批')
+    const scope=card('权限·沙盒·审批')
+    const localError=scope.getByRole('alert')
     const observed={before,statuses:[]}
     const problems=[]
     await holdRead(path,async()=>{
@@ -125,19 +127,32 @@ export async function run({page,baseURL,check,snapshot,out}) {
     await loading.waitFor({state:'hidden'})
     for(const code of [500,403]){
       await controlled(request(path),{status:code,json:{code:'qa_status'}},()=>refresh.click(),async()=>{
-        const alert=state.filter({hasText:statusFor(code)})
+        const alert=localError.filter({hasText:statusFor(code)})
         await alert.waitFor()
         await loading.waitFor({state:'hidden'})
         await sandbox.waitFor()
         const writable=await sandbox.isEnabled() || await approval.isEnabled()
-        observed.statuses.push({code,writable})
+        assert.equal(await state.count(),0,'权限读取失败只在权限区域显示')
+        assert.equal(await page.getByText('权限策略已保存',{exact:true}).count(),0)
+        assert.equal(await sandbox.inputValue(),'')
+        assert.equal(await approval.inputValue(),'')
+        observed.statuses.push({code,writable,error:await alert.innerText()})
         if(writable) problems.push('权限读取 '+code+' 后仍可修改旧的授权选项')
         await snapshot('权限读取 '+code+' 后的真实控件')
       })
-      await restoreState(async()=>{
-        assert.equal(await sandbox.inputValue(),before.sandbox??before.mode)
-        assert.equal(await approval.inputValue(),before.approval??before.policy)
-      })
+      const [response]=await Promise.all([
+        page.waitForResponse(r=>r.request().method()==='GET' && r.url()===baseURL+endpoint),
+        localError.getByRole('button',{name:'重试读取权限',exact:true}).click(),
+      ])
+      assert.equal(response.status(),200)
+      assert.deepEqual(await response.json(),before)
+      await localError.waitFor({state:'hidden'})
+      assert.equal(await sandbox.inputValue(),before.sandbox??before.mode)
+      assert.equal(await approval.inputValue(),before.approval??before.policy)
+      assert.equal(await sandbox.isEnabled(),true)
+      assert.equal(await approval.isEnabled(),true)
+      assert.equal(await page.getByText('权限策略已保存',{exact:true}).count(),0)
+      await snapshot('权限读取 '+code+' 后在原会话重试恢复')
     }
     assert.deepEqual(await read(endpoint),before)
     assert.equal(await page.getByLabel('作用会话').inputValue(),'main')

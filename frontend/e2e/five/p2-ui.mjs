@@ -2,6 +2,20 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
+// A timeout callback can arrive slightly early. Neither clock may shorten the observation.
+export async function observeMinute(page,wall=Date.now,steady=()=>performance.now()) {
+  const start=wall(),tick=steady()
+  let remaining=60000
+  for (;;) {
+    await page.waitForTimeout(remaining)
+    const actualWaitMs=wall()-start
+    const elapsed=steady()-tick
+    assert(elapsed<65000 && actualWaitMs<65000,'C3 minute observation exceeded its 5s scheduling allowance')
+    if(actualWaitMs>=60000 && elapsed>=60000) return actualWaitMs
+    remaining=Math.min(65000-Math.floor(elapsed),60000-Math.min(actualWaitMs,Math.floor(elapsed)))
+  }
+}
+
 // Run the public site using only user-facing controls, rendered text, and DOM item identities.
 export async function run({page,baseURL,check,snapshot}) {
   const rail=page.locator('aside.inspector')
@@ -102,9 +116,7 @@ export async function run({page,baseURL,check,snapshot}) {
     await assertEmpty()
     await tab('overview')
     const before=await rows.evaluateAll(nodes=>nodes.map(n=>n.getAttribute('data-session-id')))
-    const startedAt=Date.now()
-    await page.waitForTimeout(60000)
-    const actualWaitMs=Date.now()-startedAt
+    const actualWaitMs=await observeMinute(page)
     assert(actualWaitMs>=60000)
     await assertEmpty()
     assert.equal(await c3.getByRole('button',{name:'确认执行'}).count(),1)
