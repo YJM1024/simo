@@ -53,6 +53,9 @@ func (m *Module) SetPinned(ctx context.Context, id string, pinned bool) (Session
 	if current.Archived != 0 {
 		return Session{}, fmt.Errorf("%w: 归档会话不能置顶或取消置顶", ErrArchived)
 	}
+	if current.Pinned == pinned {
+		return current, nil
+	}
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE sessions SET pinned = ? WHERE id = ?`, boolInt(pinned), strings.TrimSpace(id))
 		return err
@@ -77,6 +80,9 @@ func (m *Module) SetOwner(ctx context.Context, id, agentID string) (Session, err
 	}
 	if current.Archived != 0 {
 		return Session{}, fmt.Errorf("%w: 归档会话不能改负责人", ErrArchived)
+	}
+	if current.OwnerAgentID == agentID {
+		return current, nil
 	}
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE sessions SET owner_agent_id = ? WHERE id = ?`, agentID, strings.TrimSpace(id))

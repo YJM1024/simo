@@ -189,7 +189,8 @@ func TestUnitLegacyTaskScopeRejectsMissingAndForeignOwnersBeforeChanges(t *testi
 		{"foreign cancellation", "POST", "/cancel", "elsewhere", 404, "task_not_found"},
 		{"foreign retry", "POST", "/retry", "elsewhere", 404, "task_not_found"},
 		{"missing detail", "GET", "", "owner", 404, "task_not_found"},
-		{"missing scoped cancellation", "POST", "/cancel", "owner", 404, "not_found"},
+		{"missing scoped cancellation", "POST", "/cancel", "owner", 404, "task_not_found"},
+		{"missing scoped retry", "POST", "/retry", "owner", 404, "task_not_found"},
 		{"unavailable scoped retry", "POST", "/retry", "offline", 500, "internal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

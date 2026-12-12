@@ -114,7 +114,8 @@ func TestUnitSol30ActionDiscoveryAndDebugBoundary(t *testing.T) {
 		}
 		sources[key] = route["source"]
 	}
-	if sources["GET /api/sessions"] != "actions" || sources["GET /api/debug/routes"] != "modules" {
+	// This mux mounts chat only. Session routes are registered by their own module.
+	if sources["GET /api/sessions"] != nil || sources["GET /api/messages"] != "actions" || sources["GET /api/debug/routes"] != "modules" {
 		t.Fatalf("unexpected route sources: %v", sources)
 	}
 }
@@ -152,8 +153,29 @@ func TestUnitSol30ActionHTTPRequestRejectionsAndDryRun(t *testing.T) {
 			t.Fatalf("dry run did not preserve planned action and arguments: %v", payload)
 		}
 	}
+	if len(f.events.entries) != 2 || f.events.entries[0].typ != eventlog.TypeActionExecuted || f.events.entries[1].typ != eventlog.TypeActionExecuted {
+		t.Fatalf("expected one R4 denial and one never policy denial: %v", f.events.entries)
+	}
+	denial, ok := f.events.entries[0].data.(map[string]any)
+	if !ok || denial["action"] != "session.delete" || denial["risk"] != "R4" ||
+		denial["decision"] != "deny" || denial["reason"] != "DENIED_R4" {
+		t.Fatalf("R4 denial audit lost its decision context: %#v", f.events.entries[0].data)
+	}
+	never, ok := f.events.entries[1].data.(map[string]any)
+	if !ok || len(never) != 5 || never["sessionId"] != "strict" || never["action"] != "workflow.start" || never["risk"] != "R3" || never["decision"] != "deny" || never["reason"] != "DENIED_NEVER" {
+		t.Fatalf("never denial audit lost its decision context: %#v", f.events.entries[1].data)
+	}
+}
+
+func TestUnitActionR4RefusalFailsClosedWhenAuditAppendFails(t *testing.T) {
+	f := unitLoop(t)
+	f.events.fail = eventlog.TypeActionExecuted
+	payload := sol30Request(t, f.m, http.MethodPost, "/api/actions/session.delete", `{"id":"child"}`, "", http.StatusServiceUnavailable)
+	if payload["ok"] != false || payload["code"] != "DENIED_R4_AUDIT_UNAVAILABLE" || !strings.Contains(payload["error"].(string), "拒绝审计") {
+		t.Fatalf("audit failure response did not explain fail-closed refusal: %v", payload)
+	}
 	if len(f.events.entries) != 0 {
-		t.Fatalf("rejected or dry-run actions emitted execution audit: %v", f.events.entries)
+		t.Fatalf("failed audit append was reported or duplicated: %v", f.events.entries)
 	}
 }
 
@@ -342,11 +364,14 @@ func TestUnitSol30ActionWorkflowGrantOrApproval(t *testing.T) {
 			}
 			f.m.taskSvc = port
 			const raw = `{"sessionId":"project"}`
+			f.sql.ExpectQuery("FROM action_approval_receipts").WithArgs("project", sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
 			grantQuery := f.sql.ExpectQuery("SELECT 1 FROM approval_grants").
-				WithArgs("project", coreaction.ToolName("workflow.start"), "args:"+raw, "args:"+raw)
+				WithArgs("project", coreaction.ToolName("workflow.start"), "args:"+raw, "args:"+raw, sqlmock.AnyArg(), sqlmock.AnyArg())
 			switch {
 			case tc.grant:
 				grantQuery.WillReturnRows(sqlmock.NewRows([]string{"found"}).AddRow(1))
+				f.write("INSERT INTO action_approval_receipts", sqlmock.AnyArg(), sqlmock.AnyArg(), nil, false, true, "Error: "+workflowUnavailableMessage)
+				f.write("UPDATE action_approval_receipts SET response_status", tc.expectedStatus, sqlmock.AnyArg(), sqlmock.AnyArg())
 			default:
 				grantQuery.WillReturnError(sql.ErrNoRows)
 				f.sql.ExpectBegin()
@@ -359,6 +384,8 @@ func TestUnitSol30ActionWorkflowGrantOrApproval(t *testing.T) {
 					f.sql.ExpectRollback()
 				} else {
 					insert.WillReturnResult(sqlmock.NewResult(1, 1))
+					f.sql.ExpectExec("INSERT INTO action_approval_receipts").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), false, true, "Error: "+workflowUnavailableMessage).
+						WillReturnResult(sqlmock.NewResult(1, 1))
 					f.sql.ExpectCommit()
 				}
 			}

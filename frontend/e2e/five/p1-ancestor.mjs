@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import {clickEpochMs,installDeadlineSampler,responseEpochMs} from './deadline-sample.mjs'
 
 export async function run({page,baseURL,check,snapshot}) {
+  await page.evaluate(installDeadlineSampler)
   const active=id=>page.locator('.session-row.is-active[data-session-id="'+id+'"]')
   const rows=page.locator('.conversation-scroll article.msg[data-message-id]')
   const ticks=page.getByRole('navigation',{name:'消息时间轴'}).locator('.tl-bar')
@@ -22,10 +24,19 @@ export async function run({page,baseURL,check,snapshot}) {
     }
   }
   const switchTo=async id=>{
-    await page.locator('.session-row[data-session-id="'+id+'"] .session-title').click()
+    const epoch=await clickEpochMs(page.locator('.session-row[data-session-id="'+id+'"] .session-title'))
     await active(id).waitFor()
     await page.locator('aside.inspector[data-session="'+id+'"]').waitFor()
+    return epoch
   }
+  const sampleTimeline=(epoch,ids,ancestors)=>page.evaluate(({epoch,ids,ancestors})=>window.simoDeadlineSample(
+    epoch-performance.timeOrigin,1000,()=>{
+      const rows=[...document.querySelectorAll('.conversation-scroll article.msg[data-message-id]')]
+      return {messages:rows.map(row=>row.dataset.messageId),
+        ticks:document.querySelectorAll('[aria-label="消息时间轴"] .tl-bar').length,
+        ancestors:document.querySelectorAll('.is-ancestor-session .tl-bar').length}
+    },state=>state.ancestors===ancestors&&state.ticks===ids.length&&JSON.stringify(state.messages)===JSON.stringify(ids)),
+    {epoch,ids,ancestors})
   const create=async(parentId,title)=>{
     const response=await page.request.post(baseURL+'/api/sessions',{data:{parentId,title}})
     assert.equal(response.status(),201)
@@ -69,14 +80,18 @@ export async function run({page,baseURL,check,snapshot}) {
     const local=await read(leaf)
     assert.equal(local.length,2)
     const loaded=[]
+    const loadSamples=[]
     for(const id of [parent,'main']) {
       const response=page.waitForResponse(result=>result.status()===200 &&
         result.url()===baseURL+history(id) && result.request().method()==='GET')
       await page.getByRole('button',{name:/^显示上级会话/}).click()
-      const messages=(await (await response).json()).messages
+      const reply=await response
+      const epoch=await responseEpochMs(page,reply)
+      const messages=(await reply.json()).messages
       assert.equal(messages.length,6)
       assert(messages.every(message=>message.sessionId===id))
       loaded.unshift(...messages)
+      loadSamples.push(await sampleTimeline(epoch,[...loaded,...local].map(message=>message.id),loaded.length))
       await waitCount('.conversation-scroll article.msg[data-message-id]',local.length+loaded.length)
     }
     const all=[...loaded,...local]
@@ -107,7 +122,11 @@ export async function run({page,baseURL,check,snapshot}) {
       throw error
     })
     await snapshot('两级祖先时间轴和键盘定位的来源消息')
+    const mainMessages=page.waitForResponse(result=>result.request().method()==='GET'&&
+      new URL(result.url()).pathname==='/api/messages'&&new URL(result.url()).searchParams.get('sessionId')==='main'&&result.ok())
     await switchTo('main')
+    const mainResponse=await mainMessages
+    const switchSample=await sampleTimeline(await responseEpochMs(page,mainResponse),loaded.filter(message=>message.sessionId==='main').map(message=>message.id),0)
     await waitCount('.conversation-scroll article.msg[data-message-id]',6)
     assert.equal(await page.locator('.is-ancestor-session .tl-bar').count(),0)
     assert.deepEqual(await rows.evaluateAll(nodes=>nodes.map(node=>node.dataset.sessionId)),Array(6).fill('main'))
@@ -136,7 +155,8 @@ export async function run({page,baseURL,check,snapshot}) {
       })
     const restored=await scroll.evaluate(node=>node.scrollTop)
     await snapshot('返回根会话恢复真实滚动位置')
-    return {sessions:['main',parent,leaf],ancestorMessageIds:ids.slice(0,12),displayedMessages:ids.length,keyboardMessage:ids[1],scrollTarget,restored}
+    return {sessions:['main',parent,leaf],ancestorMessageIds:ids.slice(0,12),displayedMessages:ids.length,keyboardMessage:ids[1],
+      scrollTarget,restored,deadlineSamples:{loaded:loadSamples,switched:switchSample}}
   }})
   await check({id:'AC-CONV-007-02',scope:'full',title:'上级历史的三类反馈均不串会话，实际时间轴整列的 18 个点、19 次扫描及列外点均准确',run:async()=>{
     assert(prepared,'应先准备真实父子会话')
@@ -145,13 +165,23 @@ export async function run({page,baseURL,check,snapshot}) {
     const open=page.getByRole('button',{name:/^显示上级会话/})
     const error=page.locator('.conversation-scroll [role="alert"]').filter({hasText:'消息过多，暂不能完整加载'})
     const hint=page.locator('.conversation-scroll [role="status"]').filter({hasText:'无权读取该上级会话'})
-    const timed=async(locator,act)=>{
+    const sampleNotice=(epoch,errors,hints,visible)=>page.evaluate(({epoch,errors,hints,visible})=>window.simoDeadlineSample(
+      epoch-performance.timeOrigin,900,()=>{
+        const root=document.querySelector('.conversation-scroll')
+        const errors=[...(root?.querySelectorAll('[role="alert"]')??[])].filter(node=>node.textContent.includes('消息过多，暂不能完整加载'))
+        const hints=[...(root?.querySelectorAll('[role="status"]')??[])].filter(node=>node.textContent.includes('无权读取该上级会话'))
+        return {errors:errors.length,hints:hints.map(node=>node.textContent),
+          rows:root?.querySelectorAll('article.msg[data-message-id]').length,
+          nextParent:Boolean(root?.querySelector('button[aria-label="显示上级会话：主会话"]'))}
+      },state=>state.errors===errors&&state.hints.length===hints&&state.hints.every(hint=>!/失败|错误/.test(hint))&&
+        state.rows===visible&&(errors!==0||hints!==0||state.nextParent)),{epoch,errors,hints,visible})
+    const timed=async(locator,errors,hints,visible)=>{
       const started=performance.now()
-      await act()
-      await locator.waitFor({timeout:900})
-      const delay=performance.now()-started
+      const epoch=await clickEpochMs(open)
+      const [sample,delay]=await Promise.all([sampleNotice(epoch,errors,hints,visible),
+        locator.waitFor({timeout:900}).then(()=>performance.now()-started)])
       assert(delay<=900,'上级反馈超出 900ms：'+delay)
-      return Math.round(delay)
+      return {delay:Math.round(delay),sample}
     }
     const reply=(status,error)=>route=>route.fulfill({status,json:{error}})
     const oversized=reply(413,'message limit')
@@ -160,7 +190,7 @@ export async function run({page,baseURL,check,snapshot}) {
     const localCount=(await read(leaf)).length
     await waitCount('.conversation-scroll article.msg[data-message-id]',localCount)
     await page.route(url,oversized)
-    const tooManyMs=await timed(error,()=>open.click())
+    const tooMany=await timed(error,1,0,localCount)
     assert.equal(await error.count(),1)
     assert.equal(await rows.count(),localCount)
     await snapshot('上级 413 保留当前对话并展示再次加载入口')
@@ -184,18 +214,41 @@ export async function run({page,baseURL,check,snapshot}) {
     const {x,width,centres}=geometry
     const ids=await rows.evaluateAll(nodes=>nodes.map(node=>node.dataset.messageId))
     assert.equal(ids.length,centres.length)
+    const trackClick=async(horizontal,vertical)=>{
+      await page.evaluate(()=>{
+        delete window.simoTrackClick
+        window.addEventListener('click',event=>{
+          if(event.isTrusted) window.simoTrackClick=performance.timeOrigin+event.timeStamp
+        },{once:true,capture:true})
+      })
+      await page.mouse.click(horizontal,vertical)
+      const epoch=await page.evaluate(()=>window.simoTrackClick)
+      assert(Number.isFinite(epoch),'时间轴真实点击没有写下原时刻')
+      return epoch
+    }
+    const sampleHit=(epoch,index,inside)=>page.evaluate(({epoch,index,id,inside})=>window.simoDeadlineSample(
+      epoch-performance.timeOrigin,900,()=>{
+        const track=document.querySelector('[aria-label="消息时间轴"]')
+        const nodes=[...(track?.querySelectorAll('.tl-bar')??[])]
+        const entry=document.querySelector('[data-timeline-message="'+CSS.escape(id)+'"]')?.getBoundingClientRect()
+        const bounds=document.querySelector('.conversation-scroll')?.getBoundingClientRect()
+        return {active:nodes.findIndex(node=>node.getAttribute('aria-current')==='true'),visible:Boolean(entry&&bounds&&
+          entry.bottom>bounds.top&&entry.top<bounds.bottom)}
+      },state=>state.active===index&&(!inside||state.visible)),{epoch,index,id:ids[index],inside})
     const hit=async(horizontal,vertical,index)=>{
       const started=performance.now()
-      await page.mouse.click(horizontal,vertical)
-      await ticks.nth(index).and(page.locator('[aria-current="true"]')).waitFor({timeout:900})
-      await page.waitForFunction(id=>{
-        const item=document.querySelector('[data-timeline-message="'+id+'"]').getBoundingClientRect()
-        const frame=document.querySelector('.conversation-scroll').getBoundingClientRect()
-        return item.bottom>frame.top && item.top<frame.bottom
-      },ids[index],{timeout:900})
-      const delay=Math.round(performance.now()-started)
+      const epoch=await trackClick(horizontal,vertical)
+      const [sample,delay]=await Promise.all([sampleHit(epoch,index,true),(async()=>{
+        await ticks.nth(index).and(page.locator('[aria-current="true"]')).waitFor({timeout:900})
+        await page.waitForFunction(id=>{
+          const item=document.querySelector('[data-timeline-message="'+id+'"]').getBoundingClientRect()
+          const frame=document.querySelector('.conversation-scroll').getBoundingClientRect()
+          return item.bottom>frame.top && item.top<frame.bottom
+        },ids[index],{timeout:900})
+        return Math.round(performance.now()-started)
+      })()])
       assert(delay<=900,'时间轴定位超出 900ms：'+delay)
-      return {x:horizontal,y:vertical,index,delay}
+      return {x:horizontal,y:vertical,index,delay,sample}
     }
     const matrix=[]
     for(const offset of [1,Math.floor(width/2),width-2]) {
@@ -209,7 +262,7 @@ export async function run({page,baseURL,check,snapshot}) {
       scan.push(await hit(x+2,y,nearest))
     }
     const current=await ticks.evaluateAll(nodes=>nodes.findIndex(node=>node.getAttribute('aria-current')==='true'))
-    await page.mouse.click(x+width+1,centres[0])
+    const outsideSample=await sampleHit(await trackClick(x+width+1,centres[0]),current,false)
     assert.equal(await ticks.evaluateAll(nodes=>nodes.findIndex(node=>node.getAttribute('aria-current')==='true')),current)
     await snapshot('时间轴两侧和刻度间隙的真实定位结果')
 
@@ -217,7 +270,7 @@ export async function run({page,baseURL,check,snapshot}) {
     await switchTo(leaf)
     const forbidden=reply(403,'access denied')
     await page.route(url,forbidden)
-    const deniedMs=await timed(hint,()=>open.click())
+    const denied=await timed(hint,0,1,localCount)
     assert.equal(await hint.count(),1)
     assert.doesNotMatch(await hint.innerText(),/失败|错误/)
     await send(leaf,2,'读取父会话受限后的当前会话')
@@ -225,7 +278,7 @@ export async function run({page,baseURL,check,snapshot}) {
     await switchTo('main')
     assert.equal(await hint.count(),0)
     await switchTo(leaf)
-    await timed(hint,()=>open.click())
+    const deniedAgain=await timed(hint,0,1,localCount+2)
     assert.equal(await hint.count(),1)
     await page.unroute(url,forbidden)
 
@@ -234,14 +287,16 @@ export async function run({page,baseURL,check,snapshot}) {
     const empty=route=>route.fulfill({status:200,json:{messages:[]}})
     await page.route(url,empty)
     const received=page.waitForResponse(response=>response.url()===url && response.status()===200)
-    await open.click()
-    assert.deepEqual((await (await received).json()).messages,[])
+    const emptyEpoch=await clickEpochMs(open)
+    const [emptySample,emptyResponse]=await Promise.all([sampleNotice(emptyEpoch,0,0,localCount+2),received])
+    assert.deepEqual((await emptyResponse.json()).messages,[])
     await page.getByRole('button',{name:/^显示上级会话：主会话/}).waitFor({timeout:900})
     assert.equal(await hint.count(),0)
     assert.equal(await error.count(),0)
     assert.equal(await rows.count(),localCount+2)
     await page.unroute(url,empty)
     await snapshot('空上级静默并可继续获取下一级真实祖先')
-    return {parent,leaf,tooManyMs,deniedMs,geometry,matrix,scan,outsideKeepsIndex:current}
+    return {parent,leaf,tooManyMs:tooMany.delay,deniedMs:denied.delay,geometry,matrix,scan,outsideKeepsIndex:current,
+      deadlineSamples:{tooMany:tooMany.sample,denied:denied.sample,deniedAgain:deniedAgain.sample,empty:emptySample,outside:outsideSample}}
   }})
 }

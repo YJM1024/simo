@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"reflect"
 	"strings"
 	"sync"
@@ -51,7 +52,7 @@ func TestUnitSol95ActionScheduleListProjectsAppointmentAndReportsStoreFailure(t 
 		CreatedAt: 5000, UpdatedAt: 15000,
 	}
 	f.sql.ExpectQuery(query).WillReturnRows(scheduleTestRow(s)).RowsWillBeClosed()
-	out := sol30Request(t, f.m, "POST", "/api/actions/schedule.list", "{}", "", 200)
+	out := sol30Request(t, f.m, "POST", "/api/actions/schedule.list", "{}", "127.0.0.1:9104", 200)
 	rows := out["data"].([]any)
 	want := map[string]any{
 		"id": s.ID, "sessionId": s.SessionID, "title": s.Title, "prompt": s.Prompt,
@@ -64,7 +65,7 @@ func TestUnitSol95ActionScheduleListProjectsAppointmentAndReportsStoreFailure(t 
 		t.Fatalf("appointment projection = %v", rows)
 	}
 	f.sql.ExpectQuery(query).WillReturnError(errors.New("schedules unavailable"))
-	sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/schedule.list", "{}", "", 500), "ACTION_INTERNAL")
+	sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/schedule.list", "{}", "127.0.0.1:9104", 500), "ACTION_INTERNAL")
 	if !reflect.DeepEqual(f.events.kinds(), []string{eventlog.TypeActionExecuted}) {
 		t.Fatalf("failed schedule list reported success: %v", f.events.kinds())
 	}
@@ -270,8 +271,11 @@ func TestUnitSol95ActionWithGrantStillNeedsWorkflowService(t *testing.T) {
 	f := unitLoop(t)
 	const raw = `{"sessionId":"owner","title":"Review supplier quote"}`
 	tool := coreAction.ToolName("workflow.start")
-	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", tool, "args:"+raw, "args:"+raw).
+	f.sql.ExpectQuery("FROM action_approval_receipts").WithArgs("owner", sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
+	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", tool, "args:"+raw, "args:"+raw, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"ok"}).AddRow(1))
+	f.write("INSERT INTO action_approval_receipts", sqlmock.AnyArg(), sqlmock.AnyArg(), nil, false, false, "Error: "+workflowUnavailableMessage)
+	f.write("UPDATE action_approval_receipts SET response_status", http.StatusNotImplemented, sqlmock.AnyArg(), sqlmock.AnyArg())
 	out := sol30Request(t, f.m, "POST", "/api/actions/workflow.start", raw, sol30Loopback, 501)
 	diagnostic := sol30ErrorCode(t, out, "ACTION_UNSUPPORTED")
 	if diagnostic["message"] != "工作流不可用" || len(f.events.entries) != 0 || out["data"] != nil {

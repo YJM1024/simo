@@ -1,5 +1,36 @@
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
+import {verifyDeniedOrigin} from './denied-origin.mjs'
+
+export async function tabToWorkbenchControl(page, control, key = 'Tab') {
+  await control.waitFor()
+  for (let index = 0; index < 150; index++) {
+    const geometry = await control.evaluate(element => {
+      if (element !== document.activeElement) return null
+      const bounds = element.getBoundingClientRect()
+      const style = getComputedStyle(element)
+      const foreground = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
+      return {
+        viewport: innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        left: bounds.left,
+        right: bounds.right,
+        focusVisible: element.matches(':focus-visible') &&
+          (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0 || style.boxShadow !== 'none'),
+        unobscured: element.contains(foreground),
+      }
+    })
+    if (geometry) {
+      assert.equal(geometry.viewport, 375)
+      assert(geometry.documentWidth <= geometry.viewport + 1, JSON.stringify(geometry))
+      assert(geometry.left >= -1 && geometry.right <= geometry.viewport + 1, JSON.stringify(geometry))
+      assert(geometry.focusVisible && geometry.unobscured, JSON.stringify(geometry))
+      return { ...geometry, tabs: index }
+    }
+    await page.keyboard.press(key)
+  }
+  assert.fail('键盘无法到达工作台控件：' + (await control.getAttribute('aria-label') || await control.innerText()))
+}
 
 export async function run({ page, context, baseURL, check, snapshot }) {
   const nav = page.getByRole('navigation', { name: '页面' })
@@ -211,13 +242,66 @@ export async function run({ page, context, baseURL, check, snapshot }) {
         await detail.locator('[data-block-type="chat"]').getByText(new RegExp(update)).first().waitFor({timeout:15000})
         await snapshot('来自其他标签页的会话更新')
       } finally { await peer.close() }
+      const listed = await page.request.get(baseURL + '/api/views', { params: { sessionId: id } })
+      assert.equal(listed.status(), 200)
+      const currentView = (await listed.json()).views.find(view => view.title === name)
+      assert(currentView?.id, '需用已经持久化的当前视图验证窄屏键盘操作')
+      const renderPath = '/api/views/' + encodeURIComponent(currentView.id) + '/render-state'
+      let narrowDownload, narrowRender, narrowDenied
       await page.setViewportSize({width:375,height:812})
       try {
-        await detail.getByRole('button',{name:'刷新视图'}).focus()
-        assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth))
+        const tabTo = async (control, key = 'Tab') => {
+          for (let n = 0; n < 32; n++) {
+            await page.keyboard.press(key)
+            if (await control.evaluate(element => document.activeElement === element)) return
+          }
+          assert.fail('键盘遍历未到达控件: ' + await control.innerText())
+        }
+        const viewport = await page.evaluate(() => ({ width: window.innerWidth, scrollWidth: document.documentElement.scrollWidth }))
+        assert.equal(viewport.width, 375)
+        assert(viewport.scrollWidth <= viewport.width, '工作台内容在 375px 不应撑宽整个页面')
+        await button(name).focus()
+        const refresh = detail.getByRole('button', {name:'刷新视图', exact:true})
+        await tabTo(refresh)
+        const rerender = page.waitForResponse(response => response.request().method() === 'GET' &&
+          new URL(response.url()).pathname === renderPath && new URL(response.url()).searchParams.get('sessionId') === id)
+        await page.keyboard.press('Enter')
+        narrowRender = (await rerender).status()
+        assert([200, 304].includes(narrowRender))
+        await detail.getByText('版本 3', { exact: true }).waitFor()
+
+        const downloadFile = files.getByRole('button', { name: '下载', exact: true }).first()
+        await tabTo(downloadFile)
+        const accepted = page.waitForResponse(response => response.request().method() === 'POST' &&
+          new URL(response.url()).pathname === '/api/actions/file.download')
+        await page.keyboard.press('Enter')
+        assert.equal((await accepted).status(), 200)
+        const link = detail.getByRole('link', { name: '下载文件' })
+        await link.waitFor()
+        await tabTo(link, 'Shift+Tab')
+        const incoming = page.waitForEvent('download')
+        await page.keyboard.press('Enter')
+        const keyboardDownload = await incoming
+        narrowDownload = keyboardDownload.suggestedFilename()
+        assert.equal(narrowDownload, receipt)
+        assert.deepEqual(await readFile(await keyboardDownload.path()), png)
         await snapshot('窄屏自定义视图')
+
+        await button(name).focus()
+        await tabTo(refresh)
+        const denied = page.getByRole('alert').filter({hasText: /403|权限|仅允许/})
+        narrowDenied = await verifyDeniedOrigin(page, renderPath, () => page.keyboard.press('Enter'), async () => {
+          await denied.waitFor()
+          assert.equal(await detail.count(), 0, '被拒绝的视图不能继续显示旧数据')
+          await snapshot('窄屏键盘操作收到真实权限拒绝')
+        })
+        await button(name).focus()
+        await tabTo(denied.getByRole('button', {name:'重试视图', exact:true}))
+        await page.keyboard.press('Enter')
+        await detail.getByText('版本 3', { exact: true }).waitFor()
+        assert.equal(await denied.count(), 0)
       } finally { await page.setViewportSize({width:1600,height:1000}) }
-      return {types:blockKinds, version:3, session:id, downloaded:downloaded.suggestedFilename(), otherTabUpdated:true}
+      return {types:blockKinds, version:3, session:id, view:currentView.id, downloaded:downloaded.suggestedFilename(), narrowDownload, narrowRender, narrowDenied, otherTabUpdated:true}
     },
   })
   for (const [ac, title] of [
@@ -264,4 +348,61 @@ export async function run({ page, context, baseURL, check, snapshot }) {
       },
     })
   }
+  await check({
+    id: 'TC-P3-E3',
+    scope: 'partial',
+    title: '375px 用真实键盘切换对话与工作台、读取实际统计窗口并从最近活动回到原会话',
+    run: async () => {
+      const viewport = page.viewportSize()
+      await page.setViewportSize({width:375,height:812})
+      try {
+        const saved = page.locator('.conversation-scroll .from-user').filter({hasText:marker})
+        const chatTab = nav.getByRole('button', {name:'对话', exact:true})
+        const workTab = nav.getByRole('button', {name:'工作台', exact:true})
+        const fromWorkbench = await tabToWorkbenchControl(page, chatTab)
+        await snapshot('375px 键盘焦点在对话入口')
+        await page.keyboard.press('Enter')
+        await saved.waitFor()
+
+        const fromChat = await tabToWorkbenchControl(page, workTab)
+        await page.keyboard.press('Enter')
+        await page.getByRole('heading', {name:'工作台', exact:true}).waitFor()
+        const metrics = page.getByRole('region', {name:'指标仪表盘'})
+        const changeRange = async (label, range) => {
+          const tab = await tabToWorkbenchControl(page, metrics.getByRole('button', {name:label, exact:true}))
+          const received = page.waitForResponse(response => {
+            const url = new URL(response.url())
+            return response.request().method() === 'GET' && url.pathname === '/api/metrics' && url.searchParams.get('range') === range
+          })
+          await page.keyboard.press('Enter')
+          const response = await received
+          assert.equal(response.status(), 200)
+          const data = await response.json()
+          assert.equal(data.range, range)
+          assert(data.totals.messages > 0)
+          await metrics.getByText(new RegExp(range + ' ·')).waitFor()
+          return {tab, range, messages:data.totals.messages}
+        }
+        const thirty = await changeRange('30天','30d')
+        await snapshot('375px 键盘切换后读取真实三十天用量')
+        const seven = await changeRange('7天','7d')
+        assert(thirty.messages >= seven.messages)
+
+        const chart = page.getByRole('img', {name:'每日消息统计'})
+        await chart.waitFor()
+        assert(await chart.locator('.bar').count() > 0)
+        const recent = page.getByRole('heading', {name:'最近活动'}).locator('../following-sibling::*[1]')
+        const selected = recent.getByRole('button').filter({hasText:'工作台核验-' + stamp})
+        const recentActivity = await tabToWorkbenchControl(page, selected)
+        await snapshot('375px 最近活动可用键盘聚焦')
+        await page.keyboard.press('Enter')
+        await saved.waitFor()
+        assert.equal(await page.locator('.session-row.is-active').getAttribute('data-session-id'), id)
+        await snapshot('375px 最近活动返回同一会话与原消息')
+        return {fromWorkbench, fromChat, thirty, seven, recentActivity, session:id}
+      } finally {
+        if (viewport) await page.setViewportSize(viewport)
+      }
+    },
+  })
 }

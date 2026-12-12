@@ -61,6 +61,15 @@ func sol30ViewClaim(f loopFixture, key, hash string, count int64) {
 		WillReturnResult(sqlmock.NewResult(0, count))
 }
 
+func sol30ScopedViewApprovalHash(t *testing.T, f loopFixture, owner, name, argsHash string) string {
+	t.Helper()
+	_, scope, err := actionRequestIdentity(owner, name, nil, f.m.currentPermissions(owner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return argsHash + "." + scope
+}
+
 func sol30ViewReplay(f loopFixture, key, hash, cachedHash string, cachedStatus int, cachedBody string) {
 	sol30ViewClaim(f, key, hash, 0)
 	f.sql.ExpectQuery("SELECT request_hash,response_status,response_json FROM view_action_receipts").
@@ -245,13 +254,13 @@ func TestUnitSol30ViewReplayReflectsCurrentApprovalOutcome(t *testing.T) {
 			sol30ViewRow(t, f, sol30PageID, "owner", "active", 4, map[string]any{"blocks": []any{sol30ViewBlock(action)}})
 			args := sol30ViewActionInput(t, "owner", "controls", "approve-once", map[string]any{"title": "Review"})
 			key, hash := sol30ViewReceiptKey(t, args, action, "approve-once")
-			sol30ViewReplay(f, key, hash, hash, 409, cached)
-			query := f.sql.ExpectQuery("SELECT status,result,dispatch_state FROM approvals").WithArgs("appr-test", "owner")
+			sol30ViewReplay(f, key, sol30ScopedViewApprovalHash(t, f, "owner", action, hash), hash, 409, cached)
+			query := f.sql.ExpectQuery("SELECT status,result,dispatch_state,sandbox,expires_at,tool FROM approvals").WithArgs("appr-test", "owner")
 			if tc.state == "" {
 				query.WillReturnError(sql.ErrNoRows)
 			} else {
-				query.WillReturnRows(sqlmock.NewRows([]string{"status", "result", "dispatch_state"}).
-					AddRow(tc.state, tc.result, tc.dispatch))
+				query.WillReturnRows(sqlmock.NewRows([]string{"status", "result", "dispatch_state", "sandbox", "expires_at", "tool"}).
+					AddRow(tc.state, tc.result, tc.dispatch, sandboxWorkspaceWrite, int64(0), coreaction.ToolName(action)))
 			}
 			resp := sol30Request(t, f.m, "POST", "/api/actions/"+action, args, "", tc.status)
 			if tc.code == "" {
@@ -294,15 +303,25 @@ func TestUnitSol30NewViewApprovalIsStoredInReceiptForRetry(t *testing.T) {
 	schema := map[string]any{"blocks": []any{sol30ViewBlock(action)}}
 	raw := sol30ViewActionInput(t, owner, "controls", "start-review", map[string]any{"title": "Review"})
 	key, hash := sol30ViewReceiptKey(t, raw, action, "start-review")
+	hash = sol30ScopedViewApprovalHash(t, f, owner, action, hash)
 	sol30ViewRow(t, f, sol30PageID, owner, "active", 3, schema)
 	sol30ViewClaim(f, key, hash, 1)
 	f.sql.ExpectCommit()
 	tool := coreaction.ToolName(action)
-	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs(owner, tool, "args:"+raw, "args:"+raw).
+	f.sql.ExpectQuery("FROM action_approval_receipts").WithArgs(owner, sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
+	const normalized = `{"sessionId":"owner","title":"Review"}`
+	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs(owner, tool, "args:"+normalized, "args:"+normalized, sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnError(sql.ErrNoRows)
+	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs(owner, tool, "args:"+raw, "args:"+raw, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnError(sql.ErrNoRows)
 	approvalID := &sol30GeneratedID{prefix: "appr-"}
-	f.write("INSERT INTO approvals", approvalID, tool, raw, "pending", "R3", sandboxWorkspaceWrite, owner,
-		sqlmock.AnyArg(), sqlmock.AnyArg(), "deny_and_pause", []byte(`{"taskId":""}`), "", 0)
+	f.sql.ExpectBegin()
+	f.sql.ExpectExec("INSERT INTO approvals").WithArgs(approvalID, tool, normalized, "pending", "R3", sandboxWorkspaceWrite, owner,
+		sqlmock.AnyArg(), sqlmock.AnyArg(), "deny_and_pause", []byte(`{"taskId":""}`), "", 0).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	f.sql.ExpectExec("INSERT INTO action_approval_receipts").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), approvalID, false, false, "Error: "+workflowUnavailableMessage).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	f.sql.ExpectCommit()
 	cache := &sol30CapturedString{}
 	f.write("UPDATE view_action_receipts", 409, cache, key)
 
@@ -312,10 +331,42 @@ func TestUnitSol30NewViewApprovalIsStoredInReceiptForRetry(t *testing.T) {
 	}
 	sol30ViewRow(t, f, sol30PageID, owner, "active", 3, schema)
 	sol30ViewReplay(f, key, hash, hash, 409, cache.data)
-	f.sql.ExpectQuery("SELECT status,result,dispatch_state FROM approvals").WithArgs(approvalID.id, owner).
-		WillReturnRows(sqlmock.NewRows([]string{"status", "result", "dispatch_state"}).AddRow("pending", "", ""))
+	f.sql.ExpectQuery("SELECT status,result,dispatch_state,sandbox,expires_at,tool FROM approvals").WithArgs(approvalID.id, owner).
+		WillReturnRows(sqlmock.NewRows([]string{"status", "result", "dispatch_state", "sandbox", "expires_at", "tool"}).
+			AddRow("pending", "", "", sandboxWorkspaceWrite, int64(0), coreaction.ToolName(action)))
 	replay := sol30Request(t, f.m, "POST", "/api/actions/"+action, raw, "", 409)
 	if !reflect.DeepEqual(replay, first) || len(f.events.entries) != 0 || workflow.input.SessionID != "" {
 		t.Fatalf("view replay did not retain pending approval: %v, workflow=%+v, audit=%v", replay, workflow.input, f.events.entries)
+	}
+}
+
+func TestUnitM20R3LegacyViewReadRequiresTheSameApprovalIdentity(t *testing.T) {
+	const action, owner = "workflow.start", "owner"
+	for _, tc := range []struct {
+		name, body, state, sandbox, tool, code string
+		cachedStatus, status                   int
+		deadline                               int64
+	}{
+		{"unbound historical success", `{"ok":true,"data":{"id":"historical-workflow"}}`, "", "", "", "VIEW_APPROVAL_UNAVAILABLE", 200, 409, 0},
+		{"matching expired approval before sweep", `{"ok":false,"error":{"approvalId":"older"}}`, "pending", sandboxWorkspaceWrite, coreaction.ToolName(action), "VIEW_APPROVAL_CLOSED", 409, 403, 1},
+		{"wrong approved sandbox", `{"ok":false,"error":{"approvalId":"older"}}`, "approved", sandboxFullAccess, coreaction.ToolName(action), "VIEW_APPROVAL_CLOSED", 409, 403, 0},
+		{"wrong approved tool", `{"ok":false,"error":{"approvalId":"older"}}`, "approved", sandboxWorkspaceWrite, coreaction.ToolName("task.create"), "VIEW_APPROVAL_CLOSED", 409, 403, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := unitLoop(t)
+			args := sol30ViewActionInput(t, owner, "controls", "previous-view", map[string]any{"title": "核对旧凭证"})
+			key, rawHash := sol30ViewReceiptKey(t, args, action, "previous-view")
+			sol30ViewRow(t, f, sol30PageID, owner, "active", 3, map[string]any{"blocks": []any{sol30ViewBlock(action)}})
+			sol30ViewReplay(f, key, sol30ScopedViewApprovalHash(t, f, owner, action, rawHash), rawHash, tc.cachedStatus, tc.body)
+			if tc.state != "" {
+				f.sql.ExpectQuery("SELECT status,result,dispatch_state,sandbox,expires_at,tool FROM approvals").WithArgs("older", owner).
+					WillReturnRows(sqlmock.NewRows([]string{"status", "result", "dispatch_state", "sandbox", "expires_at", "tool"}).
+						AddRow(tc.state, `{"id":"historical-workflow"}`, "done", tc.sandbox, tc.deadline, tc.tool))
+			}
+			reply := sol30Request(t, f.m, "POST", "/api/actions/"+action, args, sol30Loopback, tc.status)
+			if details := sol30ErrorCode(t, reply, tc.code); details["approvalId"] != nil || reply["data"] != nil {
+				t.Fatalf("view disclosed a historical result without a current approval binding: %v", reply)
+			}
+		})
 	}
 }

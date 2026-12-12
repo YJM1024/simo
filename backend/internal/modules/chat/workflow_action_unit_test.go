@@ -1,6 +1,8 @@
 package chat
 
 import (
+	"database/sql"
+	"net/http"
 	"slices"
 	"testing"
 
@@ -55,9 +57,12 @@ func TestUnitWorkflowActionRejectsInvalidPlanEvenWithAnExistingGrant(t *testing.
 	port := &sol30WorkflowPort{}
 	f.m.taskSvc = port
 	const body = `{"plan":true,"sessionId":"project"}`
+	f.sql.ExpectQuery("FROM action_approval_receipts").WithArgs("project", sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
 	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").
-		WithArgs("project", coreaction.ToolName("workflow.start"), "args:"+body, "args:"+body).
+		WithArgs("project", coreaction.ToolName("workflow.start"), "args:"+body, "args:"+body, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"found"}).AddRow(1))
+	f.write("INSERT INTO action_approval_receipts", sqlmock.AnyArg(), sqlmock.AnyArg(), nil, false, true, "Error: "+workflowUnavailableMessage)
+	f.write("UPDATE action_approval_receipts SET response_status", http.StatusBadRequest, sqlmock.AnyArg(), sqlmock.AnyArg())
 
 	response := sol30Request(t, f.m, "POST", "/api/actions/workflow.start", body, "127.0.0.1:5100", 400)
 	sol30ErrorCode(t, response, "INVALID_ACTION_ARGS")

@@ -45,7 +45,10 @@ type ConvError struct {
 	Extra   map[string]any
 }
 
-func (e *ConvError) Error() string { return e.Message }
+func (e *ConvError) Error() string         { return e.Message }
+func (e *ConvError) HTTPStatus() int       { return e.Status }
+func (e *ConvError) ErrorCode() string     { return e.Code }
+func (e *ConvError) PublicMessage() string { return e.Message }
 
 func newConvError(status int, code, message string) *ConvError {
 	return &ConvError{Status: status, Code: code, Message: message}

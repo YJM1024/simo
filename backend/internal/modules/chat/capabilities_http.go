@@ -680,8 +680,9 @@ func (c *capabilityStore) addActionNodes() {
 		case "file":
 			parent = "workspace.native"
 		}
+		reason := action.DirectRestriction()
 		c.addNode(capability{ID: action.Name, Name: action.Name, Description: action.Description, Kind: "ncp", ParentID: parent,
-			Version: "1.0.0", Source: "builtin", Enabled: true, Available: true, Risk: action.Risk, Schema: action.Params})
+			Version: "1.0.0", Source: "builtin", Enabled: reason == "", Available: reason == "", Reason: reason, Risk: action.Risk, Schema: action.Params})
 	}
 }
 

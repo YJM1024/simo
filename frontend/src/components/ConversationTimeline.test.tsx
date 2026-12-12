@@ -148,3 +148,20 @@ it('单会话轨道的点击和提示分别映射到对应的消息，不改变�
   expect(screen.queryByRole('tooltip')).toBeNull()
   expect(a).toHaveClass('is-current')
 })
+
+it('祖先和换会话时暂存消息共用位置时，同一会话仍只有一组且键盘顺序和跳转一致', () => {
+  const onJump = vi.fn()
+  render(<TimelineGroups
+    messages={[msg('a', 'root', 1), { ...msg('b', 'child', 2), sessionOrder: 0 }, msg('c', 'root', 3)]}
+    currentSessionId="root"
+    onJump={onJump}
+  />)
+  const [first, second, other] = within(screen.getByRole('navigation')).getAllByRole('button')
+  expect(first.parentElement).toBe(second.parentElement)
+  expect(other.parentElement).not.toBe(first.parentElement)
+  act(() => first.focus())
+  fireEvent.keyDown(first, { key: 'ArrowDown' })
+  expect(second).toHaveFocus()
+  fireEvent.click(second)
+  expect(onJump).toHaveBeenCalledExactlyOnceWith('c')
+})

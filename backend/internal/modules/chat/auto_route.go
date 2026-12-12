@@ -73,8 +73,11 @@ var routeStopGrams = map[string]bool{
 // parseCreateSessionRequest 识别“建/创建/新建一个 <标题> 子会话/会话”并解析标题。
 func parseCreateSessionRequest(text string) (string, bool) {
 	text = strings.TrimSpace(text)
-	if text == "" {
-		return "", false
+	for _, prefix := range []string{"麻烦帮我", "可以帮我", "请帮我", "请给我", "请为我", "帮我", "我需要", "我想", "我要", "请"} {
+		if rest, ok := strings.CutPrefix(text, prefix); ok {
+			text = strings.TrimSpace(rest)
+			break
+		}
 	}
 	suffixes := []string{"子会话", "会话"}
 	suffixIndex, suffix := -1, ""
@@ -87,18 +90,21 @@ func parseCreateSessionRequest(text string) (string, bool) {
 	if suffixIndex < 0 {
 		return "", false
 	}
-	verbs := []string{"创建", "新建", "建立", "开设", "建一个", "建", "开一个", "开"}
-	verbIndex, verb := -1, ""
+	verbs := []string{"创建", "新建", "建立", "开设", "建一个", "开一个"}
+	verb := ""
 	for _, candidate := range verbs {
-		if index := strings.Index(text, candidate); index >= 0 && index < suffixIndex {
-			verbIndex, verb = index, candidate
+		if strings.HasPrefix(text, candidate) {
+			verb = candidate
 			break
 		}
 	}
-	if verbIndex < 0 {
+	if verb == "" || suffixIndex < len(verb) {
 		return "", false
 	}
-	title := strings.TrimSpace(text[verbIndex+len(verb) : suffixIndex])
+	title := strings.TrimSpace(text[len(verb):suffixIndex])
+	if strings.HasPrefix(title, "了") || strings.HasPrefix(title, "过") {
+		return "", false
+	}
 	if title == "" && suffixIndex+len(suffix) < len(text) {
 		title = strings.TrimSpace(text[suffixIndex+len(suffix):])
 	}

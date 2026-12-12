@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -177,6 +178,29 @@ func (m *Module) resolveFetchURL(ctx context.Context, raw string) (*url.URL, err
 	return parsed, nil
 }
 
+// net/http embeds a full request URL (including query parameters) in
+// transport failures. Reports and conversation history only need the host.
+var webDiagnosticURL = regexp.MustCompile(`(?i)https?://[^\s"']+`)
+
+func webFailureDetail(err error) string {
+	var host string
+	var request *url.Error
+	for errors.As(err, &request) && request.Err != nil {
+		if target, parseErr := url.Parse(request.URL); parseErr == nil && target.Hostname() != "" {
+			host = target.Hostname() + " "
+		}
+		err = request.Err
+	}
+	var timedOut net.Error
+	if errors.As(err, &timedOut) && timedOut.Timeout() {
+		if strings.Contains(err.Error(), "TLS handshake") {
+			return host + "TLS 握手超时，请稍后重试"
+		}
+		return host + "请求超时，请稍后重试"
+	}
+	return host + redactAuditText(webDiagnosticURL.ReplaceAllString(err.Error(), "[URL]"))
+}
+
 func (m *Module) toolWebFetch(ctx context.Context, args map[string]any) string {
 	target, err := m.resolveFetchURL(ctx, stringArg(args, "url"))
 	if err != nil {
@@ -206,7 +230,7 @@ func (m *Module) toolWebFetch(ctx context.Context, args map[string]any) string {
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain,*/*")
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Sprintf("Error: 抓取失败: %v (code=network_error)", err)
+		return fmt.Sprintf("Error: 抓取失败: %s (code=network_error)", webFailureDetail(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -228,7 +252,7 @@ func (m *Module) toolWebFetch(ctx context.Context, args map[string]any) string {
 		data = data[:maxBytes]
 	}
 	if readErr != nil && !truncated {
-		return fmt.Sprintf("Error: 读取正文失败: %v (code=network_error)", readErr)
+		return fmt.Sprintf("Error: 读取正文失败: %s (code=network_error)", webFailureDetail(readErr))
 	}
 	text := string(data)
 	if contentType == "" || strings.Contains(contentTypeLower, "html") {
@@ -290,7 +314,7 @@ func (m *Module) toolWebSearch(ctx context.Context, args map[string]any) string 
 		results, sourceName, err = m.searchBing(ctx, query, count)
 	}
 	if err != nil {
-		return fmt.Sprintf("Error: 搜索失败: %v (code=network_error)", err)
+		return fmt.Sprintf("Error: 搜索失败: %s (code=network_error)", webFailureDetail(err))
 	}
 	payload := map[string]any{"results": results, "source": sourceName, "query": query}
 	raw, _ := json.Marshal(payload)

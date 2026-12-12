@@ -410,6 +410,11 @@ func TestUnitSessionHTTPProtectsArchivedAndMissingRowsAndSurfacesWriteFailure(t 
 				child.Archived = 1
 				f.find(child.ID, child)
 			case "write":
+				// Unpin must exercise a real write failure, not the same-value
+				// no-op path introduced by M20.
+				if tc.path == "/api/sessions/child/unpin" {
+					child.Pinned = true
+				}
 				f.find(child.ID, child)
 				f.mock.ExpectBegin()
 				var query string

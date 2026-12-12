@@ -5,25 +5,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	coreaction "simo/internal/core/action"
 )
 
-var cliNamespaces = map[string]bool{
-	"session": true, "agent": true, "chat": true, "task": true, "workflow": true,
-	"schedule": true, "memory": true, "file": true, "permission": true, "ui": true,
-	"config": true, "system": true, "actions": true,
-}
+var cliNamespaces = func() map[string]bool {
+	names := map[string]bool{"actions": true}
+	for _, d := range coreaction.List() {
+		names[d.Namespace] = true
+	}
+	return names
+}()
 
 func runCLI(args []string) int {
 	baseURL := os.Getenv("SIMO_BASE_URL")
-	if baseURL == "" {
-		baseURL = os.Getenv("SIMO_BASE_URL")
-	}
 	if baseURL == "" {
 		baseURL = "http://127.0.0.1:8787"
 	}
@@ -189,16 +193,10 @@ func runCLI(args []string) int {
 	if code := cliValidateArgs(def, argsMap); code != 0 {
 		return code
 	}
-	if fullName == "schedule.create" {
-		if value, supplied := argsMap["enabled"].(string); supplied {
-			enabled, err := strconv.ParseBool(value)
-			if err != nil {
-				return cliUsageError("--enabled 必须为布尔值")
-			}
-			argsMap["enabled"] = enabled
-		}
-	}
 	if fullName == "file.upload" {
+		if _, hasKey := argsMap["idempotencyKey"]; hasKey {
+			return cliUsageError("文件上传不支持 --idempotency-key，重复提交会创建新的附件")
+		}
 		path, _ := argsMap["path"].(string)
 		if uploadPath == "" || path != uploadPath {
 			return cliUsageError("文件上传需要使用 --path 或 --file 明确指定本地文件")
@@ -209,6 +207,9 @@ func runCLI(args []string) int {
 		risk = "R0"
 	}
 	if risk == "R4" || risk == "R5" {
+		if yes && !dryRun && def["refusalReceipt"] == true && cliCanRecordRefusalReceipt(baseURL) {
+			return cliRecordRefusalReceipt(baseURL, fullName, jsonOut)
+		}
 		return cliError(4, "DENIED_R4", "破坏性动作不能由 --yes 跳过")
 	}
 	if dryRun {
@@ -234,7 +235,10 @@ func runCLI(args []string) int {
 			sessionID = "main"
 		}
 		if cliApprovalNever(baseURL, sessionID) {
-			return cliError(4, "DENIED_NEVER", "never 策略拒绝该动作")
+			if def["policyRefusalReceipt"] == true && cliCanRecordRefusalReceipt(baseURL) {
+				return cliRecordPolicyRefusal(baseURL, fullName, sessionID)
+			}
+			return cliError(4, "DENIED_NEVER", "never 策略拒绝该动作，未确认审计记录")
 		}
 	}
 	if fullName == "file.upload" {
@@ -325,12 +329,15 @@ func legacyCLIActionName(name string) string {
 }
 
 func cliDescribe(baseURL, name string) (map[string]any, bool, error) {
-	raw, status, err := cliGet(baseURL, "/api/actions/"+name)
+	raw, status, err := cliGetNoRedirect(baseURL, "/api/actions/"+name)
 	if err != nil {
 		return nil, false, err
 	}
 	if status == http.StatusNotFound {
 		return nil, true, nil
+	}
+	if status != http.StatusOK {
+		return nil, false, fmt.Errorf("动作描述返回 HTTP %d", status)
 	}
 	var payload struct {
 		Action map[string]any `json:"action"`
@@ -339,6 +346,73 @@ func cliDescribe(baseURL, name string) (map[string]any, bool, error) {
 		return nil, false, err
 	}
 	return payload.Action, false, nil
+}
+
+func cliCanRecordRefusalReceipt(baseURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	host := parsed.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	address := net.ParseIP(host)
+	return address != nil && address.IsLoopback()
+}
+
+func cliRecordRefusalReceipt(baseURL, actionName string, jsonOut bool) int {
+	endpoint := strings.TrimRight(baseURL, "/") + "/api/actions/" + actionName
+	request, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return cliError(4, "DENIED_R4_AUDIT_UNAVAILABLE", "动作仍已拒绝；无法构造拒绝审计回执")
+	}
+	request.Header.Set("Content-Type", "application/json")
+	addCLIOperatorAuthorization(request)
+	client := &http.Client{
+		Timeout: 60 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return cliError(4, "DENIED_R4_AUDIT_UNAVAILABLE", "动作仍已拒绝；拒绝审计未确认: "+err.Error())
+	}
+	defer response.Body.Close()
+	raw, readErr := io.ReadAll(response.Body)
+	if readErr != nil {
+		return cliError(4, "DENIED_R4_AUDIT_UNAVAILABLE", "动作仍已拒绝；拒绝审计回执读取失败")
+	}
+	var envelope map[string]any
+	_ = json.Unmarshal(raw, &envelope)
+	errorObject, _ := envelope["error"].(map[string]any)
+	errorCode, _ := errorObject["code"].(string)
+	if response.StatusCode != http.StatusForbidden || errorCode != "DENIED_R4" {
+		return cliError(4, "DENIED_R4_AUDIT_UNCONFIRMED", "动作仍已拒绝；服务未确认拒绝审计回执")
+	}
+	return cliWriteResponse(raw, response.StatusCode, jsonOut)
+}
+
+func cliGetNoRedirect(baseURL, path string) ([]byte, int, error) {
+	request, err := http.NewRequest(http.MethodGet, strings.TrimRight(baseURL, "/")+path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	addCLIOperatorAuthorization(request)
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	return raw, response.StatusCode, err
 }
 
 func cliGet(baseURL, path string) ([]byte, int, error) {
@@ -370,6 +444,8 @@ func flagArgKey(key string) string {
 	switch key {
 	case "session":
 		return "sessionId"
+	case "idempotency_key":
+		return "idempotencyKey"
 	case "agent":
 		return "agentId"
 	case "text":
@@ -400,6 +476,48 @@ func flagArgKey(key string) string {
 	return key
 }
 
+// Flags arrive as text. Convert only fields whose types are specified by
+// the action schema. Keep identifiers (including numeric strings) verbatim.
+func cliTypedArg(key string, value any, schema map[string]any) (any, error) {
+	switch schema["type"] {
+	case "boolean":
+		if b, ok := value.(bool); ok {
+			return b, nil
+		}
+		if raw, ok := value.(string); ok {
+			if b, err := strconv.ParseBool(raw); err == nil {
+				return b, nil
+			}
+		}
+		return nil, fmt.Errorf("--%s 必须为布尔值", key)
+	case "integer":
+		var n float64
+		switch raw := value.(type) {
+		case string:
+			v, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("--%s 必须为整数", key)
+			}
+			n = float64(v)
+		case float64:
+			n = raw
+		default:
+			return nil, fmt.Errorf("--%s 必须为整数", key)
+		}
+		if math.Trunc(n) != n || math.Abs(n) > 1<<53-1 {
+			return nil, fmt.Errorf("--%s 必须为可精确表示的整数", key)
+		}
+		if min, ok := schema["minimum"].(float64); ok && n < min {
+			return nil, fmt.Errorf("--%s 不得小于 %v", key, min)
+		}
+		if max, ok := schema["maximum"].(float64); ok && n > max {
+			return nil, fmt.Errorf("--%s 不得超过 %v", key, max)
+		}
+		return int64(n), nil
+	}
+	return value, nil
+}
+
 func cliValidateArgs(def map[string]any, args map[string]any) int {
 	params, _ := def["params"].(map[string]any)
 	properties := map[string]bool{"sessionId": true, "idempotencyKey": true, "dryRun": true,
@@ -409,8 +527,26 @@ func cliValidateArgs(def map[string]any, args map[string]any) int {
 		"mode": true, "policy": true, "theme": true, "layout": true, "panel": true, "page": true,
 		"key": true, "value": true, "workflowTokenBudget": true, "approvalTtlMs": true}
 	if rawProps, ok := params["properties"].(map[string]any); ok {
-		for key := range rawProps {
+		for key, property := range rawProps {
 			properties[key] = true
+			for arg, value := range args {
+				if !strings.Contains(arg, "_") || arg == key || !strings.EqualFold(strings.ReplaceAll(arg, "_", ""), key) {
+					continue
+				}
+				if _, exists := args[key]; exists {
+					return cliUsageError("重复参数: --" + key)
+				}
+				args[key] = value
+				delete(args, arg)
+			}
+			if value, ok := args[key]; ok {
+				schema, _ := property.(map[string]any)
+				converted, err := cliTypedArg(key, value, schema)
+				if err != nil {
+					return cliUsageError(err.Error())
+				}
+				args[key] = converted
+			}
 		}
 	}
 	for key := range args {
@@ -437,7 +573,7 @@ func cliValidateArgs(def map[string]any, args map[string]any) int {
 }
 
 func cliApprovalNever(baseURL, sessionID string) bool {
-	raw, status, err := cliGet(baseURL, "/api/permissions?sessionId="+sessionID)
+	raw, status, err := cliGetNoRedirect(baseURL, "/api/permissions?sessionId="+url.QueryEscape(sessionID))
 	if err != nil || status != 200 {
 		return false
 	}
@@ -508,6 +644,13 @@ func prettyJSON(value any) {
 }
 
 func printCLIUsage() {
+	names := make([]string, 0, len(cliNamespaces))
+	for key := range cliNamespaces {
+		if key != "actions" {
+			names = append(names, key)
+		}
+	}
+	sort.Strings(names)
 	_, _ = os.Stderr.WriteString(`simo CLI（动作层）
   simo <namespace> <action> [--json|--pretty] [--yes] [--dry-run] [flags]
   simo actions list|describe <name>
@@ -515,6 +658,6 @@ func printCLIUsage() {
   simo session list|create|rename|pin|owner.set ...
   全局参数: --base-url <url>（默认 http://127.0.0.1:8787；env SIMO_BASE_URL）
             --json/--pretty 互斥；--yes 仅 R0-R2；--dry-run 零副作用
-命名空间: session agent chat task workflow schedule memory file permission ui config system
+命名空间: ` + strings.Join(names, " ") + `
 `)
 }

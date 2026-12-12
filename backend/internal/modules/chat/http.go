@@ -464,6 +464,9 @@ func (m *Module) pumpWSEvents(ctx context.Context, since int64, replay bool, sco
 			return
 		}
 		for _, ev := range events {
+			if ev.Type == eventlog.TypeUIStateChanged && !replayUIState(ev.Payload) {
+				continue
+			}
 			if ev.ID <= last || !isWSEventType(ev.Type) {
 				continue
 			}
@@ -509,6 +512,9 @@ func (m *Module) inSubscription(ctx context.Context, ev eventlog.Event, scope st
 			SessionID string `json:"sessionId"`
 		}
 		return scope != "" && json.Unmarshal(ev.Payload, &reminder) == nil && reminder.SessionID == scope
+	case eventlog.TypeUIStateChanged:
+		var state uiState
+		return scope != "" && json.Unmarshal(ev.Payload, &state) == nil && state.SessionID == scope
 	case eventlog.TypeStatus:
 		var p statusPayload
 		if json.Unmarshal(ev.Payload, &p) != nil {
@@ -565,7 +571,7 @@ func isWSEventType(typ string) bool {
 		eventlog.TypeTeamMemberAdded, eventlog.TypeTeamMemberStatus, eventlog.TypeTeamOwnerChanged,
 		eventlog.TypeTeamMessageQueued, eventlog.TypeTeamMessageDelivered, eventlog.TypeTeamMessageFailed,
 		eventlog.TypeTeamTriggerFired, eventlog.TypeTeamTriggerFailed, eventlog.TypeTeamDeliverableReady,
-		eventlog.TypeCardUpdated, eventlog.TypeCardAction, eventlog.TypeSessionRead, eventlog.TypeFollowupUpdated:
+		eventlog.TypeCardUpdated, eventlog.TypeCardAction, eventlog.TypeSessionRead, eventlog.TypeFollowupUpdated, eventlog.TypeUIStateChanged:
 		return true
 	}
 	return false

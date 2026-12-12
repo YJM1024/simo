@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func (p *sol30Tasks) List(_ context.Context, sessionID string) ([]coreTask.Task,
 	p.listScopes = append(p.listScopes, sessionID)
 	var out []coreTask.Task
 	for _, row := range p.rows {
-		if row.SessionID == sessionID {
+		if sessionID == "" || row.SessionID == sessionID {
 			out = append(out, row)
 		}
 	}
@@ -69,6 +70,32 @@ func TestUnitTaskListActionFiltersOnlyItsSelectedScope(t *testing.T) {
 	}
 	if !reflect.DeepEqual(repository.listScopes, []string{"child", "child"}) {
 		t.Fatalf("task query escaped its selected scope: %v", repository.listScopes)
+	}
+}
+
+func TestUnitTaskActionsReturnUnsupportedWhenOptionalTaskServiceIsAbsent(t *testing.T) {
+	m := &Module{}
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"task.list", map[string]any{}},
+		{"task.get", map[string]any{"id": "task-1"}},
+		{"task.cancel", map[string]any{"id": "task-1"}},
+		{"task.retry", map[string]any{"id": "task-1"}},
+		{"session.tasks", map[string]any{"sessionId": "owner"}},
+		{"session.task.get", map[string]any{"sessionId": "owner", "taskId": "task-1"}},
+		{"task.graph", map[string]any{"sessionId": "owner"}},
+		{"task.plan.list", map[string]any{"sessionId": "owner"}},
+		{"task.resume", map[string]any{"sessionId": "owner", "taskId": "task-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := m.executeScheduleAction(t.Context(), "owner", tc.name, tc.args)
+			var refusal *actionError
+			if !errors.As(err, &refusal) || refusal.Status != http.StatusNotImplemented || refusal.Code != "ACTION_UNSUPPORTED" {
+				t.Fatalf("optional task service returned %v, want a bounded unsupported response", err)
+			}
+		})
 	}
 }
 
@@ -120,7 +147,7 @@ func TestUnitSol30TaskActionsScopeAndControl(t *testing.T) {
 		{"task.retry", "pending", 3},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
-			result := sol30Request(t, f.m, "POST", "/api/actions/"+tc.action, `{"id":"t-1"}`, "", 200)
+			result := sol30Request(t, f.m, "POST", "/api/actions/"+tc.action, `{"id":"t-1"}`, sol30Loopback, 200)
 			data := sol30Object(t, result["data"])
 			if data["id"] != "t-1" || data["status"] != tc.status || data["attempt"] != tc.attempt {
 				t.Fatalf("task projection = %v", data)
@@ -132,7 +159,7 @@ func TestUnitSol30TaskActionsScopeAndControl(t *testing.T) {
 	}
 	f.m.taskSvc = tasks
 	for _, name := range []string{"task.cancel", "task.retry"} {
-		sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/"+name, `{"id":"t-1"}`, "", 501), "ACTION_UNSUPPORTED")
+		sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/"+name, `{"id":"t-1"}`, sol30Loopback, 501), "ACTION_UNSUPPORTED")
 	}
 	if len(tasks.getIDs) != 3 {
 		t.Fatalf("unavailable controls dispatched unexpectedly: %v", tasks.getIDs)
@@ -256,7 +283,7 @@ func TestUnitSol30MemoryActionsForwardFiltersAndPreserveProvenance(t *testing.T)
 	}}
 	f.m.memory = memory
 	call := func(action, body string) any {
-		return sol30Request(t, f.m, "POST", "/api/actions/memory."+action, body, "", 200)["data"]
+		return sol30Request(t, f.m, "POST", "/api/actions/memory."+action, body, "127.0.0.1:1234", 200)["data"]
 	}
 	search := sol30Object(t, call("search", `{"q":"quote","limit":4}`))
 	if search["query"] != "quote" || memory.search.Query != "quote" || memory.search.Limit != 4 ||
@@ -267,14 +294,27 @@ func TestUnitSol30MemoryActionsForwardFiltersAndPreserveProvenance(t *testing.T)
 	if memory.search.Limit != 20 || memory.search.Query != "default" {
 		t.Fatalf("default search request = %+v", memory.search)
 	}
-	item := sol30Object(t, call("get", `{"id":"picked"}`))
-	if item["content"] != "latest quote" || item["scope"] != "task:quote" ||
-		!reflect.DeepEqual(item["refs"], []any{"message-1"}) ||
-		!reflect.DeepEqual(item["canonicalRefs"], []any{"source-1"}) ||
-		memory.filter != (corememory.ItemFilter{Status: "all", Limit: 500}) {
-		t.Fatalf("memory provenance or item filters lost: %v, filter=%+v", item, memory.filter)
+	f.sql.ExpectQuery("SELECT m.id,m.type,m.sub_type AS subType,m.owner_agent AS ownerAgent").WithArgs("picked").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "type", "subType", "ownerAgent", "assertion", "attributedTo", "factKey", "content", "canonicalRefs", "source", "authority", "confidence", "status", "version", "layer", "importance", "strength", "validFrom", "validUntil", "kind", "scope", "conflictsWith", "rawRefs", "createdAt", "updatedAt"}).
+			AddRow("picked", "semantic", "fact", "reviewer", "fact", "reviewer", "quote", "latest quote", `["source-1"]`, "conversation", "user_confirmed", 0.9, "active", int64(1), int64(1), int64(5), int64(1), int64(1), int64(0), "fact", "task:quote", `[]`, `["message-1"]`, int64(1), int64(2)))
+	f.sql.ExpectQuery("SELECT entity_id AS entityId FROM memory_entities WHERE memory_id=").WithArgs("picked").
+		WillReturnRows(sqlmock.NewRows([]string{"entityId"}))
+	f.sql.ExpectQuery("SELECT version,content,status,created_at AS createdAt FROM memory_item_history").WithArgs("picked").
+		WillReturnRows(sqlmock.NewRows([]string{"version", "content", "status", "createdAt"}))
+	f.sql.ExpectQuery("SELECT attributed_to AS attributedTo,stance,confidence,source FROM attribution").WithArgs("picked").
+		WillReturnRows(sqlmock.NewRows([]string{"attributedTo", "stance", "confidence", "source"}))
+	f.sql.ExpectQuery("SELECT id,type,memory_a AS memoryA,memory_b AS memoryB,status,reason,created_at AS createdAt FROM conflicts").WithArgs("picked", "picked").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "type", "memoryA", "memoryB", "status", "reason", "createdAt"}))
+	data := sol30Object(t, call("get", `{"id":"picked"}`))
+	item := sol30Object(t, data["item"])
+	if data["id"] != "picked" || item["content"] != "latest quote" || item["scope"] != "task:quote" ||
+		!reflect.DeepEqual(item["rawRefs"], []any{"message-1"}) ||
+		!reflect.DeepEqual(item["canonicalRefs"], []any{"source-1"}) {
+		t.Fatalf("memory provenance or item filters lost: %v", data)
 	}
-	missing := sol30Request(t, f.m, "POST", "/api/actions/memory.get", `{"id":"absent"}`, "", 404)
+	f.sql.ExpectQuery("SELECT m.id,m.type,m.sub_type AS subType,m.owner_agent AS ownerAgent").WithArgs("absent").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "type", "subType", "ownerAgent", "assertion", "attributedTo", "factKey", "content", "canonicalRefs", "source", "authority", "confidence", "status", "version", "layer", "importance", "strength", "validFrom", "validUntil", "kind", "scope", "conflictsWith", "rawRefs", "createdAt", "updatedAt"}))
+	missing := sol30Request(t, f.m, "POST", "/api/actions/memory.get", `{"id":"absent"}`, "127.0.0.1:1234", 404)
 	sol30ErrorCode(t, missing, "NOT_FOUND")
 	for _, tc := range []struct {
 		action, raw string
@@ -306,8 +346,9 @@ func TestUnitSol30MemoryActionsForwardFiltersAndPreserveProvenance(t *testing.T)
 			}
 		})
 	}
-	memory.err = errors.New("memory port offline")
-	sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/memory.get", `{"id":"picked"}`, "", 500), "ACTION_INTERNAL")
+	f.sql.ExpectQuery("SELECT m.id,m.type,m.sub_type AS subType,m.owner_agent AS ownerAgent").WithArgs("picked").
+		WillReturnError(errors.New("memory store offline"))
+	sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/memory.get", `{"id":"picked"}`, "127.0.0.1:1234", 500), "ACTION_INTERNAL")
 }
 
 func TestUnitSol30DisabledMemoryActionsReturnExpectedEmptyShapes(t *testing.T) {
@@ -399,12 +440,12 @@ func TestUnitSol30SessionDecisionActionProjectsStoredRows(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "turn_id", "kind", "payload", "created_at"}).
 			AddRow("d-1", "turn-1", "answer", `{"reason":"quote"}`, 123)).
 		RowsWillBeClosed()
-	decisions := sol30Request(t, f.m, "POST", "/api/actions/session.decisions", "", "", 200)
+	decisions := sol30Request(t, f.m, "POST", "/api/actions/session.decisions", "", "127.0.0.1:9104", 200)
 	values := decisions["data"].([]any)
 	if len(values) != 1 || !reflect.DeepEqual(values[0], map[string]any{"id": "d-1", "turnId": "turn-1",
 		"kind": "answer", "payload": `{"reason":"quote"}`, "createdAt": float64(123)}) {
 		t.Fatalf("decision projection = %v", decisions)
 	}
 	f.sql.ExpectQuery("FROM decisions ORDER BY").WillReturnError(errors.New("read unavailable"))
-	sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/session.decisions", "", "", 500), "ACTION_INTERNAL")
+	sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/session.decisions", "", "127.0.0.1:9104", 500), "ACTION_INTERNAL")
 }

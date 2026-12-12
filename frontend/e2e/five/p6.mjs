@@ -439,9 +439,97 @@ export async function run({ page, context, check, snapshot }) {
     await page.setViewportSize({ width: 375, height: 812 })
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
     assert.equal(overflow, false, 'the team view must fit the 375px viewport')
-    await button('刷新').focus()
+    const heading = page.getByRole('heading', { name: '团队与智能体' })
+    await heading.click()
+    const tabTrace = []
+    let refreshFocused = false
+    for (let index = 0; index < 100; index += 1) {
+      await page.keyboard.press('Tab')
+      const active = await page.evaluate(() => {
+        const element = document.activeElement
+        if (!(element instanceof HTMLElement)) return null
+        return {
+          tag: element.tagName,
+          role: element.getAttribute('role') || '',
+          label: element.getAttribute('aria-label') || '',
+          text: (element.innerText || element.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80),
+          width: element.getBoundingClientRect().width,
+        }
+      })
+      tabTrace.push(active)
+      if (active?.tag === 'BUTTON' && (active.label === '刷新' || active.text === '刷新')) {
+        refreshFocused = true
+        break
+      }
+    }
+    assert.equal(refreshFocused, true, `Tab navigation must reach the visible Refresh action: ${JSON.stringify(tabTrace)}`)
+    assert.ok(tabTrace.every(entry => entry && entry.width > 0), 'each keyboard stop must be visible at the narrow viewport')
+    const sessionId = await page.locator('.session-row[aria-current="page"]').getAttribute('data-session-id')
+    let releaseTeamResponse
+    const heldTeamResponse = new Promise(resolve => { releaseTeamResponse = resolve })
+    const teamPath = `**/api/sessions/${encodeURIComponent(sessionId)}/team`
+    const holdTeamResponse = async route => {
+      await heldTeamResponse
+      await route.continue()
+    }
+    await page.route(teamPath, holdTeamResponse)
+    const refreshResponsePromise = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === `/api/sessions/${encodeURIComponent(sessionId)}/team` && response.request().method() === 'GET'
+    })
+    let refreshResponse
+    try {
+      await page.keyboard.press('Enter')
+      await page.getByText('正在加载团队与智能体…', { exact: true }).waitFor()
+      assert.equal(await page.locator('.team-member-list').count(), 0, 'a pending read must not present a false empty or partial roster')
+      await snapshot('键盘刷新等待真实团队投影')
+      releaseTeamResponse()
+      refreshResponse = await refreshResponsePromise
+    } finally {
+      releaseTeamResponse()
+      await page.unroute(teamPath, holdTeamResponse)
+    }
+    assert.equal(refreshResponse.status(), 200, 'Enter on the keyboard-focused Refresh control must read the real team projection')
+    const refreshedProjection = await refreshResponse.json()
+    assert.ok(refreshedProjection.team?.id, 'keyboard refresh must return the persisted team')
+    assert.ok(Array.isArray(refreshedProjection.members) && refreshedProjection.members.length > 0, 'keyboard refresh must return persisted members')
+    await page.getByRole('region', { name: '成员与隔离' }).getByText(refreshedProjection.team.name, { exact: true }).waitFor()
+    await snapshot('375px键盘Tab进入刷新并Enter回读团队')
+
+    await page.getByRole('heading', { name: '成员与隔离' }).click()
+    const messageTrace = []
+    let messageInputFocused = false
+    for (let index = 0; index < 120; index += 1) {
+      await page.keyboard.press('Tab')
+      const active = await page.evaluate(() => {
+        const element = document.activeElement
+        if (!(element instanceof HTMLElement)) return null
+        return {
+          tag: element.tagName,
+          label: element instanceof HTMLInputElement ? (element.labels?.[0]?.innerText || '') : '',
+          text: (element.innerText || element.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80),
+          width: element.getBoundingClientRect().width,
+        }
+      })
+      messageTrace.push(active)
+      if (active?.tag === 'INPUT' && active.label.includes('发送团队内部消息')) {
+        messageInputFocused = true
+        break
+      }
+    }
+    assert.equal(messageInputFocused, true, `Tab navigation must reach the internal message input: ${JSON.stringify(messageTrace)}`)
+    const keyboardMessage = `P6 keyboard internal message ${Date.now()}`
+    await page.keyboard.type(keyboardMessage)
     await page.keyboard.press('Tab')
-    assert.ok(await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.getBoundingClientRect().width > 0))
-    await snapshot('团队视图窄屏和键盘焦点')
+    const sendButtonFocused = await page.evaluate(() => document.activeElement instanceof HTMLButtonElement && document.activeElement.textContent?.trim() === '发送')
+    assert.equal(sendButtonFocused, true, 'the enabled internal-message action must be next in keyboard order')
+    const sendResponsePromise = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/actions/team.message.send' && response.request().method() === 'POST')
+    await page.keyboard.press('Enter')
+    const sendResponse = await sendResponsePromise
+    assert.equal(sendResponse.status(), 200, 'keyboard Enter must send the internal message through the real action endpoint')
+    await page.getByRole('status').filter({ hasText: '内部消息已投递' }).waitFor()
+    await page.locator('.team-message-list').getByText(keyboardMessage, { exact: true }).waitFor()
+    await snapshot('375px键盘发送并回读团队内部消息')
   } })
 }

@@ -65,6 +65,14 @@ func TestIntegrationI95RuntimeWorkflowTasksAndSessionDiagnosticsAgreeWithStorage
 	state(remaining.ID, "running", running, 50)
 	state(separate.ID, "queued", pending, 0)
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET budget_json=? WHERE id=?`,
+			`{"maxTokens":30000,"usedTokens":225}`, doneTask.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET budget_json=? WHERE id=?`,
+			`{"maxTokens":30000,"usedTokens":150}`, remaining.ID); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE tasks SET budget_json=? WHERE id=?`,
 			`{"maxTokens":900,"usedTokens":275,"maxSteps":8,"usedSteps":3}`, tracked.ID)
 		return err
@@ -217,8 +225,13 @@ func TestIntegrationI95RuntimeWorkflowTasksAndSessionDiagnosticsAgreeWithStorage
 	if effect := sol30Object(t, i95ChatItems(t, second["toolEffects"], 1)[0]); effect["effectKey"] != "separate-effect" || effect["idempotent"] != false {
 		t.Fatal(effect)
 	}
-	if recovery := sol30Object(t, i95ChatItems(t, second["recoveries"], 1)[0]); recovery["id"] != "recovery-boot" || recovery["refId"] != other {
-		t.Fatal(recovery)
+	if len(i95ChatItems(t, second["recoveries"], 0)) != 0 || second["recoveryStatus"] != "available" {
+		t.Fatalf("empty stored recovery history was turned into a fabricated boot recovery: %v", second)
+	}
+	workflowRuntime := sol30Object(t, fiveHTTP(t, diag, "GET", "/api/workflows/"+workflow.ID+"/runtime", nil, 200)["runtime"])
+	if budget := sol30Object(t, workflowRuntime["budget"]); budget["workflowTokenBudget"] != float64(35000) ||
+		budget["used"] != float64(375) || budget["remaining"] != float64(34625) {
+		t.Fatalf("workflow runtime did not aggregate persisted task usage: %v", budget)
 	}
 }
 
@@ -346,7 +359,7 @@ func TestIntegrationI95ApprovalRemainsPendingDuringPolicyChangeAndWriteFailure(t
 }
 
 func TestIntegrationI95ApprovalExpiryWaitsForPersistentStateAndSurvivesRestart(t *testing.T) {
-	db, m, journal := preparedPlatformMetricsDB(t, 30)
+	db, m, journal := preparedPlatformMetricsDB(t, len((&Module{}).Migrations()))
 	mux := http.NewServeMux()
 	m.Register(mux)
 	const approvals = "/api/approvals"

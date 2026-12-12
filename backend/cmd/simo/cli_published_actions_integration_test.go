@@ -67,6 +67,51 @@ func TestIntegrationCLIPublishedActionsReachTheirDurableBackend(t *testing.T) {
 		}
 		return result.Session.ID
 	}
+	t.Run("repeated operation keys", func(t *testing.T) {
+		site := i95OpenSite(t, i95IsolatedConfig(t))
+		create := func(title string) i95CLIResult {
+			return run(t, site.URL, "session", "create", "--title", title, "--idempotency-key", "cli-retry", "--json")
+		}
+		first, second := create("Recurring report"), create("Recurring report")
+		first.require(t, 0, "session.create")
+		second.require(t, 0, "session.create")
+		if first.stdout != second.stdout {
+			t.Fatalf("different CLI receipts %q / %q", first.stdout, second.stdout)
+		}
+		var count int
+		if err := site.db.QueryRow(t.Context(), "SELECT count(*) FROM sessions WHERE title=?", "Recurring report").Scan(&count); err != nil || count != 1 {
+			t.Fatal(count, err)
+		}
+	})
+	t.Run("typed actions and team namespace", func(t *testing.T) {
+		site := i95OpenSite(t, i95IsolatedConfig(t))
+		body := filepath.Join(t.TempDir(), "team.json")
+		if err := os.WriteFile(body, []byte(`{"name":"Review template","roles":[{"roleKey":"editor","title":"Editor"}]}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		save := run(t, site.URL, "team", "template.upsert", "--body", body, "--json")
+		save.require(t, 0, "Review template")
+		id := i95Decode[struct{ Data struct{ ID string } }](t, []byte(save.stdout)).Data.ID
+		if id == "" {
+			t.Fatal("team template creation returned no ID")
+		}
+		run(t, site.URL, "team", "template.get", id, "--json").require(t, 0, "Editor")
+
+		run(t, site.URL, "config", "set", "--key", "workflowTokenBudget", "--value", "8701", "--json").require(t, 0, "config.set")
+		run(t, site.URL, "config", "set", "--approval-ttl-ms", "2028", "--json").require(t, 0, "config.set")
+		run(t, site.URL, "config", "set", "--workflow-token-budget", "2.9", "--json").require(t, 2, "ACTION_INVALID_ARGS")
+		run(t, site.URL, "config", "set", "--key", "someOtherKey", "--value", "10", "--json").require(t, 2, "INVALID_ACTION_ARGS")
+		settings := run(t, site.URL, "config", "get", "--json")
+		settings.require(t, 0, "8701")
+		settings.require(t, 0, "2028")
+
+		i95HTTP(t, site, "POST", "/api/actions/ui.set_view", map[string]any{
+			"sessionId": "main", "pageId": "view-preview", "mode": "create", "reason": "preview",
+			"schema": map[string]any{"schemaVersion": 1, "title": "Versioned preview", "layout": map[string]any{"kind": "rows"}, "meta": map[string]any{"createdBy": "agent"}, "blocks": []any{map[string]any{"id": "note", "type": "text", "props": map[string]any{"text": "release note"}}}},
+		}, 200)
+		run(t, site.URL, "ui", "view.version", "--page-id", "view-preview", "--version", "1", "--json").require(t, 0, "release note")
+		run(t, site.URL, "ui", "view.version", "--page-id", "view-preview", "--version", "0", "--json").require(t, 2, "ACTION_INVALID_ARGS")
+	})
 	t.Run("schedule", func(t *testing.T) {
 		site := i95OpenSite(t, i95IsolatedConfig(t))
 		owner := newSession(t, site, "Schedule owner")
@@ -226,6 +271,10 @@ func TestIntegrationCLIPublishedActionsReachTheirDurableBackend(t *testing.T) {
 			t.Fatalf("prepare upload size fixture: %v / %v", err, closeErr)
 		}
 		const upload = "file.upload"
+		run(t, upstream.URL, "file", "upload", "--session", owner, "--path", selected, "--idempotency-key", "unsigned", "--json").require(t, 2, "不支持 --idempotency-key")
+		if authorized.Load() != 0 {
+			t.Fatal("unkeyed upload was sent for an unsupported keyed request")
+		}
 		i95HTTP(t, site, http.MethodPost, "/api/actions/"+upload, map[string]string{"path": selected, "sessionId": owner}, http.StatusUnsupportedMediaType)
 		run(t, upstream.URL, "file", "upload", "--session", owner, "--body", bodyOnly, "--json").require(t, 2, "明确指定本地文件")
 		run(t, upstream.URL, "file", "upload", "--session", owner, "--path", selected, "--body", bodyOnly, "--json").require(t, 2, "明确指定本地文件")

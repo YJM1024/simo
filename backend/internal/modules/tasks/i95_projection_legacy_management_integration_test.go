@@ -10,7 +10,7 @@ import (
 	coretask "simo/internal/core/task"
 )
 
-func TestIntegrationI95ProjectionLegacyTeamOmitsUnreadableChildWithoutLosingItsTasks(t *testing.T) {
+func TestIntegrationI95ProjectionLegacyTeamWarnsOnUnreadableChildAndRecovers(t *testing.T) {
 	site := newTaskSite(t, nil)
 	owner := site.child("可见团队")
 	first, err := site.sessions.Create(t.Context(), owner, "已有组员")
@@ -18,6 +18,10 @@ func TestIntegrationI95ProjectionLegacyTeamOmitsUnreadableChildWithoutLosingItsT
 		t.Fatal(err)
 	}
 	second, err := site.sessions.Create(t.Context(), owner, "后来组员")
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := site.sessions.Create(t.Context(), owner, "末尾组员")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,6 +33,7 @@ func TestIntegrationI95ProjectionLegacyTeamOmitsUnreadableChildWithoutLosingItsT
 	foreign := site.launch(first.ID)
 	planSQL(t, site, "UPDATE sessions SET owner_agent_id='' WHERE id=?", first.ID)
 	planSQL(t, site, "UPDATE sessions SET created_at=? WHERE id=?", first.CreatedAt+10, second.ID)
+	planSQL(t, site, "UPDATE sessions SET created_at=? WHERE id=?", first.CreatedAt+20, third.ID)
 	teamURL := "/api/team?sessionId=" + owner
 	listURL := "/api/sessions/" + owner + "/tasks"
 	legacyURL := "/api/tasks/" + local.ID + "?sessionId=" + owner
@@ -75,15 +80,38 @@ func TestIntegrationI95ProjectionLegacyTeamOmitsUnreadableChildWithoutLosingItsT
 			t.Fatalf("legacy child without an owner did not get the default agent: %+v", byID[first.ID])
 		}
 	}
-	// The view changes only how one stored child row is read. Other persisted
-	// sessions, their tasks, and the permission checks keep using the real store.
+	// A malformed child row retains the verified task and readable child while
+	// marking the response as partial. Task list/detail routes remain separate.
 	planSQL(t, site, "ALTER TABLE sessions RENAME TO retained_team_sessions")
 	planSQL(t, site, `CREATE VIEW sessions AS SELECT
 		CASE WHEN id='`+second.ID+`' THEN NULL ELSE id END AS id, retained_team_sessions.* FROM retained_team_sessions`)
-	verify([]string{first.ID})
+	for _, route := range []string{listURL, "/api/tasks"} {
+		page := site.request("GET", route, nil, 200)
+		var owned *coretask.Task
+		for _, task := range page.Tasks {
+			if task.ID == local.ID {
+				owned = &task
+			}
+		}
+		if owned == nil || owned.Title != local.Title {
+			t.Fatalf("unreadable team row changed the independently readable task list %s: %+v", route, page)
+		}
+	}
+	partial := convStoreRequest[struct {
+		OK       bool
+		Partial  bool
+		Warnings []struct{ Code, Message string }
+		Total    int
+		Members  []member
+	}](t, site, "GET", teamURL, nil, 200)
+	if !partial.OK || !partial.Partial || len(partial.Warnings) != 1 || partial.Warnings[0].Code != "child_projection_incomplete" ||
+		partial.Warnings[0].Message != "部分子会话成员暂不可读取，请刷新重试" || partial.Total != 3 || len(partial.Members) != 3 ||
+		partial.Members[0].TaskID != local.ID || partial.Members[1].SessionID != first.ID || partial.Members[2].SessionID != third.ID {
+		t.Fatalf("team endpoint did not preserve known members with an explicit partial warning: %+v", partial)
+	}
 	planSQL(t, site, "DROP VIEW sessions")
 	planSQL(t, site, "ALTER TABLE retained_team_sessions RENAME TO sessions")
-	verify([]string{first.ID, second.ID})
+	verify([]string{first.ID, second.ID, third.ID})
 }
 
 func TestIntegrationI95ProjectionLegacyManagementErrorsKeepRealWorkflowAndMemberState(t *testing.T) {

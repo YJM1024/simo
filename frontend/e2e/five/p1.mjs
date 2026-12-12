@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { clickEpochMs, installDeadlineSampler } from './deadline-sample.mjs'
 
 export async function run({ page, baseURL, check, snapshot }) {
   const stamp = Date.now().toString(36)
@@ -68,6 +69,42 @@ export async function run({ page, baseURL, check, snapshot }) {
       ?.dataset.messageId || false,{before,session:sent.session},{timeout:readinessMs})
     return {...sent,replyId:await reply.jsonValue()}
   }
+  async function fillSearchAndSample(search, query, expectedId) {
+    await page.evaluate(installDeadlineSampler)
+    await search.evaluate(node => {
+      const view = node.ownerDocument.defaultView
+      view.__p1LastTrustedSearchInput = null
+      node.addEventListener('input', event => {
+        if (event.isTrusted) view.__p1LastTrustedSearchInput = view.performance.timeOrigin + event.timeStamp
+      }, { once: true, capture: true })
+    })
+    const requestURLs=[]
+    const recordRequest=request=>requestURLs.push(new URL(request.url()))
+    page.on('request',recordRequest)
+    const responsePromise=page.waitForResponse(response=>{
+      const url=new URL(response.url())
+      return url.pathname==='/api/sessions' && url.searchParams.get('q')===query
+    },{timeout:readinessMs})
+    try {
+      await search.fill(query)
+      const trigger=await page.evaluate(()=>window.__p1LastTrustedSearchInput)
+      assert(Number.isFinite(trigger),'title search must start from a trusted input event')
+      const deadlinePromise=page.evaluate(({trigger,query,expectedId})=>window.simoDeadlineSample(
+        trigger-performance.timeOrigin,300,()=>({
+          query:document.querySelector('input[aria-label="搜索会话"]')?.value ?? '',
+          ids:[...document.querySelectorAll('.session-row')].map(item=>item.dataset.sessionId).filter(Boolean).sort(),
+        }),state=>state.query===query && state.ids.length===1 && state.ids[0]===expectedId
+      ),{trigger,query,expectedId})
+      const response=await responsePromise
+      const body=await response.json()
+      const deadline=await deadlinePromise
+      assert.equal(response.status(),200)
+      assert.deepEqual(body.sessions.map(item=>item.id),[expectedId])
+      assert.deepEqual(requestURLs.filter(url=>url.pathname==='/api/sessions' && url.searchParams.get('q')===query).length,1)
+      assert.equal(requestURLs.filter(url=>url.pathname==='/api/messages/search').length,0)
+      return {body,deadline}
+    } finally { page.off('request',recordRequest) }
+  }
   async function parentAndStatus(id) {
     await pick(id)
     await inspector.locator('[data-tab="overview"]').click({ trial:true })
@@ -130,24 +167,13 @@ export async function run({ page, baseURL, check, snapshot }) {
   })
 
   await test('003-01','标题唯一命中，候选行与网站返回值逐项相同，未搜索消息正文','full',async () => {
-    const paths=[]
-    const observe=req=>paths.push(new URL(req.url()))
-    page.on('request',observe)
     const search=page.getByRole('textbox',{name:'搜索会话'})
-    try {
-      const result=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/sessions' && new URL(r.url()).searchParams.get('q')===title)
-      await search.fill(title)
-      const body=await (await result).json()
-      await page.waitForFunction(id=>{
-        const rows=[...document.querySelectorAll('.session-row')]
-        return rows.length===1 && rows[0].dataset.sessionId===id
-      },subject)
-      assert.deepEqual(await page.locator('.session-row').evaluateAll(rows=>rows.map(r=>r.dataset.sessionId).sort()),body.sessions.map(s=>s.id).sort())
-      assert.equal(paths.filter(url=>url.pathname==='/api/sessions' && url.searchParams.get('q')===title).length,1)
-      assert.equal(paths.filter(url=>url.pathname==='/api/messages/search').length,0)
-      await snapshot('标题搜索')
-      return {title,visible:body.sessions.map(s=>s.id)}
-    } finally {page.off('request',observe); await search.fill(''); await row('main').waitFor()}
+    const {body,deadline}=await fillSearchAndSample(search,title,subject)
+    assert.deepEqual(await page.locator('.session-row').evaluateAll(rows=>rows.map(r=>r.dataset.sessionId).sort()),body.sessions.map(s=>s.id).sort())
+    await snapshot('标题搜索在300毫秒截止时命中唯一会话')
+    await search.fill('')
+    await row('main').waitFor()
+    return {title,visible:body.sessions.map(s=>s.id),deadline}
   })
 
   await test('001-04','置顶和取消置顶均作用于原层级的同一个工作会话','partial',async () => {
@@ -167,24 +193,21 @@ export async function run({ page, baseURL, check, snapshot }) {
     if (await show.getAttribute('aria-pressed')!=='true') await show.click()
     await menu(subject); await lookup(subject).getByRole('button',{name:'归档',exact:true}).click()
     await page.locator('.session-row[data-session-id="'+subject+'"][data-archived="1"]').waitFor()
-    const paths=[]
-    const observe=req=>paths.push(new URL(req.url()))
-    page.on('request',observe)
+    let visible=[],deadline
     try {
-      const first=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/sessions' && new URL(r.url()).searchParams.get('q')===title)
-      await search.fill(title)
-      const result=await (await first).json()
-      await page.waitForFunction(id=>document.querySelectorAll('.session-row').length===1 && document.querySelector('.session-row')?.dataset.sessionId===id,subject)
-      const visible=await page.locator('.session-row').evaluateAll(rows=>rows.map(r=>r.dataset.sessionId).sort())
-      assert.deepEqual(visible,result.sessions.map(row=>row.id).sort())
-      assert.equal(paths.filter(url=>url.pathname==='/api/sessions' && url.searchParams.get('q')===title).length,1)
-      assert.equal(paths.filter(url=>url.pathname==='/api/messages/search').length,0)
-      await snapshot('归档会话按标题检索')
+      const result=await fillSearchAndSample(search,title,subject)
+      visible=await page.locator('.session-row').evaluateAll(rows=>rows.map(r=>r.dataset.sessionId).sort())
+      assert.deepEqual(visible,result.body.sessions.map(row=>row.id).sort())
+      deadline=result.deadline
+      await snapshot('归档会话在300毫秒截止时按标题检索')
     } finally {
-      page.off('request',observe); await search.fill(''); await row('main').waitFor()
+      await search.fill(''); await row('main').waitFor()
       await menu(subject); await lookup(subject).getByRole('button',{name:'恢复',exact:true}).click()
       await pick(subject)
     }
+    await search.fill(title)
+    await page.locator('.session-row[data-session-id="'+subject+'"]').waitFor()
+    return {subject,archived:true,visible,deadline}
   })
 
   await test('007-02','子会话完整加载空主会话时保留本地消息，不显示错误','partial',async () => {

@@ -73,13 +73,20 @@ func (m *Module) ChildSessionIDs(ctx context.Context, sessionID string) []string
 // 响应带 count，与 projection.childSessionCount 同源（都数 sessions.parent_id），
 // 前端「含 N 个子会话」的 N 与展开后的条数因此不会不一致。
 func (m *Module) handleChildren(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("id")
-	children, err := m.Children(r.Context(), sessionID)
+	result, err := m.ChildrenForAction(r.Context(), r.PathValue("id"))
 	if err != nil {
 		m.writeSessionError(w, err)
 		return
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+	httpserver.WriteJSON(w, http.StatusOK, result)
+}
+
+func (m *Module) ChildrenForAction(ctx context.Context, sessionID string) (map[string]any, error) {
+	children, err := m.Children(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
 		"ok": true, "sessionId": sessionID, "children": children, "count": len(children),
-	})
+	}, nil
 }

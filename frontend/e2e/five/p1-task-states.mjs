@@ -4,6 +4,7 @@ import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import {clickEpochMs, installDeadlineSampler, responseEpochMs} from './deadline-sample.mjs'
 
 // Intermediate executor states are deterministic SQLite fixtures. Each session
 // is created first by the running application's session API. No test injects DOM,
@@ -116,6 +117,7 @@ async function install(baseURL) {
 }
 
 export async function run({page,baseURL,check,snapshot}) {
+  await page.addInitScript(installDeadlineSampler)
   const f=await install(baseURL)
   await page.reload()
   const pane=page.getByRole('complementary',{name:'会话右栏'})
@@ -133,15 +135,23 @@ export async function run({page,baseURL,check,snapshot}) {
   async function showTask(taskId) {
     await select('详情')
     if(await pane.getAttribute('data-tab')!=='tasks' || await pane.getAttribute('data-collapsed')==='true') await tasksTab.click()
-    await pane.locator('button.task-card[data-task-id="'+taskId+'"]').click()
-    await detail.locator('h2').waitFor()
-    assert.equal(await detail.getAttribute('data-task-id'),taskId)
+    return clickEpochMs(pane.locator('button.task-card[data-task-id="'+taskId+'"]'))
   }
   await check({id:'AC-CONV-009-05',scope:'full',method,title:'按序显示八步，第六步默认展开八条轨迹，第五步可回看，第七步没有操作',run:async()=>{
-    await showTask(f.plan)
+    const opened=await showTask(f.plan)
+    const openSample=await page.evaluate(({epoch,task,titles})=>window.simoDeadlineSample(epoch-performance.timeOrigin,1000,()=>{
+      const dialog=document.querySelector('[aria-label="任务详情"][data-task-id="'+CSS.escape(task)+'"]')
+      const steps=[...(dialog?.querySelectorAll('li.task-step')??[])]
+      const sixth=steps[5]
+      return {titles:steps.map(node=>node.querySelector('.task-step-title')?.textContent),
+        expanded:sixth?.querySelector('button')?.getAttribute('aria-expanded'),
+        traces:sixth?.querySelectorAll('.task-trace').length??0}
+    },state=>JSON.stringify(state.titles)===JSON.stringify(titles)&&state.expanded==='true'&&state.traces===8),
+    {epoch:opened,task:f.plan,titles:f.steps.map(step=>step.title)})
+    await detail.locator('h2').waitFor()
+    assert.equal(await detail.getAttribute('data-task-id'),f.plan)
     const steps=detail.locator('li.task-step')
     await steps.nth(7).waitFor()
-    await delay(1000)
     assert.deepEqual(await steps.locator('.task-step-title').allTextContents(),f.steps.map(s=>s.title))
     assert.deepEqual(await steps.evaluateAll(nodes=>nodes.map(n=>n.dataset.status)),f.steps.map(s=>s.status))
     const fifth=steps.nth(4),sixth=steps.nth(5),seventh=steps.nth(6)
@@ -151,27 +161,46 @@ export async function run({page,baseURL,check,snapshot}) {
     await snapshot('第六步默认展开八条操作轨迹')
     const toggle=fifth.locator('button.task-step-head')
     assert.equal(await toggle.getAttribute('aria-expanded'),'false')
-    await toggle.click()
-    await delay(500)
+    const fifthClick=await clickEpochMs(toggle)
+    const fifthSample=await page.evaluate(epoch=>window.simoDeadlineSample(epoch-performance.timeOrigin,500,()=>{
+      const fifth=document.querySelectorAll('[aria-label="任务详情"] li.task-step')[4]
+      return {expanded:fifth?.querySelector('button')?.getAttribute('aria-expanded'),
+        tracks:[...(fifth?.querySelectorAll('.task-trace')??[])].map(node=>node.textContent)}
+    },state=>state.expanded==='true'&&state.tracks.length===1&&state.tracks[0].includes('核对记录 5')),fifthClick)
     assert.equal(await toggle.getAttribute('aria-expanded'),'true')
     assert.equal(await fifth.locator('.task-trace').count(),1)
     assert.match(await fifth.locator('.task-trace').innerText(),/核对记录 5/)
     const expanded=()=>steps.locator('.task-step-head[aria-expanded="true"]').evaluateAll(nodes=>nodes.map(n=>n.parentElement.dataset.stepId))
     const before=await expanded()
     assert.equal(await seventh.locator('button,[role="button"],[tabindex]').count(),0)
-    await seventh.locator('.task-step-title').click()
-    await delay(500)
+    const seventhClick=await clickEpochMs(seventh.locator('.task-step-title'))
+    const seventhSample=await page.evaluate(({epoch,before})=>window.simoDeadlineSample(epoch-performance.timeOrigin,500,()=>{
+      const dialog=document.querySelector('[aria-label="任务详情"]')
+      const seventh=dialog?.querySelectorAll('li.task-step')[6]
+      return {interactive:seventh?.querySelectorAll('button,[role="button"],[tabindex]').length,
+        expanded:[...(dialog?.querySelectorAll('.task-step-head[aria-expanded="true"]')??[])].map(node=>node.parentElement.dataset.stepId)}
+    },state=>state.interactive===0&&JSON.stringify(state.expanded)===JSON.stringify(before)),{epoch:seventhClick,before})
     assert.deepEqual(await expanded(),before)
     await snapshot('第五步可回看第七步无入口')
     await detail.getByRole('button',{name:'关闭任务详情'}).click()
-    return {fixture:f.fixture,task:f.plan,stepCount:8,defaultTraces:8,archivedTraces:1,expanded:before}
+    return {fixture:f.fixture,task:f.plan,stepCount:8,defaultTraces:8,archivedTraces:1,expanded:before,
+      deadlineSamples:{open:openSample,fifth:fifthSample,seventh:seventhSample}}
   }})
   await check({id:'AC-CONV-009-06',scope:'full',method,title:'边做边想详情展示十四条按时间排序的只读轨迹，无步骤和分组',run:async()=>{
     if(await detail.isVisible()) await detail.getByRole('button',{name:'关闭任务详情'}).click()
-    await showTask(f.explore)
+    const opened=await showTask(f.explore)
+    const openSample=await page.evaluate(({epoch,task,at})=>window.simoDeadlineSample(epoch-performance.timeOrigin,1000,()=>{
+      const dialog=document.querySelector('[aria-label="任务详情"][data-task-id="'+CSS.escape(task)+'"]')
+      const tracks=[...(dialog?.querySelectorAll('.task-timeline > li.task-trace')??[])]
+      return {steps:dialog?.querySelectorAll('.task-steps,.task-step').length,groups:dialog?.querySelectorAll('.task-timeline').length,
+        controls:tracks.reduce((total,track)=>total+track.querySelectorAll('button,[aria-expanded],details,ol,ul').length,0),
+        times:tracks.map(node=>Date.parse(node.querySelector('time')?.dateTime))}
+    },state=>state.steps===0&&state.groups===1&&state.controls===0&&state.times.length===14&&
+      state.times.every((value,index)=>value===at+(index+1)*1000)),{epoch:opened,task:f.explore,at:f.now})
+    await detail.locator('h2').waitFor()
+    assert.equal(await detail.getAttribute('data-task-id'),f.explore)
     const rows=detail.locator('.task-timeline > li.task-trace')
     await rows.nth(13).waitFor()
-    await delay(1000)
     assert.equal(await detail.locator('.task-timeline').count(),1)
     assert.equal(await detail.locator('.task-steps,.task-step').count(),0)
     assert.equal(await rows.count(),14)
@@ -188,21 +217,31 @@ export async function run({page,baseURL,check,snapshot}) {
     await rows.last().scrollIntoViewIfNeeded()
     await snapshot('十四条无分组轨迹终点')
     await detail.getByRole('button',{name:'关闭任务详情'}).click()
-    return {task:f.explore,timeline}
+    return {task:f.explore,timeline,deadlineSample:openSample}
   }})
   await check({id:'AC-CONV-009-09',scope:'full',method,title:'当前会话分别有零、二、十和十一个进行中任务，任务角标不显示两位数',run:async()=>{
     if(await detail.isVisible()) await detail.getByRole('button',{name:'关闭任务详情'}).click()
     const observed=[]
     for(const [label,count,expected] of [['空角标',0,null],['详情',2,'2'],['十个',10,'9+'],['十一个',11,'9+']]) {
+      const session=f.sessions[label].id
+      const readProjection=page.waitForResponse(response=>response.request().method()==='GET'&&
+        new URL(response.url()).pathname==='/api/sessions/'+session+'/spec-projection'&&(response.ok()||response.status()===304))
       await select(label)
-      await delay(5000)
+      const response=await readProjection
+      const epoch=await responseEpochMs(page,response)
+      const dataSample=await page.evaluate(({epoch,session,expected})=>window.simoDeadlineSample(epoch-performance.timeOrigin,5000,()=>{
+        const tab=document.querySelector('aside[data-session="'+CSS.escape(session)+'"] button[data-tab="tasks"]')
+        const badges=[...(tab?.querySelectorAll('.insp-badge')??[])]
+        return {selected:Boolean(tab),badges:badges.map(node=>node.textContent),twoDigit:badges.filter(node=>/^\d{2,}$/.test(node.textContent)).length}
+      },state=>state.selected&&state.twoDigit===0&&(expected===null?state.badges.length===0:
+        state.badges.length===1&&state.badges[0]===expected)),{epoch,session,expected})
       const badge=tasksTab.locator('.insp-badge')
       const text=await badge.count()?await badge.innerText():null
       assert.equal(text,expected)
       assert.equal(await badge.count(),expected===null?0:1)
       assert(!/^\d{2,}$/.test(text || ''))
       await snapshot('进行中'+count+'个任务的角标')
-      observed.push({session:f.sessions[label].id,running:count,badge:text})
+      observed.push({session,running:count,badge:text,dataSample})
     }
     return observed
   }})
@@ -351,11 +390,21 @@ export async function run({page,baseURL,check,snapshot}) {
       return hit===1?route.fulfill({status:500,json:{error:'隔离测试：首次补取返回 500'}}):route.continue()
     }
     await page.route(matches,injected)
+    const sampleGroup=(epoch,groupName,count,shown,alerts,initialTitles=null)=>page.evaluate(
+      ({epoch,groupName,count,shown,alerts,initialTitles})=>window.simoDeadlineSample(epoch-performance.timeOrigin,1000,()=>{
+        const group=[...document.querySelectorAll('.exec-group')].find(node=>node.querySelector('.exec-name')?.textContent===groupName)
+        return {count:group?.querySelector('.exec-count')?.textContent,
+          titles:[...(group?.querySelectorAll('.task-row .exec-title')??[])].map(node=>node.textContent),
+          alerts:group?.querySelectorAll('[role="alert"]').length}
+      },state=>state.count===count&&state.titles.length===shown&&state.alerts===alerts&&
+        (!initialTitles||JSON.stringify(state.titles)===JSON.stringify(initialTitles))),{epoch,groupName,count,shown,alerts,initialTitles})
     let sixMs
+    let failedSample,sixSample
     try {
       const failed=page.waitForResponse(response=>matches(new URL(response.url())) && response.status()===500)
-      await six.locator('.exec-head').click()
-      await failed
+      const epoch=await clickEpochMs(six.locator('.exec-head'))
+      const [observedFailure]=await Promise.all([sampleGroup(epoch,'已完成','3/6',3,1,saved),failed])
+      failedSample=observedFailure
       await six.getByRole('alert').waitFor()
       assert.equal(await six.getByRole('alert').count(),1)
       assert.deepEqual(await titles(six),saved)
@@ -379,19 +428,25 @@ export async function run({page,baseURL,check,snapshot}) {
       } catch(cause) { cause.observed={session,storedInitial:saved,chronology}; throw cause }
       const retried=page.waitForResponse(response=>matches(new URL(response.url())) && response.status()===200)
       const sixStart=Date.now()
-      await six.getByRole('button',{name:'重试'}).click()
-      await retried
-      await six.locator('.exec-count').getByText('6/6',{exact:true}).waitFor({timeout:1000})
-      sixMs=Date.now()-sixStart
+      const retryEpoch=await clickEpochMs(six.getByRole('button',{name:'重试'}))
+      const [observedRetry,elapsed]=await Promise.all([sampleGroup(retryEpoch,'已完成','6/6',6,0),(async()=>{
+        await retried
+        await six.locator('.exec-count').getByText('6/6',{exact:true}).waitFor({timeout:1000})
+        return Date.now()-sixStart
+      })()])
+      sixSample=observedRetry
+      sixMs=elapsed
       assert(sixMs<=1000)
     } finally {
       await page.unroute(matches,injected)
       await page.evaluate(()=>window.simoRestoreProjectionSocket())
     }
     const fourStart=Date.now()
-    await four.locator('.exec-head').click()
-    await four.locator('.exec-count').getByText('4/4',{exact:true}).waitFor({timeout:1000})
-    const fourMs=Date.now()-fourStart
+    const fourEpoch=await clickEpochMs(four.locator('.exec-head'))
+    const [fourSample,fourMs]=await Promise.all([sampleGroup(fourEpoch,'进行中','4/4',4,0),(async()=>{
+      await four.locator('.exec-count').getByText('4/4',{exact:true}).waitFor({timeout:1000})
+      return Date.now()-fourStart
+    })()])
     assert(fourMs<=1000)
     assert.equal((await titles(six)).length,6)
     assert.equal((await titles(four)).length,4)
@@ -399,19 +454,30 @@ export async function run({page,baseURL,check,snapshot}) {
     assert.equal(hit,2)
     await snapshot('重试后六条可读、另一组展开为四条')
     await pane.getByRole('button',{name:'返回任务列表'}).click()
-    return {session,sixMs,fourMs,requests:hit,failedResponse:500,restoredCounts:[6,4],chronology}
+    return {session,sixMs,fourMs,requests:hit,failedResponse:500,restoredCounts:[6,4],chronology,
+      deadlineSamples:{failed:failedSample,retried:sixSample,other:fourSample}}
   }})
   async function openGraph(label,n) {
     await select(label)
-    await page.getByRole('button',{name:'任务图',exact:true}).click()
+    const opened=await clickEpochMs(page.getByRole('button',{name:'任务图',exact:true}))
+    const sample=await page.evaluate(({epoch,n,failed,downstream})=>window.simoDeadlineSample(epoch-performance.timeOrigin,1000,()=>{
+      const dialog=document.querySelector('[role="dialog"][aria-label="任务图"]')
+      const nodes=[...(dialog?.querySelectorAll('.task-graph-node')??[])]
+      const edges=[...(dialog?.querySelectorAll('path.task-graph-edge[data-style="dashed"]')??[])]
+      return {nodes:nodes.map(node=>({id:node.dataset.taskId,status:node.dataset.status})),
+        dashed:edges.map(node=>({from:node.dataset.from,to:node.dataset.to}))}
+    },state=>state.nodes.length===n&&(n!==8||(
+      JSON.stringify(state.nodes.map(node=>node.status).sort())===JSON.stringify(['done','done','done','done','failed','pending','pending','running'])&&
+      state.nodes.some(node=>node.id===downstream&&node.status==='pending')&&state.dashed.length===1&&
+      state.dashed[0].from===failed&&state.dashed[0].to===downstream))),{epoch:opened,n,failed:f.graph[6],downstream:f.graph[7]})
     await graph.locator('.task-graph-node').nth(n-1).waitFor()
-    await delay(1000)
     assert.equal(await graph.locator('.task-graph-node').count(),n)
+    return sample
   }
   const nodes=graph.locator('.task-graph-node')
   let smallGraph
   await check({id:'AC-CONV-009-13',scope:'partial',method,title:'八节点包含四种状态，失败节点连接未开始节点的虚线可定位到下游任务',run:async()=>{
-    await openGraph('八节点',8)
+    const deadlineSample=await openGraph('八节点',8)
     const states=await nodes.evaluateAll(ns=>ns.map(n=>n.dataset.status))
     assert.deepEqual([...states].sort(),['done','done','done','done','failed','pending','pending','running'])
     const edge=graph.locator('path.task-graph-edge[data-style="dashed"]')
@@ -426,7 +492,7 @@ export async function run({page,baseURL,check,snapshot}) {
     await detail.locator('h2').waitFor()
     assert.equal(await detail.getAttribute('data-task-id'),f.graph[7])
     await detail.getByRole('button',{name:'关闭任务详情'}).click()
-    smallGraph={states,failed:f.graph[6],downstream:f.graph[7]}
+    smallGraph={states,failed:f.graph[6],downstream:f.graph[7],deadlineSample}
     return smallGraph
   }})
   await check({id:'AC-CONV-009-13',scope:'full',method,title:'八节点依赖正常，二十一节点图首层4+1可见、轴向滚动、无重叠且能返回',run:async()=>{

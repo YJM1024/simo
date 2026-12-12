@@ -32,7 +32,7 @@ func expectCardWorkflowApprovalClaim(t *testing.T, f loopFixture, tool, hash str
 	t.Helper()
 	sol30CardRow(t, f, "owner", "active", fiveCardSchema("workflow.start"))
 	sol30LookupUnclaimedCardAction(f, "inspect", hash)
-	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", tool, "args:"+cardApprovalTestArgs, "args:"+cardApprovalTestArgs).
+	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", tool, "args:"+cardApprovalTestArgs, "args:"+cardApprovalTestArgs, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnError(sql.ErrNoRows)
 	sol30ClaimCardAction(f, "inspect", hash)
 }

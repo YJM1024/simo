@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { installDeadlineSampler } from './deadline-sample.mjs'
 
 export async function run({ page, baseURL, check, snapshot }) {
   await check({ id: 'AC-CONV-009-04', scope: 'full', title: '任务工具在工作区读取成功一次，越权路径被403拒绝并留下两类轨迹', run: async () => {
@@ -42,10 +43,62 @@ export async function run({ page, baseURL, check, snapshot }) {
     const archive = new DatabaseSync(path.join(process.env.SIMO_HOME, 'simo.db'), { readOnly: true })
     let stored
     try {
-      stored = archive.prepare('SELECT category,tool,text FROM task_traces WHERE task_id=? ORDER BY seq').all(taskId)
+      stored = archive.prepare('SELECT id,step_id,seq,category,tool,text,at FROM task_traces WHERE task_id=? ORDER BY seq').all(taskId)
     } finally { archive.close() }
     assert.equal(stored.filter(trace => trace.category === 'action' && trace.tool === 'read').length, 1)
     assert.equal(stored.filter(trace => trace.category === 'observe' && trace.tool === 'read' && trace.text.startsWith('403 permission_denied:')).length, 1)
+
+    // Re-read at the five-second boundary measured from the actual first tool
+    // invocation, so a late duplicate cannot be hidden by the earlier result.
+    const persistedSuccess = stored.find(trace => trace.category === 'action' && trace.tool === 'read')
+    const persistedDenial = stored.find(trace => trace.category === 'observe' && trace.tool === 'read' && trace.text.startsWith('403 permission_denied:'))
+    assert(persistedSuccess && persistedDenial)
+    await page.evaluate(installDeadlineSampler)
+    const boundaryEndpoint='/api/tasks/'+encodeURIComponent(taskId)+'?sessionId='+encodeURIComponent(sessionId)
+    const deadlineSample = await page.evaluate(({ triggerEpochMs, taskId, endpoint }) => {
+      window.__p1BoundaryRequest=null
+      return window.simoDeadlineSample(
+        triggerEpochMs - performance.timeOrigin,
+        5000,
+        () => {
+          const nowEpoch=performance.timeOrigin+performance.now()
+          if(nowEpoch>=triggerEpochMs+5000&&!window.__p1BoundaryRequest){
+            window.__p1BoundaryRequestStartedAt=nowEpoch
+            window.__p1BoundaryRequest=fetch(endpoint,{cache:'no-store'}).then(async response=>({status:response.status,body:await response.json()}))
+          }
+          const card = [...document.querySelectorAll('.msg-task-card[data-task-id]')]
+            .find(node => node.getAttribute('data-task-id') === taskId)
+          return { taskId: card?.getAttribute('data-task-id') ?? '', status: card?.getAttribute('data-status') ?? '', requestStartedAt:window.__p1BoundaryRequestStartedAt??null }
+        },
+        state => state.taskId === taskId && state.status === 'done'
+      )
+    }, { triggerEpochMs: Number(persistedSuccess.at), taskId, endpoint:boundaryEndpoint })
+    const boundaryReadAt = deadlineSample.sampledEpochMs
+    assert.equal(deadlineSample.state.taskId, taskId)
+    assert.equal(deadlineSample.state.status, 'done')
+    assert(deadlineSample.state.requestStartedAt>=Number(persistedSuccess.at)+5000)
+
+    const boundaryArchive = new DatabaseSync(path.join(process.env.SIMO_HOME, 'simo.db'), { readOnly: true })
+    let boundaryStored
+    try {
+      boundaryStored = boundaryArchive.prepare('SELECT id,step_id,seq,category,tool,text,at FROM task_traces WHERE task_id=? ORDER BY seq').all(taskId)
+    } finally { boundaryArchive.close() }
+    assert.equal(boundaryStored.length, stored.length, 'the durable trace count must remain stable at the five-second sample')
+    assert.deepEqual(boundaryStored.map(trace => trace.id), stored.map(trace => trace.id))
+
+    const boundaryWire=await page.evaluate(()=>window.__p1BoundaryRequest)
+    assert.equal(boundaryWire.status,200)
+    const boundaryData=boundaryWire.body
+    assert.equal(boundaryData.task.id, taskId)
+    assert.equal(boundaryData.task.status, 'done')
+    const boundarySuccess = boundaryData.traces.filter(trace => trace.category === 'action' && trace.tool === 'read')
+    const boundaryDenial = boundaryData.traces.filter(trace => trace.category === 'observe' && trace.tool === 'read' && trace.text.startsWith('403 permission_denied:'))
+    assert.equal(boundarySuccess.length, 1, 'the five-second sample must still contain exactly one allowed read')
+    assert.equal(boundaryDenial.length, 1, 'the five-second sample must still contain exactly one 403 refusal')
+    assert.equal(boundarySuccess[0].id, persistedSuccess.id)
+    assert.equal(boundaryDenial[0].id, persistedDenial.id)
+    assert.equal(boundarySuccess[0].stepId, persistedSuccess.step_id)
+    assert.equal(boundaryDenial[0].stepId, persistedDenial.step_id)
 
     await page.locator('aside.inspector button[data-tab="tasks"]').click()
     const row = page.locator('button.task-card[data-task-id="' + taskId + '"]')
@@ -60,6 +113,10 @@ export async function run({ page, baseURL, check, snapshot }) {
     assert.equal(await visibleTraces.filter({ hasText: '403 permission_denied:' }).count(), 1)
     await snapshot('任务详情显示成功读取与403权限边界')
     return { sessionId, taskId, status: detailData.task.status, elapsedMs: sampledAt - confirmedAt,
-      successfulRead: successful[0], deniedRead: denied[0], persistedTraceCount: stored.length }
+      successfulRead: successful[0], deniedRead: denied[0], persistedTraceCount: stored.length,
+      invocationAt: persistedSuccess.at, boundarySampleAt: boundaryReadAt,
+      boundaryOffsetMs: deadlineSample.lagMs, boundaryValidAfterMs: deadlineSample.validAfterMs,
+      boundaryRequestStartedAt:deadlineSample.state.requestStartedAt,
+      boundaryTraceCount: boundaryStored.length }
   }})
 }

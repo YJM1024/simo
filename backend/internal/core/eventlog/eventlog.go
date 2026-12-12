@@ -70,6 +70,7 @@ const (
 	TypeCapabilityRefresh     = "capability.refresh"
 
 	// M26 视图（广播到 WS）。
+	TypeUIStateChanged    = "ui.state.changed"
 	TypeViewUpdated       = "view.updated"
 	TypeViewRender        = "view.render"
 	TypeViewBindingFailed = "view.binding.failed"
@@ -154,6 +155,7 @@ var persistedTypes = map[string]struct{}{
 	TypeCapabilityChanged:     {},
 	TypeCapabilityRefresh:     {},
 
+	TypeUIStateChanged:     {},
 	TypeViewUpdated:        {},
 	TypeViewRender:         {},
 	TypeViewBindingFailed:  {},

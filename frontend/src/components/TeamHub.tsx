@@ -38,6 +38,14 @@ type BoardItem = {
   stateReason?: string;
   attempt?: number;
 };
+type BoardWarning = {
+  code: string;
+  message: string;
+};
+type BoardProjection = {
+  members: BoardItem[];
+  warnings: BoardWarning[];
+};
 type Trigger = {
   id: string;
   fromMemberId: string;
@@ -57,7 +65,7 @@ type TeamMessage = {
   status: string;
   createdAt: number;
 };
-async function readTeamBoard(sessionId: string, team: Team | null, members: Member[]): Promise<BoardItem[]> {
+async function readTeamBoard(sessionId: string, team: Team | null, members: Member[]): Promise<BoardProjection> {
   const sessions = team
     ? [...new Set(members.filter(member => member.status === 'active').map(member => member.sessionId))]
     : [sessionId];
@@ -65,8 +73,12 @@ async function readTeamBoard(sessionId: string, team: Team | null, members: Memb
     sessions.push(team?.leadSessionId ?? sessionId);
   const results = await Promise.all(sessions.map(id => request<{
     members?: BoardItem[];
+    warnings?: BoardWarning[];
   }>(`/api/team?sessionId=${encodeURIComponent(id)}`)));
-  return results.flatMap(result => result.members ?? []);
+  return {
+    members: results.flatMap(result => result.members ?? []),
+    warnings: results.flatMap(result => result.warnings ?? []),
+  };
 }
 /** Live team and agent projection. All displayed state comes from the persisted API. */
 export function TeamHub({ sessionId }: {
@@ -77,6 +89,7 @@ export function TeamHub({ sessionId }: {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [snapshot, setSnapshot] = useState<Snapshot>({ team: null, members: [] });
   const [board, setBoard] = useState<BoardItem[]>([]);
+  const [boardWarnings, setBoardWarnings] = useState<BoardWarning[]>([]);
   const [templateId, setTemplateId] = useState('');
   const [triggers, setTriggers] = useState<Trigger[]>([]);
   const [messages, setMessages] = useState<TeamMessage[]>([]);
@@ -119,7 +132,8 @@ export function TeamHub({ sessionId }: {
       setSnapshot(nextSnapshot);
       const nextBoard = await readTeamBoard(sessionId, nextSnapshot.team, nextSnapshot.members);
       if (!isCurrentLoad()) return;
-      setBoard(nextBoard);
+      setBoard(nextBoard.members);
+      setBoardWarnings(nextBoard.warnings);
       if (projection.team?.id) {
         const teamPath = `/api/teams/${encodeURIComponent(projection.team.id)}`;
         const [triggerData, messageData] = await Promise.all([
@@ -149,6 +163,7 @@ export function TeamHub({ sessionId }: {
   useEffect(() => {
     setSnapshot({ team: null, members: [] });
     setBoard([]);
+    setBoardWarnings([]);
     setTriggers([]);
     setMessages([]);
     setError('');
@@ -349,7 +364,11 @@ export function TeamHub({ sessionId }: {
     const timer = window.setInterval(() => {
       const requestId = ++requestSequence;
       void readTeamBoard(sessionId, snapshot.team, snapshot.members).then(nextBoard => {
-        if (active && requestId === requestSequence && isCurrentSession()) setBoard(nextBoard);
+        if (active && requestId === requestSequence && isCurrentSession()) {
+          setBoard(nextBoard.members);
+          setBoardWarnings(nextBoard.warnings);
+          if (nextBoard.warnings.length === 0) setError('');
+        }
       }).catch(cause => {
         if (active && requestId === requestSequence && isCurrentSession()) setError(cause instanceof Error ? cause.message : text('读取任务进度失败', 'Could not load task progress.'));
       });
@@ -359,6 +378,10 @@ export function TeamHub({ sessionId }: {
   return <section className="page-workbench" aria-label={text('团队与智能体', 'Teams & agents')}><div className="page"><div className="page-inner">
     <header className="page-head"><div><h1>{text('团队与智能体', 'Teams & agents')}</h1><p>{text('查看可用智能体、团队成员和保存后的协作投影。', 'View available agents, team members, and saved collaboration state.')}</p></div><button type="button" className="btn sm" onClick={() => void load()} disabled={loading}>{text('刷新', 'Refresh')}</button></header>
     {error && <div role="alert" className="notice error"><span>{error}</span><button type="button" className="btn sm" onClick={() => void load()}>{text('重试', 'Retry')}</button></div>}
+    {boardWarnings.length > 0 && <div role="alert" className="notice warning">
+      <span>{[...new Set(boardWarnings.map(warning => warning.message))].join('；')}</span>
+      <button type="button" className="btn sm" onClick={() => void load()}>{text('重试', 'Retry')}</button>
+    </div>}
     {notice && <p role="status" className="notice success">{notice}</p>}
     {loading ? <p role="status">{text('正在加载团队与智能体…', 'Loading teams and agents…')}</p> : <>
       <section className="team-section" aria-labelledby="team-roster-title">

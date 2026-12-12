@@ -225,4 +225,105 @@ export async function run({page,context,check,snapshot}) {
   await check({id:'AC-TOOL-007-02',scope:'full',title:'目录内未安装 Skill/MCP 节点无启用和运行假入口',run:async()=>{
     await open();const skill=await findCapability('skill.unavailable-note');const toggle=skill.locator('.toggle');assert.equal(await toggle.isDisabled(),true);assert.equal(await skill.getByRole('button',{name:'运行'}).count(),0);const mcp=page.locator('.system-card-wide').filter({has:page.getByRole('heading',{name:/MCP 接入/})}).locator('.capability-row').filter({hasText:'Unavailable acceptance MCP'});assert.equal(await mcp.getByRole('button',{name:'Unavailable acceptance MCP启用'}).isDisabled(),true);const registered=await page.evaluate(async()=>fetch('/api/capabilities/mcp').then(r=>r.json()));assert.equal(registered.servers.find(s=>s.id==='acceptance-unavailable').available,false);await snapshot('P9未安装节点无虚假能力入口');return {skillEnabled:false,skillRunnable:false,mcpEnabled:false,mcpAvailable:false}
   }})
+
+  await check({id:'TC-P9-E3',scope:'full',title:'375px 下键盘完成目录搜索、Skill 详情与只读本机 CLI 执行，焦点可见且页面无横溢',run:async()=>{
+    await page.setViewportSize({width:375,height:812})
+    const measure=async()=>page.evaluate(()=>({width:innerWidth,documentWidth:document.documentElement.scrollWidth,bodyWidth:document.body.scrollWidth}))
+    const assertNoOverflow=async label=>{
+      const geometry=await measure()
+      assert(geometry.documentWidth<=geometry.width+1&&geometry.bodyWidth<=geometry.width+1,`${label} overflows 375px: ${JSON.stringify(geometry)}`)
+      return geometry
+    }
+    const initialGeometry=await assertNoOverflow('tools catalog')
+    const tabTo=async target=>{
+      for(let index=0;index<140;index++) {
+        if(await target.evaluate(element=>element===document.activeElement)) {
+          assert.equal(await target.evaluate(element=>element.matches(':focus-visible')),true,'keyboard focus must be visibly indicated')
+          return
+        }
+        await page.keyboard.press('Tab')
+      }
+      throw new Error('Tab navigation did not reach '+(await target.getAttribute('aria-label')||await target.innerText()))
+    }
+    await tabTo(nav)
+    await page.keyboard.press('Enter')
+    await page.getByRole('heading',{name:'能力清单'}).waitFor()
+    await page.waitForFunction(()=>{const grid=document.querySelector('.capability-grid');return !!grid&&!grid.innerText.includes('正在读取本机能力清单…')})
+    const query=page.getByLabel('搜索能力')
+    const searchByKeyboard=async id=>{
+      await tabTo(query)
+      await page.keyboard.press('ControlOrMeta+A')
+      await page.keyboard.insertText(id)
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(()=>!document.querySelector('.capability-grid')?.innerText.includes('正在读取本机能力清单…'))
+      const row=cards.filter({has:page.locator('.capability-id').filter({hasText:id})})
+      await row.waitFor()
+      return row
+    }
+
+    const skill=await searchByKeyboard('skill.acceptance-note')
+    const details=skill.getByRole('button',{name:'详情',exact:true})
+    await tabTo(details)
+    const detailResponse=page.waitForResponse(response=>response.request().method()==='GET'&&new URL(response.url()).pathname==='/api/capabilities/skill.acceptance-note')
+    await page.keyboard.press('Enter')
+    assert.equal((await detailResponse).status(),200)
+    const detail=page.getByRole('dialog')
+    await detail.getByRole('heading',{name:'Acceptance note'}).waitFor()
+    assert.match(await detail.locator('pre').innerText(),/harmless local documentation sample/)
+    const detailClose=detail.getByRole('button',{name:'关闭',exact:true})
+    await tabTo(detailClose)
+    await page.keyboard.press('Enter')
+    await detail.waitFor({state:'hidden'})
+    await snapshot('P9 375px键盘搜索并读取Skill详情')
+
+    const executable=await searchByKeyboard('cli_local_version_probe')
+    const runButton=executable.getByRole('button',{name:'运行',exact:true})
+    await tabTo(runButton)
+    await page.keyboard.press('Enter')
+    const runDialog=page.getByRole('dialog')
+    await runDialog.getByLabel('参数（JSON 对象）').waitFor()
+    const args=runDialog.getByLabel('参数（JSON 对象）')
+    const argsBounds=await args.evaluate(element=>{const rect=element.getBoundingClientRect();return {left:rect.left,right:rect.right,width:innerWidth}})
+    assert(argsBounds.left>=0&&argsBounds.right<=argsBounds.width+1,`run arguments are clipped at 375px: ${JSON.stringify(argsBounds)}`)
+    const submit=runDialog.getByRole('button',{name:'提交执行',exact:true})
+    await tabTo(submit)
+    const runResponse=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/api/capabilities/cli_local_version_probe/run')
+    await page.keyboard.press('Enter')
+    const response=await runResponse
+    assert([200,202].includes(response.status()),'read-only local version probe should return a result or approval')
+    let approvalId=''
+    if(response.status()===202) {
+      const pending=await response.json()
+      approvalId=pending.approvalId
+      assert(approvalId)
+      const approval=page.locator('.approval-card').filter({hasText:'cli_local_version_probe'})
+      await approval.waitFor()
+      const allow=approval.getByRole('button',{name:'仅本次允许',exact:true})
+      await tabTo(allow)
+      const approvalResponse=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/approvals/'+approvalId)
+      await page.keyboard.press('Enter')
+      const accepted=await approvalResponse
+      assert.equal(accepted.status(),200)
+      const receipt=await accepted.json()
+      assert.equal(receipt.status,'approved')
+      assert.match(String(receipt.result),/simo|version/i,'fixed local version probe must return its actual version')
+    } else {
+      const result=await response.json()
+      assert.match(String(result.result),/simo|version/i)
+    }
+    const resultCard=page.locator('.result-card')
+    await resultCard.getByText(/simo|version/i).waitFor()
+    await assertNoOverflow('tools result')
+    await snapshot('P9 375px键盘启动安全版本探针并读取结果')
+    const closeResult=resultCard.getByRole('button',{name:'关闭',exact:true})
+    await tabTo(closeResult)
+    await page.keyboard.press('Enter')
+    await resultCard.waitFor({state:'hidden'})
+    const refresh=page.getByRole('button',{name:'刷新',exact:true})
+    await tabTo(refresh)
+    assert.equal(await refresh.isVisible(),true,'after closing the result, keyboard focus can return to tools controls')
+    await assertNoOverflow('tools page restored')
+    await snapshot('P9 工具结果关闭后焦点返回页面操作')
+    return {viewport:375,initialGeometry,finalGeometry:await measure(),keyboardSearch:true,skillDetail:true,probe:'cli_local_version_probe',approvalId:approvalId||undefined,keyboardApproval:!!approvalId,focusVisible:true,noHorizontalOverflow:true}
+  }})
 }

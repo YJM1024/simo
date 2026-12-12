@@ -107,7 +107,7 @@ func TestUnitSol30ToolApprovalAuditAndLegacyName(t *testing.T) {
 			const argument = `{"path":"workspace/note.md","content":"draft"}`
 			const normalized = `{"content":"draft","file_path":"workspace/note.md","path":"workspace/note.md"}`
 			f.sql.ExpectQuery("SELECT 1 FROM approval_grants").
-				WithArgs(session, "write", "path:note.md", "path:note.md").WillReturnError(sql.ErrNoRows)
+				WithArgs(session, "write", "path:note.md", "path:note.md", sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
 			f.sql.ExpectQuery("SELECT COALESCE").WithArgs(session).WillReturnRows(sqlmock.NewRows([]string{"text"}).AddRow(tc.lastUser))
 			f.sql.ExpectBegin()
 			insert := f.sql.ExpectExec("INSERT INTO approvals").WithArgs(sqlmock.AnyArg(), tc.asStored,
@@ -170,7 +170,7 @@ func TestUnitSol30ToolGrantRunsScopedActionAndRecordsAllow(t *testing.T) {
 	const raw = `{"title":"Build summary"}`
 	tool := coreaction.ToolName("workflow.start")
 	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").
-		WithArgs("review", tool, "args:"+raw, "args:"+raw).
+		WithArgs("review", tool, "args:"+raw, "args:"+raw, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"ok"}).AddRow(1))
 
 	result := sol30CallTool(t, f.m, "review", tool, raw)

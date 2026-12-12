@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {installDeadlineSampler} from './deadline-sample.mjs'
 
 const selected = page => page.locator('.session-row.is-active')
 const row = (page,id) => page.locator('.session-row[data-session-id="'+id+'"]')
@@ -6,11 +7,6 @@ const select = async (page,id) => {
   await row(page,id).locator('.session-title').click()
   await row(page,id).and(selected(page)).waitFor()
 }
-const observations = async page => ({
-  active:await selected(page).getAttribute('data-session-id'),
-  unread:await page.locator('.session-row:has([aria-label="未读"])').evaluateAll(nodes=>nodes.map(node=>node.dataset.sessionId).sort()),
-})
-
 // Control only transport ordering. Each envelope comes from the application's actual click handler.
 function delayOutgoingSelections() {
   const original = BroadcastChannel.prototype.postMessage
@@ -19,7 +15,9 @@ function delayOutgoingSelections() {
     selections,
     release: index => {
       const {channel,payload}=selections[index]
+      const epoch=performance.timeOrigin+performance.now()
       original.call(channel,payload)
+      return epoch
     },
   }
   BroadcastChannel.prototype.postMessage=function(payload) {
@@ -106,24 +104,31 @@ export async function run({page,context,baseURL,check,snapshot}){
           }
           window.selectionObserver=channel
         })
+        await observer.evaluate(installDeadlineSampler)
         const deliver=sender=>sender.tab.evaluate(i=>window.selectionTransport.release(i),sender.index)
+        const sampleAt=epoch=>observer.evaluate(({epoch,expected,unopened})=>{
+          const read=()=>({active:document.querySelector('.session-row.is-active')?.dataset.sessionId,
+            unread:[...document.querySelectorAll('.session-row:has([aria-label="未读"])')].map(node=>node.dataset.sessionId).sort()})
+          return window.simoDeadlineSample(epoch-performance.timeOrigin,500,read,s=>s.active===expected && s.unread.includes(unopened))
+        },{epoch,expected,unopened})
+        let lastEpoch
         for(const [i,sender] of order.entries()){
-          await deliver(sender)
+          lastEpoch=await deliver(sender)
           await observer.waitForFunction(n=>window.selectionDeliveries.length===n,i+1)
         }
-        await observer.waitForTimeout(500)
-        const once=await observations(observer)
+        const broadcastSample=await sampleAt(lastEpoch)
+        const once=broadcastSample.state
         assert(once.unread.includes(unopened),'未打开的实际工作会话在重放前必须保留未读点')
         assert.equal(once.active,expected,JSON.stringify({order:order.map(s=>s.payload),once,expected,received:await observer.evaluate(()=>window.selectionDeliveries)}))
         const received=await observer.evaluate(()=>window.selectionDeliveries)
         assert.deepEqual(received,order.map(sender=>sender.payload))
-        for(const sender of order)await deliver(sender)
+        for(const sender of order)lastEpoch=await deliver(sender)
         await observer.waitForFunction(()=>window.selectionDeliveries.length===4)
-        await observer.waitForTimeout(500)
-        const repeated=await observations(observer)
+        const replaySample=await sampleAt(lastEpoch)
+        const repeated=replaySample.state
         assert.deepEqual(repeated,once)
         await snapshot('双标签同刻操作送达顺序'+(index+1)+'及重复后的未读标记',observer)
-        outcomes.push({order:received.map(frame=>frame.tabId),once,repeated})
+        outcomes.push({order:received.map(frame=>frame.tabId),once,repeated,broadcastSample,replaySample})
         await observer.close()
       }
       unavailable=await context.browser().newContext({locale:'zh-CN',viewport:{width:1600,height:1000}})

@@ -261,7 +261,7 @@ func TestUnitSol30ToolGrantDoesNotTreatDatabaseFailureAsAuthorization(t *testing
 	f := unitLoop(t)
 	f.m.perms.set("owner", permissionSettings{Sandbox: sandboxWorkspaceWrite, Approval: approvalAsk})
 	const raw = `{"query":"budget"}`
-	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", "web_search", "query:budget", "query:budget").
+	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", "web_search", "query:budget", "query:budget", sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnError(sql.ErrConnDone)
 	f.write("INSERT INTO approvals", sqlmock.AnyArg(), "web_search", raw, "pending", "R2", sandboxWorkspaceWrite, "owner",
 		sqlmock.AnyArg(), sqlmock.AnyArg(), "deny_and_pause", []byte(`{"taskId":""}`), "", 0)

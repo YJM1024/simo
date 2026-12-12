@@ -82,11 +82,19 @@ func (m *Module) handleViewList(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": map[string]any{"code": "bad_request", "message": "sessionId 不能为空"}})
 		return
 	}
-	rows, err := m.store.Query(r.Context(), `SELECT id,title,current_version,status,created_at,updated_at FROM view_pages
+	result, err := m.listViewPages(r.Context(), sessionID)
+	if err != nil {
+		m.writeViewError(w, err)
+		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, result)
+}
+
+func (m *Module) listViewPages(ctx context.Context, sessionID string) (map[string]any, error) {
+	rows, err := m.store.Query(ctx, `SELECT id,title,current_version,status,created_at,updated_at FROM view_pages
 		WHERE session_id=? AND status='active' ORDER BY updated_at DESC`, sessionID)
 	if err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "读取视图失败")
-		return
+		return nil, newViewError("VIEW_READ_FAILED", "读取视图失败", 500)
 	}
 	defer rows.Close()
 	pages := make([]map[string]any, 0, 8)
@@ -95,17 +103,15 @@ func (m *Module) handleViewList(w http.ResponseWriter, r *http.Request) {
 		var version int
 		var createdAt, updatedAt int64
 		if err := rows.Scan(&id, &title, &version, &statusValue, &createdAt, &updatedAt); err != nil {
-			httpserver.WriteError(w, 500, "读取视图失败")
-			return
+			return nil, newViewError("VIEW_READ_FAILED", "读取视图失败", 500)
 		}
 		pages = append(pages, map[string]any{"id": id, "title": title, "version": version,
 			"status": statusValue, "createdAt": createdAt, "updatedAt": updatedAt})
 	}
 	if err := rows.Err(); err != nil {
-		httpserver.WriteError(w, 500, "读取视图失败")
-		return
+		return nil, newViewError("VIEW_READ_FAILED", "读取视图失败", 500)
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "views": pages, "pages": pages, "items": pages, "total": len(pages)})
+	return map[string]any{"ok": true, "views": pages, "pages": pages, "items": pages, "total": len(pages)}, nil
 }
 
 func (m *Module) loadViewPage(ctx context.Context, id string) (map[string]any, string, int, string, error) {
@@ -130,9 +136,9 @@ func (m *Module) loadViewPage(ctx context.Context, id string) (map[string]any, s
 	return schema, sessionID, version, statusValue, nil
 }
 
-func (m *Module) requestedView(r *http.Request, id string) (map[string]any, string, int, string, error) {
-	schema, owner, version, status, err := m.loadViewPage(r.Context(), id)
-	if session := r.URL.Query().Get("sessionId"); session != "" && owner != "" && owner != session {
+func (m *Module) requestedView(ctx context.Context, session, id string) (map[string]any, string, int, string, error) {
+	schema, owner, version, status, err := m.loadViewPage(ctx, id)
+	if session != "" && owner != "" && owner != session {
 		return nil, "", 0, "", newViewError("VIEW_CROSS_SESSION_DENIED", "视图属于其他会话", http.StatusForbidden)
 	}
 	return schema, owner, version, status, err
@@ -140,7 +146,7 @@ func (m *Module) requestedView(r *http.Request, id string) (map[string]any, stri
 
 func (m *Module) handleViewGet(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	schema, sessionID, version, _, err := m.requestedView(r, id)
+	schema, sessionID, version, _, err := m.requestedView(r.Context(), r.URL.Query().Get("sessionId"), id)
 	if err != nil {
 		m.writeViewError(w, err)
 		return
@@ -157,15 +163,22 @@ func (m *Module) handleViewGet(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleViewVersions(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	if _, _, _, _, err := m.requestedView(r, id); err != nil {
+	result, err := m.listViewVersions(r.Context(), r.URL.Query().Get("sessionId"), id)
+	if err != nil {
 		m.writeViewError(w, err)
 		return
 	}
-	rows, err := m.store.Query(r.Context(), `SELECT version,created_by,created_at,base_version,reason,schema_hash
+	httpserver.WriteJSON(w, http.StatusOK, result)
+}
+
+func (m *Module) listViewVersions(ctx context.Context, sessionID, id string) (map[string]any, error) {
+	if _, _, _, _, err := m.requestedView(ctx, sessionID, id); err != nil {
+		return nil, err
+	}
+	rows, err := m.store.Query(ctx, `SELECT version,created_by,created_at,base_version,reason,schema_hash
 		FROM view_versions WHERE page_id=? ORDER BY version DESC`, id)
 	if err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "读取版本失败")
-		return
+		return nil, newViewError("VIEW_READ_FAILED", "读取版本失败", 500)
 	}
 	defer rows.Close()
 	versions := make([]map[string]any, 0, 8)
@@ -174,45 +187,48 @@ func (m *Module) handleViewVersions(w http.ResponseWriter, r *http.Request) {
 		var createdBy, reason, hash string
 		var createdAt int64
 		if err := rows.Scan(&version, &createdBy, &createdAt, &baseVersion, &reason, &hash); err != nil {
-			httpserver.WriteError(w, 500, "读取版本失败")
-			return
+			return nil, newViewError("VIEW_READ_FAILED", "读取版本失败", 500)
 		}
 		versions = append(versions, map[string]any{"version": version, "createdBy": createdBy,
 			"createdAt": createdAt, "baseVersion": baseVersion, "reason": reason, "hash": hash})
 	}
 	if err := rows.Err(); err != nil {
-		httpserver.WriteError(w, 500, "读取版本失败")
-		return
+		return nil, newViewError("VIEW_READ_FAILED", "读取版本失败", 500)
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "versions": versions, "total": len(versions)})
+	return map[string]any{"ok": true, "versions": versions, "total": len(versions)}, nil
 }
 
 func (m *Module) handleViewVersionGet(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	if _, _, _, _, err := m.requestedView(r, id); err != nil {
+	result, err := m.readViewVersion(r.Context(), r.URL.Query().Get("sessionId"), id, atoiDefaultView(r.PathValue("v")))
+	if err != nil {
 		m.writeViewError(w, err)
 		return
 	}
-	version := atoiDefaultView(r.PathValue("v"))
+	httpserver.WriteJSON(w, http.StatusOK, result)
+}
+
+func (m *Module) readViewVersion(ctx context.Context, sessionID, id string, version int) (map[string]any, error) {
+	if _, _, _, _, err := m.requestedView(ctx, sessionID, id); err != nil {
+		return nil, err
+	}
 	var schemaJSON string
 	var createdAt int64
 	var createdBy, reason string
 	var baseVersion int
-	if err := m.store.QueryRow(r.Context(), `SELECT schema_json,created_at,created_by,reason,base_version
+	if err := m.store.QueryRow(ctx, `SELECT schema_json,created_at,created_by,reason,base_version
 		FROM view_versions WHERE page_id=? AND version=?`, id, version).Scan(&schemaJSON, &createdAt, &createdBy, &reason, &baseVersion); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = newViewError("VIEW_NOT_FOUND", "版本不存在", http.StatusNotFound)
 		}
-		m.writeViewError(w, err)
-		return
+		return nil, err
 	}
 	schema := map[string]any{}
 	if err := json.Unmarshal([]byte(schemaJSON), &schema); err != nil {
-		httpserver.WriteError(w, 500, "无法读取版本内容")
-		return
+		return nil, newViewError("VIEW_READ_FAILED", "无法读取版本内容", 500)
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "version": version,
-		"createdBy": createdBy, "createdAt": createdAt, "reason": reason, "baseVersion": baseVersion, "schema": schema})
+	return map[string]any{"ok": true, "id": id, "version": version,
+		"createdBy": createdBy, "createdAt": createdAt, "reason": reason, "baseVersion": baseVersion, "schema": schema}, nil
 }
 
 func (m *Module) handleViewRenderState(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +236,7 @@ func (m *Module) handleViewRenderState(w http.ResponseWriter, r *http.Request) {
 	// Independent adapters may publish updates while another block is resolving.
 	// Re-read once if their event sequence or the page version has advanced.
 	for attempt := 0; attempt < 2; attempt++ {
-		schema, sessionID, version, _, err := m.requestedView(r, id)
+		schema, sessionID, version, _, err := m.requestedView(r.Context(), r.URL.Query().Get("sessionId"), id)
 		if err != nil {
 			m.writeViewError(w, err)
 			return
@@ -261,6 +277,12 @@ func (m *Module) handleViewRenderState(w http.ResponseWriter, r *http.Request) {
 func (m *Module) writeViewError(w http.ResponseWriter, err error) {
 	var viewErr *viewValidationError
 	if errors.As(err, &viewErr) {
+		// Keep the existing REST storage-error envelope. Action callers receive
+		// their own typed error from viewActionError.
+		if viewErr.Code == "VIEW_READ_FAILED" {
+			httpserver.WriteError(w, viewErr.Status, viewErr.Message)
+			return
+		}
 		httpserver.WriteJSON(w, viewErr.Status, map[string]any{"ok": false,
 			"error": map[string]any{"code": viewErr.Code, "message": viewErr.Message}})
 		return

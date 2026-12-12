@@ -200,12 +200,14 @@ func TestIntegrationI95MemoryDefaultHomePublicationFailureKeepsSourceAndCanRetry
 		t.Fatal(err)
 	}
 	release()
+	var report string
 	select {
 	case err := <-finished:
 		var link *os.LinkError
 		if !errors.As(err, &link) || link.Op != "rename" || link.New != newHome || !errors.Is(err, fs.ErrPermission) {
 			t.Fatalf("workspace was selected despite a failed native directory publish: %v", err)
 		}
+		report = err.Error()
 	case <-time.After(7 * time.Second):
 		t.Fatal("profile migration did not return its publication failure")
 	}
@@ -218,7 +220,12 @@ func TestIntegrationI95MemoryDefaultHomePublicationFailureKeepsSourceAndCanRetry
 	if files, err := filepath.Glob(filepath.Join(root, ".simo-home-*")); err != nil {
 		t.Fatal(err)
 	} else {
-		t.Logf("recoverable unpublished home stages left after the read-only interval: %d", len(files))
+		if len(files) != 1 || !strings.Contains(report, files[0]) || !strings.Contains(report, "核实归属") {
+			t.Fatalf("missing exact cleanup instructions for %v: %s", files, report)
+		}
+		if err := os.RemoveAll(files[0]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var receipt string
 	if err := writer.QueryRowContext(t.Context(), `SELECT value FROM archive_receipt`).Scan(&receipt); err != nil || receipt != "publication receipt" {
@@ -431,11 +438,13 @@ func TestIntegrationI95MemoryDatabaseSnapshotRetriesWhenTheTargetVolumeStopsAcce
 		t.Fatal(err)
 	}
 	release()
+	var report string
 	select {
 	case err := <-finished:
 		if err == nil || !strings.Contains(err.Error(), "复制旧 SQLite 快照") || !strings.Contains(err.Error(), "readonly") {
 			t.Fatalf("archive did not report SQLite refusing to write its staged snapshot: %v", err)
 		}
+		report = err.Error()
 	case <-time.After(7 * time.Second):
 		t.Fatal("database import did not return its publication failure")
 	}
@@ -448,7 +457,12 @@ func TestIntegrationI95MemoryDatabaseSnapshotRetriesWhenTheTargetVolumeStopsAcce
 	if files, err := filepath.Glob(filepath.Join(dir, ".simo-db-*")); err != nil {
 		t.Fatal(err)
 	} else {
-		t.Logf("recoverable unpublished database stages left after the read-only interval: %d", len(files))
+		if len(files) != 1 || !strings.Contains(report, files[0]) || !strings.Contains(report, "核实归属") {
+			t.Fatalf("missing exact cleanup instructions for %v: %s", files, report)
+		}
+		if err := os.RemoveAll(files[0]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var receipt string
 	if err := writer.QueryRowContext(t.Context(), `SELECT value FROM archive_receipt`).Scan(&receipt); err != nil || receipt != "signed archive receipt" {

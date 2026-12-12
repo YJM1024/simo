@@ -292,9 +292,19 @@ var errScheduleNotFound = fmt.Errorf("定时任务不存在")
 var errScheduleInvalid = fmt.Errorf("定时任务参数非法")
 
 func (m *Module) listSchedules(ctx context.Context) ([]Schedule, error) {
-	rows, err := m.store.Query(ctx, `SELECT id, session_id, title, trigger_type, trigger_expr, timezone,
+	return m.listSchedulesInScope(ctx, "")
+}
+
+func (m *Module) listSchedulesInScope(ctx context.Context, sessionID string) ([]Schedule, error) {
+	query := `SELECT id, session_id, title, trigger_type, trigger_expr, timezone,
 		prompt, enabled, next_run_at, last_run_at, last_status, run_count, created_at, updated_at
-		FROM schedules ORDER BY created_at DESC`)
+		FROM schedules`
+	var args []any
+	if sessionID != "" {
+		query += " WHERE session_id = ?"
+		args = append(args, sessionID)
+	}
+	rows, err := m.store.Query(ctx, query+" ORDER BY created_at DESC, id DESC", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -381,6 +391,7 @@ func (m *Module) updateSchedule(ctx context.Context, id string, input scheduleIn
 	if err != nil {
 		return Schedule{}, err
 	}
+	original := s
 	if strings.TrimSpace(input.Title) != "" {
 		s.Title = strings.TrimSpace(input.Title)
 	}
@@ -396,6 +407,10 @@ func (m *Module) updateSchedule(ctx context.Context, id string, input scheduleIn
 	}
 	if input.Enabled != nil {
 		s.Enabled = *input.Enabled
+	}
+	// Replaying an unchanged interval must not postpone the next run.
+	if s == original {
+		return original, nil
 	}
 	if s.Enabled {
 		s.NextRunAt = m.computeNext(s, m.scheduleClock().Now().UnixMilli())

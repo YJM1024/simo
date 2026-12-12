@@ -15,6 +15,7 @@ import (
 	coretask "simo/internal/core/task"
 	"simo/internal/platform/clock"
 	"simo/internal/platform/httpserver"
+	platformsystem "simo/internal/platform/system"
 )
 
 type runtimeConfig struct {
@@ -68,10 +69,15 @@ func (m *Module) startRuntime(ctx context.Context) {
 		defer m.runtimeWG.Done()
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
+		grants := time.NewTicker(time.Minute)
+		defer grants.Stop()
+		_ = m.expireSessionGrants(runtimeCtx, m.runtimeNow().UnixMilli())
 		for {
 			select {
 			case <-runtimeCtx.Done():
 				return
+			case <-grants.C:
+				_ = m.expireSessionGrants(runtimeCtx, m.runtimeNow().UnixMilli())
 			case <-ticker.C:
 				m.expireApprovals(runtimeCtx)
 				m.checkTurnWatchdog()
@@ -126,26 +132,37 @@ func (m *Module) expireApprovals(ctx context.Context) {
 }
 
 func (m *Module) handleRuntimeStatus(w http.ResponseWriter, r *http.Request) {
+	data, err := m.runtimeStatusPayload(r.Context())
+	if err != nil {
+		httpserver.WriteError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, data)
+}
+
+func (m *Module) runtimeStatusPayload(ctx context.Context) (map[string]any, error) {
 	cfg := m.runtimeConfigSnapshot()
+	unavailable := &actionError{Code: "RUNTIME_UNAVAILABLE", Status: http.StatusServiceUnavailable, Message: "读取运行时状态失败"}
 	active := 0
-	if rows, err := m.store.Query(r.Context(), `SELECT COUNT(*) FROM tasks WHERE status IN ('running','waiting_approval','queued')`); err == nil {
-		if rows.Next() {
-			_ = rows.Scan(&active)
-		}
-		_ = rows.Close()
-	}
-	dbBytes := int64(0)
-	if home := strings.TrimSpace(os.Getenv("SIMO_HOME")); home != "" {
-		if info, err := os.Stat(filepath.Join(home, "simo.db")); err == nil {
-			dbBytes = info.Size()
+	if m.taskSvc != nil {
+		if err := m.store.QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE status IN ('running','waiting_approval','queued')`).Scan(&active); err != nil {
+			return nil, unavailable
 		}
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "version": "m19", "uptimeMs": time.Since(m.runtimeStarted).Milliseconds(),
-		"activeTasks": active, "dbBytes": dbBytes,
+	path := filepath.Join(os.Getenv("SIMO_HOME"), "simo.db")
+	if db, ok := m.store.(interface{ Path() string }); ok {
+		path = db.Path()
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, unavailable
+	}
+	return map[string]any{
+		"ok": true, "version": platformsystem.Version, "uptimeMs": time.Since(m.runtimeStarted).Milliseconds(),
+		"activeTasks": active, "dbBytes": info.Size(),
 		"budget":     map[string]any{"workflowTokenBudget": cfg.WorkflowTokenBudget},
 		"recovering": false, "at": m.runtimeNow().UnixMilli(),
-	})
+	}, nil
 }
 
 func (m *Module) workflowService() coretask.WorkflowService {
@@ -166,14 +183,16 @@ func (m *Module) handleWorkflowRuntime(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusNotFound, "工作流不存在")
 		return
 	}
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "runtime": m.workflowRuntimeProjection(r.Context(), wf)})
+}
+
+func (m *Module) workflowRuntimeProjection(ctx context.Context, wf coretask.Workflow) map[string]any {
 	done := 0
 	for _, task := range wf.Tasks {
 		if task.Status == coretask.StatusDone {
 			done++
 		}
 	}
-	workflowBudget := runtimeWorkflowBudget(wf.Tasks, m.runtimeConfigSnapshot().WorkflowTokenBudget)
-	now := m.runtimeNow().UnixMilli()
 	stallState := ""
 	if wf.Status == "paused" {
 		stallState = "paused"
@@ -204,18 +223,16 @@ func (m *Module) handleWorkflowRuntime(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	checkpoint := m.latestCheckpoint(r.Context(), "workflow", wf.ID)
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
-		"ok": true,
-		"runtime": map[string]any{
-			"id": wf.ID, "sessionId": wf.SessionID, "status": wf.Status,
-			"progress":  map[string]any{"done": done, "total": len(wf.Tasks), "percent": percentage(done, len(wf.Tasks))},
-			"startedAt": wf.CreatedAt, "elapsedMs": now - wf.CreatedAt,
-			"nextAction": next, "etaHint": eta, "stallState": stallState, "stall": stallState != "",
-			"budget":     workflowBudget,
-			"checkpoint": checkpoint, "lastCheckpointAt": checkpoint["at"],
-		},
-	})
+	checkpoint := m.latestCheckpoint(ctx, "workflow", wf.ID)
+	now := m.runtimeNow().UnixMilli()
+	return map[string]any{
+		"id": wf.ID, "sessionId": wf.SessionID, "status": wf.Status,
+		"progress":  map[string]any{"done": done, "total": len(wf.Tasks), "percent": percentage(done, len(wf.Tasks))},
+		"startedAt": wf.CreatedAt, "elapsedMs": now - wf.CreatedAt,
+		"nextAction": next, "etaHint": eta, "stallState": stallState, "stall": stallState != "",
+		"budget":     runtimeWorkflowBudget(wf.Tasks, m.runtimeConfigSnapshot().WorkflowTokenBudget),
+		"checkpoint": checkpoint, "lastCheckpointAt": checkpoint["at"],
+	}
 }
 
 func runtimeWorkflowBudget(tasks []coretask.Task, maxTokens int64) map[string]any {
@@ -451,7 +468,7 @@ func (m *Module) handleDebugRuntime(w http.ResponseWriter, r *http.Request) {
 		_ = rows.Close()
 	}
 	checkpoints := m.runtimeCheckpoints(r.Context(), sessionID)
-	recoveries := m.runtimeRecoveries(r.Context(), sessionID)
+	recoveries, recoveryErr := m.runtimeRecoveries(r.Context(), sessionID)
 	reports := make([]map[string]any, 0, 8)
 	rows, err = m.store.Query(r.Context(), `SELECT report_key, workflow_id, task_id, kind, message_id, at
 		FROM report_log WHERE session_id = ? ORDER BY at DESC LIMIT 100`, sessionID)
@@ -465,16 +482,17 @@ func (m *Module) handleDebugRuntime(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = rows.Close()
 	}
-	if len(recoveries) == 0 && sessionID != "" {
-		recoveries = append(recoveries, map[string]any{
-			"id": "recovery-boot", "scope": "session", "refId": sessionID,
-			"action": "recovered", "detail": "启动对账完成", "at": m.runtimeNow().UnixMilli(),
-		})
-	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+	response := map[string]any{
 		"ok": true, "sessionId": sessionID, "toolEffects": effects, "checkpoints": checkpoints,
 		"recoveries": recoveries, "reportLog": reports,
-	})
+		"recoveryStatus": "available",
+	}
+	if recoveryErr != nil {
+		m.log.Warn("读取运行时恢复记录失败", "sessionId", sessionID, "err", recoveryErr)
+		response["recoveryStatus"] = "unavailable"
+		response["recoveryError"] = "恢复记录暂不可用"
+	}
+	httpserver.WriteJSON(w, http.StatusOK, response)
 }
 
 func (m *Module) runtimeCheckpoints(ctx context.Context, sessionID string) []map[string]any {
@@ -511,23 +529,27 @@ func (m *Module) latestCheckpoint(ctx context.Context, scope, refID string) map[
 	return out
 }
 
-func (m *Module) runtimeRecoveries(ctx context.Context, sessionID string) []map[string]any {
+func (m *Module) runtimeRecoveries(ctx context.Context, sessionID string) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, 8)
 	rows, err := m.store.Query(ctx, `SELECT id, scope, ref_id, action, at FROM recovery_actions
 		WHERE ref_id = ? OR ref_id IN (SELECT id FROM workflows WHERE session_id = ?)
 		OR ref_id IN (SELECT id FROM tasks WHERE session_id = ?) ORDER BY at DESC LIMIT 50`, sessionID, sessionID, sessionID)
 	if err != nil {
-		return out
+		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, scope, ref, action string
 		var at int64
-		if rows.Scan(&id, &scope, &ref, &action, &at) == nil {
-			out = append(out, map[string]any{"id": id, "scope": scope, "refId": ref, "action": action, "at": at})
+		if err := rows.Scan(&id, &scope, &ref, &action, &at); err != nil {
+			return out, err
 		}
+		out = append(out, map[string]any{"id": id, "scope": scope, "refId": ref, "action": action, "at": at})
 	}
-	return out
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
 func (m *Module) insertRuntimeCheckpoint(ctx context.Context, scope, refID string, attempt int, reason string, state map[string]any) {

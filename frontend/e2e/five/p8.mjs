@@ -223,4 +223,60 @@ export async function run({page,context,check,snapshot}) {
   ]
   const critical=new Set(['AC-SET-001-01','AC-SET-001-02','AC-SET-002-01','AC-SET-003-01','AC-SET-003-02','AC-SET-006-02','AC-SYS-001-01','AC-SYS-001-02','AC-SYS-002-01','AC-SYS-002-02','AC-SYS-004-01','AC-SYS-004-02','AC-SYS-006-01','AC-SYS-006-02'])
   for(const [id,section,title,run] of checks) await check({id,scope:critical.has(id)?'full':'partial',title,run})
+
+  await check({id:'TC-P8-E3',scope:'full',title:'375px 下键盘完成权限策略更改并从真实服务读回，焦点可见且页面无横溢',run:async()=>{
+    await page.setViewportSize({width:375,height:812})
+    const tabTo=async target=>{
+      for(let index=0;index<120;index++) {
+        if(await target.evaluate(element=>element===document.activeElement)) {
+          assert.equal(await target.evaluate(element=>element.matches(':focus-visible')),true,'keyboard focus must be visible')
+          return
+        }
+        await page.keyboard.press('Tab')
+      }
+      throw new Error('Tab navigation did not reach '+(await target.getAttribute('aria-label')||await target.innerText()))
+    }
+    await tabTo(nav)
+    await page.keyboard.press('Enter')
+    await page.getByRole('heading',{name:'设置与系统',exact:true}).waitFor()
+    const measure=async()=>page.evaluate(()=>({width:innerWidth,documentWidth:document.documentElement.scrollWidth,bodyWidth:document.body.scrollWidth}))
+    const initialGeometry=await measure()
+    assert(initialGeometry.documentWidth<=initialGeometry.width+1&&initialGeometry.bodyWidth<=initialGeometry.width+1,`settings page overflows 375px: ${JSON.stringify(initialGeometry)}`)
+
+    const settingsTab=tab('模型与权限')
+    await tabTo(settingsTab)
+    await page.keyboard.press('Enter')
+    const sandbox=page.getByLabel('文件与命令沙盒')
+    await sandbox.waitFor({state:'visible'})
+    await page.waitForFunction(()=>{
+      const label=[...document.querySelectorAll('label')].find(node=>node.textContent.includes('文件与命令沙盒'))
+      const select=label?.querySelector('select')
+      return Boolean(select&&!select.disabled&&['read-only','workspace-write','danger-full-access'].includes(select.value))
+    })
+    const permissionBefore=await page.evaluate(async()=>fetch('/api/permissions?sessionId=main',{cache:'no-store'}).then(r=>r.json()))
+    assert(['read-only','workspace-write','danger-full-access'].includes(permissionBefore.sandbox))
+    assert.equal(await sandbox.inputValue(),permissionBefore.sandbox,'keyboard operation starts only after the visible control matches the real service state')
+
+    const choose=async value=>{
+      await tabTo(sandbox)
+      assert.equal(await sandbox.evaluate(element=>element.matches(':focus-visible')),true,'keyboard focus on permission control must be visible')
+      const current=await sandbox.inputValue()
+      const key=value==='read-only'?'Home':value==='danger-full-access'?'End':current==='read-only'?'ArrowDown':'ArrowUp'
+      await page.keyboard.press(key)
+      await page.keyboard.press('Enter')
+      await page.getByRole('status').filter({hasText:'权限策略已保存'}).waitFor()
+      const saved=await page.evaluate(async()=>fetch('/api/permissions?sessionId=main',{cache:'no-store'}).then(r=>r.json()))
+      assert.equal(saved.sandbox,value,'keyboard action must be committed and readable from the real permissions API')
+      const bounds=await sandbox.evaluate(element=>{const rect=element.getBoundingClientRect();return {left:rect.left,right:rect.right,width:innerWidth}})
+      assert(bounds.left>=0&&bounds.right<=bounds.width+1,`sandbox control is clipped at 375px: ${JSON.stringify(bounds)}`)
+      return saved
+    }
+    const selected=permissionBefore.sandbox==='read-only'?'workspace-write':'read-only'
+    const permissionSaved=await choose(selected)
+    await snapshot('P8 375px键盘保存权限并从服务端读回')
+    const restored=await choose(permissionBefore.sandbox)
+    const finalGeometry=await measure()
+    assert(finalGeometry.documentWidth<=finalGeometry.width+1&&finalGeometry.bodyWidth<=finalGeometry.width+1,`restored settings page overflows 375px: ${JSON.stringify(finalGeometry)}`)
+    return {viewport:375,keyboardUsed:true,focusVisible:true,initialSandbox:permissionBefore.sandbox,savedSandbox:permissionSaved.sandbox,restoredSandbox:restored.sandbox,documentWidth:finalGeometry.documentWidth}
+  }})
 }

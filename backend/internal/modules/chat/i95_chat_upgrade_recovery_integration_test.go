@@ -83,8 +83,8 @@ func TestIntegrationI95OwnershipUpgradeKeepsExplicitWorkflowPermissionOnReopened
 				args := input(entry.title)
 				platformFixtureExec(t, db, `INSERT INTO approvals(id,tool,args,status,result,session_id,decision,created_at,decided_at,decided_by)
 					VALUES (?,?,?,'approved','','main','allow_session',?,3,?)`, entry.id, tool, sol30JSON(t, args), i+1, entry.who)
-				platformFixtureExec(t, db, `INSERT INTO approval_grants(id,session_id,tool,grant_key,created_at) VALUES (?,'main',?,?,4)`,
-					"grant-"+entry.id, tool, approvalGrantKey(tool, args))
+				platformFixtureExec(t, db, `INSERT INTO approval_grants(id,session_id,tool,grant_key,created_at) VALUES (?,'main',?,?,?)`,
+					"grant-"+entry.id, tool, approvalGrantKey(tool, args), time.Now().Add(-time.Minute).UnixMilli())
 			}
 			platformFixtureExec(t, db, `INSERT INTO approvals(id,tool,args,status,session_id,created_at)
 				VALUES (?,?,?,'pending','main',4)`, pending, tool, sol30JSON(t, input("Retained application")))

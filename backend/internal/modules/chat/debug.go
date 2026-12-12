@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -26,17 +27,31 @@ func (m *Module) handleDecisions(w http.ResponseWriter, r *http.Request) {
 	if sessionID == "" {
 		sessionID = defaultSessionID
 	}
-	rows, err := m.store.Query(r.Context(), `
-		SELECT d.id, d.turn_id, d.kind, d.payload, d.created_at
-		  FROM decisions d
-		  JOIN turns t ON t.id = d.turn_id
-		 WHERE t.session_id = ?
-		 ORDER BY d.created_at DESC, d.id DESC
-		 LIMIT 20`, sessionID)
+	out, err := m.readDecisionHistory(r.Context(), sessionID, true)
 	if err != nil {
 		m.log.Error("查询 decisions 失败", "err", err)
 		httpserver.WriteError(w, http.StatusInternalServerError, "读取决策失败")
 		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"decisions": out})
+}
+
+// Only the legacy, unscoped operator action can request the global projection.
+func (m *Module) readDecisionHistory(ctx context.Context, sessionID string, parsePayload bool) ([]decisionView, error) {
+	query := `SELECT id, turn_id, kind, payload, created_at FROM decisions ORDER BY created_at DESC, id DESC LIMIT 200`
+	var args []any
+	if sessionID != "" {
+		query = `SELECT d.id, d.turn_id, d.kind, d.payload, d.created_at
+		  FROM decisions d
+		  JOIN turns t ON t.id = d.turn_id
+		 WHERE t.session_id = ?
+		 ORDER BY d.created_at DESC, d.id DESC
+		 LIMIT 20`
+		args = append(args, sessionID)
+	}
+	rows, err := m.store.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	out := make([]decisionView, 0, 8)
@@ -44,22 +59,18 @@ func (m *Module) handleDecisions(w http.ResponseWriter, r *http.Request) {
 		var view decisionView
 		var payload string
 		if err := rows.Scan(&view.ID, &view.TurnID, &view.Kind, &payload, &view.CreatedAt); err != nil {
-			m.log.Error("扫描 decisions 失败", "err", err)
-			httpserver.WriteError(w, http.StatusInternalServerError, "读取决策失败")
-			return
+			return nil, err
 		}
-		if json.Valid([]byte(payload)) {
+		view.Payload = payload
+		if parsePayload && json.Valid([]byte(payload)) {
 			view.Payload = json.RawMessage(payload)
-		} else {
-			view.Payload = payload
 		}
 		out = append(out, view)
 	}
 	if err := rows.Err(); err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "读取决策失败")
-		return
+		return nil, err
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"decisions": out})
+	return out, nil
 }
 
 // handleLastLLMRequest 只在 -debug / SIMO_DEBUG=1 时注册；仅本机可读，不返回 API key。

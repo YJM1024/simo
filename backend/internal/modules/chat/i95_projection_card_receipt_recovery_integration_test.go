@@ -41,11 +41,14 @@ func TestIntegrationI95ProjectionCardDamagedReceiptDoesNotRepeatAnApprovedWorkfl
 		t.Fatal(err)
 	}
 	i95ChatExec(t, m, "UPDATE card_action_receipts SET result_json='{old incomplete JSON' WHERE card_id=? AND action_id='inspect'", card)
+	counter := &slotCountWrites{chatStore: m.store}
+	m.store = counter
 	failed := fiveHTTP(t, mux, "POST", path, input, http.StatusInternalServerError)
 	sol30ErrorCode(t, failed, "CARD_INTERNAL")
-	if failed["result"] != nil || failed["approvalId"] != nil {
-		t.Fatalf("unreadable receipt advertised a new approval or result: %v", failed)
+	if failed["result"] != nil || failed["approvalId"] != nil || counter.total != 0 {
+		t.Fatalf("damaged receipt retried a write or advertised a new approval or result: writes=%d response=%v", counter.total, failed)
 	}
+	m.store = counter.chatStore
 	if kept := sol30Object(t, fiveHTTP(t, mux, "GET", approvalPath, nil, http.StatusOK)["approval"]); kept["status"] != "approved" || !strings.Contains(stringArg(kept, "result"), workflowID) {
 		t.Fatalf("receipt failure changed the original approval: %v", kept)
 	}

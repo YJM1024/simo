@@ -289,6 +289,10 @@ func (m *Module) authorizeTool(sessionID, tool string, args map[string]any) tool
 			return toolAuthorization{allowed: false, sandbox: settings.Sandbox, risk: "R0",
 				reason: "消息编辑/修改已禁用", code: "edit_disabled"}
 		}
+		if definition.Risk == "R4" || definition.Risk == "R5" {
+			return toolAuthorization{allowed: false, sandbox: settings.Sandbox, risk: definition.Risk,
+				reason: "破坏性动作必须人工确认", code: "denied_r4"}
+		}
 		if !m.capabilityActionEnabled(definition.Name) {
 			return toolAuthorization{sandbox: settings.Sandbox, risk: definition.Risk, reason: "动作能力已禁用", code: "capability_disabled"}
 		}
@@ -301,14 +305,15 @@ func (m *Module) authorizeTool(sessionID, tool string, args map[string]any) tool
 				return toolAuthorization{sandbox: settings.Sandbox, risk: "R3", reason: "never 策略拒绝动作", code: "denied"}
 			}
 			return toolAuthorization{allowed: true, sandbox: settings.Sandbox, risk: "R3", needsApproval: true}
-		case "R4", "R5":
-			return toolAuthorization{allowed: false, sandbox: settings.Sandbox, risk: definition.Risk,
-				reason: "破坏性动作必须人工确认", code: "denied_r4"}
 		}
 		return toolAuthorization{allowed: true, sandbox: settings.Sandbox, risk: definition.Risk}
 	}
 	if definition, ok := coreaction.FindByTool(tool); ok {
 		auth.risk = definition.Risk
+		if definition.Risk == "R4" || definition.Risk == "R5" {
+			return toolAuthorization{allowed: false, sandbox: auth.sandbox, risk: auth.risk,
+				reason: "破坏性动作必须人工确认", code: "denied_r4"}
+		}
 		if !m.capabilityActionEnabled(definition.Name) {
 			return toolAuthorization{sandbox: settings.Sandbox, risk: definition.Risk, reason: "动作能力已禁用", code: "capability_disabled"}
 		}
@@ -322,9 +327,6 @@ func (m *Module) authorizeTool(sessionID, tool string, args map[string]any) tool
 				return toolAuthorization{allowed: false, sandbox: auth.sandbox, risk: auth.risk,
 					reason: "never 策略拒绝动作", code: "denied"}
 			}
-		case "R4", "R5":
-			return toolAuthorization{allowed: false, sandbox: auth.sandbox, risk: auth.risk,
-				reason: "破坏性动作必须人工确认", code: "denied_r4"}
 		}
 		return auth
 	}
@@ -459,6 +461,12 @@ func (m *Module) executeTool(ctx context.Context, sessionID string, call llm.Too
 		}
 		name, args = id, parameters
 		call.Function.Name = id
+	}
+	// list_dir accepted a directory alone before glob added name filters.
+	if strings.TrimSpace(call.Function.Name) == "list_dir" && strings.TrimSpace(stringArg(args, "path")) != "" {
+		if _, provided := args["pattern"]; !provided {
+			args["pattern"] = "*"
+		}
 	}
 	normalizeToolArgs(name, args)
 	auth := m.authorizeTool(sessionID, name, args)

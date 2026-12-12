@@ -10,6 +10,20 @@ export async function run({page,baseURL,check,snapshot}) {
   }
   const tasks=id=>'/api/sessions/'+id+'/tasks'
   const detail=(id,task)=>body('GET',tasks(id)+'/'+task,200)
+  const sampleTaskAt=(triggerEpochMs,session,task)=>page.evaluate(async({triggerEpochMs,url})=>{
+    const delayMs=1000
+    const target=triggerEpochMs+delayMs-performance.timeOrigin
+    const armed=performance.now()
+    if(!Number.isFinite(target)||armed>=target) throw Error('任务采样未在服务器持久事件+1s前设定：'+JSON.stringify({
+      triggerEpochMs,armedEpochMs:performance.timeOrigin+armed,url}))
+    while(performance.now()<target) await new Promise(resolve=>setTimeout(resolve,target-performance.now()))
+    const sampled=performance.now()
+    const received=await fetch(url,{cache:'no-store'})
+    if(!received.ok) throw Error('原时刻任务读回失败：'+received.status+' '+url)
+    return {triggerEpochMs,delayMs,armedAfterMs:performance.timeOrigin+armed-triggerEpochMs,
+      sampledEpochMs:performance.timeOrigin+sampled,lagMs:sampled-target,
+      receivedEpochMs:performance.timeOrigin+performance.now(),state:await received.json()}
+  },{triggerEpochMs,url:tasks(session)+'/'+task})
   const messages=id=>body('GET','/api/sessions/'+id+'/messages?scope=all',200)
   const pick=async(id,refresh=false)=>{
     if(refresh) await page.getByRole('button',{name:'刷新会话',exact:true}).click()
@@ -56,6 +70,14 @@ export async function run({page,baseURL,check,snapshot}) {
     assert.deepEqual(actual.context.constraints,constraints)
     assert.deepEqual(actual.context.inputs,inputs)
     assert(!JSON.stringify(actual.context).includes(prefix))
+    const begun=actual.task.startedAt?actual.task:await poll(async()=>{
+      const current=(await detail(session,task.id)).task
+      return current.startedAt?current:false
+    },Date.now()+20000,'任务没有从真实执行器取得持久 startedAt')
+    const startSample=await sampleTaskAt(begun.startedAt,session,task.id)
+    assert.equal(startSample.state.task.id,task.id)
+    assert.equal(startSample.state.task.startedAt,begun.startedAt)
+    assert.deepEqual(startSample.state.context,actual.context)
     const inspector=page.locator('aside.inspector[data-session="'+session+'"]')
     // Let the normal session projection expose the new task before using its tab.
     const tabDeadline=Date.now()+20000
@@ -76,7 +98,8 @@ export async function run({page,baseURL,check,snapshot}) {
     await view.scrollIntoViewIfNeeded()
     await snapshot('真实任务启动前已保存二十条历史，详情只显示当次目标及约束')
     await page.getByRole('button',{name:'关闭任务详情'}).click()
-    return {session,taskId:task.id,history:history.length,elapsed,context:actual.context}
+    return {session,taskId:task.id,history:history.length,elapsed,context:actual.context,
+      deadlineSample:{...startSample,state:{taskId:task.id,startedAt:begun.startedAt,context:startSample.state.context}}}
   }})
   await check({id:'AC-CONV-009-14',scope:'full',title:'独立释放真实前置执行流，记录 all、any、each 的任务开始时间和累计次数',run:async()=>{
     const model=new URL(process.env.SIMO_BASE_URL)
@@ -128,6 +151,7 @@ export async function run({page,baseURL,check,snapshot}) {
       },Date.now()+18000,'三个实际前置执行流未各自等在调度点')
       const finished=[]
       const attempts=[]
+      const deadlineSamples=[]
       for(const [index,key] of keys.entries()){
         const release=await fetch(new URL('/acceptance/release/'+key,model),{method:'POST',signal:AbortSignal.timeout(2000)})
         assert.equal(release.status,204)
@@ -137,20 +161,34 @@ export async function run({page,baseURL,check,snapshot}) {
         },Date.now()+18000,'释放的实际前置没有结束')
         finished.push(before.finishedAt)
         const mustRun=mode==='each' || mode==='all' && index===2 || mode==='any' && index===0
-        if(mustRun){
-          const expected=mode==='each'?index+1:1
-          const complete=await poll(async()=>{
+        const expected=mode==='each'?index+1:mode==='any'||index===2?1:0
+        const [sample]=await Promise.all([sampleTaskAt(before.finishedAt,session,joined.id),(async()=>{
+          if(mustRun){
+            const complete=await poll(async()=>{
+              const task=await loaded()
+              return task.status==='done' && task.triggerCount===expected?task:false
+            },Date.now()+18000,'依赖任务没有完成预期触发 '+mode+' '+expected)
+            assert(complete.startedAt>=before.finishedAt)
+            attempts.push({predecessorFinishedAt:before.finishedAt,startedAt:complete.startedAt,
+              delay:complete.startedAt-before.finishedAt,attempt:complete.attempt,triggerCount:complete.triggerCount})
+          } else if(mode==='all'){
             const task=await loaded()
-            return task.status==='done' && task.triggerCount===expected?task:false
-          },Date.now()+18000,'依赖任务没有完成预期触发 '+mode+' '+expected)
-          assert(complete.startedAt>=before.finishedAt)
-          attempts.push({predecessorFinishedAt:before.finishedAt,startedAt:complete.startedAt,
-            delay:complete.startedAt-before.finishedAt,attempt:complete.attempt,triggerCount:complete.triggerCount})
-        } else if(mode==='all'){
-          const task=await loaded()
-          assert.equal(task.startedAt??0,0)
-          assert.equal(task.waitingReason,'dependency')
+            assert.equal(task.startedAt??0,0)
+            assert.equal(task.waitingReason,'dependency')
+          }
+        })()])
+        const sampledTask=sample.state.task
+        assert.equal(sampledTask.id,joined.id)
+        assert.equal(sampledTask.triggerCount??0,expected,JSON.stringify(sample))
+        if(expected===0) {
+          assert.equal(sampledTask.startedAt??0,0)
+          assert.equal(sampledTask.waitingReason,'dependency')
+        } else {
+          assert(sampledTask.startedAt>0&&sampledTask.startedAt<=before.finishedAt+1000,JSON.stringify(sample))
         }
+        deadlineSamples.push({...sample,state:{id:sampledTask.id,status:sampledTask.status,
+          startedAt:sampledTask.startedAt??0,attempt:sampledTask.attempt,triggerCount:sampledTask.triggerCount??0,
+          waitingReason:sampledTask.waitingReason??''}})
       }
       const terminal=await loaded()
       assert.equal(terminal.triggerCount,mode==='each'?3:1)
@@ -178,7 +216,7 @@ export async function run({page,baseURL,check,snapshot}) {
       await graph.locator('.task-graph-node').filter({hasText:'依赖合并 '+mode}).waitFor()
       await snapshot('三个前置实际结束后的任务依赖图 '+mode)
       await graph.getByRole('button',{name:'关闭任务图'}).click()
-      observations.push({mode,session,joined:joined.id,finished,attempts,...(terminalCard?{terminalCard}:{})})
+      observations.push({mode,session,joined:joined.id,finished,attempts,deadlineSamples,...(terminalCard?{terminalCard}:{})})
     }
     const any=observations.find(item=>item.mode==='any').attempts[0]
     if(any.delay>500) {

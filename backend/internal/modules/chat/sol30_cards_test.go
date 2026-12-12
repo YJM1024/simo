@@ -308,7 +308,7 @@ func TestUnitSol30CardActionRequiresApproval(t *testing.T) {
 	sol30LookupUnclaimedCardAction(f, "inspect", hash)
 	tool := coreaction.ToolName("workflow.start")
 	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", tool,
-		"args:"+signedArgs, "args:"+signedArgs).WillReturnError(sql.ErrNoRows)
+		"args:"+signedArgs, "args:"+signedArgs, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
 	sol30ClaimCardAction(f, "inspect", hash)
 	approvalID := &sol30GeneratedID{prefix: "appr"}
 	f.write("INSERT INTO approvals", approvalID, tool, signedArgs, "pending", "R3", sandboxWorkspaceWrite, "owner",
@@ -547,7 +547,7 @@ func TestUnitSol30CardActionGrantIsScopedToCardOwner(t *testing.T) {
 	hash := hashCardPayload([]byte(raw))
 	sol30LookupUnclaimedCardAction(f, "inspect", hash)
 	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", coreaction.ToolName("workflow.start"),
-		"args:"+signedArgs, "args:"+signedArgs).WillReturnRows(sqlmock.NewRows([]string{"ok"}).AddRow(1))
+		"args:"+signedArgs, "args:"+signedArgs, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"ok"}).AddRow(1))
 	sol30ClaimCardAction(f, "inspect", hash)
 	f.write("UPDATE message_cards SET status=", "submitted", sqlmock.AnyArg(), "card")
 	receipt := sol30FinishCardAction(f, "done", "inspect", hash)

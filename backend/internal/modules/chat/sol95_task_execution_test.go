@@ -224,7 +224,7 @@ func TestUnitSol95TaskApprovalCheckpointKeepsCompletedSiblingAndBindsAttempt(t *
 	approvedTool := coreaction.ToolName("workflow.start")
 	const raw = `{"title":"Review"}`
 	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").
-		WithArgs(task.SessionID, approvedTool, "args:"+raw, "args:"+raw).WillReturnError(sql.ErrNoRows)
+		WithArgs(task.SessionID, approvedTool, "args:"+raw, "args:"+raw, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnError(sql.ErrNoRows)
 
 	approvalID := &sol30GeneratedID{prefix: "appr-"}
 	f.sql.ExpectBegin()

@@ -325,7 +325,7 @@ func TestIntegrationInvalidGenerationFailsTask(t *testing.T) {
 	tm := m.taskSvc.(*tasks.Module)
 	ctx := t.Context()
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
-		return addSessionGrantTx(ctx, tx, "main", "make_pdf", approvalGrantKey("make_pdf", map[string]any{}))
+		return addSessionGrantTx(ctx, tx, "main", "make_pdf", approvalGrantKey("make_pdf", map[string]any{}), m.runtimeNow().UnixMilli())
 	}); err != nil {
 		t.Fatal(err)
 	}

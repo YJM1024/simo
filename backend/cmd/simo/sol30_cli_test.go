@@ -186,7 +186,7 @@ func TestUnitCLIActionUsesTheRegisteredSpellingBeforeLegacyAliases(t *testing.T)
 	}
 	code, output, _ = sol30RunCLI(t, args,
 		sol30CLIExchange{method: http.MethodGet, path: chatDashed, status: 403, response: `{"ok":false}`})
-	sol30CLIError(t, code, output, 2, "UNKNOWN_ACTION", "chat.send-card")
+	sol30CLIError(t, code, output, 1, "ACTION_TRANSPORT", "HTTP 403")
 }
 
 func TestUnitSol30CLIRejectsInvalidArgumentsBeforeExecution(t *testing.T) {

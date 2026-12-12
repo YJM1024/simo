@@ -1,0 +1,77 @@
+{
+  "revision": "08a47ca596795bca94648900c926fe2aa7bc6d6f",
+  "tree": "21dfd2ab14251e89ffa7a93f94814d0d1a59591b",
+  "files": {
+    "agentd.db": {
+      "bytes": 679936,
+      "sha256": "a195b0bfbe9cee5ead2d7db21bbfccbf9a5679551eab45b59ccdb44099337874",
+      "gitBlob": "4f849a09942ae4d510b43d3a9450d0f52ad01a4b"
+    },
+    "agentd.db-wal": {
+      "bytes": 436752,
+      "sha256": "50c685009945b78dc1758284827ee14969b21c4137a303ecdc0889f808b65fa1",
+      "gitBlob": "8c654a03fab4b8149abfb3c4c70e3accc30b6e98"
+    },
+    "agentd.db-shm": {
+      "bytes": 32768,
+      "sha256": "862a923c47b8c12a45222e8470647c91975f7c1976e2c2543bfbb37e6fb25cf9",
+      "gitBlob": "b6b4c4efbbbb968c211dbd55d0479240c29ced30"
+    }
+  },
+  "messagesSchema": [
+    "id",
+    "session_id",
+    "role",
+    "text",
+    "at",
+    "status"
+  ],
+  "roleCounts": {
+    "agent": 48,
+    "user": 48
+  },
+  "migrationVersions": {
+    "__platform__": 1,
+    "chat": 4,
+    "core/eventlog": 1,
+    "memory": 1,
+    "sessions": 3,
+    "tasks": 2
+  },
+  "sampleByRole": {
+    "agent": [
+      {
+        "id": "msg-36cb819cbc09d767",
+        "sessionId": "evals-message-persist-mw5tr3h1-h1zz",
+        "utf8SHA256": "9975e1de4872c7af632ccad6467976567c6a6b5fb7fec6e2fbde7b4c7b577da8"
+      },
+      {
+        "id": "msg-cf43f04fe68ef0fe",
+        "sessionId": "evals-ws-order-mw5tr3h1-h1zz",
+        "utf8SHA256": "2a56633fbe21d356077d7750aa00cbf9254c21b132b30346c8112afff845c216"
+      },
+      {
+        "id": "msg-85c7d0a426bb092f",
+        "sessionId": "evals-reply-retraction-mw5tr3h1-h1zz",
+        "utf8SHA256": "afd4df79fc426a6b55eaeec05a9170a1aff29688ef0e77982274a5d88602080f"
+      }
+    ],
+    "user": [
+      {
+        "id": "msg-23189a5d8e4721fc",
+        "sessionId": "evals-message-persist-mw5tr3h1-h1zz",
+        "utf8SHA256": "08939164439a18637d8b0ff888e8cce621a511fdbec1c6482adfdbb5b0a6d334"
+      },
+      {
+        "id": "msg-d8bd4e223b18dcf0",
+        "sessionId": "evals-ws-order-mw5tr3h1-h1zz",
+        "utf8SHA256": "de0b1491ff403daacdb9d89351ca8e875bd5e3d8b2820cf0fea2cc3966958ebd"
+      },
+      {
+        "id": "msg-41a98f99b189d3b2",
+        "sessionId": "evals-reply-retraction-mw5tr3h1-h1zz",
+        "utf8SHA256": "2d21f3dc2400975c68fa20de66c2a8a714719337890aafa61c9eaa778c733f99"
+      }
+    ]
+  }
+}

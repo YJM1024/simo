@@ -41,7 +41,7 @@ type Options struct {
 	Permission       *permission.Policy
 	// Memory 是 M3 记忆端口；nil 表示 memory 模块未启用。
 	Memory corememory.Service
-	// Sessions 是 M4 会话端口；nil 表示会话模块未启用（降级为单会话）。
+	// Sessions 是 M4 会话端口。正式启动时由注册表校验 sessions 依赖。
 	Sessions coresession.Service
 	Spec     corespec.Service
 	// Debug 为 true 时才注册 /api/debug/*（只读、仅本机；默认关闭）。
@@ -129,6 +129,8 @@ type Module struct {
 	schedTurn        func(context.Context, string, string) error
 	scheduleReceipts scheduleReceiptQueue
 
+	actionLocks    [16]sync.Mutex
+	healthProbe    httpserver.HealthFunc
 	runtimeStarted time.Time
 	runtimeMu      sync.RWMutex
 	runtimeCfg     runtimeConfig
@@ -202,6 +204,10 @@ func New(
 	return m
 }
 
+// SetHealthProbe gives actions the same readiness checks as /api/health.
+// The application sets it before starting the module.
+func (m *Module) SetHealthProbe(probe httpserver.HealthFunc) { m.healthProbe = probe }
+
 // ID 实现 module.Module。
 func (m *Module) ID() string { return "chat" }
 
@@ -226,6 +232,7 @@ func (m *Module) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/stats", m.handleStats)
 	mux.HandleFunc("GET /api/metrics", m.handleMetrics)
 	mux.HandleFunc("GET /api/metrics/dashboard", m.handleMetrics)
+	mux.HandleFunc("GET /api/ui/state", m.handleUIState)
 	mux.HandleFunc("GET /api/runtime/status", m.handleRuntimeStatus)
 	mux.HandleFunc("GET /api/workflows/{id}/runtime", m.handleWorkflowRuntime)
 	mux.HandleFunc("GET /api/tasks/{id}/runtime", m.handleTaskRuntime)
@@ -233,6 +240,7 @@ func (m *Module) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/actions", m.handleActionList)
 	mux.HandleFunc("GET /api/actions/{name}", m.handleActionDescribe)
 	mux.HandleFunc("POST /api/actions/{name}", m.handleActionExecute)
+	mux.HandleFunc("POST /api/actions/{name}/refusal", httpserver.RequireOperator(m.handlePolicyRefusal))
 	m.registerTeamHTTP(mux)
 	m.registerViewHTTP(mux)
 	m.registerCardHTTP(mux)
@@ -255,7 +263,7 @@ func (m *Module) Register(mux *http.ServeMux) {
 		mux.HandleFunc("GET /api/debug/goroutines", m.handleGoroutines)
 		mux.HandleFunc("POST /api/debug/runtime/config", m.handleDebugRuntimeConfig)
 		mux.HandleFunc("GET /api/debug/runtime", m.handleDebugRuntime)
-		mux.HandleFunc("GET /api/debug/routes", m.handleDebugRoutes)
+		mux.HandleFunc("GET /api/debug/routes", debugRoutes(mux))
 	}
 }
 

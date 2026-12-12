@@ -54,7 +54,7 @@ func TestUnitSol30LocalApprovalActionDispatchAndDenial(t *testing.T) {
 				WillReturnResult(sqlmock.NewResult(1, 1))
 			if tc.decision == "allow_session" {
 				f.sql.ExpectExec("INSERT OR IGNORE INTO approval_grants").WithArgs(sqlmock.AnyArg(), "owner", tool,
-					"args:"+raw, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+					"args:"+raw, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 			}
 			f.sql.ExpectCommit()
 			if tc.decision != "deny" {

@@ -102,9 +102,16 @@ func TestIntegrationI95ActionMemoryFacadeReadsInstalledMemoryAndTypedResources(t
 		t.Fatal(conflict)
 	}
 	i95ChatExec(t, m, "ALTER TABLE memory_items RENAME TO temporarily_unreadable_memory_items")
+	// Keyed detail reads the public v3 row directly; the legacy list table is
+	// not a source for memory.get and may be unavailable during an upgrade.
+	if unaffected := i95ChatObjectAction(t, mux, "memory.get", map[string]any{"id": accepted.Item.ID}); unaffected["id"] != accepted.Item.ID {
+		t.Fatalf("keyed detail depended on the legacy list table: %v", unaffected)
+	}
+	i95ChatExec(t, m, "ALTER TABLE memories RENAME TO temporarily_unreadable_memories")
 	if failed := fiveHTTP(t, mux, "POST", "/api/actions/memory.get", map[string]any{"id": accepted.Item.ID}, 500); failed["data"] != nil {
 		t.Fatal(failed)
 	}
+	i95ChatExec(t, m, "ALTER TABLE temporarily_unreadable_memories RENAME TO memories")
 	i95ChatExec(t, m, "ALTER TABLE temporarily_unreadable_memory_items RENAME TO memory_items")
 	if recovered := i95ChatObjectAction(t, mux, "memory.get", map[string]any{"id": accepted.Item.ID}); recovered["id"] != accepted.Item.ID || recovered["scope"] != corememory.ScopeGlobal {
 		t.Fatal(recovered)

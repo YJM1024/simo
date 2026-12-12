@@ -69,5 +69,22 @@ test('fixture, actual model, opt-in paging and comparison each keep their own pl
   const paging=expectedCases('p1-tasks-ui',null,'p1',{groupPaging:true})
   assert.equal(paging.length,normal.length+1)
   assert.equal(paging.filter(e=>Array.isArray(e)&&e[0]==='AC-CONV-008-05').length,2)
+  assert(expectedCases('p4-more',null,'p4',{legacyWorkspace:true}).includes('AC-FILE-005-05'))
+  assert(!expectedCases('p4-more',null,'p4').includes('AC-FILE-005-05'))
   assert.deepEqual(expectedCases('probe',null,'p4'),['entry-p4'])
+})
+
+test('current domain checks remain required while earlier module fingerprints keep their original plan',async()=>{
+  const {expectedCases}=await import('./check-plan.mjs')
+  for(const [suite,legacySHA,extra] of [
+    ['p2-ui','6bc9afc51602054ab9827e794fd760844e9093ee2981340cfeede43f0ce948ba','TC-P2-E3'],
+    ['p3','1bb2822fecacc98069be4c77833cef1ac6f4ac86812bc58c7074ae88dd974a16','TC-P3-E3'],
+    ['p7','f9fe9678561dfb8ace853b434b4552b28b1e5344b6f7140d879e73ad839711be','TC-P7-E3'],
+    ['p8','f2c8ca5c6441da6d9b88d5624206db5ae9c20f49ce4f2c5420566316c4a315d9','TC-P8-E3'],
+    ['p9','6329644328e8dfba2fd873d6fa86e46d15a43b8640fbd774681954030766b5d3','TC-P9-E3'],
+  ]) {
+    const previous=expectedCases(suite,legacySHA,suite)
+    assert(!previous.includes(extra))
+    assert.deepEqual(expectedCases(suite,null,suite),[...previous,extra])
+  }
 })

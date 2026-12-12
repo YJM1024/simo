@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {clickEpochMs, installDeadlineSampler} from './deadline-sample.mjs'
 
 export async function run({page,baseURL,check,snapshot}) {
   const inspector=page.locator('aside.inspector')
@@ -69,7 +70,18 @@ export async function run({page,baseURL,check,snapshot}) {
     const visible=await tasks.locator('.exec-row').evaluateAll(els=>els.map(el=>el.dataset.taskId))
     assert.equal(visible.length,2)
     await snapshot('概览十一项只显示两项')
-    await tasks.getByRole('button',{name:'还有 9 个'}).click()
+    await page.evaluate(installDeadlineSampler)
+    const epoch=await clickEpochMs(tasks.getByRole('button',{name:'还有 9 个'}))
+    const timedGeometry=page.evaluate(({epoch,id})=>{
+      const read=()=>{
+        const panel=document.querySelector('#insp-panel'),focus=document.activeElement
+        return {target:focus?.dataset.taskId,offset:panel&&focus?focus.getBoundingClientRect().top-panel.getBoundingClientRect().top:null,
+          tab:document.querySelector('aside.inspector')?.dataset.tab,filter:panel?.querySelector('.task-panel')?.dataset.filter,
+          highlighted:document.querySelectorAll('#task-list .task-card.is-jump-target').length}
+      }
+      return window.simoDeadlineSample(epoch-performance.timeOrigin,500,read,
+        s=>s.target===id && s.tab==='tasks' && s.offset>=0 && s.offset<=8 && s.highlighted===1)
+    },{epoch,id:projected[2].id}).then(value=>({value}),error=>({error}))
     const focused = list.locator('.task-card:focus')
     await focused.waitFor()
     const target=await focused.getAttribute('data-task-id')
@@ -96,14 +108,16 @@ export async function run({page,baseURL,check,snapshot}) {
       throw err
     }
     const first=await y()
-    await page.waitForTimeout(550)
-    const settled=await y()
+    const sampledGeometry=await timedGeometry
+    if(sampledGeometry.error)throw sampledGeometry.error
+    const focusAt500=sampledGeometry.value
+    const settled=focusAt500.state.offset
     assert(settled>=0 && settled<=8)
     assert(Math.abs(settled-first)<=1)
     ids=await taskRows.evaluateAll(els=>els.map(el=>el.dataset.taskId))
     assert.equal(new Set(ids).size,11)
     await snapshot('任务标签首个隐藏项获得焦点')
-    return {session,setup,overview:visible,taskIds:ids,target,first,settled}
+    return {session,setup,overview:visible,taskIds:ids,target,first,settled,focusAt500}
   }})
   await check({id:'AC-CONV-008-05',scope:'partial',title:'11个真实任务分组先3/11，浏览器断网补取不丢行，联网原组重试到11/11',run:async()=>{
     assert(session)
@@ -134,14 +148,20 @@ export async function run({page,baseURL,check,snapshot}) {
     assert.equal(await grouped.getByRole('button',{name:/^提交$|^重试$|^取消$/}).count(),0)
     const done=grouped.locator('.exec-group').filter({has:page.locator('.exec-name',{hasText:'已完成'})})
     const entry=done.locator('.task-row').last()
-    await entry.click()
-    const message=page.locator('.conversation-scroll [data-timeline-message]:focus')
-    await message.waitFor()
-    const selected=await message.getAttribute('data-timeline-message')
     const expected=projection.tasks.done.items.at(-1)
-    assert.equal(selected,expected.messageId)
+    await page.evaluate(installDeadlineSampler)
+    const epoch=await clickEpochMs(entry)
+    const focusTiming=await page.evaluate(({epoch,expected})=>{
+      const read=()=>{
+        const nodes=[...document.querySelectorAll('.conversation-scroll [data-timeline-message]:focus')]
+        return {focused:nodes.map(node=>node.dataset.timelineMessage),
+          inViewport:nodes.some(node=>{const rect=node.getBoundingClientRect(),scroller=node.closest('.conversation-scroll').getBoundingClientRect();return rect.bottom>scroller.top&&rect.top<scroller.bottom})}
+      }
+      return window.simoDeadlineSample(epoch-performance.timeOrigin,500,read,s=>s.focused.length===1&&s.focused[0]===expected&&s.inViewport)
+    },{epoch,expected:expected.messageId})
+    const selected=focusTiming.state.focused[0]
     await snapshot('从执行状态组定位实际消息')
-    return {session,selected,title:await entry.locator('.exec-title').innerText()}
+    return {session,selected,focusTiming,title:await entry.locator('.exec-title').innerText()}
   }})
   await check({id:'AC-CONV-009-12',scope:'partial',title:'四枚任务筛选在真实列表切换，符合状态的11行与两种零结果都可读',run:async()=>{
     await inspector.getByRole('button',{name:'返回任务列表'}).click()

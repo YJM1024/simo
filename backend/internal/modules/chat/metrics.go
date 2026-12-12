@@ -1,10 +1,12 @@
 package chat
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -210,35 +212,42 @@ type tokenSample struct {
 }
 
 func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	rangeKey := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("range")))
+	q := r.URL.Query()
+	result, err := m.workbenchMetrics(r.Context(), "", q.Get("range"), q.Get("window"), q.Get("tz"), q.Get("timezone"))
+	if err != nil {
+		if err.Status == http.StatusInternalServerError {
+			httpserver.WriteError(w, err.Status, err.Message)
+		} else {
+			m.writeActionError(w, err)
+		}
+		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, result)
+}
+
+func (m *Module) workbenchMetrics(ctx context.Context, scope, rangeKey, window, tzRaw, timezone string) (metricsPayload, *actionError) {
+	rangeKey = strings.ToLower(strings.TrimSpace(rangeKey))
 	if rangeKey == "" {
-		rangeKey = strings.ToLower(strings.TrimSpace(r.URL.Query().Get("window")))
+		rangeKey = strings.ToLower(strings.TrimSpace(window))
 	}
 	if rangeKey == "" {
 		rangeKey = "7d"
 	}
-	days := 0
+	var days int
 	switch rangeKey {
 	case "7d":
 		days = 7
 	case "30d":
 		days = 30
 	default:
-		httpserver.WriteJSON(w, http.StatusBadRequest, map[string]any{
-			"ok": false, "error": map[string]any{"code": "invalid_range", "message": "range 只支持 7d|30d"},
-		})
-		return
+		return metricsPayload{}, &actionError{Status: http.StatusBadRequest, Code: "invalid_range", Message: "range 只支持 7d|30d"}
 	}
-	tzRaw := r.URL.Query().Get("tz")
 	if strings.TrimSpace(tzRaw) == "" {
-		tzRaw = r.URL.Query().Get("timezone")
+		tzRaw = timezone
 	}
 	loc, err := parseMetricsLocation(tzRaw)
 	if err != nil {
-		httpserver.WriteJSON(w, http.StatusBadRequest, map[string]any{
-			"ok": false, "error": map[string]any{"code": "invalid_timezone", "message": err.Error()},
-		})
-		return
+		return metricsPayload{}, &actionError{Status: http.StatusBadRequest, Code: "invalid_timezone", Message: err.Error()}
 	}
 	now := time.Now().In(loc)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
@@ -247,12 +256,20 @@ func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	toMS := now.UnixMilli()
 	// The reporting window is closed at now; usage rows written in this same
 	// millisecond must be included in the cards and detail tables.
-	input, err := m.readWorkbenchMetrics(r, fromMS, toMS)
+	input, err := m.readWorkbenchMetrics(ctx, fromMS, toMS)
 	if err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "读取工作台指标失败")
-		return
+		return metricsPayload{}, &actionError{Status: http.StatusInternalServerError, Code: "METRICS_UNAVAILABLE", Message: "读取工作台指标失败"}
 	}
-	httpserver.WriteJSON(w, http.StatusOK, projectWorkbenchMetrics(input, rangeKey, days, from, now))
+	if scope != "" {
+		// Agent-issued actions can see their own session only. Filter the
+		// source rows before aggregating totals, labels and tables.
+		input.turns = slices.DeleteFunc(input.turns, func(r metricTurnRow) bool { return r.sessionID != scope })
+		input.tokens = slices.DeleteFunc(input.tokens, func(r tokenSample) bool { return r.sessionID != scope })
+		input.messages = slices.DeleteFunc(input.messages, func(r metricMessageVal) bool { return r.sessionID != scope })
+		input.tasks = slices.DeleteFunc(input.tasks, func(r metricTaskRow) bool { return r.sessionID != scope })
+		input.sessions = slices.DeleteFunc(input.sessions, func(r metricSessionVal) bool { return r.id != scope })
+	}
+	return projectWorkbenchMetrics(input, rangeKey, days, from, now), nil
 }
 
 type workbenchMetricsInput struct {
@@ -264,22 +281,22 @@ type workbenchMetricsInput struct {
 	sessions     []metricSessionVal
 }
 
-func (m *Module) readWorkbenchMetrics(r *http.Request, from, to int64) (workbenchMetricsInput, error) {
+func (m *Module) readWorkbenchMetrics(ctx context.Context, from, to int64) (workbenchMetricsInput, error) {
 	input := workbenchMetricsInput{usageReplies: map[string]bool{}}
 	var err error
-	if input.turns, err = m.queryMetricTurns(r, from, to); err != nil {
+	if input.turns, err = m.queryMetricTurns(ctx, from, to); err != nil {
 		return input, err
 	}
-	if input.tokens, err = m.queryUsageSamples(r, from, to, input.usageReplies); err != nil {
+	if input.tokens, err = m.queryUsageSamples(ctx, from, to, input.usageReplies); err != nil {
 		return input, err
 	}
-	if input.messages, err = m.queryMessageMetrics(r, from, to); err != nil {
+	if input.messages, err = m.queryMessageMetrics(ctx, from, to); err != nil {
 		return input, err
 	}
-	if input.tasks, err = m.queryTaskMetrics(r, from, to); err != nil {
+	if input.tasks, err = m.queryTaskMetrics(ctx, from, to); err != nil {
 		return input, err
 	}
-	input.sessions, err = m.querySessionMetrics(r, from)
+	input.sessions, err = m.querySessionMetrics(ctx, from)
 	return input, err
 }
 
@@ -493,8 +510,8 @@ func (r metricTurnRow) replyID() string {
 	return r.replyKey
 }
 
-func (m *Module) queryMetricTurns(r *http.Request, from, to int64) ([]metricTurnRow, error) {
-	rows, err := m.store.Query(r.Context(), `SELECT status, started_at, ttft_ms, duration_ms,
+func (m *Module) queryMetricTurns(ctx context.Context, from, to int64) ([]metricTurnRow, error) {
+	rows, err := m.store.Query(ctx, `SELECT status, started_at, ttft_ms, duration_ms,
 		prompt_tokens, completion_tokens, reasoning_tokens, total_tokens, model, source, session_id, reply_id
 		FROM turn_metrics WHERE started_at >= ? AND started_at <= ? ORDER BY started_at ASC`, from, to)
 	if err != nil {
@@ -538,8 +555,8 @@ func countedModelTokens(total, prompt, completion int64) int64 {
 	return prompt + completion
 }
 
-func (m *Module) queryUsageSamples(r *http.Request, from, to int64, seen map[string]bool) ([]tokenSample, error) {
-	rows, err := m.store.Query(r.Context(), `SELECT at, payload FROM events
+func (m *Module) queryUsageSamples(ctx context.Context, from, to int64, seen map[string]bool) ([]tokenSample, error) {
+	rows, err := m.store.Query(ctx, `SELECT at, payload FROM events
 		WHERE type = 'usage.recorded' AND at >= ? AND at <= ? ORDER BY id ASC`, from, to)
 	if err != nil {
 		return nil, err
@@ -596,7 +613,7 @@ func (m *Module) queryUsageSamples(r *http.Request, from, to int64, seen map[str
 			if cached, ok := cache[key]; ok {
 				sessionID = cached
 			} else {
-				err := m.store.QueryRow(r.Context(), query, id).Scan(&sessionID)
+				err := m.store.QueryRow(ctx, query, id).Scan(&sessionID)
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return nil, err
 				}
@@ -623,8 +640,8 @@ type metricMessageVal struct {
 	at        int64
 }
 
-func (m *Module) queryMessageMetrics(r *http.Request, from, to int64) ([]metricMessageVal, error) {
-	rows, err := m.store.Query(r.Context(), `SELECT session_id, role, at FROM messages
+func (m *Module) queryMessageMetrics(ctx context.Context, from, to int64) ([]metricMessageVal, error) {
+	rows, err := m.store.Query(ctx, `SELECT session_id, role, at FROM messages
 		WHERE at >= ? AND at <= ? AND internal = 0 AND role IN ('user','agent') ORDER BY at ASC`, from, to)
 	if err != nil {
 		return nil, err
@@ -648,8 +665,8 @@ type metricSessionVal struct {
 	createdAt int64
 }
 
-func (m *Module) querySessionMetrics(r *http.Request, from int64) ([]metricSessionVal, error) {
-	rows, err := m.store.Query(r.Context(), `SELECT id, title, archived, created_at FROM sessions
+func (m *Module) querySessionMetrics(ctx context.Context, from int64) ([]metricSessionVal, error) {
+	rows, err := m.store.Query(ctx, `SELECT id, title, archived, created_at FROM sessions
 		ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -666,8 +683,8 @@ func (m *Module) querySessionMetrics(r *http.Request, from int64) ([]metricSessi
 	return out, rows.Err()
 }
 
-func (m *Module) queryTaskMetrics(r *http.Request, from, to int64) ([]metricTaskRow, error) {
-	rows, err := m.store.Query(r.Context(), `SELECT id, session_id, status, attempt, created_at, updated_at
+func (m *Module) queryTaskMetrics(ctx context.Context, from, to int64) ([]metricTaskRow, error) {
+	rows, err := m.store.Query(ctx, `SELECT id, session_id, status, attempt, created_at, updated_at
 		FROM tasks WHERE created_at >= ? AND created_at <= ? ORDER BY created_at ASC`, from, to)
 	if err != nil {
 		return nil, err
@@ -765,8 +782,20 @@ func buildMetricsTables(titles map[string]string, tokens []tokenSample, messages
 	for _, row := range bySession {
 		tables.TokensBySession = append(tables.TokensBySession, *row)
 	}
-	sort.Slice(tables.TokensByModel, func(i, j int) bool { return tables.TokensByModel[i].Total > tables.TokensByModel[j].Total })
-	sort.Slice(tables.TokensBySession, func(i, j int) bool { return tables.TokensBySession[i].Total > tables.TokensBySession[j].Total })
+	sort.Slice(tables.TokensByModel, func(i, j int) bool {
+		a, b := tables.TokensByModel[i], tables.TokensByModel[j]
+		if a.Total == b.Total {
+			return a.Model < b.Model
+		}
+		return a.Total > b.Total
+	})
+	sort.Slice(tables.TokensBySession, func(i, j int) bool {
+		a, b := tables.TokensBySession[i], tables.TokensBySession[j]
+		if a.Total == b.Total {
+			return a.SessionID < b.SessionID
+		}
+		return a.Total > b.Total
+	})
 
 	var userCount, agentCount int64
 	for _, row := range messages {
@@ -777,7 +806,13 @@ func buildMetricsTables(titles map[string]string, tokens []tokenSample, messages
 	tables.MessagesByRole = append(tables.MessagesByRole,
 		metricsMessageRow{Role: RoleUser, Count: userCount, User: userCount, Total: userCount},
 		metricsMessageRow{Role: RoleAgent, Count: agentCount, Agent: agentCount, Total: agentCount})
-	sort.Slice(tables.MessagesBySession, func(i, j int) bool { return tables.MessagesBySession[i].Total > tables.MessagesBySession[j].Total })
+	sort.Slice(tables.MessagesBySession, func(i, j int) bool {
+		a, b := tables.MessagesBySession[i], tables.MessagesBySession[j]
+		if a.Total == b.Total {
+			return a.SessionID < b.SessionID
+		}
+		return a.Total > b.Total
+	})
 
 	for i, session := range sessions {
 		if i >= 100 {
@@ -818,7 +853,13 @@ func buildMetricsTables(titles map[string]string, tokens []tokenSample, messages
 		row.ReworkRate = ratioValue(row.reworked, row.terminal)
 		tables.TasksBySession = append(tables.TasksBySession, *row)
 	}
-	sort.Slice(tables.TasksBySession, func(i, j int) bool { return tables.TasksBySession[i].Total > tables.TasksBySession[j].Total })
+	sort.Slice(tables.TasksBySession, func(i, j int) bool {
+		a, b := tables.TasksBySession[i], tables.TasksBySession[j]
+		if a.Total == b.Total {
+			return a.SessionID < b.SessionID
+		}
+		return a.Total > b.Total
+	})
 	return tables
 }
 

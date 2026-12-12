@@ -459,24 +459,33 @@ func (m *Module) handleFollowups(w http.ResponseWriter, r *http.Request) {
 		writeConvError(w, err)
 		return
 	}
-	rows, err := m.store.Query(r.Context(), followupSelect+` WHERE source_session_id=? OR child_session_id=? ORDER BY created_at,rowid`, session, session)
+	items, err := m.FollowupsForAction(r.Context(), session)
 	if err != nil {
 		writeConvError(w, err)
 		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "followups": items})
+}
+
+// FollowupsForAction returns the durable follow-up rows visible to the given
+// already-validated session. Callers must authenticate and validate session
+// ownership before passing the ID.
+func (m *Module) FollowupsForAction(ctx context.Context, sessionID string) ([]coretask.Followup, error) {
+	rows, err := m.store.Query(ctx, followupSelect+` WHERE source_session_id=? OR child_session_id=? ORDER BY created_at,rowid`, sessionID, sessionID)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	items := []coretask.Followup{}
 	for rows.Next() {
 		f, err := readFollowup(rows)
 		if err != nil {
-			writeConvError(w, err)
-			return
+			return nil, err
 		}
 		items = append(items, f.Followup)
 	}
 	if err := rows.Err(); err != nil {
-		writeConvError(w, err)
-		return
+		return nil, err
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "followups": items})
+	return items, nil
 }

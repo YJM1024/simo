@@ -1012,7 +1012,13 @@ export function TimelineGroups({ messages, currentSessionId, activeMessageId, on
   const showTimer = useRef<number | null>(null)
   const closeTimer = useRef<number | null>(null)
   const sorted = [...messages].sort((a, b) => a.sessionOrder - b.sessionOrder || a.dateKey.localeCompare(b.dateKey) || a.at - b.at)
-  const flat = sorted
+  const bySession = new Map<string, TimelineGroupMessage[]>()
+  for (const message of sorted) {
+    const sessionMessages = bySession.get(message.sessionId)
+    if (sessionMessages) sessionMessages.push(message)
+    else bySession.set(message.sessionId, [message])
+  }
+  const flat = Array.from(bySession.values()).flat()
   const clearShow = (): void => { if (showTimer.current !== null) { window.clearTimeout(showTimer.current); showTimer.current = null } }
   const clearClose = (): void => { if (closeTimer.current !== null) { window.clearTimeout(closeTimer.current); closeTimer.current = null } }
   const openTip = (index: number): void => { clearShow(); clearClose(); anchorRef.current = barsRef.current[index] ?? null; setTipIndex(index); setTipOpen(true) }
@@ -1032,16 +1038,13 @@ export function TimelineGroups({ messages, currentSessionId, activeMessageId, on
   }
   useEffect(() => () => { clearShow(); clearClose() }, [])
   const categoryLabel = (category?: string): string => category ? (CATEGORY_LABEL[category] ?? category) : ''
-  const groups: Array<{ sessionId: string; title: string; current: boolean; messages: Array<{ message: TimelineGroupMessage; index: number }> }> = []
   let cursor = 0
-  for (const message of sorted) {
-    let group = groups[groups.length - 1]
-    if (!group || group.sessionId !== message.sessionId) {
-      group = { sessionId: message.sessionId, title: message.sessionTitle, current: message.sessionId === currentSessionId, messages: [] }
-      groups.push(group)
-    }
-    group.messages.push({ message, index: cursor++ })
-  }
+  const groups = Array.from(bySession, ([sessionId, messages]) => ({
+    sessionId,
+    title: messages[0].sessionTitle,
+    current: sessionId === currentSessionId,
+    messages: messages.map((message) => ({ message, index: cursor++ })),
+  }))
   const tipMessage = tipIndex !== null ? flat[tipIndex] : null
   const onTimelineKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
     const active = document.activeElement as HTMLElement | null
@@ -1604,6 +1607,8 @@ export function OverviewPanel(props: React.ComponentProps<typeof OverviewContent
 }
 
 type RightPanelProps = React.ComponentProps<typeof OverviewContent> & {
+  panelCommand?: { revision: number; tab: RightTab }
+  onPanelCommandApplied?: (revision: number) => void
   counts?: TaskCounts | null
   /** 当前会话本身是子会话时，任务详情标明来源（父层视角下看到的是子会话的任务）。 */
   sourceSessionTitle?: string
@@ -1740,6 +1745,22 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
     onTabChange?.(key)
     if (collapsedNow) setCollapsed(false)
   }
+  const lastPanelCommand = useRef<{ revision: number; tab: RightTab }>(undefined)
+  useLayoutEffect(() => {
+    const command = props.panelCommand
+    if (!command || lastPanelCommand.current === command) return
+    lastPanelCommand.current = command
+    const drawer = isDrawerRange()
+    const open = drawer ? drawerOpen : !collapsedNow
+    const nextOpen = command.tab !== activeTab || !open
+    if (drawer) setDrawerOpen(nextOpen)
+    setCollapsed(!nextOpen)
+    if (nextOpen && command.tab !== activeTab) {
+      setInnerTab(command.tab)
+      onTabChange?.(command.tab)
+    }
+    props.onPanelCommandApplied?.(command.revision)
+  }, [props.panelCommand])
   const drawerRange = isDrawerRange()
   const drawerMode = drawerOpen || drawerRange
   // 抽屉档宽度由媒体查询决定，不读也不写收起记忆：收起态只在宽档隐藏面板（§17.2.3）。

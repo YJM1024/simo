@@ -126,3 +126,19 @@ Change：CHG-LEGACY-P9-TOOL
 | `PRD-TOOL-007` | implemented | `AC-TOOL-007-01/02` | `p9.mjs`; 2/2 full |
 
 实现统计 7/7 implemented；执行统计 14/14 full。产物齐备度单独见产品 spec §8，最终跨平台追溯由 QA 固定后在公共追溯矩阵回填。
+
+## 功能点覆盖
+
+覆盖范围：`PRD-TOOL-001`、`PRD-TOOL-002`、`PRD-TOOL-003`、`PRD-TOOL-004`、`PRD-TOOL-005`、`PRD-TOOL-006`、`PRD-TOOL-007`
+
+每行对应本包前述的当前交付映射。`in` 表示这两条编号验收标准都在本包范围内。完整产品结果按测试版本、平台与专项条件分别记录。[P9 产品规格](../../product/P9-TOOL/spec.md) · [十个一级功能分类验收索引](../../test/ten-domain-acceptance.md)
+
+| 功能点ID | 状态 | 覆盖它的 AC | 备注 |
+|---|---|---|---|
+| PRD-TOOL-001 | in | `AC-TOOL-001-01`、`AC-TOOL-001-02` | 工具调用与审计，TC-P9-001 |
+| PRD-TOOL-002 | in | `AC-TOOL-002-01`、`AC-TOOL-002-02` | 权限、审批与沙盒，TC-P9-002 |
+| PRD-TOOL-003 | in | `AC-TOOL-003-01`、`AC-TOOL-003-02` | Skills 发现与加载，TC-P9-003 |
+| PRD-TOOL-004 | in | `AC-TOOL-004-01`、`AC-TOOL-004-02` | MCP 接入，TC-P9-005 |
+| PRD-TOOL-005 | in | `AC-TOOL-005-01`、`AC-TOOL-005-02` | CLI 白名单，TC-P9-004 |
+| PRD-TOOL-006 | in | `AC-TOOL-006-01`、`AC-TOOL-006-02` | 联网搜索与抓取，TC-P9-006 |
+| PRD-TOOL-007 | in | `AC-TOOL-007-01`、`AC-TOOL-007-02` | 能力目录，TC-P9-007 |

@@ -213,6 +213,9 @@ func (m *Module) Rename(ctx context.Context, id, title string) (Session, error) 
 	if session.Archived != 0 {
 		return Session{}, fmt.Errorf("%w: 归档会话不能改名", ErrArchived)
 	}
+	if session.Title == title {
+		return session, nil
+	}
 	if err := m.store.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE sessions SET title = ? WHERE id = ?`, title, id)
 		return err

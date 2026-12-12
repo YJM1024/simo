@@ -47,6 +47,10 @@ func (e *approvalWriteError) Error() string { return e.cause.Error() }
 func (e *approvalWriteError) Unwrap() error { return e.cause }
 
 func (m *Module) createApproval(ctx context.Context, sessionID, tool string, args map[string]any, risk, sandbox string) (Approval, error) {
+	return m.createApprovalWith(ctx, sessionID, tool, args, risk, sandbox, nil)
+}
+
+func (m *Module) createApprovalWith(ctx context.Context, sessionID, tool string, args map[string]any, risk, sandbox string, write func(*sql.Tx, string) error) (Approval, error) {
 	raw, err := m.encodeApprovalArguments(canonicalToolName(tool), args)
 	if err != nil {
 		return Approval{}, err
@@ -96,6 +100,9 @@ func (m *Module) createApproval(ctx context.Context, sessionID, tool string, arg
 			approval.Risk, approval.Sandbox, approval.SessionID, approval.CreatedAt,
 			approval.ExpiresAt, approval.TimeoutAction, deliveryContext, owner.ID, owner.Attempt)
 		inserted = err == nil
+		if inserted && write != nil {
+			return write(tx, approval.ID)
+		}
 		return err
 	}); err != nil {
 		return Approval{}, &approvalWriteError{cause: err, inserted: inserted}
@@ -236,6 +243,11 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 	if err != nil {
 		return Approval{}, err
 	}
+	if session != "" && approval.DecidedBy == actor && approval.Decision == decision &&
+		(approval.Status == "approved" || approval.Status == "denied") {
+		m.repairApprovalReport(ctx, approval)
+		return Approval{}, &actionError{Code: "APPROVAL_NOT_PENDING", Message: "审批已处理或已过期", Status: http.StatusConflict}
+	}
 	if decision == "allow_session" && requiresCapabilityApprovalBinding(canonicalToolName(approval.Tool)) {
 		return Approval{}, &actionError{Code: "APPROVAL_ONCE_REQUIRED", Status: http.StatusBadRequest, Message: "此能力必须逐次批准"}
 	}
@@ -259,6 +271,12 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 		}
 	}
 	now := clock.NowUnixMilli()
+	grantAt := m.runtimeNow().UnixMilli()
+	if decision == "allow_session" {
+		if err := m.expireSessionGrants(ctx, grantAt); err != nil {
+			return Approval{}, &actionError{Code: "GRANT_UNAVAILABLE", Message: "会话授权暂时不可用，请稍后重试", Status: http.StatusServiceUnavailable}
+		}
+	}
 	record := func(tx *sql.Tx) error {
 		if boundTask && !resumeTask {
 			var current bool
@@ -291,7 +309,7 @@ func (m *Module) resolveApproval(ctx context.Context, id, decision, actor, sessi
 		}
 		if decision == "allow_session" {
 			tool := canonicalToolName(approval.Tool)
-			return addSessionGrantTx(ctx, tx, approval.SessionID, tool, approvalGrantKey(tool, args))
+			return addSessionGrantTx(ctx, tx, approval.SessionID, tool, approvalGrantKey(tool, args), grantAt)
 		}
 		return nil
 	}

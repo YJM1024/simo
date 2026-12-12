@@ -23,6 +23,10 @@ const current = {
   "p1-counts": [
     "AC-CONV-001-05",
   ],
+  "p1-domain-environment": [
+    "TC-P1-M02", "TC-P1-M01", "TC-P1-M04", "TC-P1-M08",
+    "TC-P1-M06",
+  ],
   "p1-navigation": [
     ["AC-CONV-001-03","主会话无归档入口，普通会话能够归档，根行仍处于启用状态"], ["AC-CONV-001-03","根会话归档返回409及固定错误码，普通子会话能正常归档并重复恢复"], "AC-CONV-001-04", "AC-SYNC-003-01",
   ],
@@ -80,6 +84,9 @@ const current = {
     "AC-METRIC-005-01", "AC-METRIC-006-01", "AC-METRIC-002-02", "AC-METRIC-003-02",
     "AC-METRIC-001-02", "AC-METRIC-004-02", "AC-METRIC-005-02", "AC-METRIC-006-02",
   ],
+  "p10-domain": [
+    "TC-P10-E1", "TC-P10-SYSTEM-METRICS", "TC-P10-E2", "TC-P10-E3",
+  ],
   "p2": [
     "AC-TASK-003-06", "AC-TASK-003-01", "AC-TASK-003-02", "AC-TASK-003-03",
     "AC-TASK-001-02", "AC-TASK-004-03", "AC-TASK-001-04", "AC-TASK-001-05",
@@ -121,6 +128,9 @@ const current = {
     "AC-WORK-001-01", "AC-WORK-002-01", "AC-WORK-003-01", "AC-WORK-004-01",
     "AC-WORK-005-01", "AC-WORK-001-02", "AC-WORK-002-02", "AC-WORK-003-02",
     "AC-WORK-004-02", "AC-WORK-005-02",
+  ],
+  "p3-m20": [
+    "M20-UI-STATE",
   ],
   "p3-more": [
     "AC-WORK-001-02", "AC-WORK-002-02", "AC-WORK-003-02", "AC-WORK-004-02",
@@ -217,6 +227,25 @@ const historical = {
   "p3-more:008c4c7f945dc087f1e0ec1e14332e657a616a03ca24537c2fd6aa33f5ed92fc": ["AC-WORK-001-02","AC-WORK-002-02","AC-WORK-003-02","AC-WORK-004-02",["AC-WORK-005-02","当前会话视图列表零项，慢网、离线、拒绝访问与恢复后无重复和错误残留"],["AC-WORK-005-02","普通编辑器的非法问题选项得到具体反馈，更正、切会话与重试只保存一份"],"AC-WORK-002-01","AC-WORK-003-01","AC-WORK-004-01"],
 }
 
+// These additional test-plan cases are required on new module sources.
+// Earlier recorded modules had a shorter plan. Pin their exact source before
+// accepting a historical report without the extra case.
+const domainAccessibility = {
+  'p2-ui': {id:'TC-P2-E3', before:[
+    'b734afc82be70df4ce94ec59f39105b92f2536f8c3a3895d44420ae6f3a9b9ac',
+    'a8f7c80985c214ef9722186aae1746f2c7e97924f3346101fa39db1418741c3b',
+    '44f1bfe45db9e7062dc21a9ee5073eaa834129f516579b6a0d8171638a2cc33c',
+    '6bc9afc51602054ab9827e794fd760844e9093ee2981340cfeede43f0ce948ba',
+  ]},
+  p3: {id:'TC-P3-E3', before:[
+    '1bb2822fecacc98069be4c77833cef1ac6f4ac86812bc58c7074ae88dd974a16',
+    'ebc1def7cb8d850c77537da3d27323cb24fde9798f550b42a7ef925aaf5bb538',
+  ]},
+  p7: {id:'TC-P7-E3', before:['f9fe9678561dfb8ace853b434b4552b28b1e5344b6f7140d879e73ad839711be']},
+  p8: {id:'TC-P8-E3', before:['f2c8ca5c6441da6d9b88d5624206db5ae9c20f49ce4f2c5420566316c4a315d9']},
+  p9: {id:'TC-P9-E3', before:['6329644328e8dfba2fd873d6fa86e46d15a43b8640fbd774681954030766b5d3']},
+}
+
 export function expectedCases(name, moduleSHA, domain, options = {}) {
   if (name === 'probe') return ['entry-' + domain]
   const key = ({'p5-r1':'p5','p5-r2':'p5','p5-ranking':'p5-more'})[name] || name
@@ -228,8 +257,11 @@ export function expectedCases(name, moduleSHA, domain, options = {}) {
     cases = cases.map(entry => entry === 'AC-CONV-008-05' ? [entry,'11个真实任务分组先3/11，浏览器断网补取不丢行，联网原组重试到11/11'] : entry)
     cases = [...cases,['AC-CONV-008-05','51项独立真实任务可按页浏览，保持会话和消息归属']]
   }
+  if (key === 'p4-more' && options.legacyWorkspace) cases = [...cases,'AC-FILE-005-05']
   if (key === 'p5-more' && name !== 'p5-ranking' && !options.compareRecall) {
     cases = cases.filter(entry => entry !== 'AC-MEM-004-01')
   }
+  const extra = domainAccessibility[key]
+  if (extra && !extra.before.includes(moduleSHA)) cases = [...cases,extra.id]
   return cases
 }

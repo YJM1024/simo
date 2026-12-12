@@ -138,6 +138,7 @@ async function runIsolated(index,suite) {
   if (provider && suite!=='p8') Object.assign(env,{SIMO_BASE_URL:provider.url,SIMO_API_KEY:'fixture-only',SIMO_MODEL:'real',SIMO_LLM:'real',SIMO_LLM_MODEL:'local-fixture',
     SIMO_TEST_MODEL:'scripted-loopback',SIMO_PROVIDER:'deepseek',DEEPSEEK_BASE_URL:provider.url,DEEPSEEK_API_KEY:'fixture-only'})
   if (suite==='p8') fs.writeFileSync(path.join(home,'config.local.json'),JSON.stringify({llm:'real',provider:'deepseek',baseURL:provider.url,apiKey:'fixture-only',model:'local-fixture'}),{mode:0o600})
+  if (suite==='p10-domain') env.SIMO_DEBUG='1'
   if (suite==='p2-budget') env.SIMO_TASK_MAX_STEPS='1'
   if (suite==='p2-token-budget') env.SIMO_TASK_MAX_TOKENS='10'
   if (suite==='p2-states') env.SIMO_TASK_MAX_STEPS='9'
@@ -179,7 +180,7 @@ async function runIsolated(index,suite) {
     }
     const moduleName=moduleForSuite(suite)
     env.SIMO_ISOLATED_BROWSER_SUITE=suite
-    const canRestart = suite==='p1-resilience' || suite==='p1-sync'
+    const canRestart = suite==='p1-resilience' || suite==='p1-sync' || suite==='p1-domain-environment'
     const child=spawn(process.execPath,[runner,'--domains',domain,'--suite',moduleName,
       '--base',provider?.browserURL??productURL,'--out',dir,'--build',path.resolve(buildFile)],{env,stdio:canRestart?['inherit','inherit','inherit','ipc']:'inherit'})
     if(canRestart) {

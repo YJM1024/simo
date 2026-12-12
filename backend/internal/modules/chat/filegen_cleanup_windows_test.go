@@ -3,8 +3,10 @@
 package chat
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -72,5 +74,68 @@ func TestIntegrationChromeScratchCleanupReportsPersistentWindowsHandle(t *testin
 	release()
 	if err := removeTempPathWithRetry(scratch, time.Second); err != nil {
 		t.Fatalf("scratch directory did not clean after release: %v", err)
+	}
+}
+
+type windowsLateChromeHandleProcess struct {
+	t        *testing.T
+	logPath  string
+	scratch  string
+	logHeld  func()
+	fileHeld func()
+}
+
+func (p *windowsLateChromeHandleProcess) Start() error  { return nil }
+func (p *windowsLateChromeHandleProcess) Wait() error   { return nil }
+func (p *windowsLateChromeHandleProcess) ExitCode() int { return 0 }
+func (p *windowsLateChromeHandleProcess) StopTree()     {}
+func (p *windowsLateChromeHandleProcess) Run() error {
+	lockFile := filepath.Join(p.scratch, "late-chrome-child.lock")
+	if err := os.WriteFile(lockFile, []byte("still closing"), 0o600); err != nil {
+		return err
+	}
+	p.logHeld = holdWindowsFileWithoutDeleteShare(p.t, p.logPath)
+	p.fileHeld = holdWindowsFileWithoutDeleteShare(p.t, lockFile)
+	time.AfterFunc(120*time.Millisecond, p.logHeld)
+	time.AfterFunc(350*time.Millisecond, p.fileHeld)
+	return nil
+}
+
+func TestIntegrationRendererWaitsForLateWindowsChromeHandlesThenCleansScratch(t *testing.T) {
+	html := filepath.Join(t.TempDir(), "input.html")
+	if err := os.WriteFile(html, []byte("<!doctype html><p>cleanup receipt</p>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var scratchPath, logPath string
+	var process *windowsLateChromeHandleProcess
+	m := &Module{}
+	m.launchTool = func(_ context.Context, command toolCommand) toolProcess {
+		log, ok := command.stderr.(*os.File)
+		if !ok {
+			t.Fatalf("renderer stderr is %T, want direct file handle", command.stderr)
+		}
+		for _, entry := range command.env {
+			if strings.HasPrefix(entry, "TMP=") {
+				scratchPath = strings.TrimPrefix(entry, "TMP=")
+				break
+			}
+		}
+		if scratchPath == "" {
+			t.Fatal("renderer did not provide its private scratch root")
+		}
+		logPath = log.Name()
+		process = &windowsLateChromeHandleProcess{t: t, logPath: logPath, scratch: scratchPath}
+		return process
+	}
+	if err := m.renderGeneratedHTML(t.Context(), "fake-chrome", t.TempDir(), html); err != nil {
+		t.Fatalf("renderer did not finish after the child released both held handles: %v", err)
+	}
+	for _, retained := range []string{logPath, scratchPath} {
+		if _, err := os.Stat(retained); !os.IsNotExist(err) {
+			t.Fatalf("renderer left a temporary path after retrying cleanup %q: %v", filepath.Base(retained), err)
+		}
+	}
+	if process == nil || process.logHeld == nil || process.fileHeld == nil {
+		t.Fatal("native handle fixture did not hold both the log and scratch paths")
 	}
 }

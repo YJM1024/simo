@@ -406,30 +406,78 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     return {msg,filename:'无效模板.xlsx'}
   }})
 
-  await check({id:'P4-A3-A4',title:'375px 页面可用键盘进入文件抽屉、预览并返回会话',scope:'partial',run:async()=>{
-    await page.getByRole('navigation',{name:'页面'}).getByRole('button',{name:'对话'}).click()
+  await check({id:'P4-A3-A4',title:'375px 页面可用键盘进入文件抽屉、预览、下载实际字节并返回会话',scope:'full',run:async()=>{
     await page.setViewportSize({width:375,height:812})
     try {
-      const trigger=page.locator('.composer').getByRole('button',{name:'文件',exact:true})
-      await trigger.focus()
+      const tabTo=async target=>{
+        for(let index=0;index<160;index++) {
+          if(await target.evaluate(element=>element===document.activeElement)) {
+            assert.equal(await target.evaluate(element=>element.matches(':focus-visible')),true,'keyboard focus must be visible')
+            return
+          }
+          await page.keyboard.press('Tab')
+        }
+        throw new Error('Tab navigation did not reach '+(await target.getAttribute('aria-label')||await target.innerText()))
+      }
+      const conversation=page.getByRole('navigation',{name:'页面'}).getByRole('button',{name:'对话'})
+      await tabTo(conversation)
       await page.keyboard.press('Enter')
+      const sessionId=await page.locator('.session-row.is-active').getAttribute('data-session-id')
+      assert(sessionId)
+      const trigger=page.locator('.composer').getByRole('button',{name:'文件',exact:true})
+      await tabTo(trigger)
+      let releaseFiles
+      const filesGate=new Promise(resolve=>{releaseFiles=resolve})
+      const filesRoute='**/api/sessions/'+encodeURIComponent(sessionId)+'/files*'
+      let notifyRouteEntered
+      const routeEntered=new Promise(resolve=>{notifyRouteEntered=resolve})
+      let pendingFilesRoutes=0,settleFilesRoutes,filesRoutesSettled=Promise.resolve()
+      const holdFiles=async route=>{
+        notifyRouteEntered()
+        if(pendingFilesRoutes++===0)filesRoutesSettled=new Promise(resolve=>{settleFilesRoutes=resolve})
+        try {await filesGate;await route.continue()}
+        finally {if(--pendingFilesRoutes===0)settleFilesRoutes()}
+      }
+      await page.route(filesRoute,holdFiles)
+      const filesRequest=page.waitForRequest(request=>request.method()==='GET'&&new URL(request.url()).pathname==='/api/sessions/'+encodeURIComponent(sessionId)+'/files')
+      try {
+        await page.keyboard.press('Enter')
+        const modal=page.getByRole('dialog',{name:'会话文件'})
+        await modal.waitFor()
+        await filesRequest
+        await routeEntered
+        await modal.getByRole('status').filter({hasText:'文件加载中…'}).waitFor()
+        assert.equal(await modal.locator('li.file-row').count(),0,'pending file response must not render a fake empty result')
+        assert.equal(await modal.getByText('暂无文件',{exact:true}).count(),0,'pending file response must not report an empty directory')
+      } finally {
+        releaseFiles()
+        if(pendingFilesRoutes>0)await filesRoutesSettled
+        await page.unroute(filesRoute,holdFiles)
+      }
       const modal=page.getByRole('dialog',{name:'会话文件'})
-      await modal.waitFor()
       const list=modal.locator('li.file-row')
       await list.first().waitFor()
+      assert.equal(await modal.getByText('暂无文件',{exact:true}).count(),0)
       const preview=modal.getByRole('button',{name:'预览 '+data.note.name,exact:true})
-      await preview.focus()
+      await tabTo(preview)
       await page.keyboard.press('Enter')
       const content=modal.getByRole('region',{name:'文件预览 '+data.note.name,exact:true})
       await content.getByText('校验内容 '+suffix,{exact:true}).waitFor()
       await content.scrollIntoViewIfNeeded()
-      const widths=await page.evaluate(()=>({viewport:innerWidth,body:document.documentElement.scrollWidth,dialog:document.querySelector('dialog[open]').getBoundingClientRect().width}))
-      assert(widths.body<=widths.viewport && widths.dialog<=widths.viewport)
-      await snapshot('375px会话文件')
+      const widths=await page.evaluate(()=>{const rect=document.querySelector('dialog[open]').getBoundingClientRect();return {viewport:innerWidth,body:document.documentElement.scrollWidth,dialog:rect.width,left:rect.left,right:rect.right}})
+      assert(widths.body<=widths.viewport && widths.dialog<=widths.viewport && widths.left>=0 && widths.right<=widths.viewport)
+      const downloadLink=content.getByRole('link',{name:'下载原文件',exact:true})
+      await tabTo(downloadLink)
+      const downloadEvent=page.waitForEvent('download')
+      await page.keyboard.press('Enter')
+      const download=await downloadEvent
+      assert.equal(download.suggestedFilename(),data.note.name)
+      assert.deepEqual(await readFile(await download.path()),data.note.buffer)
+      await snapshot('375px键盘预览并下载原始文件字节')
       await page.keyboard.press('Escape')
       await modal.waitFor({state:'hidden'})
       assert(await trigger.evaluate(el=>document.activeElement===el))
-      return widths
+      return {...widths,keyboardPath:true,preview:data.note.name,download:download.suggestedFilename(),bytes:data.note.buffer.length}
     } finally {await page.setViewportSize({width:1600,height:1000})}
   }})
 

@@ -47,7 +47,18 @@ $homeDir = Join-Path $runDir 'home'
 New-Item -ItemType Directory -Force -Path $homeDir | Out-Null
 $logs = Join-Path $runDir 'logs'
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
-if (-not $Version) { $Version = 'CI-' + (Get-Date).ToString('yyyyMMdd-HHmm') }
+if (-not $Version) {
+  if ($env:GITHUB_SHA) {
+    if ($env:GITHUB_SHA.Length -lt 12) { Write-Host '[ci] GITHUB_SHA is too short for a release version'; exit 2 }
+    $Version = $env:GITHUB_SHA.Substring(0, 12)
+  } else {
+    $Version = 'CI-' + (Get-Date).ToString('yyyyMMdd-HHmm')
+  }
+}
+if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') {
+  Write-Host '[ci] invalid -Version (expected 1-64 letters, digits, dots, underscores, or hyphens; first character must be alphanumeric)'
+  exit 2
+}
 
 $node = ''
 foreach ($candidate in @('E:\dsh_home\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe', 'node')) {
@@ -193,8 +204,11 @@ if ($SkipGo) {
 # ---------------------------------------------------------------- 4) build simo.exe
 $exePath = Join-Path $runDir 'simo.exe'
 $buildOk = Run-Stage 'build' {
-  $null = Invoke-Go @('build', '-trimpath', '-buildvcs=false', '-ldflags', '-s -w', '-o', $exePath, './cmd/simo') (Join-Path $logs 'go-build.log')
+  $ldflags = '-s -w -X simo/internal/platform/system.Version=' + $Version
+  $null = Invoke-Go @('build', '-trimpath', '-buildvcs=false', '-ldflags', $ldflags, '-o', $exePath, './cmd/simo') (Join-Path $logs 'go-build.log')
   if (-not (Test-Path $exePath)) { throw 'simo.exe not produced' }
+  $reportedVersion = (& $exePath 'version' 2>&1 | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or $reportedVersion -ne ('simo ' + $Version)) { throw "binary version mismatch: '$reportedVersion' (expected 'simo $Version')" }
   Write-Host ("       exe: " + $exePath + " (" + [math]::Round((Get-Item $exePath).Length / 1MB, 2) + " MB)")
   $true
 }

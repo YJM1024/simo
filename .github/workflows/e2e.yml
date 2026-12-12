@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        acceptance: ${{ fromJSON(github.ref == 'refs/heads/codex/simo-complete-five' && '["chrome","portable","deadline"]' || '["chrome","portable"]') }}
+        acceptance: ${{ fromJSON(github.ref == 'refs/heads/codex/simo-complete-five' && '["chrome","portable","deadline","legacy"]' || '["chrome","portable"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -116,16 +116,31 @@ jobs:
           if (-not (Test-Path $env:CHROME_BIN)) { throw 'System Chrome is required' }
           node frontend/e2e/five/deadline-wall.mjs .tmp/simo-browser-acceptance/build.json .tmp/simo-browser-acceptance/deadline
 
+      - name: Replay the archived Windows operator checks
+        if: matrix.acceptance == 'legacy'
+        timeout-minutes: 23
+        shell: pwsh
+        run: |
+          $buildPath = '.tmp/simo-browser-acceptance/build.json'
+          $build = Get-Content -LiteralPath $buildPath -Raw | ConvertFrom-Json
+          if ($build.sourceHead -ne $env:GITHUB_SHA) { throw 'Legacy checks require the actual job revision' }
+          python evals/native-legacy/run_windows_legacy.py --repo . --manifest $buildPath --exe $build.binary --out .tmp/simo-browser-acceptance/legacy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.acceptance == 'chrome' && 'e2e-report' || matrix.acceptance == 'portable' && 'portable-acceptance' || 'deadline-wall-clock' }}
+          name: ${{ matrix.acceptance == 'chrome' && 'e2e-report' || matrix.acceptance == 'portable' && 'portable-acceptance' || matrix.acceptance == 'deadline' && 'deadline-wall-clock' || 'windows-legacy-acceptance' }}
           path: |
             .tmp/simo-browser-acceptance/build.json
             .tmp/simo-browser-acceptance/windows-sqlite.jsonl
             .tmp/simo-browser-acceptance/browser/
             .tmp/simo-browser-acceptance/deadline/
+            .tmp/simo-browser-acceptance/legacy/matrix.json
+            .tmp/simo-browser-acceptance/legacy/legacy-source/evals/*.ps1
+            .tmp/simo-browser-acceptance/legacy/**/*.log
+            .tmp/simo-browser-acceptance/legacy/category-m8-equivalent/result.json
             .tmp/simo-browser-acceptance/native/portable*.log
             .tmp/simo-browser-acceptance/native/portable*.json
             .tmp/simo-browser-acceptance/native/packages/*.sha256

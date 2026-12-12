@@ -150,6 +150,10 @@ type ItemFilter struct {
 	Scope  string
 	Status string
 	Limit  int
+	// Query and OwnerAgent narrow the list. SessionID and AgentID are
+	// trusted caller context and must never be copied from action arguments.
+	Query, Scopes, OwnerAgent string
+	SessionID, AgentID        string
 }
 
 // ScopeInfo 是作用域统计。

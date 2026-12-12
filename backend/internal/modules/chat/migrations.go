@@ -684,5 +684,8 @@ func migrations() []sqlite.Migration {
 		},
 		{Version: 30, Name: "correct historical reasoning token totals", Up: repairLegacyTokenTotals},
 		{Version: 31, Name: "hide historical card control echoes", Up: hideLegacyCardEchoes},
+		{Version: 32, Name: "expire session grants from their original approval time", Up: addGrantDeadlines},
+		{Version: 33, Name: "store action results by request key", Up: migrateActionReceipts},
+		{Version: 34, Name: "bind approval requests to action receipts", Up: migrateActionApprovalReceipts},
 	}
 }

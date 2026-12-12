@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict'
+import {clickEpochMs, installDeadlineSampler} from './deadline-sample.mjs'
 
 export async function run({page,baseURL,check,snapshot}) {
+  await page.addInitScript(installDeadlineSampler)
+  await page.addInitScript(()=>{
+    window.addEventListener('load',()=>{
+      const navigation=performance.getEntriesByType('navigation')[0]
+      if(!navigation)return
+      const arm=()=>{
+        if(typeof window.simoDeadlineSample!=='function'){requestAnimationFrame(arm);return}
+        window.simoSendModeReloadSample=window.simoDeadlineSample(navigation.loadEventStart,1000,()=>({
+          pressed:document.querySelector('.composer-hint-icon')?.getAttribute('aria-pressed'),
+          stored:localStorage.getItem('simo.composer.sendMode')
+        }),value=>value.pressed==='true'&&value.stored==='shift-enter')
+      }
+      arm()
+    },{once:true})
+  })
+  await page.evaluate(installDeadlineSampler)
   const row=id=>page.locator('.session-row[data-session-id="'+id+'"]')
   const all=page.locator('.session-row')
   const box=page.getByRole('textbox',{name:'消息输入框'})
@@ -140,40 +157,31 @@ export async function run({page,baseURL,check,snapshot}) {
       assert.equal(await mode.getAttribute('aria-pressed'),'false')
       await page.locator('.composer-right').hover()
       await page.waitForFunction(()=>getComputedStyle(document.querySelector('.composer-hint-icon')).opacity==='1')
-      const measured=mode.evaluate(node=>new Promise(resolve=>{
-        const observer=new MutationObserver(()=>{
-          if(node.getAttribute('aria-pressed')==='true') {
-            observer.disconnect()
-            resolve(performance.now()-start)
-          }
-        })
-        let start
-        node.addEventListener('click',()=>{
-          start=performance.now()
-          observer.observe(node,{attributes:true,attributeFilter:['aria-pressed']})
-        },{once:true,capture:true})
-        setTimeout(()=>{observer.disconnect();resolve(Infinity)},5000)
-      }))
-      await mode.click()
+      const toggleEpoch=await clickEpochMs(mode)
+      const toggleSample=await page.evaluate(epoch=>window.simoDeadlineSample(epoch-performance.timeOrigin,100,()=>({
+        pressed:document.querySelector('.composer-hint-icon')?.getAttribute('aria-pressed'),
+        stored:localStorage.getItem('simo.composer.sendMode')
+      }),value=>value.pressed==='true'&&value.stored==='shift-enter'),toggleEpoch)
       assert.equal(await mode.getAttribute('aria-pressed'),'true')
-      const elapsed=await measured
-      assert(elapsed<=100,'切换耗时 '+elapsed+'ms')
+      assert.equal(toggleSample.state.pressed,'true')
       assert.equal(await page.evaluate(()=>localStorage.getItem('simo.composer.sendMode')),'shift-enter')
       const marker='换行验证'+stamp
       await box.fill(marker)
       await box.press('Enter')
       assert.equal(await box.inputValue(),marker+'\n')
       assert.equal(await page.locator('.from-user').filter({hasText:marker}).count(),0)
-      await page.reload({waitUntil:'domcontentloaded'})
+      await page.reload({waitUntil:'load'})
       await mode.waitFor()
       assert.equal(await mode.getAttribute('aria-pressed'),'true')
       assert.equal(await page.evaluate(()=>localStorage.getItem('simo.composer.sendMode')),'shift-enter')
+      const persistenceSample=await page.evaluate(()=>window.simoSendModeReloadSample)
+      assert(persistenceSample && persistenceSample.sampledEpochMs,'reload+1s sample must be recorded from the actual navigation event')
       await box.fill(marker)
       await box.press('Shift+Enter')
       const sent=page.locator('.conversation-scroll .from-user').filter({hasText:marker})
       await sent.waitFor()
       assert.equal(await sent.count(),1)
       await snapshot('刷新后按切换的发送方式送出一条')
-      return {elapsed,mode:'shift-enter',matchingMessages:1}
+      return {toggleSample,persistenceSample,mode:'shift-enter',matchingMessages:1}
     }})
 }

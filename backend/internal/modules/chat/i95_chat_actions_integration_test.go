@@ -286,7 +286,9 @@ func TestIntegrationI95ActionPermissionWorkflowAndTaskLifecycle(t *testing.T) {
 	if state := i95ChatObjectAction(t, mux, "permission.get", map[string]any{"sessionId": other}); state["approval"] == "never" {
 		t.Fatalf("second session unexpectedly changed its approval mode: %v", state)
 	}
+	sol30ErrorCode(t, fiveHTTP(t, mux, "POST", start, args, 403), "DENIED")
 
+	args["idempotencyKey"] = "separate-reviewed-workflow"
 	approved := openApproval(args)
 	i95ChatItems(t, i95ChatAction(t, mux, "permission.approvals", nil), 2)
 	record := i95ChatObjectAction(t, mux, "permission.approval.get", map[string]any{"id": approved})
@@ -317,11 +319,15 @@ func TestIntegrationI95ActionPermissionWorkflowAndTaskLifecycle(t *testing.T) {
 	}
 	i95ChatExec(t, m, `CREATE TRIGGER fixture_refuses_granted_workflow BEFORE INSERT ON workflows
 		BEGIN SELECT RAISE(ABORT, 'granted workflow could not be persisted'); END`)
+	args["idempotencyKey"] = "granted-workflow-unavailable"
 	sol30ErrorCode(t, fiveHTTP(t, mux, "POST", start, args, 500), "ACTION_INTERNAL")
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM workflows WHERE session_id=?", 1, owner)
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM approvals WHERE session_id=?", 2, owner)
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM approval_grants WHERE session_id=?", 1, owner)
 	i95ChatExec(t, m, "DROP TRIGGER fixture_refuses_granted_workflow")
+	sol30ErrorCode(t, fiveHTTP(t, mux, "POST", start, args, 500), "ACTION_INTERNAL")
+	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM workflows WHERE session_id=?", 1, owner)
+	args["idempotencyKey"] = "explicit-new-workflow-after-service-recovered"
 	granted := i95ChatObjectAction(t, mux, "workflow.start", args)
 	grantedID := stringArg(granted, "id")
 	if grantedID == "" || grantedID == id || granted["sessionId"] != owner {
@@ -335,14 +341,16 @@ func TestIntegrationI95ActionPermissionWorkflowAndTaskLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := i95ChatObjectAction(t, mux, "task.get", map[string]any{"id": task.ID})
+	taskArgs := map[string]any{"id": task.ID, "sessionId": owner}
+	fiveHTTP(t, mux, "POST", "/api/actions/task.get", map[string]any{"id": task.ID, "sessionId": other}, 404)
+	item := i95ChatObjectAction(t, mux, "task.get", taskArgs)
 	if item["title"] != "Check references" || item["sessionId"] != owner {
 		t.Fatal(item)
 	}
-	if row := i95ChatObjectAction(t, mux, "task.cancel", map[string]any{"id": task.ID}); row["status"] != "cancelled" {
+	if row := i95ChatObjectAction(t, mux, "task.cancel", taskArgs); row["status"] != "cancelled" {
 		t.Fatal(row)
 	}
-	if row := i95ChatObjectAction(t, mux, "task.retry", map[string]any{"id": task.ID}); row["status"] != "queued" {
+	if row := i95ChatObjectAction(t, mux, "task.retry", taskArgs); row["status"] != "queued" {
 		t.Fatal(row)
 	}
 	assertDeliveryCount(t, m, "SELECT COUNT(*) FROM tasks WHERE id=? AND session_id=? AND status='queued'", 1, task.ID, owner)

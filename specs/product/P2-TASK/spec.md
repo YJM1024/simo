@@ -111,7 +111,7 @@
 - 实现状态：`partial`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M19](../../../docs/m19-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：后端有 cancel/retry/runtime；预算/并发/恢复缺产品 spec 与前端入口。
-- 当前剩余缺口：取消、重试、预算触顶与恢复已落地并通过 7 条 AC（88 条断言）；`GET /api/tasks/{id}/runtime` 仍固定返回 `taskTokenBudget:200000、remaining:200000、used:0`（`backend/internal/modules/chat/runtime.go:306`），D-03 未关闭，故保留 partial。
+- 已验证的实现与剩余范围：运行中任务详情的预算、取消、重试与恢复。步数预算暂停并在原尝试恢复已有证据，真实 token 耗尽有原生补证。940cddc 的运行时预算仍固定显示，原步不重跑须与实际界面联合核验。 正式候选 ca79ecb 编号验收标准 6/7。
 - 目标行为：运行中任务可取消且在有时限内到达 `cancelled`，重复取消无副作用；失败或已取消任务可重试且 attempt 递增、历史产物保留；预算触顶保持运行中并进入资源等待（`waitingReason="resource"`、`outcome="budget_exceeded"`），任务卡给恢复入口、恢复后从暂停步继续且已完成步骤不重跑；重启后任务是 `queued` 或 `interrupted`，不出现 `running` 悬挂。
 - AC：
   - `AC-TASK-006-01` **取消运行中任务**；前置：任务 T 处于 `running` 且有活跃执行器；动作：`POST /api/tasks/T/cancel`；观察：返回 2xx，`task.status="cancelled"`；判据：起点（cancel 请求发出）后 5 秒内 `GET /api/tasks/T` 返回 `status=cancelled`，且 DB 中该任务 `phases/steps` 无 `running` 行；
@@ -136,7 +136,7 @@
 - 实现状态：`partial`
 - 关联：CHANGE [CHG-B1-001](../../changes/CHG-B1-001/spec.md)；开发 [M10](../../../docs/m10-contract.md)；组件 —；任务卡 [后端任务](../../../docs/tasks/backend.md)
 - 落地前差距（历史审计）：C0–C4 已写入 docs/task-complexity.md，但无实现、无测试。
-- 当前剩余缺口：实现已落地（`backend/internal/core/task/complexity.go`、`backend/internal/modules/tasks/plan.go`、`backend/internal/modules/chat/loop.go:584-604`、`frontend/src/components/library.tsx:536-590`）；AC-TASK-004-01 仍在 `scripts/ac/AC-TASK-004-01.mjs:18-27` 直接用请求体 `multiRound`/`crossDomain` flag 建方案，没有走 `/api/chat` 的分级路径；缺少的断言是 AC-TASK-004-01 的 5 次请求应由 `/api/chat` 对话文本触达分级，而不是直接调用 `/task-plans` 并预置 flag；C4 无对话集成测试（`backend/internal/modules/chat/task_t02_test.go:486,532` 只覆盖 C2/C3）。
+- 已验证的实现与剩余范围：自然语言发送工作请求、方案卡确认或拒绝。历史网页样本分别覆盖 60 秒时钟推进的确认和空会话拒绝。第 02 条的完整条件还含 30 分钟提醒、12 小时概览标志、确认前零副作用及两种选择。 正式候选 ca79ecb 编号验收标准 3/4。
 > **partial**：实现已落地，但 C3/C4 经 `/api/chat` 的分级证据缺失；不得按已签收对外宣称。
 
 - 目标行为：每次请求落一个 C0–C4 复杂度等级；C0 不建任务、不建会话，C1 只 fork 临时 Worker、不建正式任务与会话，C2 在当前会话建 1 个任务并先给方案、等确认，C3 确认后父级建 1 个子会话并在子会话内建任务、父级任务数 0，C4 确认后父级建 3–4 个子会话、父级任务数 0；确认入口是父会话消息流里的方案卡，确认前一律不建任务行、不建子会话、不产生产物，确认后才执行；用户拒绝时任务 0 条、子会话 0 个、产物 0 条；确认超时后仍停在等待态，不自动放行；分级与确认都有记录可查。

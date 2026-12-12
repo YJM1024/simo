@@ -663,25 +663,93 @@ func (m *Module) createTeamFromTemplate(ctx context.Context, leadSessionID, temp
 	return team, teamMembers, nil
 }
 
-func (m *Module) setTeamOwner(ctx context.Context, teamID, sessionID, agentID string) error {
+// setTeamOwnerForCaller changes a member's owner and team projection together.
+// A model/tool caller is authorized by its real current session, which must be
+// the team's lead session; a requested target session never establishes caller
+// identity. Local operator requests retain the public management capability.
+func (m *Module) setTeamOwnerForCaller(ctx context.Context, callerSessionID, teamID, sessionID, agentID string) error {
+	teamID = strings.TrimSpace(teamID)
+	callerSessionID = strings.TrimSpace(callerSessionID)
+	sessionID = strings.TrimSpace(sessionID)
 	agentID = strings.TrimPrefix(strings.TrimSpace(agentID), "agent:")
-	var memberSession string
-	if err := m.store.QueryRow(ctx, `SELECT session_id FROM team_members WHERE team_id=? AND session_id=?`,
-		teamID, sessionID).Scan(&memberSession); err != nil {
-		return fmt.Errorf("成员不存在")
+	if agentID == "" {
+		agentID = coreagent.DefaultID
 	}
-	if admin, ok := m.sessions.(sessionActionAdmin); ok {
-		if _, err := admin.SetOwner(ctx, memberSession, agentID); err != nil {
-			return err
+	if !coreagent.Exists(agentID) {
+		return fmt.Errorf("未知 agentId")
+	}
+	if teamID == "" || sessionID == "" {
+		return fmt.Errorf("团队和成员会话不能为空")
+	}
+	if m.events == nil {
+		return fmt.Errorf("团队负责人事件服务不可用")
+	}
+
+	memberAgent := "agent:" + agentID
+	unchanged := errors.New("team owner already matches")
+	entries := []eventlog.Entry{{Type: eventlog.TypeTeamOwnerChanged, Payload: map[string]any{
+		"teamId": teamID, "sessionId": sessionID, "agentId": memberAgent,
+	}}}
+	durable, err := m.events.AppendWith(ctx, entries, func(tx *sql.Tx) error {
+		if ctx.Value(localDecisionKey{}) != true {
+			var leadSessionID string
+			if err := tx.QueryRowContext(ctx, `SELECT t.lead_session_id FROM teams t JOIN sessions caller ON caller.id=? AND caller.archived=0
+				WHERE t.id=? AND t.status='active'`, callerSessionID, teamID).Scan(&leadSessionID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return &actionError{Code: "TEAM_ACCESS_DENIED", Message: "只能由团队负责人更新成员负责人", Status: http.StatusForbidden}
+				}
+				return fmt.Errorf("读取团队负责人失败: %w", err)
+			}
+			if callerSessionID == "" || callerSessionID != leadSessionID {
+				return &actionError{Code: "TEAM_ACCESS_DENIED", Message: "只能由团队负责人更新成员负责人", Status: http.StatusForbidden}
+			}
 		}
-	}
-	_ = m.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE team_members SET agent_id=? WHERE team_id=? AND session_id=?`,
-			"agent:"+agentID, teamID, sessionID)
-		return err
+		var teamStatus, memberStatus, ownerAgent, currentMemberAgent string
+		var archived int
+		err := tx.QueryRowContext(ctx, `SELECT t.status,m.status,s.archived,s.owner_agent_id,m.agent_id
+			FROM teams t JOIN team_members m ON m.team_id=t.id JOIN sessions s ON s.id=m.session_id
+			WHERE t.id=? AND s.id=?`, teamID, sessionID).
+			Scan(&teamStatus, &memberStatus, &archived, &ownerAgent, &currentMemberAgent)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("成员不存在或已退出团队")
+		}
+		if err != nil {
+			return fmt.Errorf("读取团队成员负责人失败: %w", err)
+		}
+		if teamStatus != "active" || memberStatus != "active" {
+			return fmt.Errorf("成员不存在或已退出团队")
+		}
+		if archived != 0 {
+			return coresession.ErrArchived
+		}
+		if ownerAgent == agentID && currentMemberAgent == memberAgent {
+			return unchanged
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE sessions SET owner_agent_id=? WHERE id=? AND archived=0`, agentID, sessionID)
+		if err != nil {
+			return fmt.Errorf("更新成员会话负责人失败: %w", err)
+		}
+		if changed, err := result.RowsAffected(); err != nil {
+			return err
+		} else if changed != 1 {
+			return fmt.Errorf("成员会话不存在或已归档")
+		}
+		result, err = tx.ExecContext(ctx, `UPDATE team_members SET agent_id=? WHERE team_id=? AND session_id=? AND status='active'`,
+			memberAgent, teamID, sessionID)
+		if err != nil {
+			return fmt.Errorf("更新团队成员负责人失败: %w", err)
+		}
+		if changed, err := result.RowsAffected(); err != nil {
+			return err
+		} else if changed != 1 {
+			return fmt.Errorf("成员不存在或已退出团队")
+		}
+		return nil
 	})
-	m.emitInternal(ctx, "team.owner.changed", map[string]any{"teamId": teamID, "sessionId": sessionID, "agentId": "agent:" + agentID})
-	return nil
+	if len(durable) > 0 || errors.Is(err, unchanged) {
+		return nil
+	}
+	return err
 }
 
 type teamTrigger struct {

@@ -19,6 +19,17 @@ type Definition struct {
 	Disabled     bool            `json:"disabled,omitempty"`
 }
 
+// Plan proposals and approved task creation both accept core/task.BatchTaskInput.
+const batchTasksSchema = `{"type":"array","items":{
+	"type":"object","required":["title"],"properties":{
+		"title":{"type":"string"},"key":{"type":"string"},"mode":{"type":"string","enum":["plan","react","explore"]},
+		"goal":{"type":"string"},"payload":{"type":"string"},"deadlineAt":{"type":"integer","minimum":0},
+		"inputs":{"type":"array","items":{"type":"string"}},"constraints":{"type":"array","items":{"type":"string"}},
+		"steps":{"type":"array","items":{"type":"string"}},"dependsOn":{"type":"array","items":{"type":"string"}},
+		"joinMode":{"type":"string"}
+	}
+}}`
+
 var definitions = build()
 
 func build() []Definition {
@@ -45,6 +56,27 @@ func build() []Definition {
 		}
 	}
 	out := []Definition{
+		def("ui.card.get", "GET /api/cards/{id}", "R0", "读取当前会话中的卡片", true, "id"),
+		def("ui.card.versions", "GET /api/cards/{id}/versions", "R0", "读取当前会话中的卡片历史版本", true, "id"),
+		def("session.children", "GET /api/sessions/{id}/children", "R0", "读取直接子会话及各自任务数", true, "id"),
+		def("chat.history", "GET /api/sessions/{id}/messages", "R0", "读取当前会话的完整历史", true, "id"),
+		def("session.followups", "GET /api/sessions/{id}/followups", "R0", "读取当前会话参与的跟进", true, "id"),
+		def("memory.agent-memory", "GET /api/memory/agents/{id}/memory", "R0", "读取当前可见的智能体记忆", true, "id"),
+		def("memory.entity.get", "GET /api/memory/entities/{id}", "R0", "读取当前可见的记忆实体详情", true, "id"),
+		def("memory.list", "GET /api/memory/items", "R0", "列出当前可见的记忆条目", true, ""),
+		def("file.deliverables", "GET /api/deliverables", "R0", "操作员分页查看所有已交付文件", true, ""),
+		def("session.deliverables", "GET /api/sessions/{id}/deliverables", "R0", "读取当前会话中任务的交付物", true, "sessionId"),
+		def("session.tasks", "GET /api/sessions/{id}/tasks", "R0", "分页列出当前会话的任务与统计", true, "sessionId"),
+		def("session.task.get", "GET /api/sessions/{id}/tasks/{taskId}", "R0", "读取当前会话的任务步骤、轨迹和预算", true, "sessionId"),
+		def("session.task.cancel", "POST /api/sessions/{id}/tasks/{taskId}/cancel", "R2", "按范围取消当前会话的任务", false, "sessionId"),
+		def("session.task.retry", "POST /api/sessions/{id}/tasks/{taskId}/retry", "R2", "重试当前会话的失败任务并返回重置步骤数", false, "sessionId"),
+		def("task.graph", "GET /api/sessions/{id}/tasks/graph", "R0", "读取当前会话的任务依赖图", true, "sessionId"),
+		def("task.plan.list", "GET /api/sessions/{id}/task-plans", "R0", "读取当前会话的任务方案", true, "sessionId"),
+		def("task.plan.get", "GET /api/sessions/{id}/task-plans/{planId}", "R0", "读取当前会话中的任务方案", true, "sessionId"),
+		def("task.plan.propose", "POST /api/sessions/{id}/task-plans", "R2", "按原请求判断任务复杂度，提出待确认方案", false, "sessionId"),
+		def("task.create", "POST /api/sessions/{id}/tasks", "R3", "经审批在当前会话中创建任务", false, "sessionId"),
+		def("task.resume", "POST /api/sessions/{id}/tasks/{taskId}/resume", "R3", "经审批继续当前会话中等待资源的任务", false, "sessionId"),
+		def("workflow.members", "GET /api/workflows/{id}/members", "R0", "读取当前会话的工作流成员", true, "id"),
 		def("session.list", "GET /api/sessions", "R0", "列出会话（支持 q/pinned 搜索）", true, ""),
 		def("session.get", "GET /api/sessions/{id}/owner", "R0", "读取会话基本信息与负责人", true, "id"),
 		def("session.tree", "GET /api/sessions/tree", "R0", "读取会话树", true, ""),
@@ -63,7 +95,7 @@ func build() []Definition {
 		def("agent.list", "GET /api/agents", "R0", "列出内置智能体", true, ""),
 		def("agent.get", "GET /api/agents", "R0", "读取智能体详情", true, "id"),
 		def("agent.set-owner", "PUT /api/sessions/{id}/owner", "R2", "设置会话负责人", false, "agentId"),
-		def("agent.persona", "PUT /api/sessions/{id}/owner", "R2", "调整会话负责人人格", false, "agentId"),
+		def("agent.persona", "PUT /api/sessions/{id}/owner", "R2", "从已有智能体中选择当前会话的负责人", false, "agentId"),
 		def("chat.send", "POST /api/chat", "R2", "发送消息并启动一轮回复", false, "text"),
 		def("chat.send_card", "POST /api/actions/{name}", "R2", "发送交互卡片消息；用户选择/确认/填表时优先使用，必须带 fallbackText", false, "sessionId"),
 		def("chat.list", "GET /api/messages", "R0", "读取会话消息", true, ""),
@@ -102,7 +134,7 @@ func build() []Definition {
 		def("file.list", "GET /api/artifacts", "R0", "列出产物/文件", true, ""),
 		def("file.get", "GET /api/artifacts/{id}", "R0", "读取产物元数据", true, "id"),
 		def("file.session-list", "GET /api/sessions/{id}/artifacts", "R0", "列出会话产物", true, "id"),
-		def("session.files", "GET /api/sessions/{id}/files", "R0", "列出会话文件", true, "id"),
+		def("session.files", "GET /api/sessions/{id}/files", "R0", "列出会话文件", true, "sessionId"),
 		def("file.upload-get", "GET /api/uploads/{id}", "R0", "读取上传文件", true, "id"),
 		def("file.upload-meta", "GET /api/uploads/{id}/meta", "R0", "读取上传文件元数据", true, "id"),
 		def("file.preview", "GET /api/artifacts/{id}/content", "R0", "预览文件内容", true, "id"),
@@ -121,16 +153,21 @@ func build() []Definition {
 		def("ui.open", "POST /api/actions/{name}", "R2", "打开界面页面", false, "page"),
 		def("ui.set_view", "POST /api/actions/{name}", "R2", "创建/修改声明式视图", false, "sessionId"),
 		def("ui.view.rollback", "POST /api/actions/{name}", "R2", "回滚声明式视图到指定版本", false, "sessionId"),
-		def("ui.get_view", "POST /api/actions/{name}", "R0", "读取声明式视图", true, "sessionId"),
+		def("ui.get_view", "GET /api/views/{id}", "R0", "读取当前会话的声明式视图", true, "pageId"),
+		def("ui.list_views", "GET /api/views", "R0", "列出当前会话可用的声明式视图", true, ""),
+		def("ui.view.versions", "GET /api/views/{id}/versions", "R0", "列出当前会话视图的历史版本", true, "pageId"),
+		def("ui.view.version", "GET /api/views/{id}/versions/{v}", "R0", "读取当前会话视图的指定版本", true, "pageId"),
 		def("ui.delete_view", "POST /api/actions/{name}", "R2", "软删除声明式视图", false, "sessionId"),
 		def("ui.update_card", "PATCH /api/cards/{id}", "R2", "更新交互卡片（版本+1）", false, "cardId"),
 		def("config.get", "GET /api/actions/{name}", "R0", "读取非敏感配置", true, ""),
 		def("config.set", "POST /api/actions/{name}", "R2", "设置运行时配置", false, "key"),
 		def("system.health", "GET /api/health", "R0", "健康检查", true, ""),
 		def("system.version", "GET /api/actions/{name}", "R0", "读取服务版本", true, ""),
+		def("system.metrics", "GET /api/metrics", "R0", "读取工作台指标、用量和任务质量，智能体只读当前会话", true, ""),
 		def("system.stats", "GET /api/stats", "R0", "读取用量统计", true, ""),
 		def("system.usage", "GET /api/usage", "R0", "读取 token 用量", true, ""),
 		def("system.runtime", "GET /api/runtime/status", "R0", "读取运行时总览", true, ""),
+		def("team.board", "GET /api/team", "R0", "读取当前会话任务、子会话与并发上限", true, ""),
 		def("team.get", "GET /api/sessions/{id}/team", "R0", "读取当前会话的团队与成员", true, "id"),
 		def("team.create", "POST /api/actions/{name}", "R2", "创建团队与成员子会话", false, "name"),
 		def("team.tasks.dispatch", "POST /api/actions/{name}", "R2", "为不同团队成员并行派发任务", false, "teamId"),
@@ -146,10 +183,113 @@ func build() []Definition {
 		def("session.decisions", "GET /api/decisions", "R0", "读取决策记录", true, ""),
 	}
 	for i := range out {
-		if out[i].Name == "task.list" {
+		switch out[i].Name {
+		case "agent.persona":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"agentId":{"type":"string"},"id":{"type":"string"},"sessionId":{"type":"string"}},"required":["agentId"]}`)
+		case "memory.search":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"q":{"type":"string"},"scope":{"type":"string"},"limit":{"type":"integer","minimum":1},"maxChars":{"type":"integer","minimum":1}},"required":["q"]}`)
+		case "team.get":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"},"teamId":{"type":"string"},"sessionId":{"type":"string"}},"required":["id"]}`)
+		case "team.create":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"members":{"type":"array","items":{"type":"object"}},"templateId":{"type":"string"},"sessionId":{"type":"string"}},"anyOf":[{"required":["name"]},{"required":["templateId"]}]}`)
+		case "team.template.upsert":
+			out[i].Idempotent = false
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"templateId":{"type":"string"},"inheritsFrom":{"type":"string"},"roles":{"type":"array","items":{"type":"object"}}},"required":["name"]}`)
+		case "team.owner.set":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"agentId":{"type":"string"},"teamId":{"type":"string"}},"required":["sessionId","agentId","teamId"]}`)
+		case "team.tasks.dispatch":
+			out[i].Idempotent = false
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"teamId":{"type":"string"},"clientMutationId":{"type":"string"},"goal":{"type":"string"},"assignments":{"type":"array","items":{"type":"object"}}},"required":["teamId"]}`)
+		case "team.message.send":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"teamId":{"type":"string"},"fromSessionId":{"type":"string"},"toSessionId":{"type":"string"},"content":{"type":"string"},"idempotencyKey":{"type":"string"}},"required":["teamId","fromSessionId","toSessionId","content"]}`)
+		case "team.trigger.create":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"teamId":{"type":"string"},"fromMemberId":{"type":"string"},"toSessionId":{"type":"string"},"content":{"type":"string"},"idempotencyKey":{"type":"string"}},"required":["teamId","toSessionId","content"]}`)
+		case "team.trigger.fire":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"id":{"type":"string"},"artifactId":{"type":"string"},"summary":{"type":"string"}},"required":["id"]}`)
+		case "ui.view.rollback":
+			out[i].Idempotent = false
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"pageId":{"type":"string"},"baseVersion":{"type":"integer","minimum":0},"targetVersion":{"type":"integer","minimum":1},"reason":{"type":"string"}},"required":["sessionId","pageId","targetVersion"]}`)
+		case "ui.delete_view":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"pageId":{"type":"string"},"baseVersion":{"type":"integer","minimum":0}},"required":["sessionId","pageId"]}`)
+		case "config.set":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"key":{"type":"string","enum":["workflowTokenBudget","approvalTtlMs"]},"value":{"type":"integer","minimum":1},"workflowTokenBudget":{"type":"integer","minimum":1},"approvalTtlMs":{"type":"integer","minimum":1}},"anyOf":[{"required":["key","value"]},{"required":["workflowTokenBudget"]},{"required":["approvalTtlMs"]}]}`)
+		case "ui.view.version":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"pageId":{"type":"string"},"version":{"type":"integer","minimum":1}},"required":["pageId","version"]}`)
+		case "system.metrics":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"range":{"type":"string","enum":["7d","30d"]},"window":{"type":"string","enum":["7d","30d"]},"tz":{"type":"string"},"timezone":{"type":"string"}}}`)
+		case "ui.panel.toggle", "ui.open", "chat.reply", "chat.retract", "schedule.run-now", "task.retry",
+			"session.overview.refresh", "ui.update_card",
+			"permission.approve", "permission.deny", "file.upload":
+			out[i].Idempotent = false
+		case "chat.history":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"scope":{"type":"string","enum":["all"]},"sessionId":{"type":"string"},"id":{"type":"string"}},"required":["id"]}`)
+		case "memory.agent-memory":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","minimum":1},"sessionId":{"type":"string"},"id":{"type":"string"}},"required":["id"]}`)
+		case "memory.list":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"q":{"type":"string"},"scope":{"type":"string"},"status":{"type":"string"},"limit":{"type":"integer","minimum":1},"sessionId":{"type":"string"}}}`)
+		case "session.files":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"kind":{"type":"string","enum":["artifact","upload","workspace"]}},"required":["sessionId"]}`)
+		case "file.deliverables":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}}`)
+		case "session.deliverables":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"taskId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"sessionId":{"type":"string"}},"required":["sessionId"]}`)
+		case "session.tasks":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"mode":{"type":"string"},"batchId":{"type":"string"},"before":{"type":"string"},"status":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"sessionId":{"type":"string"}},"required":["sessionId"]}`)
+		case "session.task.get":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"traceLimit":{"type":"integer","minimum":1,"maximum":500},"traceBefore":{"type":"integer","minimum":0},"sessionId":{"type":"string"},"taskId":{"type":"string"}},"required":["sessionId","taskId"]}`)
+		case "session.task.cancel":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"scope":{"type":"string","enum":["self","chain"]},"sessionId":{"type":"string"},"taskId":{"type":"string"}},"required":["sessionId","taskId"]}`)
+		case "session.task.retry":
+			out[i].Idempotent = false
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"taskId":{"type":"string"}},"required":["sessionId","taskId"]}`)
+		case "task.graph":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"batchId":{"type":"string"},"sessionId":{"type":"string"}},"required":["sessionId"]}`)
+		case "task.plan.list":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}`)
+		case "task.plan.get":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"planId":{"type":"string"}},"required":["sessionId","planId"]}`)
+		case "task.plan.propose":
+			out[i].Idempotent = false
+			out[i].Params = json.RawMessage(`{
+			"type":"object","properties":{
+				"title":{"type":"string"},
+				"goal":{"type":"string"},
+				"steps":{"type":"array","items":{"type":"string"}},
+				"stepReason":{"type":"object","properties":{"source":{"type":"string"},"count":{"type":"integer","minimum":0},"markers":{"type":"array","items":{"type":"string"}}}},
+				"tasks":` + batchTasksSchema + `,
+				"multiRound":{"type":"boolean"},
+				"crossDomain":{"type":"boolean"},
+				"sessionId":{"type":"string"},
+				"requestText":{"type":"string"}
+			},"required":["sessionId","requestText"]
+		}`)
+		case "task.create":
+			out[i].Params = json.RawMessage(`{
+			"type":"object","properties":{
+				"mode":{"type":"string","enum":["plan","react","explore"]},
+				"goal":{"type":"string"},
+				"inputs":{"type":"array","items":{"type":"string"}},
+				"constraints":{"type":"array","items":{"type":"string"}},
+				"kind":{"type":"string"},
+				"clientMutationId":{"type":"string"},
+				"tasks":` + batchTasksSchema + `,
+				"title":{"type":"string"},
+				"payload":{"type":"string"},
+				"complexity":{"type":"string"},
+				"sessionId":{"type":"string"}
+			},"required":["sessionId","mode"],"anyOf":[{"required":["tasks"]},{"required":["title"]}]
+		}`)
+		case "task.resume":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string"},"sessionId":{"type":"string"},"taskId":{"type":"string"}},"required":["sessionId","taskId"]}`)
+		case "workflow.members":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"},"sessionId":{"type":"string"}},"required":["id"]}`)
+		case "schedule.list", "session.decisions":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"}}}`)
+		case "task.list":
 			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string"},"status":{"type":"string","enum":["pending","blocked","queued","running","done","failed","cancelled","interrupted"]}}}`)
-		}
-		if out[i].Name == "schedule.create" {
+		case "schedule.update":
+			out[i].Params = json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"},"sessionId":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},"trigger":{"oneOf":[{"type":"string"},{"type":"object"}]},"triggerType":{"type":"string"},"triggerExpr":{"type":"string"},"timezone":{"type":"string"},"enabled":{"type":"boolean"}},"required":["id"]}`)
+		case "schedule.create":
 			out[i].Params = json.RawMessage(`{
 				"type":"object",
 				"properties":{
@@ -158,15 +298,13 @@ func build() []Definition {
 					"triggerType":{"type":"string","enum":["once","interval","daily","weekly","cron"]},
 					"triggerExpr":{"type":"string"},"timezone":{"type":"string"},"enabled":{"type":"boolean"}
 				},"required":["prompt"]}`)
-		}
-		if out[i].Name == "chat.correct" {
+		case "chat.correct":
 			out[i].Disabled = true
 			out[i].Description = "已禁用：消息编辑/修改不再提供"
-		}
-		if out[i].Name == "chat.send_card" {
+		case "chat.send_card":
 			out[i].Params = json.RawMessage(`{"type":"object","properties":{"sessionId":{"type":"string","description":"目标会话 id"},"fallbackText":{"type":"string","description":"卡片不可渲染时展示给用户的纯文本，必须非空"},"schema":{"type":"object","description":"视图 schema。最小合法示例：{\"title\":\"标题\",\"meta\":{\"createdBy\":\"agent\"},\"layout\":{\"kind\":\"rows\"},\"blocks\":[{\"id\":\"b1\",\"type\":\"text\",\"props\":{\"text\":\"正文\"}},{\"id\":\"b2\",\"type\":\"form\",\"props\":{\"fields\":[{\"name\":\"choice\",\"label\":\"选择\",\"kind\":\"select\",\"options\":[\"A\",\"B\"]}],\"submitLabel\":\"提交\"},\"actions\":[{\"id\":\"submit\",\"action\":\"chat.send\",\"label\":\"提交\"}]}],\"equivalence\":{\"chatPrompt\":\"用一句话描述这张卡片\"}}；块字段只允许 id/type/props/data/actions，且必须有 meta.createdBy 与 layout.kind"}},"required":["sessionId","schema","fallbackText"]}`)
-		}
-		if out[i].Name == "ui.set_view" {
+		case "ui.set_view":
+			out[i].Idempotent = false
 			out[i].Params = json.RawMessage(`{
 				"type":"object",
 				"properties":{
@@ -185,6 +323,24 @@ func build() []Definition {
 		}
 	}
 	return out
+}
+
+// DirectRestriction describes actions intentionally retained for compatibility,
+// dry runs or operator-only workflows. It never authorizes an operation.
+func (d Definition) DirectRestriction() string {
+	switch d.Name {
+	case "session.move":
+		return "当前版本不支持更改会话的父级"
+	case "chat.search":
+		return "全文搜索暂未开放为动作"
+	}
+	if d.Risk == "R4" || d.Risk == "R5" {
+		return "破坏性动作禁止直接执行"
+	}
+	if d.Disabled {
+		return d.Description
+	}
+	return ""
 }
 
 func List() []Definition {
@@ -227,4 +383,18 @@ func ResolveName(name string) (Definition, bool) {
 		return definition, true
 	}
 	return FindByTool(name)
+}
+
+// EquivalentRoutes lists alternate HTTP paths backed by the same operation.
+func (d Definition) EquivalentRoutes() []string {
+	switch d.Name {
+	case "system.metrics":
+		return []string{"GET /api/metrics/dashboard"}
+	case "team.get":
+		return []string{"GET /api/teams/{id}", "GET /api/teams/{id}/members"}
+	case "chat.history":
+		return []string{"GET /api/sessions/{id}/messages/all"}
+	default:
+		return nil
+	}
 }

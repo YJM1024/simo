@@ -1,6 +1,6 @@
 # 未实现功能点盘点（UNIMPLEMENTED）
 
-> 状态：**active**（2026-11-27 依据 `docs/product/` 与 `specs/product/*/spec.md` 生成）
+> 历史快照（2026-11-27）。以下保留当时的 72 点盘点及原始编号。当前 73 个功能点及验收记录见[正式功能树](TREE.md)与[签收索引](../../specs/test/ten-domain-acceptance.md)。
 > 口径：只认产品状态字段。`implemented` / `partial` / `unimplemented` 是实现状态轴，与 `covered` / `partial` / `gap` 的覆盖轴分开计数（定义见 `docs/product/TRACEABILITY.md:11-13`）。
 > 复算：`node .tmp/gen-unimpl.mjs` 重新生成本文件第一节；行号指向生成时的文件。
 

@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import vm from 'node:vm'
+import {installDeadlineSampler} from './deadline-sample.mjs'
+
+function browserClock() {
+  let now=100, mutation, timer
+  const window={}
+  vm.runInNewContext('('+installDeadlineSampler.toString()+')()',{
+    window, document:{}, performance:{now:()=>now,timeOrigin:1_800_000},
+    MutationObserver:class { constructor(callback){mutation=callback} observe(){} disconnect(){} },
+    setTimeout:callback=>{ timer=callback;return 1 }, clearTimeout:()=>{},
+  })
+  return {sample:window.simoDeadlineSample,
+    changedAt(t){now=t;mutation()},
+    timerAt(t){now=t;timer()},
+  }
+}
+
+test('a late browser timer accepts a state that was already observed within the original deadline',async()=>{
+  const clock=browserClock()
+  let state=false
+  const observed=clock.sample(100,500,()=>state,Boolean)
+  state=true
+  clock.changedAt(597)
+  clock.timerAt(606)
+  const receipt=await observed
+  assert.equal(receipt.triggerEpochMs,1_800_100)
+  assert.equal(receipt.validAfterMs,497)
+  assert.equal(receipt.lagMs,6)
+})
+
+test('a state arriving after the deadline fails even if it is present when the timer eventually runs',async()=>{
+  const clock=browserClock()
+  let state=false
+  const observed=clock.sample(100,500,()=>state,Boolean)
+  state=true
+  clock.changedAt(601)
+  clock.timerAt(606)
+  await assert.rejects(observed,/"validAfterMs":501/)
+})
+
+test('the last recovery must still be on time when a previously valid state disappears',async()=>{
+  const clock=browserClock()
+  let state=true
+  const observed=clock.sample(100,500,()=>state,Boolean)
+  state=false
+  clock.changedAt(599)
+  state=true
+  clock.changedAt(602)
+  clock.timerAt(603)
+  await assert.rejects(observed,/"validAfterMs":502/)
+})

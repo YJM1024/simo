@@ -53,7 +53,7 @@ func TestUnitSol95ApprovalCannotExecuteBeforeDurableClaimOrGrant(t *testing.T) {
 				}
 				if failure == "grant write failed" {
 					f.sql.ExpectExec("INSERT OR IGNORE INTO approval_grants").
-						WithArgs(sqlmock.AnyArg(), "owner", tool, "args:"+args, sqlmock.AnyArg()).WillReturnError(fault)
+						WithArgs(sqlmock.AnyArg(), "owner", tool, "args:"+args, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnError(fault)
 				}
 				if failure == "claim commit failed" {
 					f.sql.ExpectCommit().WillReturnError(fault)

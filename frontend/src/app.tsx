@@ -47,10 +47,9 @@ import { MemoryEntry } from './memory/MemoryEntry'
 import { SessionFollowups, type FollowupLocation } from './components/SessionFollowups'
 import { ScheduleDashboard } from './components/ScheduleDashboard'
 import { SettingsAndSystem, ToolsCapabilities } from './components/SystemConsole'
-import { applyPreferences, useAppPreferences } from './preferences'
+import { applyPreferences, readPreferences, useAppPreferences } from './preferences'
+import { decodeUIState, dismissedThemeRevision, dismissThemeRevision, getUIState, type UIPage as Page, type UIState } from './uiCommands'
 import { Composer, ConversationPanel, EmptyState, ErrorState, Icon, MessageItem, MetricsDashboard, RightPanel, Segmented, Sidebar, StatusBar, TimelineGroups, readInspCollapsed, saveInspCollapsed, type MessageTaskInfo, type RightTab, type RightTaskGroup, type TaskFilter } from './components'
-
-type Page = 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools'
 
 /** 底部全局汇总的刷新节流窗口：窗口内连续到达的消息事件合并成一次 GET /api/stats。 */
 const STATS_REFRESH_THROTTLE_MS = 1000
@@ -184,19 +183,6 @@ function extractSessionId(payload: unknown): string | null {
 
 export default function App(): React.ReactNode {
   const english = useAppPreferences().language === 'en-US'
-  useEffect(() => {
-    const apply = (): void => applyPreferences()
-    const media = window.matchMedia?.('(prefers-color-scheme: dark)')
-    apply()
-    media?.addEventListener?.('change', apply)
-    window.addEventListener('storage', apply)
-    window.addEventListener('simo-preferences-change', apply)
-    return () => {
-      media?.removeEventListener?.('change', apply)
-      window.removeEventListener('storage', apply)
-      window.removeEventListener('simo-preferences-change', apply)
-    }
-  }, [])
   const [page, setPage] = useState<Page>('chat')
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({})
   const [sessions, setSessions] = useState<Session[]>([])
@@ -221,6 +207,36 @@ export default function App(): React.ReactNode {
   const [searchRetry, setSearchRetry] = useState(0)
   // 刷新后先恢复上次的 active 会话（没有就按“主会话”占位），会话树返回后由 loadSessions 校正。
   const [activeId, setActiveId] = useState(() => readActiveSession() ?? MAIN_SESSION_ID)
+  const [sessionUI, setSessionUI] = useState<UIState>()
+  const [manualThemeChoices, setManualThemeChoices] = useState<Record<string, number>>({})
+  const uiRevisions = useRef(new Map<string, { snapshot: number; live: number }>())
+  const [panelCommands, setPanelCommands] = useState<Array<{ sessionId: string; revision: number; tab: RightTab }>>([])
+  const appearance = sessionUI?.sessionId === activeId ? sessionUI : undefined
+  const themeRevision = appearance?.themeRevision
+  const themeOverride = themeRevision !== undefined &&
+    manualThemeChoices[activeId] !== themeRevision && dismissedThemeRevision(activeId) !== themeRevision
+    ? appearance?.theme : undefined
+  const takeOverTheme = (): void => {
+    if (themeRevision === undefined) return
+    dismissThemeRevision(activeId, themeRevision)
+    setManualThemeChoices(current => ({ ...current, [activeId]: themeRevision }))
+  }
+  useEffect(() => {
+    const apply = (): void => {
+      const preferences = readPreferences()
+      applyPreferences(themeOverride ? { ...preferences, theme: themeOverride } : preferences)
+    }
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)')
+    apply()
+    media?.addEventListener?.('change', apply)
+    window.addEventListener('storage', apply)
+    window.addEventListener('simo-preferences-change', apply)
+    return () => {
+      media?.removeEventListener?.('change', apply)
+      window.removeEventListener('storage', apply)
+      window.removeEventListener('simo-preferences-change', apply)
+    }
+  }, [themeOverride])
   const restoringActiveRef = useRef<boolean | null>(null)
   if (restoringActiveRef.current === null) restoringActiveRef.current = readActiveSession() !== null
   /** 只有 true 的那次 activeId 变化来自用户主动切会话；挂载恢复与会话树校正都不广播。 */
@@ -1162,6 +1178,7 @@ export default function App(): React.ReactNode {
   // 清理上一会话的内容后再绘制新标题，同时使旧会话尚在途的祖先请求失效。
   useLayoutEffect(() => {
     ancestorScope.current += 1
+    setPanelCommands([])
     rightReads.current = newRightReads()
     setRightGroupErrors({})
     deliverablesLoadSequence.current += 1
@@ -1236,6 +1253,38 @@ export default function App(): React.ReactNode {
     }
   }, [activeId, loadMessages, loadRight, loadTabDeliverables, closeTaskDetail])
 
+  const applyUIState = useCallback((snapshot: UIState | null, live: boolean): void => {
+    if (!snapshot || snapshot.sessionId !== activeIdRef.current) return
+    const previous = uiRevisions.current.get(snapshot.sessionId) ?? { snapshot: -1, live: -1 }
+    if (snapshot.revision < previous.snapshot || (live && snapshot.revision <= previous.live)) return
+    uiRevisions.current.set(snapshot.sessionId, {
+      snapshot: snapshot.revision,
+      live: live ? snapshot.revision : previous.live,
+    })
+    setSessionUI(snapshot)
+    if (!live) return
+    if (snapshot.changed === 'page' && snapshot.page) {
+      setPanelCommands([])
+      setPage(snapshot.page)
+    }
+    if (snapshot.changed === 'panel' && snapshot.panel) {
+      const command = { sessionId: snapshot.sessionId, revision: snapshot.revision, tab: snapshot.panel }
+      setPanelCommands(current => [...current, command])
+      setPage('chat')
+    }
+  }, [])
+  const applyPanelCommand = useCallback((revision: number): void => {
+    setPanelCommands(current => current[0]?.revision === revision ? current.slice(1) : current)
+  }, [])
+  useEffect(() => {
+    if (!activeId || activeSession?.draft) return
+    const controller = new AbortController()
+    void getUIState(activeId, controller.signal).then(state => {
+      if (!controller.signal.aborted && state?.sessionId === activeId) applyUIState(state, false)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [activeId, activeSession?.draft, applyUIState])
+
   // 任务列表随会话与筛选重取；筛选值在会话之间保留。
   useEffect(() => {
     if (!activeId) return
@@ -1285,6 +1334,7 @@ export default function App(): React.ReactNode {
   useEffect(() => {
     if (!activeId) return
     let hasSubscribed = false
+    const uiRead = new AbortController()
     let legacyRefresh: number | undefined
     let projectionTimer: number | undefined
     const refreshProjection = (): void => {
@@ -1298,6 +1348,11 @@ export default function App(): React.ReactNode {
       onSubscribed: () => {
         // 首次 GET 和服务端注册之间可能已提交任务。队列生效后补取列表、计数和右栏投影。
         if (activeIdRef.current === activeId && activeSessionRef.current?.draft !== true) refreshTasksSoon(!hasSubscribed)
+        if (activeSessionRef.current?.draft !== true) {
+          void getUIState(activeId, uiRead.signal).then(state => {
+            if (!uiRead.signal.aborted && state?.sessionId === activeId) applyUIState(state, false)
+          }).catch(() => {})
+        }
         hasSubscribed = true
       },
       onCursor: (eventId) => {
@@ -1321,6 +1376,10 @@ export default function App(): React.ReactNode {
         }
       },
       onEvent: ({ type, id, eventId, data }) => {
+        if (type === 'ui.state.changed') {
+          if (!uiRead.signal.aborted && activeIdRef.current === activeId) applyUIState(decodeUIState(data), true)
+          return
+        }
         publishViewChange(activeId, type, type === 'view.updated' ? id : undefined)
         // 已读事件来自其他标签页/端：刷新列表让未读点跟随服务端状态；它不带事件游标，不能写入 since
         if (type === 'followup.updated') {
@@ -1411,6 +1470,7 @@ export default function App(): React.ReactNode {
     })
     eventsRef.current = events
     return () => {
+      uiRead.abort()
       events.close()
       window.clearTimeout(projectionTimer)
       if (legacyRefresh !== undefined) window.clearTimeout(legacyRefresh)
@@ -1418,7 +1478,7 @@ export default function App(): React.ReactNode {
       if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current)
       if (unreadTimer.current !== null) { window.clearTimeout(unreadTimer.current); unreadTimer.current = null }
     }
-  }, [activeId, applyTaskEvent, captureRightRefresh, loadMessages, loadSessions, receiveRead, receiveUnread, refreshSessions, refreshTasksSoon, scheduleStatsRefresh])
+  }, [activeId, applyTaskEvent, applyUIState, captureRightRefresh, loadMessages, loadSessions, receiveRead, receiveUnread, refreshSessions, refreshTasksSoon, scheduleStatsRefresh])
 
   // 组件卸载时清掉统计节流窗口，避免定时器回调落在已卸载的组件上。
   useEffect(() => () => {
@@ -2014,6 +2074,7 @@ export default function App(): React.ReactNode {
                 <div className="chat-tabs"><span className="chat-chip">{english ? 'Chat' : '对话'}</span></div>
                 <div className="chat-body">
                   <ConversationPanel
+                    density={appearance?.layout === 'compact' ? 'compact' : 'normal'}
                     timeline={<TimelineGroups ariaLabel={english ? 'Message timeline' : '消息时间轴'} messages={timelineGroupMessages} currentSessionId={activeId} activeMessageId={combinedMessages[activeMessage]?.id} onJump={(messageId) => { const index = combinedMessages.findIndex((message) => message.id === messageId); if (index >= 0) { jumpToMessage(index) } }} />}
                     state={loadingMessages && messages.length === 0 ? 'loading' : error && messages.length === 0 ? 'error' : combinedMessages.length === 0 && !nextParent ? 'empty' : 'ready'}
                     empty={emptyConversation}
@@ -2061,6 +2122,8 @@ export default function App(): React.ReactNode {
                 onTabChange={changeRightTab}
                 collapsed={rightCollapsed}
                 onCollapsedChange={changeRightCollapsed}
+                panelCommand={panelCommands[0]?.sessionId === activeId ? panelCommands[0] : undefined}
+                onPanelCommandApplied={applyPanelCommand}
                 onTaskFilterChange={setTaskFilter}
                 onOpenTask={openTaskDetail}
                 onJumpToTasks={jumpToTasks}
@@ -2110,7 +2173,7 @@ export default function App(): React.ReactNode {
         ) : page === 'schedules' ? (
           <section className="page-workbench" aria-label="调度"><div className="page"><div className="page-inner"><ScheduleDashboard sessionId={activeId || MAIN_SESSION_ID} onOpenSession={id => { switchSession(id); setPage('chat') }} /></div></div></section>
         ) : page === 'settings' ? (
-          <SettingsAndSystem onOpenTools={() => setPage('tools')} />
+          <SettingsAndSystem onOpenTools={() => setPage('tools')} themeOverride={themeOverride} onThemeChange={takeOverTheme} />
         ) : page === 'tools' ? (
           <ToolsCapabilities />
         ) : (

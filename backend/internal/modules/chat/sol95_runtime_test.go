@@ -60,6 +60,7 @@ func TestUnitSol95RuntimeHTTPConfigurationAndStatus(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "simo.db"), []byte("size only"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	f.m.taskSvc = &sol30Tasks{}
 	f.sql.ExpectQuery("SELECT COUNT.*FROM tasks WHERE status IN").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3)).RowsWillBeClosed()
 	status := sol30Request(t, f.m, "GET", "/api/runtime/status", "", "", 200)
@@ -78,6 +79,8 @@ func TestUnitSol95RuntimeHTTPConfigurationAndStatus(t *testing.T) {
 	if actionConfig["stallWarnMs"] != float64(before.StallWarnMs) || actionConfig["workflowTokenBudget"] != float64(1200) {
 		t.Fatalf("config action ignored projected defaults: %v", actionConfig)
 	}
+	f.sql.ExpectQuery("SELECT COUNT.*FROM tasks WHERE status IN").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3)).RowsWillBeClosed()
 	now := sol30Object(t, sol30Request(t, f.m, "POST", "/api/actions/system.runtime", "", "", 200)["data"])
 	if sol30Object(t, now["budget"])["workflowTokenBudget"] != float64(1200) {
 		t.Fatalf("runtime action disagreed with configuration: %v", now)
@@ -218,6 +221,9 @@ func TestUnitSol95RuntimeDebugProjectsOwnedRecoveryHistory(t *testing.T) {
 		if !reflect.DeepEqual(empty[key], []any{}) {
 			t.Fatalf("unavailable runtime history fabricated %s: %v", key, empty)
 		}
+	}
+	if empty["recoveryStatus"] != "unavailable" || empty["recoveryError"] != "恢复记录暂不可用" {
+		t.Fatalf("failed recovery read was reported as a completed reconciliation: %v", empty)
 	}
 }
 

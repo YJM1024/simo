@@ -3,12 +3,59 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { readFile, writeFile } from 'node:fs/promises'
 import { setTimeout as wait } from 'node:timers/promises'
+import {installDeadlineSampler, responseEpochMs} from './deadline-sample.mjs'
 
 const connected=page=>page.locator('.topbar .status').filter({hasText:'已连接'})
 const reconnecting=page=>page.locator('.topbar .status').filter({hasText:'重连中'})
 const body=page=>page.locator('.conversation-scroll')
 const row=(page,id)=>page.locator('.session-row[data-session-id="'+id+'"]')
 const active=(page,id)=>row(page,id).and(page.locator('.is-active'))
+
+function installWireSampler() {
+  const handles=[]
+  const frames=[]
+  Object.defineProperty(window,'qaSimoSockets',{value:handles})
+  Object.defineProperty(window,'qaSimoSocketFrames',{value:frames})
+  window.qaSimoSubscriptionSample=null
+  window.WebSocket=new Proxy(window.WebSocket,{
+    construct(target,args,newTarget){
+      const socket=Reflect.construct(target,args,newTarget)
+      if(new URL(socket.url).pathname!=='/api/ws')return socket
+      const socketIndex=handles.push(socket)-1
+      const record=(direction,payload)=>{
+        try {
+          const frame=JSON.parse(String(payload))
+          const at=performance.now()
+          frames.push({direction,at,socketIndex,frame})
+          if(direction==='sent'&&frame.type==='subscribe'&&frame.data?.sessionId==='main'&&!window.qaSimoSubscriptionSample){
+            const sample=()=>{
+              const connected=()=>document.querySelectorAll('.topbar .status').length===1&&
+                document.querySelector('.topbar .status')?.textContent.includes('已连接')
+              const read=()=>{
+                const ids=frames.filter(item=>item.socketIndex===socketIndex&&item.direction==='received'&&
+                  Number.isInteger(item.frame.id)&&item.frame.id>0&&item.at<=performance.now()).map(item=>item.frame.id)
+                return {socketIndex,connected:connected()?1:0,subscribeCount:frames.filter(item=>item.socketIndex===socketIndex&&
+                  item.direction==='sent'&&item.frame.type==='subscribe'&&item.frame.data?.sessionId==='main').length,
+                  ids,uniqueCount:new Set(ids).size,strictlyIncreasing:ids.every((id,index)=>index===0||ids[index-1]<id)}
+              }
+              return window.simoDeadlineSample(at,2000,read,state=>state.connected===1&&state.subscribeCount===1&&
+                state.uniqueCount===state.ids.length&&state.strictlyIncreasing)
+            }
+            const arm=()=>{
+              if(typeof window.simoDeadlineSample!=='function'){requestAnimationFrame(arm);return}
+              window.qaSimoSubscriptionSample=sample().then(result=>({result}),error=>({error:String(error)}))
+            }
+            arm()
+          }
+        } catch { /* Ignore non-JSON transport frames. */ }
+      }
+      const send=socket.send.bind(socket)
+      socket.send=payload=>{record('sent',payload);return send(payload)}
+      socket.addEventListener('message',event=>record('received',event.data))
+      return socket
+    }
+  })
+}
 
 function observe(page) {
   const sockets=[]
@@ -84,23 +131,16 @@ export async function run({page,context,baseURL,check,snapshot,out}) {
   const other=await online.newPage()
   // Retain native WebSocket references so this acceptance case can close one live
   // connection while leaving the application-owned reconnect and traffic intact.
-  await page.addInitScript(()=>{
-    const handles=[]
-    Object.defineProperty(window,'qaSimoSockets',{value:handles})
-    window.WebSocket=new Proxy(window.WebSocket,{
-      construct(target,args,newTarget){
-        const socket=Reflect.construct(target,args,newTarget)
-        handles.push(socket)
-        return socket
-      }
-    })
-  })
+  await page.addInitScript(installDeadlineSampler)
+  await page.addInitScript(installWireSampler)
   const a=observe(page)
   const b=observe(other)
   let reconnection,childSession
   try {
     await check({id:'AC-SYNC-001-01',scope:'full',title:'双 Chrome 客户端的持久事件顺序一致，真实断开后 since 完整补发',run:async()=>{
       await page.reload()
+      await other.addInitScript(installDeadlineSampler)
+      await other.addInitScript(installWireSampler)
       await other.goto(baseURL)
       for(const tab of [page,other]) {
         await connected(tab).waitFor()
@@ -108,6 +148,20 @@ export async function run({page,context,baseURL,check,snapshot,out}) {
       }
       const firstA=await until(()=>a.find(socket=>socket.sent.some(frame=>frame.type==='subscribe')),'A did not subscribe')
       const firstB=await until(()=>b.find(socket=>socket.sent.some(frame=>frame.type==='subscribe')),'B did not subscribe')
+      const [sampleA,sampleB]=await Promise.all([
+        page.evaluate(()=>window.qaSimoSubscriptionSample),
+        other.evaluate(()=>window.qaSimoSubscriptionSample)
+      ])
+      assert.equal(sampleA?.error,undefined,sampleA?.error||'A subscribe+2s sample failed')
+      assert.equal(sampleB?.error,undefined,sampleB?.error||'B subscribe+2s sample failed')
+      for(const sample of [sampleA?.result,sampleB?.result]) {
+        assert(sample,'subscribe+2s sample is missing')
+        assert(sample.lagMs>=0&&sample.lagMs<=25,'subscription sample exceeded 2s tolerance: '+JSON.stringify(sample))
+        assert.equal(sample.state.connected,1)
+        assert.equal(sample.state.subscribeCount,1)
+        assert.equal(sample.state.uniqueCount,sample.state.ids.length)
+        assert.equal(sample.state.strictlyIncreasing,true)
+      }
       const initial='你好，实时同步验收开始。'
       await send(other,initial)
       await body(page).locator('.from-user').filter({hasText:initial}).waitFor()
@@ -150,11 +204,13 @@ export async function run({page,context,baseURL,check,snapshot,out}) {
       assert.equal(await visible.count(),1)
       await snapshot('恢复连接后的唯一消息及已连接状态')
       await snapshot('在线客户端的相同消息顺序',other)
-      return {session:'main',observedLiveIDs:liveA,subscribedSince:request.data.since,disconnectedEventIDs:emitted,replayedEventIDs:replayed,duplicateCount:0}
+      return {session:'main',subscriptionSamples:{A:sampleA.result,B:sampleB.result},observedLiveIDs:liveA,
+        subscribedSince:request.data.since,disconnectedEventIDs:emitted,replayedEventIDs:replayed,duplicateCount:0}
     }})
     await check({id:'AC-SYNC-002-01',scope:'full',title:'同源标签跟随当前会话、去重上级历史并持久清除后台消息未读',run:async()=>{
       const peer=await context.newPage()
       try {
+        await peer.addInitScript(installDeadlineSampler)
         await other.getByRole('button',{name:'新建会话',exact:true}).first().click()
         const selected=other.locator('.session-row.is-active:not([data-session-id="main"])')
         await selected.waitFor()
@@ -188,14 +244,43 @@ export async function run({page,context,baseURL,check,snapshot,out}) {
           new URL(response.url()).pathname==='/api/sessions/'+child+'/read')
         const selectedTitle=row(peer,child).locator('.session-title')
         await selectedTitle.evaluate(element=>element.addEventListener('pointerup',()=>{window.qaSelectionAt=Date.now()},{once:true}))
+        const uiSync=Promise.all([
+          active(page,child).waitFor({timeout:500}),
+          unread(page).waitFor({state:'hidden',timeout:500})
+        ]).then(async()=>({elapsed:Date.now()-await peer.evaluate(()=>window.qaSelectionAt)}),error=>({error:String(error)}))
         await selectedTitle.click()
-        await active(page,child).waitFor({timeout:500})
-        await unread(page).waitFor({state:'hidden',timeout:500})
-        const syncedAt=Date.now()
-        const syncedMs=syncedAt-await peer.evaluate(()=>window.qaSelectionAt)
-        assert(syncedMs>=0 && syncedMs<=500)
-        assert.equal((await written).status(),200)
+        const readResponse=await written
+        assert.equal(readResponse.status(),200)
+        const readEpoch=await responseEpochMs(peer,readResponse)
+        const readRequestMs=readEpoch-await peer.evaluate(()=>window.qaSelectionAt)
+        const sampleAt500=tab=>tab.evaluate(({epoch,child,messageId,requireSequence})=>{
+          const read=()=>{
+            const ancestorSelector='.msg[data-session-id="main"]'
+            const childSelector='.msg[data-session-id="'+CSS.escape(child)+'"][data-message-id="'+CSS.escape(messageId)+'"]'
+            const unreadSelector='.session-row[data-session-id="'+CSS.escape(child)+'"] [aria-label="未读"]'
+            return {active:document.querySelector('.session-row.is-active')?.dataset.sessionId,
+              ancestorCount:[...document.querySelectorAll(ancestorSelector)].filter(node=>node.textContent.includes('实时同步验收开始。')).length,
+              childMessageCount:document.querySelectorAll(childSelector).length,
+              unreadCount:document.querySelectorAll(unreadSelector).length,
+              activeSequence:requireSequence?(window.qaActiveSequence||[]):undefined}
+          }
+          const accepts=state=>state.active===child&&state.ancestorCount===1&&state.childMessageCount===1&&
+            state.unreadCount===0&&(!requireSequence||JSON.stringify(state.activeSequence)===JSON.stringify(['main',child]))
+          return window.simoDeadlineSample(epoch-performance.timeOrigin,500,read,accepts)
+        },{epoch:readEpoch,child,messageId,requireSequence:tab===page})
+        const pageSamplePromise=sampleAt500(page)
+        const peerSamplePromise=sampleAt500(peer)
         await peer.getByRole('button',{name:/显示上级会话/}).click()
+        const [pageSample,peerSample]=await Promise.all([pageSamplePromise,peerSamplePromise])
+        assert(pageSample.lagMs>=0&&peerSample.lagMs>=0,'500ms sample must be taken at its actual deadline')
+        assert.equal(pageSample.state.active,child)
+        assert.equal(peerSample.state.active,child)
+        assert.equal(pageSample.state.unreadCount,0)
+        assert.equal(peerSample.state.unreadCount,0)
+        const uiSyncResult=await uiSync
+        assert.equal(uiSyncResult.error,undefined,uiSyncResult.error||'active/unread sync failed')
+        const syncedMs=uiSyncResult.elapsed
+        assert(syncedMs>=0&&syncedMs<=500,'active-session and unread UI did not synchronize within 500ms: '+syncedMs)
         const allIDs=[]
         for(const tab of [peer,page]) {
           const ancestor=body(tab).locator('.msg[data-session-id="main"]').filter({hasText:'你好，实时同步验收开始。'})
@@ -220,7 +305,8 @@ export async function run({page,context,baseURL,check,snapshot,out}) {
         assert(cursor?.cursorID && cursor.readAt>=cursor.messageAt)
         await snapshot('共享标签只显示一份上级来源与本会话消息')
         await snapshot('源标签已读且指向同一会话',peer)
-        return {child,syncedMs,ancestorMessageIDs:allIDs[0],messageId,cursor,activeTransitions:['main',child]}
+        return {child,syncedMs,ancestorMessageIDs:allIDs[0],messageId,cursor,activeTransitions:['main',child],
+          readRequestMs,readResponseEpochMs:readEpoch,at500ms:{page:pageSample,peer:peerSample}}
       } finally { await peer.close() }
     }})
     await check({id:'AC-SYNC-001-02',scope:'partial',title:'归档会话在真实 WebSocket 返回一次拒绝，并留下原生进程待恢复的流式消息',run:async()=>{

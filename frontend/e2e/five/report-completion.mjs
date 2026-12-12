@@ -24,7 +24,9 @@ export function reviewSuite(name, report, processResult, domain = /^p\d+/.exec(n
   if (!Array.isArray(report?.issues) || report.issues.some(issue => !issue || ((!issue.domain || issue.domain === domain) && (!issue.suite || issue.suite === module)))) {
     problems.push('Browser runner reported an interruption')
   }
-  const plan = expectedCases(name, report?.suites?.[module]?.sha256, domain, {...report?.options,model:report?.model})
+  const fileSource = name === 'p4-more' ? checks.find(item => item.id === 'AC-FILE-005-01')?.observed?.source : null
+  const legacyWorkspace = typeof fileSource === 'string' && !fileSource.startsWith('artifacts/')
+  const plan = expectedCases(name, report?.suites?.[module]?.sha256, domain, {...report?.options,model:report?.model,legacyWorkspace})
   const missing = []
   const unexpected = []
   if (!plan?.length) problems.push('No expected cases registered for ' + name)

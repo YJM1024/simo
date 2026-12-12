@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -37,58 +38,29 @@ func (m *Module) registerHTTP(mux *http.ServeMux) {
 
 func (m *Module) handleTeam(w http.ResponseWriter, r *http.Request) {
 	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionId"))
-	list, err := m.List(r.Context(), sessionID)
+	payload, err := m.TeamBoardForAction(r.Context(), sessionID)
 	if err != nil {
 		httpserver.WriteError(w, http.StatusInternalServerError, "读取团队失败")
 		return
 	}
-	members := make([]map[string]any, 0, len(list))
-	for _, task := range list {
-		taskCopy := task
-		decorateTask(&taskCopy)
-		stateReason := taskCopy.StateReason
-		if stateReason == "" && taskCopy.Status == coretask.StatusFailed {
-			stateReason = "执行失败，请在成员会话查看详情"
-		}
-		members = append(members, map[string]any{
-			"agentId": taskCopy.ExecutorAgentID, "ownerAgentId": taskCopy.ExecutorAgentID,
-			"name": taskCopy.Title, "role": "task",
-			"status": taskCopy.Status, "progress": taskCopy.Progress,
-			"stateReason": stateReason, "taskId": taskCopy.ID,
-			"workflowId": taskCopy.WorkflowID, "sessionId": taskCopy.SessionID,
-			"attempt": taskCopy.Attempt,
-		})
-	}
-	if sessionID != "" {
-		if rows, err := m.store.Query(r.Context(), `SELECT id,title,owner_agent_id,created_at FROM sessions
-			WHERE parent_id=? ORDER BY created_at ASC`, sessionID); err == nil {
-			for rows.Next() {
-				var id, title, owner string
-				var createdAt int64
-				if rows.Scan(&id, &title, &owner, &createdAt) == nil {
-					if owner == "" {
-						owner = "simo"
-					}
-					members = append(members, map[string]any{
-						"agentId": owner, "ownerAgentId": owner, "name": title, "role": "session",
-						"status": "active", "progress": 0, "stateReason": "", "sessionId": id,
-						"createdAt": createdAt,
-					})
-				}
-			}
-			_ = rows.Close()
-		}
-	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "total": len(members),
-		"globalConcurrency":   envPositiveInt("SIMO_MAX_CONCURRENCY", 3),
-		"workflowConcurrency": envPositiveInt("SIMO_WORKFLOW_CONCURRENCY", 3)})
+	httpserver.WriteJSON(w, http.StatusOK, payload)
 }
 
 func (m *Module) handleWorkflowMembers(w http.ResponseWriter, r *http.Request) {
-	wf, err := m.GetWorkflow(r.Context(), strings.TrimSpace(r.PathValue("id")))
+	payload, err := m.WorkflowMembersForAction(r.Context(), strings.TrimSpace(r.PathValue("id")))
 	if err != nil {
 		m.writeTaskError(w, err)
 		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, payload)
+}
+
+// WorkflowMembersForAction is the shared read model for the legacy workflow
+// members route and the scoped workflow.members action.
+func (m *Module) WorkflowMembersForAction(ctx context.Context, id string) (map[string]any, error) {
+	wf, err := m.GetWorkflow(ctx, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
 	}
 	decorateWorkflow(&wf)
 	members := make([]map[string]any, 0, len(wf.Tasks))
@@ -103,8 +75,8 @@ func (m *Module) handleWorkflowMembers(w http.ResponseWriter, r *http.Request) {
 			"attempt": taskCopy.Attempt,
 		})
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "workflowId": wf.ID,
-		"stateReason": wf.StateReason, "members": members, "total": len(members)})
+	return map[string]any{"ok": true, "workflowId": wf.ID,
+		"stateReason": wf.StateReason, "members": members, "total": len(members)}, nil
 }
 
 func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
@@ -341,6 +313,10 @@ func (m *Module) checkLegacySessionScope(w http.ResponseWriter, r *http.Request,
 	}
 	task, err := m.Get(r.Context(), taskID)
 	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			httpserver.WriteErrorCode(w, http.StatusNotFound, "task_not_found", "任务不存在")
+			return false
+		}
 		m.writeTaskError(w, err)
 		return false
 	}

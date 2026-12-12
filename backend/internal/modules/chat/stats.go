@@ -163,12 +163,12 @@ func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	seen := map[string]bool{}
-	samples, err := m.queryUsageSamples(r, fromMS, toMS, seen)
+	samples, err := m.queryUsageSamples(r.Context(), fromMS, toMS, seen)
 	if err != nil {
 		httpserver.WriteError(w, http.StatusInternalServerError, "读取用量失败")
 		return
 	}
-	turns, err := m.queryMetricTurns(r, fromMS, toMS)
+	turns, err := m.queryMetricTurns(r.Context(), fromMS, toMS)
 	if err != nil {
 		httpserver.WriteError(w, http.StatusInternalServerError, "读取历史用量失败")
 		return

@@ -117,6 +117,16 @@
 | `modules` | 模块开关；默认四个都开 |
 | `debug` | 只读调试端点；默认 `false` |
 
+<a id="session-grant-lifetime"></a>
+
+### 本会话授权的有效期与升级
+
+本节适用于带 chat v32 会话授权有效期迁移的版本。启动前可设置 `SIMO_SESSION_GRANT_TTL_MS`，单位为毫秒，须为正整数。未设置或留空时使用 `86400000`（24 小时）。配置非法时服务拒绝复用会话授权。待审批请求的 `approvalTtlMs` 控制审批卡的等待时限，两项配置分别生效。
+
+新授权在用户批准时写入到期时刻。调大环境变量不会续期已有授权。首次升级时旧授权从其原始 `created_at` 开始计算，有效期取 24 小时与首次配置值中较短的一项。创建时间不明或已经到期的授权不能用于许可操作。到期审计事件为 `permission.changed`，其中 `action=approval.grant_expired`，原审批记录保留。
+
+回退前停服，保存当前程序、整个数据目录及配置。按本指南的备份流程用匹配旧版本的数据库恢复。旧二进制缺少有效期检查，回退后即使配置了上述环境变量，也不能依赖它自动收回历史授权。
+
 ### 3.2 环境变量
 
 | 变量 | 作用 |
@@ -351,13 +361,21 @@ curl.exe -sS "http://127.0.0.1:8787/api/stats?metric=tokens&granularity=day&from
 | 能力 | 入口 |
 |---|---|
 | 记忆 | `GET /api/memory/items`、`/entities`、`/entities/{id}`、`/graph`、`/pyramid`、`/conflicts`、`/agents`、`/agents/{id}/memory`、`/canonical/{id}` |
-| 召回 | 仅 `-debug` 本机：`GET/POST /api/debug/recall`、`POST /api/debug/recall/seed|rebuild`；R2 由 `SIMO_RECALL_R2` 控制；rebuild 会同时重建 `recall_vectors`/`recall_vector_terms` 并返回 vectors 统计 |
-| 自动巩固 | 仅 `-debug` 本机：`POST /api/debug/memory/consolidate`、`GET /api/debug/memory/consolidation`；默认由后台阈值/定时触发 |
+| 召回 | 用户从「记忆 → 召回」查询结果与引用。服务端入口为 GET /api/memory/recall。调试接口另供本机排障。 |
+| 自动巩固 | GET /api/memory/consolidation 查看状态，POST /api/maintenance/memory/consolidate 可触发当前会话的巩固。自动模式由后台阈值及周期控制。 |
 | 团队 | `GET /api/sessions/{id}/team`、`GET /api/teams/{id}`、`/members`、`/messages`、`/deliverables`、`/triggers`；写操作走 `team.*` 动作 |
 | 视图 | `GET /api/views?sessionId=`、`GET /api/views/{id}`、`/versions`、`/versions/{v}`、`/render-state`；生成/回滚走 `ui.set_view`/`ui.view.rollback` 动作；视图编辑器调同一动作 |
 | 并发 | 任务列表/运行时接口会显示并发/排队原因；配置见 §3.2 的 `SIMO_*_CONCURRENCY` |
 
-> 以上均为只读展示/动作层入口；不要用 curl 直接改表。团队/记忆/视图页面没有编辑控件（视图编辑器除外），写操作通过对话或动作层并审计。
+> 管理员可在「记忆 → 迁移与索引」核对迁移和索引状态，执行重建后回读统计。团队模板、触发器与任务通过团队页面的受控动作写入，作用域和权限沿用实际工作会话。
+
+### 本机操作员、会话内工具与审计
+
+本机操作员可按现有 `/api/memory/*` 管理接口读取记忆，查询中的作用域和状态仍按各接口处理。会话内工具用实际运行会话、负责人和获准任务的可读集合；用户输入的筛选条件只能缩小结果。`memory.get`、实体与智能体名录、关联图及金字塔都遵守这一限制。`memory.traverse` 列出可见作用域及其条数，`memory.conflicts` 只呈现有可读依据的争议。原始审批列表与审批详情仅供操作员查询，明确指定会话时按该会话核对。
+
+在提供拒绝审计回执的版本中，`POST /api/actions/{name}/refusal` 是专用核验入口。CLI 预检发现执行动作（R3）受 `never` 拒绝时只提交动作名与目标会话。服务核实操作员、会话存在及当前策略后记录拒绝；该入口不接收业务参数、不建审批、不派发任务。策略已变化、服务不可达或旧版缺少回执接口时，CLI 保持拒绝，并报告未确认审计。已关闭的 R4 操作继续沿用各自拒绝约定。
+
+工作台和 CLI 可以指向同一业务动作。即使提交同一个显式幂等键，工作台仍须具备该视图的权限，两个调用也须各自通过会话、动作和参数校验。在实际操作主体、权限、写入范围和业务请求相同时，重试才可使用先前回执。
 
 ### 6.9 交互卡片（存储/API/安全）
 
@@ -413,7 +431,7 @@ curl.exe -sS "http://127.0.0.1:8787/api/stats?metric=tokens&granularity=day&from
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/runtime/status` | 版本 `m19`、uptime、活跃任务数、DB 大小、预算配置、`recovering` 标志 |
+| GET | `/api/runtime/status` | 运行时投影、uptime、活跃任务数、DB 大小、预算配置及恢复状态。核对实际安装的构建版本请使用 `simo version` 或 `POST /api/actions/system.version`。 |
 | GET | `/api/workflows/{id}/runtime` | 工作流进度/耗时/下一动作/ETA/停滞状态/检查点/预算 |
 | GET | `/api/tasks/{id}/runtime` | 任务进度/尝试次数/心跳/恢复点/检查点/预算 |
 | POST | `/api/debug/runtime/config` | **仅 debug**：stallWarnMs/stallPauseMs/workflowTokenBudget/approvalTtlMs/fakeNowMs |
@@ -534,6 +552,13 @@ Get-Process -Id <OwningProcess>
 
 - **不要手改表结构**；停服务，恢复升级前备份；确认二进制与数据版本匹配；保留数据库+日志再排查。
 
+旧目录导入过程中，如果错误同时列出未清理的 `.simo-home-*` 目录或 `.simo-db-*` 文件，请按以下步骤恢复。
+
+1. 停止使用该数据目录的司墨进程，保留原错误、日志和错误中列出的完整路径。
+2. 恢复该路径父目录的写权限，按完整路径核对它确属本次失败迁移。
+3. 仅清理本次错误中已核实的单项。保留旧数据库、正式数据目录和其他实例的暂存项。
+4. 使用原配置重试，启动后核对旧会话、数据和索引。
+
 ### 11.12 页面 404/空白
 
 - `/api/*` 未命中返回 404 JSON 属正常；首页空白检查前端产物是否内嵌；看浏览器 WebSocket 连接状态/日志。
@@ -574,7 +599,8 @@ Get-Process -Id <OwningProcess>
 - 文档：[`deploy/CONTAINER.md`](../deploy/CONTAINER.md)；构建入口 `deploy/docker-build.ps1`（本机无 Docker 时明确提示/exit 2，`-DryRun` 可静态自检）；
 - `Dockerfile` 多阶段 + `compose.yaml`；容器内 `SIMO_HOME=/data`、`SIMO_ADDR=0.0.0.0:8787`，宿主只发布回环端口；compose 默认宿主端口 `18787`（`SIMO_PORT` 可覆盖，避免与本地 8787 冲突）；
 - 生成 PDF/Office 的 Chrome/Python 依赖容器内未内置/未验证；无鉴权，容器/云端必须自行加反代鉴权；
-- **本机无 Docker/WSL/Podman：镜像构建/运行未实测**，只做静态核对；有 Docker 环境按 CONTAINER.md 补测后再改状态。
+- Docker 属于可选部署环境。仓库提供构建与 Compose 文件，已核路径、配置和 dry-run。可选 CI 需要手工触发并设置 `RUN_DOCKER=true`，其工作流只构建镜像。容器内服务启动、健康探测及挂卷重开后的数据保留仍须在 Docker 环境留证。[容器操作说明](../deploy/CONTAINER.md)
+- Ubuntu 原生 ZIP 的运行结论适用于该原生程序；Docker 镜像、Compose、卷和容器内 Chrome/Python 单列验收。
 
 ### 12.3 Docker 安装（Windows）
 

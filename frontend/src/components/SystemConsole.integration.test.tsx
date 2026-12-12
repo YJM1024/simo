@@ -151,6 +151,64 @@ it('integrates MCP checks, capability detail, one-time approval, execution resul
   expect(calls).toContain('POST /api/approvals/approval-i?sessionId=main')
 })
 
+it('treats HTTP-200 web tool errors as failures, redacts URL secrets, and allows a later retry', async () => {
+  let attempts = 0
+  const web = { id: 'web_fetch', name: '联网抓取', description: '读取公开网页', kind: 'web', level: 'L2', enabled: true, available: true }
+  api.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/api/capabilities') return { capabilities: [web], categories: [] }
+    if (path.startsWith('/api/approvals')) return { approvals: [] }
+    if (path === '/api/capabilities/mcp') return { servers: [] }
+    if (path === '/api/capabilities/web_fetch/run' && init?.method === 'POST') {
+      attempts++
+      return attempts === 1
+        ? { result: 'Error: 抓取失败: Get "https://operator:password@iana.org/domains/example?token=secret#private": TLS handshake timeout (code=network_error)' }
+        : { result: '{"ok":true,"status":200,"url":"https://iana.org/domains/example?source=public","text":"Example page"}' }
+    }
+    throw new Error(`unexpected API request ${init?.method ?? 'GET'} ${path}`)
+  })
+  render(<ToolsCapabilities />)
+  const row = (await screen.findByText('联网抓取')).closest('.capability-row') as HTMLElement
+  fireEvent.click(within(row).getByRole('button', { name: '运行' }))
+  fireEvent.click(screen.getByRole('button', { name: '提交执行' }))
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent('工具执行失败')
+  expect(alert).toHaveTextContent('TLS handshake timeout')
+  expect(alert).not.toHaveTextContent('password')
+  expect(alert).not.toHaveTextContent('secret')
+  const failedResult = document.querySelector('.result-card pre')
+  expect(failedResult).toBeTruthy()
+  expect(failedResult?.textContent).toMatch(/https:\/\/iana\.org\/domains\/example/)
+  expect(document.body.textContent).not.toMatch(/password|secret|private/)
+  expect(screen.queryByText('能力已执行')).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: '提交执行' }))
+  expect(await screen.findByText('能力已执行', { selector: '[role="status"]' })).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByText(/source=public/)).toBeVisible()
+  expect(attempts).toBe(2)
+})
+
+it('does not report an approved-but-failed tool operation as completed', async () => {
+  let pending = true
+  api.request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/api/capabilities') return { capabilities: [], categories: [] }
+    if (path.startsWith('/api/approvals') && init?.method === 'POST') {
+      pending = false
+      return { result: 'Error: 上游返回 HTTP 503 (code=upstream_error)' }
+    }
+    if (path.startsWith('/api/approvals')) return { approvals: pending ? [{ id: 'approval-web', tool: 'web_fetch', args: '{"url":"https://iana.org/"}', status: 'pending', risk: 'R1', createdAt: 1, expiresAt: 0 }] : [] }
+    if (path === '/api/capabilities/mcp') return { servers: [] }
+    throw new Error(`unexpected API request ${init?.method ?? 'GET'} ${path}`)
+  })
+  render(<ToolsCapabilities />)
+  await screen.findByText('web_fetch')
+  fireEvent.click(screen.getByRole('button', { name: '仅本次允许' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('工具执行失败')
+  expect(screen.getByRole('alert')).toHaveTextContent('HTTP 503')
+  expect(screen.queryByText('审批通过，操作已完成')).toBeNull()
+  expect(await screen.findByText('当前会话没有待处理审批。')).toBeVisible()
+})
+
 it('searches and pages real capability results, persists a toggle, and validates operator run arguments', async () => {
   const calls:string[]=[]
   let enabled=false

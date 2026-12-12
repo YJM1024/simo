@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {clickEpochMs, installDeadlineSampler} from './deadline-sample.mjs'
 
 export async function run({page,check,snapshot}) {
   const pane=page.getByRole('complementary',{name:'会话右栏'})
@@ -35,25 +36,30 @@ export async function run({page,check,snapshot}) {
   await check({id:'AC-CONV-009-08',title:'任务页签保持40像素收起、320像素展开和三个竖条入口',scope:'full',run:async()=>{
     assert(task)
     const tasks=nav.locator('button[data-tab="tasks"]')
-    await tasks.click()
-    await page.locator('aside.inspector[data-tab="tasks"][data-collapsed="false"]').waitFor()
-    await pane.getByRole('button',{name:'收起右栏'}).click()
-    async function measure(width) {
-      await page.waitForFunction(w=>Math.abs(document.querySelector('aside.inspector').getBoundingClientRect().width-w)<=1,width,{timeout:3000})
-      return (await pane.boundingBox()).width
+    await page.evaluate(installDeadlineSampler)
+    async function clickAndMeasure(button,width){
+      const epoch=await clickEpochMs(button)
+      return page.evaluate(({epoch,width})=>{
+        const read=()=>{
+          const pane=document.querySelector('aside.inspector'),nav=pane?.querySelector('.insp-rail'),body=pane?.querySelector('.insp-panel')
+          return {width:pane?.getBoundingClientRect().width,rail:nav?.getBoundingClientRect().width,
+            panel:body?.getBoundingClientRect().width,collapsed:pane?.dataset.collapsed,
+            buttons:[...(nav?.querySelectorAll('button[data-tab]')||[])].map(button=>button.dataset.tab),
+            selected:[...(nav?.querySelectorAll('button[aria-current=page]')||[])].map(button=>button.dataset.tab)}
+        }
+        return window.simoDeadlineSample(epoch-performance.timeOrigin,300,read,s=>
+          Math.abs(s.width-width)<=1&&Math.abs(s.rail-40)<=1&&s.buttons.join(',')==='overview,tasks,deliverables'&&
+          (width===40 ? s.collapsed==='true' : s.collapsed==='false'&&Math.abs(s.panel-280)<=1&&s.selected.join(',')==='tasks'))
+      },{epoch,width})
     }
-    const closed=await measure(40)
-    const icons=await nav.getByRole('button').count()
+    const taskTab=await clickAndMeasure(tasks,320)
+    const collapse=await clickAndMeasure(pane.getByRole('button',{name:'收起右栏'}),40)
     await snapshot('收起时的三个竖条图标')
-    await tasks.click()
-    const open=await measure(320)
-    assert.equal(await tasks.getAttribute('aria-current'),'page')
-    assert.equal(await nav.locator('button[aria-current="page"]').count(),1)
+    const expand=await clickAndMeasure(tasks,320)
     await snapshot('展开后的任务页签')
-    await tasks.click()
-    const closedAgain=await measure(40)
-    assert.equal(icons,3)
-    return {closed,open,closedAgain,icons}
+    const recollapse=await clickAndMeasure(tasks,40)
+    return {closed:collapse.state.width,open:expand.state.width,closedAgain:recollapse.state.width,
+      icons:collapse.state.buttons.length,samples:{taskTab,collapse,expand,recollapse}}
   }})
   await check({id:'AC-FILE-001-01',title:'从交付物展开后进入本会话文件页签',scope:'partial',run:async()=>{
     await nav.locator('button[data-tab="deliverables"]').click()

@@ -163,7 +163,7 @@ func TestUnitSol95WebFetchOfflineModeNeverConnectsAndPreservesAudit(t *testing.T
 		return nil, errors.New("offline")
 	})
 	const target = "https://192.0.2.9/quote"
-	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", "web_fetch", "host:192.0.2.9", "host:192.0.2.9").
+	f.sql.ExpectQuery("SELECT 1 FROM approval_grants").WithArgs("owner", "web_fetch", "host:192.0.2.9", "host:192.0.2.9", sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"ok"}).AddRow(1))
 	body := sol30JSON(t, map[string]any{"url": target})
 	content := sol30ToolResult(t, sol30CallTool(t, f.m, "owner", "web_fetch", body))

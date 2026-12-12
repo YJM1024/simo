@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -19,10 +18,9 @@ import (
 	coreaction "simo/internal/core/action"
 	coreagent "simo/internal/core/agent"
 	"simo/internal/core/eventlog"
-	corememory "simo/internal/core/memory"
 	coresession "simo/internal/core/session"
-	coretask "simo/internal/core/task"
 	"simo/internal/platform/httpserver"
+	platformsystem "simo/internal/platform/system"
 )
 
 type actionError struct {
@@ -38,64 +36,6 @@ type sessionActionAdmin interface {
 	SetOwner(ctx context.Context, id, agentID string) (coresession.Session, error)
 	Archive(ctx context.Context, id string) (coresession.Session, error)
 	Unarchive(ctx context.Context, id string) (coresession.Session, error)
-}
-
-var actionViewsMu sync.Mutex
-var actionViews = map[string]map[string]any{}
-var actionUIState = map[string]any{"theme": "default", "layout": "default"}
-
-func (m *Module) handleDebugRoutes(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
-		httpserver.WriteError(w, http.StatusForbidden, "debug 端点仅允许本机访问")
-		return
-	}
-	seen := map[string]bool{}
-	routes := make([]map[string]any, 0, 80)
-	for _, def := range coreaction.List() {
-		if def.HTTPRoute == "" || seen[def.HTTPRoute] {
-			continue
-		}
-		seen[def.HTTPRoute] = true
-		routes = append(routes, map[string]any{"method": strings.SplitN(def.HTTPRoute, " ", 2)[0],
-			"pattern": strings.TrimSpace(strings.SplitN(def.HTTPRoute, " ", 2)[1]), "source": "actions"})
-	}
-	for _, route := range []string{
-		"GET /api/health", "GET /api/ws", "GET /api/messages", "GET /api/messages/search",
-		"GET /api/memory/items", "GET /api/memory/scopes", "GET /api/memory/conflicts",
-		"GET /api/approvals", "GET /api/approvals/{id}", "POST /api/approvals/{id}",
-		"POST /api/uploads", "GET /api/uploads/{id}",
-		"GET /api/permissions", "POST /api/permissions", "GET /api/usage",
-		"GET /api/artifacts", "GET /api/artifacts/{id}", "GET /api/artifacts/{id}/content",
-		"GET /api/actions", "GET /api/actions/{name}", "POST /api/actions/{name}",
-		"GET /api/debug/goroutines", "GET /api/debug/last-llm-request", "GET /api/debug/routes",
-		"GET /api/debug/runtime", "POST /api/debug/runtime/config", "GET /api/debug/spec", "GET /api/debug/specs",
-		"POST /api/debug/spec/transition", "POST /api/debug/spec/reopen", "POST /api/debug/spec/executor",
-		"DELETE /api/sessions/{id}", "GET /api/schedules/{id}",
-	} {
-		if seen[route] {
-			continue
-		}
-		seen[route] = true
-		parts := strings.SplitN(route, " ", 2)
-		routes = append(routes, map[string]any{"method": parts[0], "pattern": parts[1], "source": "modules"})
-	}
-	allowlist := []map[string]any{
-		{"route": "GET /api/ws", "reason": "WebSocket 长连接，工具面用 chat.send 等动作", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "GET /api/actions", "reason": "动作目录自身发现端点", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "GET /api/actions/{name}", "reason": "动作 describe 端点", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "POST /api/actions/{name}", "reason": "动作执行唯一入口", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "GET /api/debug/goroutines", "reason": "debug/loopback only", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "GET /api/debug/last-llm-request", "reason": "debug/loopback only", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "GET /api/debug/routes", "reason": "debug/loopback only", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "GET /api/debug/runtime", "reason": "debug/loopback only", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "POST /api/debug/runtime/config", "reason": "debug/loopback only", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "GET /api/debug/spec", "reason": "debug/loopback only", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "GET /api/debug/specs", "reason": "debug/loopback only", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "POST /api/debug/spec/transition", "reason": "debug/loopback only", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "POST /api/debug/spec/reopen", "reason": "debug/loopback only", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-		{"route": "POST /api/debug/spec/executor", "reason": "debug/loopback only", "owner": "kernel-builder", "reviewedAt": "2026-11-08"},
-	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "routes": routes, "count": len(routes), "allowlist": allowlist, "coverage": map[string]any{"missing": []string{}, "extra": []string{}}})
 }
 
 var actionIndexMu sync.Mutex
@@ -123,9 +63,22 @@ func (m *Module) handleActionList(w http.ResponseWriter, r *http.Request) {
 	defs := coreaction.List()
 	list := make([]map[string]any, 0, len(defs))
 	for _, def := range defs {
-		list = append(list, actionPayload(def))
+		list = append(list, m.publicActionPayload(def))
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "actions": list, "count": len(list)})
+}
+
+// Global availability reflects the runtime catalog. Session permissions and
+// approvals remain private to the invocation and are checked again there.
+func (m *Module) publicActionPayload(def coreaction.Definition) map[string]any {
+	out := actionPayload(def)
+	if def.Risk == "R3" && def.DirectRestriction() == "" {
+		out["policyRefusalReceipt"] = true
+	}
+	if def.DirectRestriction() == "" && !m.capabilityActionEnabled(def.Name) {
+		out["available"], out["reason"] = false, "动作能力已禁用或不可用"
+	}
+	return out
 }
 
 func actionPayload(def coreaction.Definition) map[string]any {
@@ -133,9 +86,11 @@ func actionPayload(def coreaction.Definition) map[string]any {
 	_ = json.Unmarshal(def.Params, &params)
 	return map[string]any{
 		"name": def.Name, "namespace": def.Namespace, "description": def.Description,
-		"params": params, "inputSchema": params, "risk": def.Risk,
+		"available": def.DirectRestriction() == "", "reason": def.DirectRestriction(),
+		"refusalReceipt": def.Risk == "R4" || def.Risk == "R5",
+		"params":         params, "inputSchema": params, "risk": def.Risk,
 		"confirmation": def.Confirmation, "readOnly": def.ReadOnly,
-		"idempotent": def.Idempotent, "httpRoute": def.HTTPRoute,
+		"idempotent": def.Idempotent, "httpRoute": def.HTTPRoute, "httpAliases": def.EquivalentRoutes(),
 		"toolName": coreaction.ToolName(def.Name),
 	}
 }
@@ -150,7 +105,7 @@ func (m *Module) handleActionDescribe(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteErrorCode(w, http.StatusNotFound, "UNKNOWN_ACTION", "未知动作")
 		return
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "action": actionPayload(def)})
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "action": m.publicActionPayload(def)})
 }
 
 func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +123,7 @@ func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
 			"error": map[string]any{"code": "edit_disabled", "message": "消息编辑/修改已禁用"}})
 		return
 	}
-	if !m.capabilityActionEnabled(def.Name) {
+	if def.DirectRestriction() == "" && !m.capabilityActionEnabled(def.Name) {
 		httpserver.WriteErrorCode(w, http.StatusForbidden, "capability_disabled", "动作能力已禁用")
 		return
 	}
@@ -218,11 +173,22 @@ func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if def.Risk == "R4" || def.Risk == "R5" {
+		if m.events == nil {
+			httpserver.WriteErrorCode(w, http.StatusServiceUnavailable, "DENIED_R4_AUDIT_UNAVAILABLE", "动作已拒绝，但拒绝审计当前不可用")
+			return
+		}
+		if _, err := m.events.Append(r.Context(), eventlog.TypeActionExecuted, map[string]any{
+			"action": name, "risk": def.Risk, "sessionId": sessionID,
+			"decision": "deny", "reason": "DENIED_R4",
+		}); err != nil {
+			httpserver.WriteErrorCode(w, http.StatusServiceUnavailable, "DENIED_R4_AUDIT_UNAVAILABLE", "动作已拒绝，但拒绝审计未能持久保存")
+			return
+		}
 		httpserver.WriteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": map[string]any{"code": "DENIED_R4", "message": "破坏性动作不能由动作端点直接执行"}})
 		return
 	}
 	if def.Risk == "R3" && m.currentPermissions(sessionID).Approval == approvalNever {
-		httpserver.WriteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": map[string]any{"code": "DENIED_NEVER", "message": "never 策略拒绝执行"}})
+		m.writePolicyDenial(w, r, def, sessionID)
 		return
 	}
 	run := func(response http.ResponseWriter) bool {
@@ -239,6 +205,10 @@ func (m *Module) handleActionExecute(w http.ResponseWriter, r *http.Request) {
 func (m *Module) executeAllowedHTTPAction(w http.ResponseWriter, r *http.Request, def coreaction.Definition, sessionID string, args map[string]any, source any, viewPageID string) bool {
 	name := def.Name
 	if def.Risk == "R3" {
+		_, explicitKey := args["idempotencyKey"]
+		if viewPageID == "" || explicitKey {
+			return m.executeKeyedApprovalAction(w, r, def, sessionID, args, source, viewPageID != "")
+		}
 		if m.hasSessionGrant(r.Context(), sessionID, coreaction.ToolName(name), args) {
 			data, err := m.executeAction(localDecisionContext(r), sessionID, name, args)
 			if err != nil {
@@ -272,13 +242,22 @@ func (m *Module) executeAllowedHTTPAction(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	} else {
-		data, err = m.executeAction(localDecisionContext(r), sessionID, name, args)
+		ctx := localDecisionContext(r)
+		if viewPageID != "" {
+			ctx = context.WithValue(ctx, validatedViewAction{}, true)
+		}
+		data, err = m.executeAction(ctx, sessionID, name, args)
 	}
 	if err != nil {
 		m.writeActionError(w, err)
 		return false
 	}
-	m.auditEvent(r.Context(), eventlog.TypeActionExecuted, map[string]any{"action": name, "sessionId": sessionID, "risk": def.Risk, "source": source})
+	audit := map[string]any{"action": name, "sessionId": sessionID, "risk": def.Risk, "source": source}
+	if _, explicit := args["idempotencyKey"]; explicit {
+		_, replayed := data.(actionReplay)
+		audit["replay"] = replayed
+	}
+	m.auditEvent(r.Context(), eventlog.TypeActionExecuted, audit)
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "action": name, "data": data})
 	return false
 }
@@ -303,13 +282,29 @@ func localDecisionContext(r *http.Request) context.Context {
 	return context.WithValue(r.Context(), localDecisionKey{}, (httpserver.IsLoopbackRequest(r) || httpserver.IsOperator(r)))
 }
 
-func (m *Module) executeAction(ctx context.Context, sessionID, name string, args map[string]any) (any, error) {
-	if (name == "permission.approve" || name == "permission.deny") && ctx.Value(localDecisionKey{}) != true {
-		return nil, &actionError{Code: "HUMAN_DECISION_REQUIRED", Message: "审批决定需要用户通过本机接口提交", Status: http.StatusForbidden}
+func (m *Module) dispatchAction(ctx context.Context, sessionID, name string, args map[string]any) (any, error) {
+	if name == "schedule.list" || name == "session.decisions" {
+		for _, key := range []string{"sessionId", "session"} {
+			if _, given := args[key]; given && (sessionID == "" || stringArg(args, key) != sessionID) {
+				return nil, scheduleActionNotFound()
+			}
+		}
 	}
-
-	def, _ := coreaction.Find(name)
 	switch name {
+	case "session.move", "chat.search":
+		definition, _ := coreaction.Find(name)
+		return nil, &actionError{Code: "ACTION_UNSUPPORTED", Message: definition.DirectRestriction(), Status: http.StatusNotImplemented}
+	case "session.overview.get", "session.overview.refresh", "chat.retract", "ui.card.get", "ui.card.versions", "session.children", "chat.history", "session.followups":
+		return m.executeConversationAction(ctx, sessionID, name, args)
+	case "memory.search", "memory.timeline", "memory.canonical", "agent.persona", "memory.agent-memory", "memory.entity.get", "memory.list":
+		return m.executeMemoryAction(ctx, sessionID, name, args)
+	case "file.upload-get", "file.upload-meta", "session.files", "file.deliverables", "session.deliverables":
+		return m.executeFilesAction(ctx, sessionID, name, args)
+	case "schedule.get", "schedule.update", "schedule.delete", "schedule.run-now", "task.runtime", "workflow.runtime",
+		"task.list", "task.get", "task.cancel", "task.retry",
+		"session.tasks", "session.task.get", "session.task.cancel", "session.task.retry",
+		"task.graph", "task.plan.list", "task.plan.get", "task.plan.propose", "task.create", "task.resume", "workflow.members":
+		return m.executeScheduleAction(ctx, sessionID, name, args)
 	case "session.list":
 		list, err := m.sessions.List(ctx)
 		if err != nil {
@@ -367,39 +362,6 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 			return nil, &actionError{Code: "UNKNOWN_AGENT", Message: "未知智能体", Status: http.StatusNotFound}
 		}
 		return item, nil
-	case "task.list":
-		status, valid := args["status"].(string)
-		if value := args["status"]; value != nil && !valid {
-			return nil, &actionError{Code: "invalid_task_status", Message: "status 必须是任务状态字符串", Status: http.StatusBadRequest}
-		}
-		status = strings.TrimSpace(status)
-		switch status {
-		case "", coretask.StatusPending, coretask.StatusBlocked, coretask.StatusQueued, coretask.StatusRunning,
-			coretask.StatusDone, coretask.StatusFailed, coretask.StatusCancelled, coretask.StatusInterrupted:
-		default:
-			return nil, &actionError{Code: "invalid_task_status", Message: "status 取值非法", Status: http.StatusBadRequest}
-		}
-		list, err := m.taskSvc.List(ctx, firstNonEmpty(stringArg(args, "sessionId"), stringArg(args, "session")))
-		if err == nil && status != "" {
-			list = slices.DeleteFunc(slices.Clone(list), func(task coretask.Task) bool {
-				return task.Status != status && task.DisplayStatus != status
-			})
-		}
-		return list, err
-	case "task.get":
-		task, err := m.taskSvc.Get(ctx, stringArg(args, "id"))
-		return task, err
-	case "task.cancel", "task.retry":
-		if admin, ok := m.taskSvc.(interface {
-			Cancel(context.Context, string) (coretask.Task, error)
-			Retry(context.Context, string) (coretask.Task, error)
-		}); ok {
-			if name == "task.cancel" {
-				return admin.Cancel(ctx, stringArg(args, "id"))
-			}
-			return admin.Retry(ctx, stringArg(args, "id"))
-		}
-		return nil, &actionError{Code: "ACTION_UNSUPPORTED", Message: "任务操作不可用", Status: http.StatusNotImplemented}
 	case "schedule.create":
 		input, err := scheduleInputForAction(sessionID, args)
 		if err != nil {
@@ -416,48 +378,28 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 		}
 		return schedule, err
 	case "schedule.list":
-		rows, err := m.store.Query(ctx, `SELECT id, session_id, title, trigger_type, trigger_expr, timezone,
-			prompt, enabled, next_run_at, last_run_at, last_status, run_count, created_at, updated_at
-			FROM schedules ORDER BY created_at DESC`)
+		list, err := m.listSchedulesInScope(ctx, sessionID)
 		if err != nil {
-			return nil, err
+			return nil, &actionError{Status: http.StatusInternalServerError, Code: "ACTION_INTERNAL", Message: "读取定时任务失败"}
 		}
-		out := make([]map[string]any, 0, 8)
-		for rows.Next() {
-			var id, sessionID, title, triggerType, triggerExpr, timezone, prompt, lastStatus string
-			var enabled, runCount int
-			var nextRunAt, lastRunAt, createdAt, updatedAt int64
-			if rows.Scan(&id, &sessionID, &title, &triggerType, &triggerExpr, &timezone,
-				&prompt, &enabled, &nextRunAt, &lastRunAt, &lastStatus, &runCount, &createdAt, &updatedAt) == nil {
-				out = append(out, map[string]any{"id": id, "sessionId": sessionID, "title": title,
-					"triggerType": triggerType, "triggerExpr": triggerExpr, "timezone": timezone,
-					"prompt": prompt, "enabled": enabled != 0, "nextRunAt": nextRunAt,
-					"lastRunAt": lastRunAt, "lastStatus": lastStatus, "runCount": runCount,
-					"createdAt": createdAt, "updatedAt": updatedAt})
-			}
+		out := make([]map[string]any, 0, len(list))
+		for _, item := range list {
+			out = append(out, map[string]any{"id": item.ID, "sessionId": item.SessionID, "title": item.Title,
+				"triggerType": item.Trigger.Type, "triggerExpr": item.Trigger.Expr, "timezone": item.Trigger.Timezone,
+				"prompt": item.Prompt, "enabled": item.Enabled, "nextRunAt": item.NextRunAt, "lastRunAt": item.LastRunAt,
+				"lastStatus": item.LastStatus, "runCount": item.RunCount, "createdAt": item.CreatedAt, "updatedAt": item.UpdatedAt})
 		}
-		_ = rows.Close()
 		return out, nil
 	case "session.decisions":
-		rows, err := m.store.Query(ctx, `SELECT id, turn_id, kind, payload, created_at FROM decisions ORDER BY created_at DESC LIMIT 200`)
+		list, err := m.readDecisionHistory(ctx, sessionID, false)
 		if err != nil {
-			return nil, err
+			return nil, &actionError{Status: http.StatusInternalServerError, Code: "ACTION_INTERNAL", Message: "读取决策失败"}
 		}
-		out := make([]map[string]any, 0, 8)
-		for rows.Next() {
-			var id, turnID, kind, payload string
-			var createdAt int64
-			if rows.Scan(&id, &turnID, &kind, &payload, &createdAt) == nil {
-				out = append(out, map[string]any{"id": id, "turnId": turnID, "kind": kind,
-					"payload": payload, "createdAt": createdAt})
-			}
-		}
-		_ = rows.Close()
-		return out, nil
+		return list, nil
 	case "workflow.start":
 		svc := m.workflowService()
 		if svc == nil {
-			return nil, &actionError{Code: "ACTION_UNSUPPORTED", Message: "工作流不可用", Status: http.StatusNotImplemented}
+			return nil, &actionError{Code: "ACTION_UNSUPPORTED", Message: workflowUnavailableMessage, Status: http.StatusNotImplemented}
 		}
 		input, err := workflowActionInput(sessionID, args)
 		if err != nil {
@@ -496,66 +438,16 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 		return map[string]any{"messageId": message.ID}, nil
 	case "chat.list":
 		return m.listMessages(ctx, sessionID)
-	case "permission.approvals":
-		return m.listApprovals(ctx)
-	case "permission.approval.get":
-		return m.getApproval(ctx, stringArg(args, "id"))
-	case "memory.search":
-		if m.memory == nil {
-			return corememory.SearchResult{}, nil
-		}
-		return m.memory.Search(ctx, corememory.SearchRequest{Query: stringArg(args, "q"), Limit: intArg(args, "limit", 20)})
-	case "memory.entities":
-		if m.memory == nil {
-			return []any{}, nil
-		}
-		return m.memory.MemoryEntities(ctx, stringArg(args, "kind"), stringArg(args, "q"), intArg(args, "limit", 50))
-	case "memory.graph":
-		if m.memory == nil {
-			return map[string]any{"nodes": []any{}, "edges": []any{}}, nil
-		}
-		return m.memory.MemoryGraph(ctx, stringArg(args, "entityId"), intArg(args, "depth", 1))
-	case "memory.pyramid":
-		if m.memory == nil {
-			return map[string]any{"nodes": []any{}}, nil
-		}
-		return m.memory.MemoryPyramid(ctx, stringArg(args, "entityId"), intArg(args, "level", 0), stringArg(args, "view"))
-	case "memory.agents":
-		if m.memory == nil {
-			return []any{}, nil
-		}
-		return m.memory.MemoryEntities(ctx, "agent", "", 50)
+	case "permission.approvals", "permission.approval.get":
+		return m.operatorApprovalRead(ctx, sessionID, name, args)
+	case "memory.entities", "memory.agents", "memory.graph", "memory.pyramid", "memory.traverse", "memory.conflicts":
+		return m.executeLegacyMemoryReadAction(ctx, sessionID, name, args)
 	case "memory.get":
-		if m.memory == nil {
-			return nil, &actionError{Code: "NOT_FOUND", Message: "记忆模块未启用", Status: http.StatusNotFound}
-		}
-		items, err := m.memory.Items(ctx, corememory.ItemFilter{Status: "all", Limit: 500})
-		if err != nil {
-			return nil, err
-		}
-		id := stringArg(args, "id")
-		for _, item := range items {
-			if item.ID == id {
-				return item, nil
-			}
-		}
-		return nil, &actionError{Code: "NOT_FOUND", Message: "记忆不存在", Status: http.StatusNotFound}
-	case "memory.traverse":
-		if m.memory == nil {
-			return []any{}, nil
-		}
-		return m.memory.Scopes(ctx)
-	case "memory.conflicts":
-		if m.memory == nil {
-			return []any{}, nil
-		}
-		return m.memory.Conflicts(ctx)
+		return m.executeMemoryGetAction(ctx, sessionID, args)
+	case "team.board":
+		return m.executeTeamBoardAction(ctx, sessionID)
 	case "team.get":
-		team, members, err := m.teamForSession(ctx, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"team": team, "members": members}, nil
+		return m.executeTeamReadAction(ctx, sessionID, args)
 	case "team.create":
 		if templateID := stringArg(args, "templateId"); templateID != "" {
 			team, teamMembers, err := m.createTeamFromTemplate(ctx, sessionID, templateID)
@@ -578,7 +470,7 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 	case "team.template.get":
 		return m.templateView(ctx, stringArg(args, "id"))
 	case "team.owner.set":
-		if err := m.setTeamOwner(ctx, stringArg(args, "teamId"), stringArg(args, "sessionId"), stringArg(args, "agentId")); err != nil {
+		if err := m.setTeamOwnerForCaller(ctx, sessionID, stringArg(args, "teamId"), stringArg(args, "sessionId"), stringArg(args, "agentId")); err != nil {
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
@@ -654,8 +546,7 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 		}
 		return card, nil
 	case "ui.theme.set", "ui.layout.set", "ui.panel.toggle", "ui.open":
-		actionUIState[def.Name] = args
-		return map[string]any{"ok": true, "value": args}, nil
+		return m.executeUIAction(ctx, sessionID, name, args)
 	case "ui.set_view", "ui.view.rollback":
 		if name == "ui.view.rollback" {
 			if stringArg(args, "mode") == "" {
@@ -667,6 +558,8 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 			return nil, viewActionError(err)
 		}
 		return result, nil
+	case "ui.list_views", "ui.view.versions", "ui.view.version":
+		return m.executeViewReadAction(ctx, sessionID, name, args)
 	case "ui.get_view":
 		result, err := m.uiGetView(ctx, sessionID, args)
 		if err != nil {
@@ -683,19 +576,37 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 		cfg := m.runtimeConfigSnapshot()
 		return map[string]any{"stallWarnMs": cfg.StallWarnMs, "stallPauseMs": cfg.StallPauseMs, "workflowTokenBudget": cfg.WorkflowTokenBudget, "approvalTtlMs": cfg.ApprovalTTLMs}, nil
 	case "config.set":
-		m.runtimeMu.Lock()
-		if value := intArg(args, "workflowTokenBudget", 0); value > 0 {
-			m.runtimeCfg.WorkflowTokenBudget = int64(value)
+		return m.updateRuntimeSettings(args)
+	case "system.metrics":
+		scope := sessionID
+		if ctx.Value(localDecisionKey{}) == true {
+			scope = ""
+		} else if scope == "" {
+			scope = defaultSessionID
 		}
-		if value := intArg(args, "approvalTtlMs", 0); value > 0 {
-			m.runtimeCfg.ApprovalTTLMs = int64(value)
+		result, err := m.workbenchMetrics(ctx, scope, stringArg(args, "range"), stringArg(args, "window"), stringArg(args, "tz"), stringArg(args, "timezone"))
+		if err != nil {
+			return nil, err
 		}
-		m.runtimeMu.Unlock()
-		return map[string]any{"ok": true}, nil
+		return result, nil
 	case "system.health":
-		return map[string]any{"ok": true, "ready": true, "db": "ok"}, nil
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		var report httpserver.HealthReport
+		if m.healthProbe != nil {
+			report = m.healthProbe(ctx)
+		} else if m.store != nil {
+			// Standalone module users do not have an application registry.
+			var one int
+			report.Ready = m.store.QueryRow(ctx, "SELECT 1").Scan(&one) == nil && one == 1
+			report.DB = "ok"
+		}
+		if !report.Ready {
+			return nil, &actionError{Code: "SYSTEM_NOT_READY", Status: http.StatusServiceUnavailable, Message: "服务尚未就绪"}
+		}
+		return map[string]any{"ok": true, "ready": report.Ready, "db": report.DB}, nil
 	case "system.version":
-		return map[string]any{"version": "m20", "name": "simo"}, nil
+		return map[string]any{"version": platformsystem.Version, "name": "simo"}, nil
 	case "system.usage":
 		if m.meter == nil {
 			return map[string]any{"total": map[string]any{"totalTokens": 0}}, nil
@@ -704,12 +615,12 @@ func (m *Module) executeAction(ctx context.Context, sessionID, name string, args
 	case "system.stats":
 		return m.statsAction(ctx, sessionID, args)
 	case "system.runtime":
-		return m.runtimeStatusPayload(ctx), nil
+		return m.runtimeStatusPayload(ctx)
 	case "file.upload":
 		return nil, &actionError{Code: "UPLOAD_REQUIRES_MULTIPART", Message: "请通过 /api/uploads 提交文件内容", Status: http.StatusUnsupportedMediaType}
 	case "file.list", "file.session-list":
 		if name == "file.list" && stringArg(args, "sessionId") == "" {
-			return m.listWorkspaceFiles(ctx), nil
+			return m.listWorkspaceFiles(ctx)
 		}
 		if id := stringArg(args, "id"); name == "file.session-list" && id != "" && id != sessionID {
 			return nil, viewActionError(viewDenied())
@@ -808,30 +719,29 @@ func (m *Module) statsAction(ctx context.Context, sessionID string, args map[str
 	return payload, nil
 }
 
-func (m *Module) runtimeStatusPayload(ctx context.Context) map[string]any {
-	cfg := m.runtimeConfigSnapshot()
-	return map[string]any{"ok": true, "version": "m20", "uptimeMs": time.Since(m.runtimeStarted).Milliseconds(), "budget": map[string]any{"workflowTokenBudget": cfg.WorkflowTokenBudget}}
-}
-
-func (m *Module) listWorkspaceFiles(ctx context.Context) []map[string]any {
+func (m *Module) listWorkspaceFiles(ctx context.Context) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, 8)
 	if m.sandbox == nil {
-		return out
+		return out, nil
 	}
+	unavailable := &actionError{Code: "WORKSPACE_UNAVAILABLE", Status: http.StatusInternalServerError, Message: "无法读取工作区文件，请检查存储和权限后重试"}
 	entries, err := os.ReadDir(m.sandbox.Workspace)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
 	if err != nil {
-		return out
+		return nil, unavailable
 	}
 	for _, entry := range entries {
-		info, _ := entry.Info()
-		var size int64
-		if info != nil {
-			size = info.Size()
+		info, err := entry.Info()
+		if err != nil {
+			return nil, unavailable
 		}
+		size := info.Size()
 		out = append(out, map[string]any{"name": entry.Name(), "size": size, "isDir": entry.IsDir()})
 	}
 	sort.Slice(out, func(i, j int) bool { return fmt.Sprint(out[i]["name"]) < fmt.Sprint(out[j]["name"]) })
-	return out
+	return out, nil
 }
 
 func mustJSONMap(raw string) map[string]any {

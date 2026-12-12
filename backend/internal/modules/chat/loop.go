@@ -225,10 +225,12 @@ func (m *Module) startTurnWithAdmission(ctx context.Context, sessionID, text str
 			title := sanitizeRouteTitle(strings.TrimPrefix(routeIntent.Route, "new:"))
 			if title != "" {
 				existingID := ""
-				for _, child := range m.autoRouteChildren(ctx, sessionID) {
-					if normalizeRouteText(child.Title) == normalizeRouteText(title) {
-						existingID = child.ID
-						break
+				if !routeIntent.explicitNewChild {
+					for _, child := range m.autoRouteChildren(ctx, sessionID) {
+						if normalizeRouteText(child.Title) == normalizeRouteText(title) {
+							existingID = child.ID
+							break
+						}
 					}
 				}
 				if existingID != "" {
@@ -1106,10 +1108,15 @@ func parseMemoryCommand(text, sessionID string) (corememory.Candidate, string, b
 
 func isNewSessionIntent(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
+	if _, explicit := parseCreateSessionRequest(text); explicit {
+		return true
+	}
+	if strings.HasPrefix(lower, "create a sub-session") || strings.HasPrefix(lower, "please create a sub-session") {
+		return true
+	}
 	keywords := []string{
 		"我想创建一个新的需求", "创建新的需求", "创建一个新需求", "新建需求", "新需求",
-		"创建子会话", "新建子会话", "创建新会话", "新建会话",
-		"create a new requirement", "new requirement", "create a sub-session",
+		"create a new requirement", "new requirement",
 	}
 	for _, keyword := range keywords {
 		if strings.Contains(lower, keyword) {

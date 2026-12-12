@@ -39,14 +39,41 @@ $ErrorActionPreference = 'Stop'
 
 function Write-Step([string]$msg) { Write-Host ("[package] " + $msg) }
 function Fail([string]$msg) { Write-Host ("[package] ERROR: " + $msg); exit 1 }
+function Get-BinaryVersion([string]$Path) {
+  $output = (& $Path 'version' 2>&1 | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or $output -notmatch '^simo ([A-Za-z0-9][A-Za-z0-9._-]{0,63})$') {
+    Fail "cannot read a valid version from prebuilt binary '$Path': $output"
+  }
+  return $Matches[1]
+}
 
 $deployDir = $PSScriptRoot
 $repo = Split-Path -Parent $deployDir
 if (-not $OutDir) { $OutDir = Join-Path $deployDir 'dist' }
 $OutDir = [System.IO.Path]::GetFullPath($OutDir)
-if (-not $Version) { $Version = 'M29-' + (Get-Date).ToString('yyyyMMdd-HHmm') }
 $Version = $Version.Trim()
-if ($Version -notmatch '^[0-9A-Za-z._-]{1,64}$') { Fail "invalid -Version '$Version' (allowed: letters/digits/._-, <=64 chars)" }
+if ($Version -and $Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') {
+  Fail "invalid -Version '$Version' (expected 1-64 letters, digits, dots, underscores, or hyphens; first character must be alphanumeric)"
+}
+if (-not $Version -and $SkipBuild) {
+  if (-not $Exe) {
+    foreach ($candidate in @((Join-Path $repo 'backend\simo.exe'), (Join-Path $repo 'simo.exe'))) {
+      if (Test-Path $candidate) { $Exe = $candidate; break }
+    }
+  }
+  if (-not $Exe -or -not (Test-Path $Exe)) { Fail 'no prebuilt simo.exe found; pass -Exe <path> or drop -SkipBuild' }
+  $Version = Get-BinaryVersion ([System.IO.Path]::GetFullPath($Exe))
+}
+if (-not $Version) {
+  if ($env:GITHUB_SHA) {
+    if ($env:GITHUB_SHA.Length -lt 12) { Fail 'GITHUB_SHA is too short for a release version' }
+    $Version = $env:GITHUB_SHA.Substring(0, 12)
+  } else {
+    $Version = 'M29-' + (Get-Date).ToString('yyyyMMdd-HHmm')
+  }
+}
+$Version = $Version.Trim()
+if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') { Fail "invalid -Version '$Version'" }
 
 if (-not $Node) {
   $bundled = 'E:\dsh_home\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
@@ -111,6 +138,10 @@ if (-not $SkipBuild) {
 }
 
 if (-not (Test-Path $exeDst)) { Fail "simo.exe was not produced" }
+$binaryVersion = Get-BinaryVersion ([System.IO.Path]::GetFullPath($exeDst))
+if ($binaryVersion -ne $Version) {
+  Fail "binary version '$binaryVersion' does not match package version '$Version'; rebuild with matching -Version or use the matching binary version"
+}
 
 # ---------------------------------------------------------------- stage package files
 $startSrc = Join-Path $repo 'start.ps1'

@@ -58,6 +58,10 @@ func TestUnitSol95RouteCreatesExplicitSessionWithCleanUnicodeTitle(t *testing.T)
 		{"", "", false},
 		{"请浏览报价清单", "", false},
 		{"继续复核这个子会话", "", false},
+		{"请解释「新建一个子会话」这句话", "", false},
+		{"不要新建子会话", "", false},
+		{"新建了一个子会话，后来继续原任务", "", false},
+		{"请帮我新建一个子会话", "新会话", true},
 		{"请创建一个名为「报价核对」子会话", "报价核对", true},
 		{"新建子会话：季度复核", "季度复核", true},
 		{"开设会话", "新会话", true},
@@ -108,8 +112,10 @@ func TestUnitSol95MockRouteSeparatesExistingNewAndOrdinaryMessages(t *testing.T)
 			if tc.candidates {
 				rows.AddRow("b", "票据清单").AddRow(nil, "invalid row").AddRow("a", "供应商复核")
 			}
-			f.sql.ExpectQuery("SELECT id,title FROM sessions WHERE parent_id=").WithArgs("main").
-				WillReturnRows(rows).RowsWillBeClosed()
+			if tc.reason != "mock explicit create" {
+				f.sql.ExpectQuery("SELECT id,title FROM sessions WHERE parent_id=").WithArgs("main").
+					WillReturnRows(rows).RowsWillBeClosed()
+			}
 			if tc.candidates {
 				routeChildSnapshot(f, "b", "折扣发票", "折扣票据", "", "供应商复核附件")
 				routeChildSnapshot(f, "a", "", "", "", "供应商已同意核对")

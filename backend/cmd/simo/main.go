@@ -309,6 +309,7 @@ func buildAppWithDatabaseOpener(ctx context.Context, cfg config.Config, logger *
 		}
 		return report
 	}
+	chatMod.SetHealthProbe(healthFn)
 	handler := httpserver.NewHandlerWithOptions(mux, dist, httpserver.Options{
 		AccessLog: cfg.AccessLog,
 		Logger:    logger,

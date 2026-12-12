@@ -67,11 +67,14 @@ func TestUnitSol95ChatMigrationVersionsAndDatabaseBoundaries(t *testing.T) {
 			"idx_schedule_receipts_pending ON schedule_receipts(created_at, message_id) WHERE published=0",
 			`#CREATE TABLE IF NOT EXISTS schedule_run_intents.*FOREIGN KEY \(schedule_id, due_at\)`,
 			"INSERT INTO schedule_run_intents (schedule_id,due_at,run_at,worker_id)"}},
+		{32, []string{"ALTER TABLE approval_grants ADD COLUMN expires_at", "UPDATE approval_grants SET expires_at", "CREATE INDEX idx_approval_grants_expiry"}},
+		{33, []string{"CREATE TABLE action_execution_receipts"}},
+		{34, []string{"CREATE TABLE IF NOT EXISTS action_approval_receipts"}},
 		{31, []string{"UPDATE messages AS echo SET internal=1", "UPDATE events SET payload=json_set(payload,'$.internal',json('true'))"}},
 	}
 	m := New(nil, nil, nil, nil, nil, nil, nil, Options{})
 	migrations := m.Migrations()
-	if len(migrations) != 31 || m.ID() != "chat" || !reflect.DeepEqual(m.DependsOn(), []string{"sessions"}) {
+	if len(migrations) != 34 || m.ID() != "chat" || !reflect.DeepEqual(m.DependsOn(), []string{"sessions"}) {
 		t.Fatalf("chat migration registration does not match module identity and dependencies")
 	}
 	for i, m := range migrations {

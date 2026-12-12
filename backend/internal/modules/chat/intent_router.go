@@ -13,10 +13,11 @@ import (
 )
 
 type routeIntentResult struct {
-	Route      string  `json:"route"`
-	Title      string  `json:"title"`
-	Confidence float64 `json:"confidence"`
-	Reason     string  `json:"reason"`
+	Route            string  `json:"route"`
+	Title            string  `json:"title"`
+	Confidence       float64 `json:"confidence"`
+	Reason           string  `json:"reason"`
+	explicitNewChild bool
 }
 
 func routeConfidenceThreshold() float64 {
@@ -138,6 +139,9 @@ func sanitizeRouteTitle(title string) string {
 
 // mockRouteIntent 仅用于 mock provider / 单元测试，不影响真实模型路径。
 func (m *Module) mockRouteIntent(ctx context.Context, currentSessionID, text string) routeIntentResult {
+	if title, ok := parseCreateSessionRequest(text); ok {
+		return routeIntentResult{Route: "new:" + title, Confidence: 1, Reason: "mock explicit create", explicitNewChild: true}
+	}
 	children := m.autoRouteChildren(ctx, currentSessionID)
 	normalized := normalizeRouteText(text)
 	if len(children) > 0 {
@@ -170,10 +174,6 @@ func (m *Module) mockRouteIntent(ctx context.Context, currentSessionID, text str
 		if bestID != "" && bestScore >= 1 {
 			return routeIntentResult{Route: "existing:" + bestID, Confidence: 0.9, Reason: "mock relevance"}
 		}
-	}
-	title, isCreate := parseCreateSessionRequest(text)
-	if isCreate {
-		return routeIntentResult{Route: "new:" + title, Confidence: 0.9, Reason: "mock explicit create"}
 	}
 	if isNewSessionIntent(text) {
 		// M4 兼容：旧“创建新需求”语义交给 startTurn 的 legacy 分支，避免生成主会话提示。

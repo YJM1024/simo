@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { verifyDeniedOrigin } from './denied-origin.mjs'
+import { tabToWorkbenchControl } from './p3.mjs'
 
 // Fresh SIMO_HOME and the executable's normal mock-model mode. Chrome's network
 // settings change latency/availability. Permission checks forward the actual operator-gate response.
@@ -321,6 +322,26 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     await snapshotAt(image,'从工作台打开的真实图片')
     const bytes=await getFile(file)
     assert.deepEqual(source,bytes)
-    return {session,filename,width,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')}
+    await file.getByRole('button',{name:'关闭预览'}).click()
+    const viewport = page.viewportSize()
+    await page.setViewportSize({width:375,height:812})
+    try {
+      const keyboardPreview = await tabToWorkbenchControl(page, file.getByRole('button',{name:'预览 '+filename,exact:true}))
+      await page.keyboard.press('Enter')
+      await image.waitFor()
+      assert.equal(await image.evaluate(async element=>{await element.decode();return element.naturalWidth}),width)
+      await snapshotAt(image,'375px 使用键盘打开同一工作台交付物')
+      const keyboardLink = await tabToWorkbenchControl(page, file.getByRole('link',{name:'下载 '+filename,exact:true}))
+      const incoming = page.waitForEvent('download')
+      await page.keyboard.press('Enter')
+      const download = await incoming
+      assert.equal(download.suggestedFilename(),filename)
+      assert.deepEqual(await readFile(await download.path()),source)
+      await snapshot('375px 使用键盘下载并校验同一交付物')
+      return {session,filename,width,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),
+        keyboardPreview, keyboardLink}
+    } finally {
+      if (viewport) await page.setViewportSize(viewport)
+    }
   }})
 }

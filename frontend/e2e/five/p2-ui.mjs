@@ -44,7 +44,15 @@ export async function run({page,baseURL,check,snapshot}) {
     await c2.waitFor()
     await c2.getByRole('button',{name:'确认执行'}).click()
     await page.locator('.conversation-scroll .msg').filter({hasText:'任务结束'}).waitFor({timeout:30000})
-    await tab('tasks')
+    const tasksTab=rail.locator('button[data-tab="tasks"]')
+    let tasksTabFocused=false
+    for(let attempt=0;attempt<240;attempt++){
+      if(await tasksTab.evaluate(node=>document.activeElement===node)){tasksTabFocused=true;break}
+      await page.keyboard.press('Tab')
+    }
+    assert.equal(tasksTabFocused,true,'keyboard navigation must reach the owning session Tasks tab')
+    await page.keyboard.press('Enter')
+    await page.locator('aside.inspector[data-tab="tasks"]').waitFor()
     const parentRow=rail.locator('button.task-card').filter({hasText:'已完成'})
     await parentRow.waitFor()
     parentTask=await parentRow.getAttribute('data-task-id')
@@ -244,6 +252,74 @@ export async function run({page,baseURL,check,snapshot}) {
     await snapshot('C4确认方案与持久化审计对应')
     return {session:highest.session,events}
   },'full')
+
+  await check({id:'TC-P2-E3',scope:'full',title:'375px键盘确认真实任务并核对同ID与跨会话拒绝',run:async()=>{
+    await select('main')
+    await buttons('新建会话').first().click()
+    const active=rows.and(page.locator('.is-active:not([data-session-id="main"])'))
+    await active.waitFor()
+    const session=await active.getAttribute('data-session-id')
+    assert(session)
+    await page.locator('aside.inspector[data-session="'+session+'"]').waitFor()
+    await page.setViewportSize({width:375,height:812})
+    try {
+    await send(sourceWork)
+    const plan=page.locator('.msg-plan-card[data-status="pending"][data-complexity="C2"]').last()
+    await plan.waitFor()
+    const planId=await plan.getAttribute('data-plan-id')
+    assert(planId)
+    assert.deepEqual(await ownedTasks(session),[],'the C2 task must not exist before keyboard confirmation')
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false)
+
+    const confirm=plan.getByRole('button',{name:'确认执行',exact:true})
+    let confirmFocused=false
+    for(let attempt=0;attempt<160;attempt++){
+      if(await confirm.evaluate(node=>document.activeElement===node)){confirmFocused=true;break}
+      await page.keyboard.press('Tab')
+    }
+    assert.equal(confirmFocused,true,'Tab must reach the pending plan confirmation control')
+    await page.keyboard.press('Enter')
+    await page.locator('.msg-plan-card[data-plan-id="'+planId+'"][data-status="confirmed"]').waitFor()
+    await page.locator('.conversation-scroll .msg[data-session-id="'+session+'"]').filter({hasText:'任务结束'}).waitFor({timeout:30000})
+    const visibleTasks=await ownedTasks(session)
+    assert.equal(visibleTasks.length,1,'the confirmed plan must produce one task in its owning session')
+    const taskId=visibleTasks[0].id
+    assert(taskId)
+    await tab('tasks')
+    const taskCard=rail.locator('button.task-card[data-task-id="'+taskId+'"]')
+    await taskCard.waitFor()
+    assert.equal(await taskCard.getAttribute('data-task-id'),taskId)
+    const scoped=await read('/api/sessions/'+encodeURIComponent(session)+'/tasks/'+encodeURIComponent(taskId))
+    assert.equal(scoped.task.id,taskId)
+    assert.equal(scoped.task.sessionId,session)
+    assert.equal(scoped.task.status,'done')
+
+    const open=taskCard
+    let openFocused=false
+    for(let attempt=0;attempt<160;attempt++){
+      if(await open.evaluate(node=>document.activeElement===node)){openFocused=true;break}
+      await page.keyboard.press('Tab')
+    }
+    assert.equal(openFocused,true,'keyboard navigation must reach the task detail for this task')
+    await page.keyboard.press('Enter')
+    const detail=page.locator('[aria-label="任务详情"]')
+    await detail.waitFor()
+    assert.match(await detail.innerText(),/月报/)
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'the task detail must not create horizontal overflow at 375px')
+    const foreign=await page.request.get(baseURL+'/api/sessions/main/tasks/'+encodeURIComponent(taskId))
+    assert.equal(foreign.status(),404,'another session must not read the task detail')
+    const sameAgain=await read('/api/sessions/'+encodeURIComponent(session)+'/tasks/'+encodeURIComponent(taskId))
+    assert.equal(sameAgain.task.id,taskId)
+    assert.equal(sameAgain.task.status,'done')
+    await snapshot('P2-E3窄屏键盘确认任务并回读详情')
+    await page.keyboard.press('Escape')
+    await detail.waitFor({state:'hidden'})
+    assert.equal(await open.evaluate(node=>document.activeElement===node),true,'closing detail must restore focus to the task card control')
+    return {session,planId,taskId,status:sameAgain.task.status,foreignStatus:foreign.status(),keyboard:true}
+    } finally {
+      await page.setViewportSize({width:1600,height:1000})
+    }
+  }})
 
   await testcase('004-02','30分钟提醒与12小时概览只标记，等待方案仍可由用户拒绝',async()=>{
     await page.clock.install({time:new Date()})

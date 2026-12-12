@@ -16,6 +16,7 @@ let failTriggerFire: boolean
 let templateRoles: Array<{ roleKey: string; title: string; agentId: string }>
 let actionBodies: Array<{ path: string; body: Record<string, unknown> }>
 let boardSnapshots: Array<Array<{ taskId: string; sessionId: string; status: string; progress: number }>>
+let boardPartial: boolean
 
 beforeAll(() => server.listen())
 afterAll(() => server.close())
@@ -31,6 +32,7 @@ beforeEach(() => {
   templateRoles = []
   boardSnapshots = []
   actionBodies = []
+  boardPartial = false
   server.use(
     http.get('/api/agents', () => HttpResponse.json(roster)),
     http.get('/api/sessions/:sessionId/team', () => HttpResponse.json({ team, members })),
@@ -38,10 +40,14 @@ beforeEach(() => {
       const sessionId = new URL(request.url).searchParams.get('sessionId')
       const visibleTasks = tasks.filter(task => task.sessionId === sessionId)
       boardSnapshots.push(visibleTasks.map(({ taskId, sessionId: memberSessionId, status, progress }) => ({ taskId, sessionId: memberSessionId, status, progress })))
-      return HttpResponse.json({ members: team ? [
-        ...members.map(member => ({ ...member, role: 'session', progress: 0 })),
-        ...visibleTasks,
-      ] : [] })
+      return HttpResponse.json({
+        members: team ? [
+          ...members.map(member => ({ ...member, role: 'session', progress: 0 })),
+          ...visibleTasks,
+        ] : [],
+        partial: boardPartial,
+        warnings: boardPartial ? [{ code: 'child_projection_unavailable', message: '部分子会话成员暂不可读取，请刷新重试' }] : [],
+      })
     }),
     http.get('/api/teams/:teamId/triggers', () => HttpResponse.json({ triggers: triggerCount ? [{ id: 'trigger-1', onEvent: 'deliverable_ready', status: triggerStatus || 'active', fromMemberId: members[0]?.id, toMemberId: members[1]?.id, retryCount: triggerStatus === 'fired' ? 1 : 0, maxRetries: 2 }] : [] })),
     http.get('/api/teams/:teamId/messages', ({ request }) => {
@@ -160,6 +166,45 @@ it('dispatches separate member tasks over HTTP and refreshes their live task-boa
   const done = boardSnapshots.flat().filter(task => task.status === 'done' && task.progress === 100)
   expect([...new Set(done.map(task => task.sessionId))].sort()).toEqual(['child-research', 'child-review'])
   expect(tasks.map(task => task.sessionId)).toEqual(['child-research', 'child-review'])
+})
+
+it('shows a partial team board, keeps readable rows, and clears the warning after retry', async () => {
+  team = { id: 'team-1', name: '研究评审组', leadSessionId: 'main', status: 'active' }
+  members = [
+    { id: 'm1', sessionId: 'child-research', roleKey: 'research', agentId: 'research', name: '研究员', status: 'active' },
+    { id: 'm2', sessionId: 'child-review', roleKey: 'review', agentId: 'auditor', name: '审校员', status: 'active' },
+  ]
+  boardPartial = true
+  render(<TeamHub sessionId="main" />)
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('部分子会话成员暂不可读取，请刷新重试')
+  expect(screen.getByText('研究评审组', { selector: 'strong' })).toBeVisible()
+  expect(screen.getByText('child-research')).toBeVisible()
+  expect(screen.getByText('child-review')).toBeVisible()
+
+  boardPartial = false
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  await waitFor(() => expect(screen.queryByText('部分子会话成员暂不可读取，请刷新重试')).not.toBeInTheDocument())
+  expect(screen.getByText('child-research')).toBeVisible()
+  expect(screen.getByText('child-review')).toBeVisible()
+})
+
+it('surfaces partial task-board polling and clears it when the full projection recovers', async () => {
+  team = { id: 'team-1', name: '研究评审组', leadSessionId: 'main', status: 'active' }
+  members = [
+    { id: 'm1', sessionId: 'child-research', roleKey: 'research', agentId: 'research', name: '研究员', status: 'active' },
+  ]
+  tasks = [{ id: 'task-1', taskId: 'task-1', sessionId: 'child-research', agentId: 'research', name: '核验资料', role: 'task', status: 'running', progress: 35 }]
+  render(<TeamHub sessionId="main" />)
+  expect(await screen.findByText('核验资料')).toBeVisible()
+
+  boardPartial = true
+  expect(await screen.findByText('部分子会话成员暂不可读取，请刷新重试', {}, { timeout: 4000 })).toBeVisible()
+  expect(screen.getByText('核验资料')).toBeVisible()
+
+  boardPartial = false
+  await waitFor(() => expect(screen.queryByText('部分子会话成员暂不可读取，请刷新重试')).not.toBeInTheDocument(), { timeout: 4000 })
+  expect(screen.getByText('核验资料')).toBeVisible()
 })
 
 it('ignores a late team projection from the previous active session', async () => {

@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises'
 import path from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {propose} from './model-fixture.mjs'
+import {installDeadlineSampler} from './deadline-sample.mjs'
 
 export async function run({page,context,baseURL,check,snapshot,out}) {
   let standalone
@@ -105,10 +106,47 @@ export async function run({page,context,baseURL,check,snapshot,out}) {
     const bytes=await readFile(await download.path())
     assert.equal(download.suggestedFilename(),filename)
     assert.equal(bytes.length,file.size)
-    await download.saveAs(path.join(out,'P1-009-16-'+filename))
+    const durablePath=path.join(out,'P1-009-16-'+filename)
+    await download.saveAs(durablePath)
+    const downloadCompletedAt=await page.evaluate(()=>performance.timeOrigin+performance.now())
+    await page.evaluate(installDeadlineSampler)
+    const deliverablesEndpoint='/api/sessions/'+encodeURIComponent(session)+'/deliverables'
+    const deadlineSample=await page.evaluate(({triggerEpochMs,filename,endpoint})=>{
+      window.__p1DeliverablesAtDeadline=null
+      return window.simoDeadlineSample(
+        triggerEpochMs-performance.timeOrigin,
+        5000,
+        ()=>{
+          const nowEpoch=performance.timeOrigin+performance.now()
+          if(nowEpoch>=triggerEpochMs+5000&&!window.__p1DeliverablesAtDeadline){
+            window.__p1DeliverablesRequestStartedAt=nowEpoch
+            window.__p1DeliverablesAtDeadline=fetch(endpoint,{cache:'no-store'}).then(async response=>({status:response.status,body:await response.json()}))
+          }
+          return {visible:[...document.querySelectorAll('aside.inspector .file-row')].some(node=>node.textContent?.includes(filename)),requestStartedAt:window.__p1DeliverablesRequestStartedAt??null}
+        },
+        state=>state.visible
+      )
+    },{triggerEpochMs:downloadCompletedAt,filename,endpoint:deliverablesEndpoint})
+    const sampledAt=deadlineSample.sampledEpochMs
+    assert.equal(deadlineSample.state.visible,true)
+    assert(deadlineSample.state.requestStartedAt>=downloadCompletedAt+5000)
+    const laterWire=await page.evaluate(()=>window.__p1DeliverablesAtDeadline)
+    assert.equal(laterWire.status,200)
+    const laterGroups=laterWire.body.groups
+    const laterGroup=laterGroups.find(item=>item.taskId===task.id)
+    assert(laterGroup)
+    assert.equal(laterGroup.files.length,1)
+    assert.equal(laterGroup.files[0].id,file.id)
+    assert.equal(laterGroup.files[0].size,file.size)
+    const laterEntry=page.locator('aside.inspector .file-row').filter({hasText:filename})
+    await laterEntry.waitFor()
+    const laterBytes=await readFile(durablePath)
+    assert.equal(laterBytes.length,file.size)
+    assert.deepEqual(laterBytes,bytes,'the downloaded file contents must remain unchanged at the five-second sample')
     await snapshot('实际下载同一任务生成的原件')
     return {session,taskId:task.id,taskTitle:task.title,typeBadge:file.typeBadge,file:filename,bytes:bytes.length,
-      sha256:createHash('sha256').update(bytes).digest('hex')}
+      sha256:createHash('sha256').update(bytes).digest('hex'),downloadCompletedAt,sampledAt,sampleOffsetMs:deadlineSample.lagMs,
+      requestStartedAt:deadlineSample.state.requestStartedAt,fileId:file.id}
   }})
   await check({id:'AC-CONV-009-17',scope:'full',title:'从只有一项真实任务的会话切向空会话，侧栏和服务查询均不显示其他会话任务',run:async()=>{
     assert(standalone)

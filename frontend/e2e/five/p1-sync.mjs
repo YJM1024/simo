@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { restartIsolatedProduct } from './restart-isolated.mjs'
+import { clickEpochMs, installDeadlineSampler, responseEpochMs } from './deadline-sample.mjs'
 
 const composer = tab => tab.getByRole('textbox', { name: '消息输入框' })
 const mode = tab => tab.getByRole('button', { name: /^切换发送方式/ })
@@ -76,6 +77,8 @@ export async function run({ page, context, baseURL, check, snapshot }) {
   }
   // New session switches open a real socket on this page. Track browser events
   // in the DOM clock too, including after any ordinary reload in this suite.
+  await page.addInitScript(installDeadlineSampler)
+  await page.evaluate(installDeadlineSampler)
   await page.addInitScript(installUnreadClock)
   await page.evaluate(installUnreadClock)
   const first = await newSession(page, marker('午后问候'))
@@ -118,33 +121,51 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     assert.equal(await active(other, second).count(), 1)
     assert.equal(await unread(page, first).count(), 0, 'The unrelated foreground session should stay read')
     await snapshot('后台工作会话出现未读-' + label)
-    let restart, failedRead
+    let restart, restartTiming, failedRead
     if(verifyRestart){
       restart=await restartIsolatedProduct()
-      await Promise.all([page.reload(),peer.reload()])
+      ;[restartTiming]=await Promise.all([
+        page.reload().then(()=>page.evaluate(({first,background})=>{
+          const load=performance.getEntriesByType('navigation')[0]?.loadEventStart
+          const read=()=>{
+            const rows=id=>[...document.querySelectorAll('.session-row')].filter(row=>row.dataset.sessionId===id)
+            const foreground=rows(first), unread=rows(background)
+            return {foregroundRows:foreground.length,backgroundRows:unread.length,
+              foregroundDots:foreground[0]?.querySelectorAll('.session-unread').length,
+              backgroundDots:unread[0]?.querySelectorAll('.session-unread').length,
+              connected:[...document.querySelectorAll('.status')].some(node=>node.textContent.includes('已连接'))}
+          }
+          return window.simoDeadlineSample(load,1000,read,s=>s.foregroundRows===1&&s.backgroundRows===1&&s.foregroundDots===0&&s.backgroundDots===1)
+        },{first,background})),
+        peer.reload(),
+      ])
       await status(page,'已连接').waitFor()
-      await row(page,background).waitFor()
-      await page.waitForTimeout(1000)
-      assert.equal(await unread(page,first).count(),0)
-      assert.equal(await unread(page,background).count(),1)
       await snapshot('进程重启后一秒原会话已读、后台会话未读')
       const isolated=await context.browser().newContext({locale:'zh-CN',viewport:{width:1600,height:1000}})
       try {
         const tab=await isolated.newPage()
+        await tab.addInitScript(installDeadlineSampler)
         await tab.goto(baseURL)
         await unread(tab,background).waitFor()
         const readPath='/api/sessions/'+background+'/read'
         const match=url=>url.pathname===readPath
         await tab.route(match,route=>route.fulfill({status:500,json:{error:'受控读游标失败'}}))
-        const response=tab.waitForResponse(r=>match(new URL(r.url()))&&r.request().method()==='POST').then(r=>({status:r.status(),at:Date.now()}))
-        await select(tab,background)
-        failedRead=await response
-        assert.equal(failedRead.status,500)
-        await tab.waitForTimeout(Math.max(0,failedRead.at+500-Date.now()))
-        assert.equal(await unread(tab,background).count(),1)
-        const error=tab.locator('button.toast[role="alert"]')
-        assert.equal(await error.count(),1)
-        assert.match(await error.innerText(),/失败/)
+        const observeFailure=tab.waitForResponse(r=>match(new URL(r.url()))&&r.request().method()==='POST').then(async response=>{
+          assert.equal(response.status(),500)
+          const epoch=await responseEpochMs(tab,response)
+          return tab.evaluate(({epoch,background})=>{
+            const read=()=>{
+              const rows=[...document.querySelectorAll('.session-row')].filter(row=>row.dataset.sessionId===background)
+              const errors=[...document.querySelectorAll('button.toast[role=alert]')]
+              return {rows:rows.length,dots:rows[0]?.querySelectorAll('.session-unread').length,
+                messages:errors.map(node=>node.innerText)}
+            }
+            return window.simoDeadlineSample(epoch-performance.timeOrigin,500,read,
+              s=>s.rows===1&&s.dots===1&&s.messages.length===1&&s.messages[0].includes('失败'))
+          },{epoch,background})
+        })
+        const [timing]=await Promise.all([observeFailure,select(tab,background)])
+        failedRead={status:500,...timing}
         await snapshot('读游标写入失败后原未读点和唯一错误',tab)
       } finally {await isolated.close()}
       assert.equal(await unread(page,background).count(),1)
@@ -163,7 +184,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
     await row(page, background).waitFor()
     assert.equal(await unread(page, background).count(), 0, 'The new child should remain read after reload')
     await snapshot('刷新后未读点仍已清除-'+label)
-    return {message:label,foreground:first,source:second,background,readMs,observed,restart,failedRead}
+    return {message:label,foreground:first,source:second,background,readMs,observed,restart,restartTiming,failedRead}
   }
 
   try {
@@ -237,10 +258,20 @@ export async function run({ page, context, baseURL, check, snapshot }) {
           return send.call(this,payload)
         }
       })
-      await setMode(peer, pressed !== 'true')
+      await peer.locator('.composer-right').hover()
+      const epoch=await clickEpochMs(mode(peer))
+      const expectedMode=pressed==='true'?'false':'true'
+      const preferenceObservation=page.evaluate(({epoch,expectedMode,draft})=>{
+        const read=()=>({pressed:document.querySelector('.composer button[aria-pressed]')?.getAttribute('aria-pressed'),
+          draft:document.querySelector('.composer textarea')?.value})
+        return window.simoDeadlineSample(epoch-performance.timeOrigin,500,read,s=>s.pressed===expectedMode && s.draft===draft)
+      },{epoch,expectedMode,draft}).then(value=>({value}),error=>({error}))
       await page.locator('.composer button[aria-pressed="' + (pressed === 'true' ? 'false' : 'true') + '"]').waitFor({ timeout: 500 })
       assert.equal(await composer(page).inputValue(), draft)
       const arrived=Date.now()
+      const measuredPreference=await preferenceObservation
+      if(measuredPreference.error)throw measuredPreference.error
+      const preferenceSample=measuredPreference.value
       const broadcast=await peer.evaluate(()=>window.qaPreferencesBroadcast)
       assert.equal(broadcast.length,1)
       assert.equal(broadcast[0].payload,pressed==='true'?'enter':'shift-enter')
@@ -279,7 +310,7 @@ export async function run({ page, context, baseURL, check, snapshot }) {
         await fallbackB.locator('.composer button[aria-pressed="true"]').waitFor()
         assert.deepEqual(errors,[])
         await snapshot('偏好通道不可用时由真实存储事件同步且刷新保留',fallbackB)
-        return {draft, broadcastCount:broadcast.length, deliveryMs, fallback:unavailable, uncaughtErrors:errors.length}
+        return {draft, preferenceSample, broadcastCount:broadcast.length, deliveryMs, fallback:unavailable, uncaughtErrors:errors.length}
       } finally { await fallback.close() }
     } })
 

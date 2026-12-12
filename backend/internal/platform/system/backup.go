@@ -213,7 +213,10 @@ func archiveMetadata(dir, id string) (backupSummary, error) {
 	if !backupID.MatchString(id) {
 		return backupSummary{}, os.ErrNotExist
 	}
-	file := filepath.Join(dir, id+".zip")
+	return archiveMetadataAt(filepath.Join(dir, id+".zip"), id)
+}
+
+func archiveMetadataAt(file, id string) (backupSummary, error) {
 	info, err := os.Lstat(file)
 	if err != nil {
 		return backupSummary{}, err
@@ -234,6 +237,27 @@ func archiveMetadata(dir, id string) (backupSummary, error) {
 	return backupSummary{ID: id, Kind: kind, CreatedAt: manifest.CreatedAt, Size: info.Size(), Available: true, identity: manifest.identity}, nil
 }
 
+// Inspect the completed file while it is still private. Only publish the same
+// file that was written or verified; an error must not create a visible ZIP.
+func publishBackup(file, directory, id string, original os.FileInfo, identity string) (backupSummary, error) {
+	metadata, err := archiveMetadataAt(file, id)
+	if err != nil {
+		return backupSummary{}, err
+	}
+	current, err := os.Lstat(file)
+	if err != nil {
+		return backupSummary{}, err
+	}
+	if original == nil || !os.SameFile(original, current) || original.Size() != current.Size() ||
+		!original.ModTime().Equal(current.ModTime()) || (identity != "" && identity != metadata.identity) {
+		return backupSummary{}, errors.New("备份文件在校验后发生变化，请重试")
+	}
+	if err := os.Rename(file, filepath.Join(directory, id+".zip")); err != nil {
+		return backupSummary{}, err
+	}
+	return metadata, nil
+}
+
 func makeBackup(ctx context.Context, cfg config.Config, directory, kind string, snapshot func(string, func() error) error) (backupSummary, error) {
 	if err := checkBackupLayout(cfg); err != nil {
 		return backupSummary{}, err
@@ -245,17 +269,19 @@ func makeBackup(ctx context.Context, cfg config.Config, directory, kind string, 
 	defer os.RemoveAll(temp)
 	id := operationID(kind)
 	image, file := filepath.Join(temp, "image.db"), filepath.Join(temp, "backup.zip")
+	var original os.FileInfo
 	err = snapshot(image, func() error {
-		_, err := writeBackup(ctx, file, image, backupRoots(cfg))
+		if _, err := writeBackup(ctx, file, image, backupRoots(cfg)); err != nil {
+			return err
+		}
+		info, err := os.Lstat(file)
+		original = info
 		return err
 	})
 	if err != nil {
 		return backupSummary{}, err
 	}
-	if err := os.Rename(file, filepath.Join(directory, id+".zip")); err != nil {
-		return backupSummary{}, err
-	}
-	return archiveMetadata(directory, id)
+	return publishBackup(file, directory, id, original, "")
 }
 
 func (s *Service) listBackups(w http.ResponseWriter, _ *http.Request) {
@@ -370,18 +396,19 @@ func (s *Service) importBackup(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_backup", "备份为空")
 		return
 	}
-	if _, err := s.verifyArchive(r.Context(), filename, filepath.Join(temp, "verify")); err != nil {
+	original, err := os.Lstat(filename)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusInternalServerError, "无法读取暂存备份")
+		return
+	}
+	identity, err := s.verifyArchive(r.Context(), filename, filepath.Join(temp, "verify"))
+	if err != nil {
 		httpserver.WriteErrorCode(w, http.StatusBadRequest, "invalid_backup", "备份校验失败: "+err.Error())
 		return
 	}
-	id := operationID("import")
-	if err := os.Rename(filename, filepath.Join(dir, id+".zip")); err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "导入备份失败")
-		return
-	}
-	backup, err := archiveMetadata(dir, id)
+	backup, err := publishBackup(filename, dir, operationID("import"), original, identity)
 	if err != nil {
-		httpserver.WriteError(w, http.StatusInternalServerError, "读取新导入的备份失败")
+		httpserver.WriteError(w, http.StatusInternalServerError, "导入备份失败，请检查暂存文件并重试")
 		return
 	}
 	s.record(r.Context(), eventlog.TypeBackupCreated, map[string]any{"decision": "created", "action": "backup.import"})

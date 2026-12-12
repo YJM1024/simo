@@ -1,11 +1,42 @@
 import assert from 'node:assert/strict'
+import {installDeadlineSampler,responseEpochMs} from './deadline-sample.mjs'
 
 export async function run({page,context,baseURL,check,snapshot}) {
+  await page.evaluate(installDeadlineSampler)
   const projection=uri=>uri.pathname==='/api/sessions/main/spec-projection' && uri.searchParams.get('taskLimit')==='3'
   const panel=tab=>tab.locator('aside.inspector')
+  const initial=(tab,mode)=>tab.evaluate(async mode=>{
+    const navigation=performance.getEntriesByType('navigation')[0]
+    if(!navigation.loadEventStart) await new Promise(resolve=>window.addEventListener('load',resolve,{once:true}))
+    return window.simoDeadlineSample(navigation.loadEventStart,1000,()=>{
+      const panel=document.querySelector('aside.inspector')
+      const texts=[...(panel?.querySelectorAll('#insp-panel *')??[])].filter(node=>node.children.length===0).map(node=>node.textContent.trim())
+      const statuses=['右栏加载中…','右栏加载失败','暂无会话投影','未选择会话']
+      const dimensions=selector=>{
+        const element=document.querySelector(selector)
+        const r=element?.getBoundingClientRect()
+        return {display:element?getComputedStyle(element).display:undefined,width:r?.width,height:r?.height}
+      }
+      const composer=document.querySelector('textarea[aria-label="消息输入框"]')
+      const rect=composer?.getBoundingClientRect()
+      const visible=rect&&rect.width>0&&rect.height>0
+        ? Math.max(0,Math.min(rect.right,innerWidth)-Math.max(rect.left,0))*
+          Math.max(0,Math.min(rect.bottom,innerHeight)-Math.max(rect.top,0))/(rect.width*rect.height)
+        : 0
+      return {states:statuses.map(label=>texts.filter(text=>text===label).length),
+        digits:/\d/.test(panel?.querySelector('#insp-panel')?.textContent??''),documentWidth:document.documentElement.scrollWidth,
+        composerVisible:visible,composerDisabled:composer?.disabled,sidebar:dimensions('aside.sidebar'),inspector:dimensions('aside.inspector')}
+    },state=>{
+      if(mode==='mobile') return Math.abs(state.documentWidth-375)<=1&&state.composerVisible===1&&!state.composerDisabled&&
+        [state.sidebar,state.inspector].every(region=>region.width===0&&region.height===0&&region.display==='none')
+      return state.states.every((count,index)=>count===Number(index===mode))&&
+        (mode!==2||!state.digits)&&(mode!==3||state.composerDisabled)
+    })
+  },mode)
   const fresh=async(fn,viewport={width:1600,height:1000})=>{
     const separate=await context.browser().newContext({viewport,locale:'zh-CN'})
     const tab=await separate.newPage()
+    await tab.addInitScript(installDeadlineSampler)
     try { return await fn(tab) }
     finally {
       try {
@@ -34,6 +65,15 @@ export async function run({page,context,baseURL,check,snapshot}) {
     assert.equal(response.status(),200)
     const original=await response.json()
     const confirmed=original.projection??original
+    const loaded=await responseEpochMs(page,natural)
+    const projectionSample=await page.evaluate(({epoch,id,revision,pending})=>window.simoDeadlineSample(epoch-performance.timeOrigin,1000,()=>{
+      const inspector=document.querySelector('aside.inspector[data-session="'+CSS.escape(id)+'"]')
+      const leaves=[...(inspector?.querySelectorAll('*')??[])].filter(node=>node.children.length===0).map(node=>node.textContent.trim())
+      return {sections:['goal','input','tasks'].map(name=>inspector?.querySelectorAll('[data-block="'+name+'"]').length),
+        revision:leaves.filter(value=>value==='rev '+revision).length,
+        pending:leaves.filter(value=>value==='待确认 '+pending).length}
+    },state=>state.sections.every(count=>count===1)&&state.revision===1&&state.pending===1),
+    {epoch:loaded,id,revision:confirmed.revision,pending:confirmed.pendingConfirmations.total})
     assert(Number.isInteger(confirmed.revision),'response has an actual specification revision')
     assert.equal(confirmed.pendingConfirmations.total,1,'the active returnable card is counted')
     const [pendingCard]=confirmed.pendingConfirmations.items
@@ -48,17 +88,20 @@ export async function run({page,context,baseURL,check,snapshot}) {
     assert.equal(await pending.count(),1)
     for(const name of ['goal','input','tasks']) assert.equal(await model.locator('[data-block="'+name+'"]').count(),1)
     await snapshot('实际独立会话的目标、输入、任务和待确认计数')
-    await fresh(async tab=>{
+    const emptySample=await fresh(async tab=>{
       await tab.route(projection,route=>route.fulfill({status:304}))
       await tab.goto(baseURL,{waitUntil:'domcontentloaded'})
+      const sample=await initial(tab,2)
       const empty=panel(tab).getByText('暂无会话投影',{exact:true})
       await empty.waitFor()
       assert.equal(await empty.count(),1)
       assert.equal(await panel(tab).locator('.insp-spec-status, .insp-block [data-task-id]').count(),0)
       assert.doesNotMatch(await panel(tab).locator('#insp-panel').innerText(),/\d/)
       await snapshot('无投影时只读到空态且不显示零任务假数值',tab)
+      return sample
     })
-    return {session:id,revision:confirmed.revision,pending:confirmed.pendingConfirmations.total,cardId:pendingCard.cardId,emptyHasNumber:false}
+    return {session:id,revision:confirmed.revision,pending:confirmed.pendingConfirmations.total,cardId:pendingCard.cardId,emptyHasNumber:false,
+      deadlineSamples:{projection:projectionSample,empty:emptySample}}
   }})
   await check({id:'AC-CONV-008-03',scope:'full',title:'右栏加载、错误重试、无投影和未选会话各有一个状态，375px 下两个侧栏都收起',run:async()=>{
     const evidence={}
@@ -81,6 +124,7 @@ export async function run({page,context,baseURL,check,snapshot}) {
       })
       try {
         await tab.goto(baseURL,{waitUntil:'domcontentloaded'})
+        evidence.loadingSample=await initial(tab,0)
         const loading=panel(tab).getByText('右栏加载中…',{exact:true})
         await loading.waitFor({timeout:1000})
         assert.equal(await loading.count(),1)
@@ -107,8 +151,14 @@ export async function run({page,context,baseURL,check,snapshot}) {
       await snapshot('手动重试读到主会话真实投影',tab)
     })
     await fresh(async tab=>{
+      await tab.route(projection,route=>route.fulfill({status:500,json:{error:'投影暂不可用'}}))
+      await tab.goto(baseURL,{waitUntil:'domcontentloaded'})
+      evidence.errorSample=await initial(tab,1)
+    })
+    await fresh(async tab=>{
       await tab.route(projection,route=>route.fulfill({status:304}))
       await tab.goto(baseURL,{waitUntil:'domcontentloaded'})
+      evidence.emptySample=await initial(tab,2)
       const empty=panel(tab).getByText('暂无会话投影',{exact:true})
       await empty.waitFor({timeout:1000})
       assert.equal(await empty.count(),1)
@@ -118,6 +168,7 @@ export async function run({page,context,baseURL,check,snapshot}) {
     await fresh(async tab=>{
       await tab.route(url=>url.pathname==='/api/sessions/tree',route=>route.fulfill({status:200,json:{sessions:[],tree:[]}}))
       await tab.goto(baseURL,{waitUntil:'domcontentloaded'})
+      evidence.noSessionSample=await initial(tab,3)
       const noSession=panel(tab).getByText('未选择会话',{exact:true})
       await noSession.waitFor({timeout:1000})
       assert.equal(await noSession.count(),1)
@@ -127,6 +178,7 @@ export async function run({page,context,baseURL,check,snapshot}) {
     })
     await fresh(async tab=>{
       await tab.goto(baseURL,{waitUntil:'domcontentloaded'})
+      evidence.mobileSample=await initial(tab,'mobile')
       const composer=tab.getByRole('textbox',{name:'消息输入框'})
       await composer.waitFor({timeout:1000})
       const mobile=await tab.evaluate(()=>{

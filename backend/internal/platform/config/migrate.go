@@ -24,7 +24,7 @@ func migrateLegacyHome(newHome string, userHomeDir func() (string, error)) error
 	return migrateLegacyHomeWithSnapshot(newHome, userHomeDir, copySQLiteSnapshot)
 }
 
-func migrateLegacyHomeWithSnapshot(newHome string, userHomeDir func() (string, error), snapshot func(src, dst string) error) error {
+func migrateLegacyHomeWithSnapshot(newHome string, userHomeDir func() (string, error), snapshot func(src, dst string) error) (result error) {
 	if newHome == "" {
 		return nil
 	}
@@ -46,7 +46,11 @@ func migrateLegacyHomeWithSnapshot(newHome string, userHomeDir func() (string, e
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	defer func() {
+		if stage != "" {
+			result = finishMigration(stage, os.RemoveAll, result)
+		}
+	}()
 	entries, err := os.ReadDir(oldHome)
 	if err != nil {
 		return err
@@ -74,7 +78,17 @@ func migrateLegacyHomeWithSnapshot(newHome string, userHomeDir func() (string, e
 		}
 		return err
 	}
+	stage = "" // Renamed. A future entry at the same path would not belong to us.
 	return nil
+}
+
+// Only this invocation owns its temporary path. Never sweep matching names on
+// restart: another process may be copying its archive into a sibling directory.
+func finishMigration(path string, remove func(string) error, primary error) error {
+	if err := remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(primary, fmt.Errorf("迁移暂存项清理失败 %q，请停服并恢复目录权限，核实归属后仅清理该暂存项，再按原配置重试: %w", path, err))
+	}
+	return primary
 }
 
 func legacyDefaultHome(userHomeDir func() (string, error)) string {
@@ -89,7 +103,7 @@ func migrateLegacyDB(home, dbPath string) error {
 	return migrateLegacyDBWithSnapshot(home, dbPath, copySQLiteSnapshot)
 }
 
-func migrateLegacyDBWithSnapshot(home, dbPath string, snapshot func(src, dst string) error) error {
+func migrateLegacyDBWithSnapshot(home, dbPath string, snapshot func(src, dst string) error) (result error) {
 	if filepath.Base(dbPath) != "simo.db" {
 		return nil
 	}
@@ -112,7 +126,7 @@ func migrateLegacyDBWithSnapshot(home, dbPath string, snapshot func(src, dst str
 		return err
 	}
 	staged := temp.Name()
-	defer os.Remove(staged)
+	defer func() { result = finishMigration(staged, os.Remove, result) }()
 	if err := temp.Close(); err != nil {
 		return err
 	}

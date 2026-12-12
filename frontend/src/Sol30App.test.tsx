@@ -6,6 +6,7 @@ import { listSessionFiles } from './fileApi'
 import { dialogInJsdom } from '../testing/memory-fixture'
 import { at, createSnapshot, projection } from './App.test-utils'
 import type { Card, Message, TaskDetailPayload, TaskFile, TaskListPayload, TaskView } from './types'
+import type { UIState } from './uiCommands'
 
 vi.mock('./api', async (load) => ({
   ...await load<typeof import('./api')>(),
@@ -57,6 +58,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.useFakeTimers({ now: at })
   window.localStorage.clear()
+  window.sessionStorage.clear()
   data = createSnapshot()
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
   vi.mocked(api.listSessions).mockImplementation(async () => ({ tree: data.tree, notModified: false }))
@@ -110,6 +112,52 @@ function deferred<T>() {
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
   return { promise, resolve, reject }
 }
+
+it('界面动作的重连核对更新当前会话主题布局，历史快照与旧订阅不会改变面板和页面', async () => {
+  const initial = deferred<UIState>()
+  let reads = 0
+  vi.mocked(api.request).mockImplementation(async input => {
+    if (input === '/api/ui/state?sessionId=main') {
+      if (++reads === 1) return initial.promise
+      return { sessionId: 'main', revision: 8, theme: 'system', themeRevision: 8, layout: 'compact',
+        changed: 'page', page: 'settings' }
+    }
+    if (input === '/api/ui/state?sessionId=child') return { sessionId: 'child', revision: 0 }
+    return { followups: [] }
+  })
+  await openApp()
+  const mainSocket = socket('main')
+  const nav = within(screen.getByRole('navigation', { name: '页面' }))
+  const inspector = () => document.querySelector('aside.inspector')
+  const currentPanel = () => screen.getByRole('region', { name: '当前会话消息' })
+  const emit = async (handlers: ReturnType<typeof socket>, data: Record<string, unknown>) => {
+    await act(async () => { handlers.onEvent?.({ type: 'ui.state.changed', id: '', data }) })
+  }
+
+  await emit(mainSocket, { sessionId: 'main', revision: 5, theme: 'dark', themeRevision: 5, changed: 'theme' })
+  expect(document.documentElement.dataset.theme).toBe('dark')
+  await act(async () => { initial.resolve({ sessionId: 'main', revision: 4, theme: 'light', themeRevision: 4 }) })
+  expect(document.documentElement.dataset.theme).toBe('dark')
+  await emit(mainSocket, { sessionId: 'main', revision: 6, theme: 'dark', themeRevision: 5,
+    changed: 'panel', panel: 'deliverables' })
+  expect(inspector()).toHaveAttribute('data-tab', 'deliverables')
+  expect(inspector()).toHaveAttribute('data-collapsed', 'false')
+
+  await act(async () => { mainSocket.onSubscribed?.() })
+  expect(reads).toBe(2)
+  expect(document.documentElement.dataset.theme).toBe('light')
+  expect(currentPanel()).toHaveClass('is-compact')
+  expect(nav.getByRole('button', { name: '对话' })).toHaveClass('is-active')
+  expect(inspector()).toHaveAttribute('data-tab', 'deliverables')
+  await emit(mainSocket, { sessionId: 'main', revision: 7, changed: 'panel', panel: 'deliverables' })
+  expect(inspector()).toHaveAttribute('data-collapsed', 'false')
+
+  await select('child')
+  await emit(mainSocket, { sessionId: 'main', revision: 9, changed: 'page', page: 'workbench' })
+  expect(nav.getByRole('button', { name: '对话' })).toHaveClass('is-active')
+  expect(row('child')).toHaveAttribute('aria-current', 'page')
+  expect(currentPanel()).not.toHaveClass('is-compact')
+})
 
 it('后台会话实时未读提示在慢树响应前出现，并由服务端已读游标挡住迟到帧', async () => {
   const oldTree = deferred<api.SessionListPayload>()
@@ -697,6 +745,7 @@ it('离开会话再返回后，旧组的补取响应不能扩宽当前快照', a
 })
 
 it('祖先批次失败可重试，展开只升级到 100 条，选择任务会切回该批次所属会话', async () => {
+  const warnings = vi.spyOn(console, 'error')
   const batchTask = task('t1', '验证凭证', 'main')
   const lastTask = task('t11', '导出最后一批', 'main')
   const batch = [batchTask, ...Array.from({ length: 9 }, (_, i) => task(`peer${i}`, `协办 ${i + 1}`)), lastTask]
@@ -729,6 +778,7 @@ it('祖先批次失败可重试，展开只升级到 100 条，选择任务会�
   expect(screen.queryByText('子会话消息')).toBeNull()
   expect(api.getTaskDetail).toHaveBeenCalledExactlyOnceWith('main', 't11')
   expect(within(screen.getByRole('dialog', { name: '任务详情' })).getByText('编制最终报告')).toBeVisible()
+  expect(warnings.mock.calls.some(args => String(args[0]).includes('same key'))).toBe(false)
 })
 
 it('任务确认失败保留卡片，重新确认对账任务和详情，终态撤下写操作', async () => {

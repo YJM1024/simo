@@ -187,7 +187,7 @@ export async function run({page, check, snapshot}) {
     },sessionId)
     assert.equal(unarchive.status,200,'the retry fixture must restore the associated session to writable state')
     await restored.getByRole('button',{name:'重试'}).click()
-    await page.getByRole('status').filter({hasText:'已触发运行'}).waitFor()
+    await restored.locator('[role="status"]').filter({hasText:'已触发运行'}).waitFor()
     const retryState=await pollSchedule(schedule.id,s=>s.lastStatus==='done'&&s.runCount===2,60000)
     let retryHistory=null
     const historyDeadline=Date.now()+15000
@@ -207,21 +207,67 @@ export async function run({page, check, snapshot}) {
     await goSchedules()
     const region=page.getByRole('region',{name:'调度任务'})
     assert.equal(emptyScheduleListSeen,true,'the new-user schedule state was observed before creating the first record')
+
+    let releaseHeldResponse
+    let signalHeldRequest
+    let signalHeldHandlerDone
+    const heldRequestArrived=new Promise(resolve=>{signalHeldRequest=resolve})
+    const heldHandlerDone=new Promise(resolve=>{signalHeldHandlerDone=resolve})
+    const responseGate=new Promise(resolve=>{releaseHeldResponse=resolve})
+    let heldSchedules=[]
+    let didHoldResponse=false
+    await page.route('**/api/schedules',async route=>{
+      if(route.request().method()!=='GET'||didHoldResponse)return route.continue()
+      didHoldResponse=true
+      const response=await route.fetch()
+      const responseBody=await response.body()
+      heldSchedules=(JSON.parse(responseBody.toString()).schedules)??[]
+      signalHeldRequest()
+      await responseGate
+      try {
+        await route.fulfill({response,body:responseBody})
+      } finally {
+        signalHeldHandlerDone()
+      }
+    })
+    try {
+      await region.getByRole('button',{name:'刷新',exact:true}).click()
+      await heldRequestArrived
+      const loading=region.locator('p[role="status"]').filter({hasText:/正在加载调度/})
+      await loading.waitFor()
+      assert.match(await loading.innerText(),/正在加载调度/)
+      assert.equal(await region.getByText('暂无定时任务').count(),0,'an in-flight list read must not present a false empty state')
+      assert.equal(await region.getByRole('alert').count(),0,'an in-flight list read must not present a stale error')
+      await snapshot('P7真实列表响应在途保持加载状态')
+    } finally {
+      releaseHeldResponse()
+      if(didHoldResponse) await heldHandlerDone
+      await page.unroute('**/api/schedules')
+    }
+    const loading=region.locator('p[role="status"]').filter({hasText:/正在加载调度/})
+    await loading.waitFor({state:'detached'})
+    assert.equal(await region.locator('.schedule-card').count(),heldSchedules.length,'the displayed list must match the released response')
+    for(const schedule of heldSchedules) await region.getByText(schedule.title,{exact:true}).waitFor()
+
     await page.route('**/api/schedules',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'schedule fixture unavailable'})}))
-    await region.getByRole('button',{name:'刷新',exact:true}).click()
     const error=region.getByRole('alert')
-    await error.waitFor()
-    assert.match(await error.innerText(),/失败|请求失败|读取/)
-    await snapshot('P7列表接口错误和重试')
-    await page.unroute('**/api/schedules')
+    try {
+      await region.getByRole('button',{name:'刷新',exact:true}).click()
+      await error.waitFor()
+      assert.match(await error.innerText(),/失败|请求失败|读取/)
+      await snapshot('P7列表接口错误和重试')
+    } finally {
+      await page.unroute('**/api/schedules')
+    }
     await error.getByRole('button',{name:'重试'}).click()
     await region.getByText(/暂无定时任务|失败通知-/).waitFor()
     await snapshot('P7列表恢复入口')
-    return {emptyBeforeCreate:emptyScheduleListSeen,errorVisible:true,recovered:true}
+    return {emptyBeforeCreate:emptyScheduleListSeen,inFlightLoading:true,responseRecords:heldSchedules.length,errorVisible:true,recovered:true}
   }})
   await check({id:'AC-SCHED-002-02',scope:'full',title:'时区列表在窄屏和键盘路径仍可完整操作',run:async()=>{
     await goSchedules()
     await page.setViewportSize({width:375,height:812})
+    try {
     await page.getByRole('button',{name:'刷新',exact:true}).click()
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth)
     assert.equal(overflow,false,'调度页面不得横向溢出')
@@ -230,8 +276,74 @@ export async function run({page, check, snapshot}) {
     assert.equal(navStyle.wrap,false,'navigation labels stay on one line')
     await page.keyboard.press('Tab')
     await snapshot('P7窄屏键盘状态')
-    await page.setViewportSize({width:1600,height:1000})
     return {horizontalOverflow:overflow,navOverflow:navStyle.overflowX,labelsWrap:navStyle.wrap,keyboard:true,timezoneList:await page.locator('.schedule-card').count()}
+    } finally {
+      await page.setViewportSize({width:1600,height:1000})
+    }
+  }})
+  await check({id:'TC-P7-E3',scope:'full',title:'375px键盘创建并立即运行后读回同一计划',run:async()=>{
+    await button('对话').click()
+    await page.locator('.session-row[data-session-id="main"] .session-title').click()
+    await goSchedules()
+    await page.setViewportSize({width:375,height:812})
+    try {
+    const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth)
+    assert.equal(overflow,false,'调度页面不得横向溢出')
+    const form=page.locator('.schedule-form')
+    const title='键盘窄屏调度-'+Date.now()
+    await form.getByLabel('名称').fill(title)
+    await form.getByLabel('执行内容').fill('仅回复“键盘调度完成”，不要调用工具。')
+    await form.getByLabel('重复规则').selectOption('interval')
+    await form.getByLabel('规则值').fill('3600')
+    await form.getByLabel('时区').fill('UTC')
+    const submit=form.getByRole('button',{name:'创建任务'})
+    await page.keyboard.press('Tab')
+    assert.equal(await submit.evaluate(node=>document.activeElement===node),true,'Tab must move focus to the create action')
+    const createResponse=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/api/schedules')
+    await page.keyboard.press('Enter')
+    const created=(await (await createResponse).json()).schedule
+    assert(created?.id)
+    const card=page.locator('.schedule-card').filter({hasText:title})
+    await card.waitFor()
+    const runNow=card.getByRole('button',{name:'立即运行',exact:true})
+    let runFocused=false
+    for(let attempt=0;attempt<100;attempt++){
+      if(await runNow.evaluate(node=>document.activeElement===node)){runFocused=true;break}
+      await page.keyboard.press('Tab')
+    }
+    assert.equal(runFocused,true,'keyboard traversal must reach the same plan’s immediate-run action')
+    const runResponse=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===`/api/schedules/${created.id}/run-now`)
+    await page.keyboard.press('Enter')
+    assert.equal((await runResponse).status(),200)
+    const finalState=await pollSchedule(created.id,s=>s.lastStatus==='done'&&s.runCount===1,60000)
+    const listed=(await page.evaluate(async()=>fetch('/api/schedules',{cache:'no-store'}).then(response=>response.json()))).schedules.find(item=>item.id===created.id)
+    assert.equal(listed.id,created.id)
+    assert.equal(listed.runCount,1)
+    assert.equal(listed.lastStatus,'done')
+
+    const child=await page.evaluate(async()=>{
+      const response=await fetch('/api/sessions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({parentId:'main',title:'窄屏调度越权检查-'+Date.now(),draft:false})})
+      return {status:response.status,body:await response.json()}
+    })
+    assert.equal(child.status,201)
+    const childSessionId=child.body?.session?.id
+    assert(childSessionId)
+    const denied=await page.evaluate(async({sessionId,id})=>{
+      const response=await fetch('/api/actions/schedule.get',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId,id})})
+      return {status:response.status,body:await response.json()}
+    },{sessionId:childSessionId,id:created.id})
+    assert.equal(denied.status,404,'a different session must not read this schedule through the scoped action')
+    const afterDenied=(await page.evaluate(async()=>fetch('/api/schedules',{cache:'no-store'}).then(response=>response.json()))).schedules.find(item=>item.id===created.id)
+    assert.equal(afterDenied.runCount,1,'a foreign read must not mutate the persisted schedule')
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'the keyboard path must remain free of horizontal overflow')
+    await snapshot('P7-E3窄屏键盘创建运行与归属拒绝')
+    page.once('dialog',dialog=>dialog.accept())
+    await card.getByRole('button',{name:'删除'}).click()
+    await card.waitFor({state:'detached'})
+    return {horizontalOverflow:overflow,keyboard:true,scheduleId:created.id,runCount:finalState.runCount,foreignStatus:denied.status}
+    } finally {
+      await page.setViewportSize({width:1600,height:1000})
+    }
   }})
   await check({id:'AC-SCHED-003-02',scope:'full',title:'不同时间戳重复提交只创建一条活动执行',run:async()=>{
     await goSchedules()

@@ -192,7 +192,7 @@ func TestUnitUsageSamplesCloseCursorBeforeOwnershipAndRejectCorruptLedger(t *tes
 			if scenario == "lookup" {
 				slotMetricQuery(f, "SELECT session_id FROM tasks WHERE id = ?", "legacy").WillReturnError(cause)
 			}
-			got, err := f.m.queryUsageSamples(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/metrics", nil), 10, 60, map[string]bool{})
+			got, err := f.m.queryUsageSamples(t.Context(), 10, 60, map[string]bool{})
 			if got != nil || err == nil || (scenario != "payload" && !errors.Is(err, cause)) {
 				t.Fatalf("unreliable token accounting returned partial rows: %+v / %v", got, err)
 			}

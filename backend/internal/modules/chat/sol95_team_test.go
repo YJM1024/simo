@@ -169,7 +169,7 @@ func (p *teamSessionPort) SetOwner(_ context.Context, sessionID, agentID string)
 	return coreSession.Session{ID: sessionID, OwnerAgentID: agentID}, p.ownerErr
 }
 
-func TestUnitSol95TeamCreationAndOwnerChangeUseSessionOwnerPort(t *testing.T) {
+func TestUnitSol95TeamCreationAndOwnerChangeUseAtomicSessionStore(t *testing.T) {
 	f := unitLoop(t)
 	port := &teamSessionPort{children: map[string]string{"Review": "child"}}
 	atomicPort := &atomicTeamSessionPort{teamSessionPort: port, db: f.db}
@@ -192,25 +192,32 @@ func TestUnitSol95TeamCreationAndOwnerChangeUseSessionOwnerPort(t *testing.T) {
 		t.Fatalf("team creation did not bind child owner or audit: %v, owners=%v, events=%v", r, port.owners, f.events.kinds())
 	}
 
-	memberQuery := "SELECT session_id FROM team_members WHERE team_id="
-	f.sql.ExpectQuery(memberQuery).WithArgs(id.id, "child").
-		WillReturnRows(sqlmock.NewRows([]string{"session_id"}).AddRow("child"))
-	f.write("UPDATE team_members SET agent_id=", "agent:builder", id.id, "child")
+	f.sql.ExpectBegin()
+	f.sql.ExpectQuery("SELECT t.status,m.status,s.archived,s.owner_agent_id,m.agent_id").WithArgs(id.id, "child").
+		WillReturnRows(sqlmock.NewRows([]string{"status", "status", "archived", "owner_agent_id", "agent_id"}).AddRow("active", "active", int64(0), "reviewer", "agent:reviewer"))
+	f.sql.ExpectExec("UPDATE sessions SET owner_agent_id=").WithArgs("builder", "child").WillReturnResult(sqlmock.NewResult(0, 1))
+	f.sql.ExpectExec("UPDATE team_members SET agent_id=").WithArgs("agent:builder", id.id, "child").WillReturnResult(sqlmock.NewResult(0, 1))
+	f.sql.ExpectCommit()
 	body := sol30JSON(t, map[string]any{"teamId": id.id, "sessionId": "child", "agentId": " agent:builder "})
-	changed := sol30Request(t, f.m, "POST", "/api/actions/team.owner.set", body, "", 200)
+	changed := sol30Request(t, f.m, "POST", "/api/actions/team.owner.set", body, "127.0.0.1:1234", 200)
 	ownerEvent := f.events.entries[len(f.events.entries)-2]
-	if sol30Object(t, changed["data"])["ok"] != true || len(port.owners) != 1 ||
-		port.owners[0] != [2]string{"child", "builder"} || ownerEvent.typ != eventlog.TypeTeamOwnerChanged ||
+	if sol30Object(t, changed["data"])["ok"] != true || ownerEvent.typ != eventlog.TypeTeamOwnerChanged ||
 		ownerEvent.data.(map[string]any)["agentId"] != "agent:builder" {
-		t.Fatalf("owner change = %v, authorities=%v, event=%+v", changed, port.owners, ownerEvent)
+		t.Fatalf("owner change = %v, event=%+v", changed, ownerEvent)
 	}
-	f.sql.ExpectQuery(memberQuery).WithArgs(id.id, "outsider").WillReturnError(sql.ErrNoRows)
+	f.sql.ExpectBegin()
+	f.sql.ExpectQuery("SELECT t.status,m.status,s.archived,s.owner_agent_id,m.agent_id").WithArgs(id.id, "outsider").WillReturnError(sql.ErrNoRows)
+	f.sql.ExpectRollback()
 	outside := sol30JSON(t, map[string]any{"teamId": id.id, "sessionId": "outsider", "agentId": "builder"})
-	sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/team.owner.set", outside, "", 500), "ACTION_INTERNAL")
-	port.ownerErr = errors.New("owner unavailable")
-	f.sql.ExpectQuery(memberQuery).WithArgs(id.id, "child").
-		WillReturnRows(sqlmock.NewRows([]string{"session_id"}).AddRow("child"))
-	sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/team.owner.set", body, "", 500), "ACTION_INTERNAL")
+	sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/team.owner.set", outside, "127.0.0.1:1234", 500), "ACTION_INTERNAL")
+	f.sql.ExpectBegin()
+	f.sql.ExpectQuery("SELECT t.status,m.status,s.archived,s.owner_agent_id,m.agent_id").WithArgs(id.id, "child").
+		WillReturnRows(sqlmock.NewRows([]string{"status", "status", "archived", "owner_agent_id", "agent_id"}).AddRow("active", "active", int64(0), "builder", "agent:builder"))
+	f.sql.ExpectExec("UPDATE sessions SET owner_agent_id=").WithArgs("reviewer", "child").WillReturnResult(sqlmock.NewResult(0, 1))
+	f.sql.ExpectExec("UPDATE team_members SET agent_id=").WithArgs("agent:reviewer", id.id, "child").WillReturnError(errors.New("member write unavailable"))
+	f.sql.ExpectRollback()
+	body = sol30JSON(t, map[string]any{"teamId": id.id, "sessionId": "child", "agentId": "reviewer"})
+	sol30ErrorCode(t, sol30Request(t, f.m, "POST", "/api/actions/team.owner.set", body, "127.0.0.1:1234", 500), "ACTION_INTERNAL")
 	if len(f.events.entries) != 5 {
 		t.Fatalf("failed ownership transition emitted success events: %v", f.events.kinds())
 	}

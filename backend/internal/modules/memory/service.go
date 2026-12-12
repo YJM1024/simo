@@ -475,6 +475,30 @@ func (m *Module) Items(ctx context.Context, filter corememory.ItemFilter) ([]cor
 	if scope := strings.TrimSpace(filter.Scope); scope != "" {
 		query, args = appendScopeFilter(query, args, []string{scope})
 	}
+	if filter.Scopes != "" {
+		query, args = appendScopeFilter(query, args, splitScopes(filter.Scopes))
+	}
+	if session := strings.TrimSpace(filter.SessionID); session != "" {
+		agent := strings.TrimPrefix(firstNonEmpty(filter.AgentID, "agent:simo"), "agent:")
+		visible, err := m.recallVisibility(ctx, RecallRequest{
+			SessionID: session, AgentID: agent, IncludeDisputed: true,
+			readScopes: []string{"global", "domain:session-" + session, "domain:agent-" + agent},
+		})
+		if err != nil {
+			return nil, err
+		}
+		query += " AND id IN (SELECT m.id FROM memories m WHERE " + visible.where
+		args = append(args, visible.args...)
+		if target := strings.TrimPrefix(filter.OwnerAgent, "agent:"); target != "" {
+			query += " AND m.owner_agent IN (?,?)"
+			args = append(args, target, "agent:"+target)
+		}
+		query += ")"
+	}
+	if filter.Query != "" {
+		query += " AND instr(lower(content), lower(?)) > 0"
+		args = append(args, filter.Query)
+	}
 	status := strings.TrimSpace(filter.Status)
 	if status == "" {
 		status = corememory.StatusActive

@@ -98,6 +98,31 @@ it('抽屉按会话记忆打开，随输入框大小调整下缘，并可从 Esc
   expect(readInspCollapsed('work')).toBe(true)
 })
 
+it('远端面板指令在抽屉宽度打开指定面板，相同一条命令重绘不会重复切换', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  const onPanelCommandApplied = vi.fn()
+  const onTabChange = vi.fn()
+  const first = { revision: 2, tab: 'deliverables' as const }
+  const renderPanel = (panelCommand?: { revision: number; tab: 'deliverables' }) => (
+    <RightPanel {...props} {...{ onPanelCommandApplied, onTabChange, panelCommand }} />
+  )
+  const view = render(renderPanel())
+  const aside = screen.getByLabelText('会话右栏')
+  expect(aside).not.toHaveAttribute('data-drawer-open')
+  view.rerender(renderPanel(first))
+  expect(aside).toHaveAttribute('data-tab', 'deliverables')
+  expect(aside).toHaveAttribute('data-drawer-open', 'true')
+  expect(onTabChange).toHaveBeenCalledExactlyOnceWith('deliverables')
+  expect(onPanelCommandApplied).toHaveBeenCalledExactlyOnceWith(2)
+  view.rerender(renderPanel(first))
+  expect(aside).toHaveAttribute('data-drawer-open', 'true')
+  expect(onPanelCommandApplied).toHaveBeenCalledTimes(1)
+  view.rerender(renderPanel({ ...first, revision: 3 }))
+  expect(aside).not.toHaveAttribute('data-drawer-open')
+  expect(onTabChange).toHaveBeenCalledTimes(1)
+  expect(onPanelCommandApplied).toHaveBeenLastCalledWith(3)
+})
+
 it('分组分支支持首取错误、加载、空组，跳转目标来临时回到普通任务列表', () => {
   vi.stubGlobal('matchMedia', () => ({ matches: false }))
   const reload = vi.fn()

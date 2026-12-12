@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"simo/internal/core/action"
+	"simo/internal/platform/clock"
 	"simo/internal/platform/httpserver"
 )
 
@@ -23,11 +25,21 @@ func (m *Module) runViewWriteOnce(w http.ResponseWriter, r *http.Request, sessio
 		return
 	}
 	digest := sha256.Sum256(encoded)
-	requestHash := hex.EncodeToString(digest[:])
+	argsHash := hex.EncodeToString(digest[:])
+	requestHash := argsHash
+	permissions := m.currentPermissions(sessionID)
+	if def, ok := action.Find(name); ok && def.Risk == "R3" && stringArg(args, "idempotencyKey") != "" {
+		_, scopeHash, err := actionRequestIdentity(sessionID, name, nil, permissions)
+		if err != nil {
+			m.writeActionError(w, err)
+			return
+		}
+		requestHash += "." + scopeHash
+	}
 	source, _ := args["source"].(map[string]any)
 	operation := stringArg(args, "idempotencyKey")
 	if operation == "" {
-		operation = requestHash
+		operation = argsHash
 	}
 	address, _ := json.Marshal([]string{pageID, stringArg(source, "blockId"), stringArg(source, "actionId"), name, operation})
 	id := sha256.Sum256(address)
@@ -55,13 +67,18 @@ func (m *Module) runViewWriteOnce(w http.ResponseWriter, r *http.Request, sessio
 		return
 	}
 	if !claimed {
+		legacyR3 := requestHash != argsHash && cachedHash == argsHash
 		switch {
-		case cachedHash != requestHash:
+		case cachedHash != requestHash && !legacyR3:
 			m.writeViewError(w, newViewError("VIEW_REQUEST_CONFLICT", "此操作标识已用于其他参数", http.StatusConflict))
 		case cachedStatus == 0:
 			m.writeViewError(w, newViewError("VIEW_ACTION_PENDING", "操作已受理，请刷新查看结果", http.StatusConflict))
 		default:
-			if cachedStatus == http.StatusConflict && m.replayViewApproval(w, r, name, sessionID, cachedBody) {
+			if cachedStatus == http.StatusConflict && m.replayViewApproval(w, r, name, sessionID, permissions.Sandbox, cachedBody) {
+				return
+			}
+			if legacyR3 && cachedStatus < 500 {
+				m.writeViewError(w, newViewError("VIEW_APPROVAL_UNAVAILABLE", "历史动作缺少可核对的审批身份，请查看会话记录", http.StatusConflict))
 				return
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -104,7 +121,7 @@ func (m *Module) runViewWriteOnce(w http.ResponseWriter, r *http.Request, sessio
 
 // An approval has its own lifecycle. Reuse its recorded outcome rather than
 // creating a second request or returning an obsolete prompt after a decision.
-func (m *Module) replayViewApproval(w http.ResponseWriter, r *http.Request, name, owner, body string) bool {
+func (m *Module) replayViewApproval(w http.ResponseWriter, r *http.Request, name, owner, sandbox, body string) bool {
 	var cached struct {
 		Error struct {
 			ApprovalID string `json:"approvalId"`
@@ -113,15 +130,22 @@ func (m *Module) replayViewApproval(w http.ResponseWriter, r *http.Request, name
 	if json.Unmarshal([]byte(body), &cached) != nil || cached.Error.ApprovalID == "" {
 		return false
 	}
-	var status, result, dispatch string
-	err := m.store.QueryRow(r.Context(), `SELECT status,result,dispatch_state FROM approvals WHERE id=? AND session_id=?`, cached.Error.ApprovalID, owner).Scan(&status, &result, &dispatch)
+	var status, result, dispatch, approvedSandbox, tool string
+	var expiresAt int64
+	err := m.store.QueryRow(r.Context(), `SELECT status,result,dispatch_state,sandbox,expires_at,tool FROM approvals WHERE id=? AND session_id=?`, cached.Error.ApprovalID, owner).
+		Scan(&status, &result, &dispatch, &approvedSandbox, &expiresAt, &tool)
 	if err != nil {
 		m.writeViewError(w, newViewError("VIEW_APPROVAL_UNAVAILABLE", "无法读取该次审批，查看会话中的审批记录", http.StatusConflict))
 		return true
 	}
+	if approvedSandbox == "" || approvedSandbox != sandbox || (tool != action.ToolName(name) && tool != name) ||
+		(status == "pending" && expiresAt > 0 && expiresAt <= clock.NowUnixMilli()) {
+		m.writeViewError(w, newViewError("VIEW_APPROVAL_CLOSED", "该次审批已结束或授权范围不同", http.StatusForbidden))
+		return true
+	}
 	switch status {
 	case "pending":
-		return false
+		writeApprovalActionReceipt(w, http.StatusConflict, body)
 	case "approved":
 		if dispatch != "done" {
 			m.writeViewError(w, newViewError("VIEW_ACTION_PENDING", "已批准，动作正在处理", http.StatusConflict))

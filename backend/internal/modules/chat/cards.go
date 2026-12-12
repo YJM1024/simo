@@ -65,11 +65,19 @@ func (m *Module) handleCardGet(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleCardVersions(w http.ResponseWriter, r *http.Request) {
 	cardID := strings.TrimSpace(r.PathValue("id"))
-	rows, err := m.store.Query(r.Context(), `SELECT version,schema_json,fallback_text,reason,created_at
-		FROM card_versions WHERE card_id=? ORDER BY version DESC`, cardID)
+	versions, err := m.readCardVersions(r.Context(), cardID)
 	if err != nil {
 		httpserver.WriteError(w, http.StatusInternalServerError, "读取卡片版本失败")
 		return
+	}
+	httpserver.WriteJSON(w, http.StatusOK, versions)
+}
+
+func (m *Module) readCardVersions(ctx context.Context, cardID string) (map[string]any, error) {
+	rows, err := m.store.Query(ctx, `SELECT version,schema_json,fallback_text,reason,created_at
+		FROM card_versions WHERE card_id=? ORDER BY version DESC`, cardID)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	versions := make([]map[string]any, 0, 8)
@@ -77,14 +85,18 @@ func (m *Module) handleCardVersions(w http.ResponseWriter, r *http.Request) {
 		var version int
 		var schemaJSON, fallback, reason string
 		var createdAt int64
-		if rows.Scan(&version, &schemaJSON, &fallback, &reason, &createdAt) == nil {
-			schema := map[string]any{}
-			_ = json.Unmarshal([]byte(schemaJSON), &schema)
-			versions = append(versions, map[string]any{"version": version, "schema": schema,
-				"fallbackText": fallback, "reason": reason, "createdAt": createdAt})
+		if err := rows.Scan(&version, &schemaJSON, &fallback, &reason, &createdAt); err != nil {
+			return nil, err
 		}
+		schema := map[string]any{}
+		_ = json.Unmarshal([]byte(schemaJSON), &schema)
+		versions = append(versions, map[string]any{"version": version, "schema": schema,
+			"fallbackText": fallback, "reason": reason, "createdAt": createdAt})
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "versions": versions, "total": len(versions)})
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "versions": versions, "total": len(versions)}, nil
 }
 
 func (m *Module) handleCardPatch(w http.ResponseWriter, r *http.Request) {
@@ -160,11 +172,17 @@ func cardErrorToActionError(err error) error {
 	return err
 }
 
-func (m *Module) loadCard(ctx context.Context, cardID string) (Card, error) {
+func (m *Module) readCard(ctx context.Context, cardID, sessionID string) (Card, error) {
+	query := `SELECT id,session_id,message_id,schema_json,fallback_text,version,status,expires_at,created_at,updated_at
+		FROM message_cards WHERE id=?`
+	args := []any{cardID}
+	if sessionID != "" {
+		query += ` AND session_id=?`
+		args = append(args, sessionID)
+	}
 	var card Card
 	var schemaJSON string
-	err := m.store.QueryRow(ctx, `SELECT id,session_id,message_id,schema_json,fallback_text,version,status,expires_at,created_at,updated_at
-		FROM message_cards WHERE id=?`, cardID).Scan(&card.ID, &card.SessionID, &card.MessageID,
+	err := m.store.QueryRow(ctx, query, args...).Scan(&card.ID, &card.SessionID, &card.MessageID,
 		&schemaJSON, &card.FallbackText, &card.Version, &card.Status, &card.ExpiresAt, &card.CreatedAt, &card.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return Card{}, newCardError("CARD_NOT_FOUND", "卡片不存在", http.StatusNotFound)
@@ -176,10 +194,21 @@ func (m *Module) loadCard(ctx context.Context, cardID string) (Card, error) {
 		card.Schema = map[string]any{}
 	}
 	card.Title, _ = card.Schema["title"].(string)
-	if card.ExpiresAt > 0 && time.Now().UnixMilli() > card.ExpiresAt &&
-		(card.Status == "active" || card.Status == "submitted") {
+	return card, nil
+}
+
+func (c Card) expired(now int64) bool {
+	return c.ExpiresAt > 0 && now > c.ExpiresAt && (c.Status == "active" || c.Status == "submitted")
+}
+
+func (m *Module) loadCard(ctx context.Context, cardID string) (Card, error) {
+	card, err := m.readCard(ctx, cardID, "")
+	if err != nil {
+		return Card{}, err
+	}
+	now := time.Now().UnixMilli()
+	if card.expired(now) {
 		card.Status = "expired"
-		now := time.Now().UnixMilli()
 		_ = m.store.Write(ctx, func(tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `UPDATE message_cards SET status='expired',updated_at=? WHERE id=? AND status IN ('active','submitted')`, now, card.ID)
 			return err
@@ -590,17 +619,9 @@ func (m *Module) runCardAction(ctx context.Context, cardID, actionID string, bod
 	}
 	payloadHash := hashCardPayload(payloadRaw)
 	idempotencyKey := card.ID + ":" + actionID + ":" + payloadHash
-	receiptStatus, existingResult, found := m.findCardReceipt(ctx, card.ID, actionID, payloadHash)
-	if found {
-		if receiptStatus == "processing" {
-			receiptStatus, existingResult = m.waitCardReceipt(ctx, card.ID, actionID, payloadHash)
-			if receiptStatus == "processing" {
-				return cardActionResult{}, newCardError("CARD_ACTION_IN_PROGRESS", "同一卡片动作正在处理", http.StatusConflict)
-			}
-		}
-		if stored, ok := m.replayCardReceipt(ctx, card, actionID, existingResult); ok {
-			return stored, nil
-		}
+	receiptStatus, existingResult, readErr := m.readCardReceipt(ctx, card.ID, actionID, payloadHash)
+	if readErr == nil {
+		return m.resolveCardReceipt(ctx, card, actionID, payloadHash, receiptStatus, existingResult)
 	}
 	if inactive {
 		return cardActionResult{}, newCardError("CARD_NOT_ACTIONABLE", "卡片已停用、过期或已提交", http.StatusConflict)
@@ -630,15 +651,16 @@ func (m *Module) runCardAction(ctx context.Context, cardID, actionID string, bod
 			card.ID, actionID, payloadHash, idempotencyKey, time.Now().UnixMilli(), time.Now().UnixMilli())
 		return err
 	}); err != nil {
-		// A concurrent request may already own the receipt. Reuse its outcome.
-		receiptStatus, existingResult = m.waitCardReceipt(ctx, card.ID, actionID, payloadHash)
-		if receiptStatus == "processing" {
-			return cardActionResult{}, newCardError("CARD_ACTION_IN_PROGRESS", "同一卡片动作正在处理", http.StatusConflict)
+		// Wait only if a durable processing receipt actually exists. A missing
+		// receipt after a rejected write means this request never ran the action.
+		receiptStatus, existingResult, readErr := m.readCardReceipt(ctx, card.ID, actionID, payloadHash)
+		if errors.Is(readErr, sql.ErrNoRows) {
+			return cardActionResult{}, newCardError("CARD_ACTION_UNAVAILABLE", "暂时无法保存卡片操作，请稍后重试", http.StatusServiceUnavailable)
 		}
-		if stored, ok := m.replayCardReceipt(ctx, card, actionID, existingResult); ok {
-			return stored, nil
+		if readErr != nil {
+			return cardActionResult{}, newCardError("CARD_ACTION_OUTCOME_UNVERIFIED", "无法核对卡片操作状态，请先刷新查看", http.StatusServiceUnavailable)
 		}
-		return cardActionResult{}, err
+		return m.resolveCardReceipt(ctx, card, actionID, payloadHash, receiptStatus, existingResult)
 	}
 
 	result := cardActionResult{CardID: card.ID, ActionID: actionID, Route: route, OK: true}
@@ -696,6 +718,19 @@ func (m *Module) runCardAction(ctx context.Context, cardID, actionID string, bod
 func (r *cardActionResult) fail(status int, code, message string) {
 	r.OK, r.Status = false, status
 	r.Error = map[string]any{"code": code, "message": message}
+}
+
+func (m *Module) resolveCardReceipt(ctx context.Context, card Card, actionID, payloadHash, status, body string) (cardActionResult, error) {
+	if status == "processing" {
+		status, body = m.waitCardReceipt(ctx, card.ID, actionID, payloadHash)
+		if status == "processing" {
+			return cardActionResult{}, newCardError("CARD_ACTION_IN_PROGRESS", "同一卡片动作正在处理", http.StatusConflict)
+		}
+	}
+	if stored, ok := m.replayCardReceipt(ctx, card, actionID, body); ok {
+		return stored, nil
+	}
+	return cardActionResult{}, newCardError("CARD_INTERNAL", "卡片操作回执损坏，请先核对原操作结果", http.StatusInternalServerError)
 }
 
 func (m *Module) replayCardReceipt(ctx context.Context, card Card, actionID, raw string) (cardActionResult, bool) {
@@ -779,22 +814,19 @@ func hashCardPayload(payload []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (m *Module) findCardReceipt(ctx context.Context, cardID, actionID, payloadHash string) (string, string, bool) {
+func (m *Module) readCardReceipt(ctx context.Context, cardID, actionID, payloadHash string) (string, string, error) {
 	var status, result string
 	err := m.store.QueryRow(ctx, `SELECT status,result_json FROM card_action_receipts
 		WHERE card_id=? AND action_id=? AND payload_hash=?`, cardID, actionID, payloadHash).Scan(&status, &result)
-	if err != nil {
-		return "", "", false
-	}
-	return status, result, true
+	return status, result, err
 }
 
 // waitCardReceipt 等待同一幂等键的首请求完成；返回 processing 表示超时仍在执行。
 func (m *Module) waitCardReceipt(ctx context.Context, cardID, actionID, payloadHash string) (string, string) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		status, result, ok := m.findCardReceipt(ctx, cardID, actionID, payloadHash)
-		if ok && status != "processing" {
+		status, result, err := m.readCardReceipt(ctx, cardID, actionID, payloadHash)
+		if err == nil && status != "processing" {
 			return status, result
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {

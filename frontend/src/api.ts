@@ -279,7 +279,7 @@ export function connectEvents(sessionId: string, handlers: {
           handlers.onStatus('error')
           return
         }
-        if (frame.type === 'view.updated' || frame.type === 'workflow.updated') {
+        if (frame.type === 'view.updated' || frame.type === 'workflow.updated' || frame.type === 'ui.state.changed') {
           const update = frame.data as {sessionId?: string; pageId?: string; id?: string} | null
           if (update?.sessionId === sessionId) handlers.onEvent?.({
             type: frame.type, id: update.pageId ?? update.id ?? sessionId, eventId, data: update,

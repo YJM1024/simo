@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
@@ -31,8 +32,8 @@ func (m *Module) appendApprovalReport(ctx context.Context, approval Approval, st
 		SessionPath: m.sessionPath(ctx, sessionID),
 		AgentID:     m.sessionOwnerAgentID(ctx, sessionID),
 	}
-	inserted := false
-	_ = m.store.Write(ctx, func(tx *sql.Tx) error {
+	alreadyReported := errors.New("approval already reported")
+	write := func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO messages(
 			id, session_id, role, text, at, status, task_id, workflow_id, tool, approval_id, category)
 			VALUES (?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)`,
@@ -40,15 +41,34 @@ func (m *Module) appendApprovalReport(ctx context.Context, approval Approval, st
 		if err != nil {
 			return err
 		}
-		n, _ := res.RowsAffected()
-		inserted = n > 0
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return alreadyReported
+		}
 		return nil
-	})
-	if !inserted {
-		return
 	}
-	if m.events != nil {
-		_, _ = m.events.Append(ctx, eventlog.TypeMessageCreated, msg)
+	var err error
+	if m.events == nil {
+		err = m.store.Write(ctx, write)
+	} else {
+		_, err = m.events.AppendWith(ctx, []eventlog.Entry{{Type: eventlog.TypeMessageCreated, Payload: msg}}, write)
+	}
+	if err != nil && !errors.Is(err, alreadyReported) && m.log != nil {
+		m.log.Warn("审批回报未能持久保存，请核对审批记录", "approvalId", approval.ID)
+	}
+}
+
+// A retry of the same local decision can repair a missing notification. Never
+// infer completion from the decision alone: the worker may still be running.
+func (m *Module) repairApprovalReport(ctx context.Context, approval Approval) {
+	var result string
+	err := m.store.QueryRow(ctx, `SELECT result FROM approvals WHERE id=? AND session_id=? AND dispatch_state='done'
+	AND NOT EXISTS(SELECT 1 FROM messages WHERE id=?)`, approval.ID, approval.SessionID, "msg-report-"+approval.ID).Scan(&result)
+	if err == nil {
+		m.appendApprovalReport(ctx, approval, approval.Status, result)
 	}
 }
 

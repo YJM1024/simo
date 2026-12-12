@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { request } from '../api';
-import { applyPreferences, preferenceText, savePreferencesWithStatus, useAppPreferences } from '../preferences';
+import { applyPreferences, preferenceText, savePreferencesWithStatus, useAppPreferences, type ThemePreference } from '../preferences';
 type Model = {
   mode: string;
   provider: string;
@@ -134,6 +134,25 @@ type Approval = {
 const SETTINGS_SECTIONS = ['模型与权限', '外观与快捷键', '数据与能力', '安全与备份', '运维与安装'] as const;
 type SettingSection = typeof SETTINGS_SECTIONS[number];
 function apiMessage(e: unknown) { return e instanceof Error ? e.message : '操作失败，请重试'; }
+function toolExecutionFailure(result: string, english: boolean): string | null {
+  const match = result.match(/^\s*Error:\s*([\s\S]*)$/i);
+  if (!match) return null;
+  const detail = match[1].replace(/https?:\/\/[^\s"'<>]+/gi, raw => {
+    const urlPart = raw.replace(/[),.;!?]+$/, '');
+    const punctuation = raw.slice(urlPart.length);
+    try {
+      const safe = new URL(urlPart);
+      safe.username = '';
+      safe.password = '';
+      safe.search = '';
+      safe.hash = '';
+      return `${safe.origin}${safe.pathname}${punctuation}`;
+    } catch {
+      return `${english ? '[URL hidden]' : '[网址已隐藏]'}${punctuation}`;
+    }
+  });
+  return `${english ? 'Tool execution failed: ' : '工具执行失败：'}${detail || (english ? 'Please retry.' : '请重试。')}`;
+}
 function isPermission(value: unknown): value is Permission {
   if (!value || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
@@ -161,7 +180,11 @@ function humanBytes(bytes: number) {
     return `${bytes} B`; return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 /** Operator-facing settings and runtime console. All operational state is read from the local API. */
-export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } = {}): React.ReactNode {
+export function SettingsAndSystem({ onOpenTools, themeOverride, onThemeChange }: {
+  onOpenTools?: () => void;
+  themeOverride?: ThemePreference;
+  onThemeChange?: () => void;
+} = {}): React.ReactNode {
   const [section, setSection] = useState<SettingSection>('模型与权限');
   const [model, setModel] = useState<Model | null>(null);
   const [mode, setMode] = useState('mock');
@@ -627,7 +650,10 @@ export function SettingsAndSystem({ onOpenTools }: { onOpenTools?: () => void } 
         <article className="system-card">
           <span className="eyebrow">PREFERENCES</span>
           <h2>{english ? 'Appearance & language' : '外观与语言'}</h2>
-          <label className="preference-row">{english ? 'Theme' : '主题'}<select value={prefs.theme} onChange={e => updatePrefs({ theme: e.target.value as typeof prefs.theme })}>
+          <label className="preference-row">{english ? 'Theme' : '主题'}<select value={themeOverride ?? prefs.theme} onChange={e => {
+            onThemeChange?.();
+            updatePrefs({ theme: e.target.value as ThemePreference });
+          }}>
             <option value="light">{english ? 'Light' : '浅色'}</option>
             <option value="dark">{english ? 'Dark' : '深色'}</option>
             <option value="system">{english ? 'Follow system' : '跟随系统'}</option>
@@ -1089,10 +1115,13 @@ export function ToolsCapabilities(): React.ReactNode {
       const result = await request<{
         result?: string;
       }>(`/api/approvals/${encodeURIComponent(a.id)}?sessionId=${encodeURIComponent(sessionId)}`, { method: 'POST', body: JSON.stringify({ decision }) });
+      const failure = decision !== 'deny' && result.result ? toolExecutionFailure(result.result, english) : null;
       if (decision !== 'deny' && result.result)
-        setRunResult(result.result);
-      feedback.succeed(decision === 'deny' ? text('已拒绝本次操作', 'This operation was denied.') : result.result ? text('审批通过，操作已完成', 'Approval granted and operation completed.') : text('审批已提交', 'Approval submitted.'));
+        setRunResult(failure ?? result.result);
       await feedback.reload();
+      if (decision === 'deny') feedback.succeed(text('已拒绝本次操作', 'This operation was denied.'));
+      else if (failure) feedback.fail(new Error(failure));
+      else feedback.succeed(result.result ? text('审批通过，操作已完成', 'Approval granted and operation completed.') : text('审批已提交', 'Approval submitted.'));
     }
       catch (e) {
         feedback.fail(e);
@@ -1119,10 +1148,15 @@ export function ToolsCapabilities(): React.ReactNode {
           result?: unknown;
           approvalId?: string;
         }>(`/api/capabilities/${encodeURIComponent(runTarget.id)}/run`, { method: 'POST', body: JSON.stringify({ sessionId, arguments: parsed }) });
-        setRunResult(typeof r.result === 'string' ? r.result : JSON.stringify(r.result ?? { approvalId: r.approvalId ?? '' }, null, 2));
-        feedback.succeed(r.approvalId ? text('操作已提交审批', 'Operation submitted for approval.') : text('能力已执行', 'Capability executed.'));
-        setRunTarget(null);
+        const resultText = typeof r.result === 'string' ? r.result : JSON.stringify(r.result ?? { approvalId: r.approvalId ?? '' }, null, 2);
+        const failure = typeof r.result === 'string' ? toolExecutionFailure(r.result, english) : null;
+        setRunResult(failure ?? resultText);
         await feedback.reload();
+        if (failure) feedback.fail(new Error(failure));
+        else {
+          feedback.succeed(r.approvalId ? text('操作已提交审批', 'Operation submitted for approval.') : text('能力已执行', 'Capability executed.'));
+          setRunTarget(null);
+        }
       }
     catch (e) {
       feedback.fail(e);

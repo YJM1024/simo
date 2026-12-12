@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { restartIsolatedProduct } from './restart-isolated.mjs'
+import {installDeadlineSampler, responseEpochMs} from './deadline-sample.mjs'
 
 export async function run({page,context,baseURL,check,snapshot}) {
+  await page.addInitScript(installDeadlineSampler)
+  await page.evaluate(installDeadlineSampler)
   const normal='浏览器操作与页面观察'
   const controlled='页面、受控 HTTP 故障与真实服务'
   const rows=page.locator('.session-row')
@@ -35,12 +38,26 @@ export async function run({page,context,baseURL,check,snapshot}) {
       await page.route(match,routeHandler)
       try {
         const before=await rows.evaluateAll(items=>items.map(item=>[item.dataset.sessionId,item.dataset.archived]).sort())
-        const failed=page.waitForResponse(r=>match(new URL(r.url()))&&r.status()===500&&r.request().method()===verb).then(()=>Date.now())
+        const inputBefore=await box.inputValue()
+        const failed=page.waitForResponse(r=>match(new URL(r.url()))&&r.status()===500&&r.request().method()===verb)
         await action()
-        const at=await failed
+        const response=await failed
+        const responseEpoch=await responseEpochMs(page,response)
+        const deadlineSample=await page.evaluate(({epoch,expectedRows,expectedInput})=>window.simoDeadlineSample(
+          epoch-performance.timeOrigin,500,()=>({
+            toastCount:document.querySelectorAll('button.toast[role="alert"]').length,
+            toastText:[...document.querySelectorAll('button.toast[role="alert"]')].map(node=>node.innerText).join('\n'),
+            rows:[...document.querySelectorAll('.session-row')].map(node=>[node.dataset.sessionId,node.dataset.archived]).sort(),
+            input:document.querySelector('[aria-label="消息输入框"]')?.value??''
+          }),state=>state.toastCount===1&&state.toastText.includes('请求失败（500）')&&
+            JSON.stringify(state.rows)===JSON.stringify(expectedRows)&&state.input===expectedInput
+        ),{epoch:responseEpoch,expectedRows:before,expectedInput:inputBefore})
+        assert.equal(deadlineSample.state.toastCount,1)
+        assert.match(deadlineSample.state.toastText,/请求失败（500）/)
+        assert.deepEqual(deadlineSample.state.rows,before)
+        assert.equal(deadlineSample.state.input,inputBefore)
         const toast=page.locator('button.toast[role=alert]').filter({hasText:'请求失败（500）'})
         await toast.waitFor()
-        await page.waitForTimeout(Math.max(0,at+500-Date.now()))
         assert.equal(await toast.count(),1)
         assert.deepEqual(await rows.evaluateAll(items=>items.map(item=>[item.dataset.sessionId,item.dataset.archived]).sort()),before)
         await inspectFailure()
@@ -50,7 +67,7 @@ export async function run({page,context,baseURL,check,snapshot}) {
         assert.equal(calls,2)
         assert.deepEqual(payloads[0],payloads[1])
         if(path==='/api/sessions')assert.deepEqual(payloads[0],{parentId:'main',title:'新会话'})
-        expectedErrors.push({path,verb,calls,payload:payloads[0]})
+        expectedErrors.push({path,verb,calls,payload:payloads[0],responseEpoch,deadlineSample})
       } finally {await page.unroute(match,routeHandler)}
     }
     const newSession=()=>button('新建会话').first().click()
@@ -206,6 +223,42 @@ export async function run({page,context,baseURL,check,snapshot}) {
       let release
       const gate=new Promise(resolve=>{release=resolve})
       const start=await profile.newPage()
+      await start.addInitScript(installDeadlineSampler)
+      await start.addInitScript(({expected})=>{
+        const begin=()=>{
+          if(typeof window.simoDeadlineSample!=='function') { requestAnimationFrame(begin); return }
+          const read=()=>{
+            const area=document.querySelector('.sidebar-scroll')
+            const text=area?.innerText??''
+            const quota=document.querySelector('.quota-note')?.innerText??''
+            return {loading:(text.match(/会话加载中…/g)||[]).length,
+              empty:(text.match(/暂无会话/g)||[]).length,
+              error:(text.match(/会话加载失败/g)||[]).length,
+              mainRows:area?.querySelectorAll('.session-row[data-session-id="main"]').length??0,
+              quotaNotes:document.querySelectorAll('.quota-note').length,
+              quotaText:quota,zeroValues:/\b0\s*(条消息|tokens?)/i.test(quota)}
+          }
+          const accepts=state=>expected==='loading'?state.loading===1&&state.empty===0&&state.error===0&&state.mainRows===0:
+            expected==='empty'?state.empty===1&&state.loading===0&&state.error===0&&state.mainRows===0:
+            expected==='error'?state.error===1&&state.loading===0&&state.empty===0&&state.mainRows===0:
+            state.mainRows===1&&state.quotaNotes===1&&!state.zeroValues&&/统计加载失败|暂无统计数据|— 条消息/.test(state.quotaText)
+          const arm=paint=>{
+            if(window.simoP1InitialSample)return
+            window.simoP1InitialSample=window.simoDeadlineSample(paint.startTime,1000,read,accepts)
+              .then(result=>({result}),error=>({error:String(error)}))
+          }
+          const existing=performance.getEntriesByType('paint').find(entry=>entry.name==='first-contentful-paint')
+          if(existing)arm(existing)
+          else {
+            const observer=new PerformanceObserver(list=>{
+              const paint=list.getEntries().find(entry=>entry.name==='first-contentful-paint')
+              if(paint){observer.disconnect();arm(paint)}
+            })
+            observer.observe({type:'paint',buffered:true})
+          }
+        }
+        begin()
+      },{expected:kind})
       try{
         const routeInput=async route=>{
           if(kind==='loading'){await gate;return route.continue().catch(()=>{})}
@@ -225,6 +278,9 @@ export async function run({page,context,baseURL,check,snapshot}) {
           start.locator('.quota-note')
         if(kind==='stats-null')await start.locator('.session-row[data-session-id="main"]').waitFor()
         await placeholder.waitFor()
+        const deadline=await start.evaluate(()=>window.simoP1InitialSample)
+        assert.equal(deadline?.error,undefined,deadline?.error||'first-paint deadline sampler failed')
+        assert(deadline?.result,'first-paint+1s state sample is missing')
         const sample=async()=>{
           assert.equal(await placeholder.count(),1)
           const value=(await placeholder.innerText()).trim()
@@ -248,7 +304,7 @@ export async function run({page,context,baseURL,check,snapshot}) {
           await area.getByRole('button',{name:/重试/}).click()
           await start.locator('.session-row[data-session-id="main"]').waitFor()
         }
-        observations.push({kind,first,afterOneSecond:second})
+        observations.push({kind,first,afterOneSecond:second,firstPaintPlusOneSecond:deadline.result})
       }finally{release();await profile.close()}
     }
     const drafts=page.locator('.session-row.is-active:not([data-session-id="main"])')

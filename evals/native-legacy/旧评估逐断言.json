@@ -1,0 +1,936 @@
+{
+  "revision": "940cddc41561233efe7b90f231c4607f0669ce9b",
+  "caseCount": 13,
+  "scriptCount": 12,
+  "scope": "固定版本源脚本的逐项命名断言及执行前置条件。候选执行状态单独查验同版原始日志。",
+  "files": {
+    "evals/team-concurrency.ps1": {
+      "cases": [
+        "team-v0-concurrency"
+      ],
+      "assertions": [
+        {
+          "line": 59,
+          "name": "Backend starts with concurrency env",
+          "condition": "$ready $(if ($ready) { $base } else { 'no /api/health in 25s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-concurrency.ps1#L59"
+        },
+        {
+          "line": 79,
+          "name": "Team reports globalConcurrency=1",
+          "condition": "([int]$team.globalConcurrency -eq 1) (\"globalConcurrency=\" + $team.globalConcurrency)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-concurrency.ps1#L79"
+        },
+        {
+          "line": 80,
+          "name": "Team reports workflowConcurrency=1",
+          "condition": "([int]$team.workflowConcurrency -eq 1) (\"workflowConcurrency=\" + $team.workflowConcurrency)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-concurrency.ps1#L80"
+        },
+        {
+          "line": 101,
+          "name": "Running tasks never exceed 1",
+          "condition": "($maxRunning -le 1 -and $maxRunning -ge 1) (\"maxRunning=\" + $maxRunning)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-concurrency.ps1#L101"
+        },
+        {
+          "line": 102,
+          "name": "At least one task queued under limit",
+          "condition": "$sawQueued 'queued task observed'",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-concurrency.ps1#L102"
+        },
+        {
+          "line": 103,
+          "name": "Queued task has stateReason",
+          "condition": "(-not [string]::IsNullOrWhiteSpace($queuedReason)) (\"reason=\" + $queuedReason)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-concurrency.ps1#L103"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 51,
+          "text": "-RedirectStandardOutput $log -RedirectStandardError ($log + '.err') -WindowStyle Hidden -PassThru"
+        }
+      ]
+    },
+    "evals/team-executor.ps1": {
+      "cases": [
+        "team-v0-executor"
+      ],
+      "assertions": [
+        {
+          "line": 86,
+          "name": "Backend starts (default executor)",
+          "condition": "$s1.Ready $(if ($s1.Ready) { $base } else { 'no /api/health' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-executor.ps1#L86"
+        },
+        {
+          "line": 94,
+          "name": "Default executor is agent:task-npc",
+          "condition": "(($agentIds1.Count -ge 1) -and ($agentIds1 -contains 'agent:task-npc')) (\"agentIds=\" + ($agentIds1 -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-executor.ps1#L94"
+        },
+        {
+          "line": 99,
+          "name": "Backend restarts with SIMO_TASK_EXECUTOR=agent:simo",
+          "condition": "$s2.Ready $(if ($s2.Ready) { $base } else { 'no /api/health' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-executor.ps1#L99"
+        },
+        {
+          "line": 107,
+          "name": "Executor override is agent:simo",
+          "condition": "(($agentIds2.Count -ge 1) -and ($agentIds2 -contains 'agent:simo')) (\"agentIds=\" + ($agentIds2 -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-executor.ps1#L107"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 49,
+          "text": "-RedirectStandardOutput $log -RedirectStandardError ($log + '.err') -WindowStyle Hidden -PassThru"
+        }
+      ]
+    },
+    "evals/m27-m30-env.ps1": {
+      "cases": [
+        "memory-consolidate-off",
+        "recall-r2-switch",
+        "recall-vector"
+      ],
+      "assertions": [
+        {
+          "line": 62,
+          "name": "Backend starts with R2=0 / CONSOLIDATE=0",
+          "condition": "$ready $(if ($ready) { $base } else { 'no /api/health in 25s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L62"
+        },
+        {
+          "line": 83,
+          "name": "Consolidate disabled reported",
+          "condition": "($before.enabled -eq $false) (\"enabled=\" + $before.enabled)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L83"
+        },
+        {
+          "line": 84,
+          "name": "No auto job above threshold",
+          "condition": "([int]$before.total -eq 0) (\"total=\" + $before.total)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L84"
+        },
+        {
+          "line": 87,
+          "name": "Manual debug still works when disabled",
+          "condition": "($manual.ok -eq $true -and -not [string]::IsNullOrWhiteSpace([string]$manual.job.id)) (\"job=\" + $manual.job.id)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L87"
+        },
+        {
+          "line": 89,
+          "name": "Manual job recorded exactly once",
+          "condition": "([int]$after.total -eq 1) (\"total=\" + $after.total)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L89"
+        },
+        {
+          "line": 97,
+          "name": "R2=0 clamps hopLimit to 1",
+          "condition": "($hop -eq 1) (\"hopLimit=\" + $hop)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L97"
+        },
+        {
+          "line": 98,
+          "name": "R2=0 has no agentic steps",
+          "condition": "($stepCount -eq 0) (\"steps=\" + $stepCount)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L98"
+        },
+        {
+          "line": 99,
+          "name": "R2=0 reports hop_capped",
+          "condition": "($warn -contains 'hop_capped') (\"warnings=\" + ($warn -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L99"
+        },
+        {
+          "line": 113,
+          "name": "M32 vector default off: seed ok",
+          "condition": "($vecSeeded.ok -eq $true) (\"documents=\" + $vecSeeded.vectors.documents)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L113"
+        },
+        {
+          "line": 114,
+          "name": "M32 vector default off: FTS still returns items",
+          "condition": "($vecItems.Count -ge 1) (\"items=\" + $vecItems.Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L114"
+        },
+        {
+          "line": 115,
+          "name": "M32 vector default off: no vector trace path",
+          "condition": "(-not ($vecPathNames -contains 'vector')) (\"paths=\" + ($vecPathNames -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L115"
+        },
+        {
+          "line": 116,
+          "name": "M32 vector default off: no vector_used warning",
+          "condition": "(-not ($vecWarnings -contains 'vector_used')) (\"warnings=\" + ($vecWarnings -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m27-m30-env.ps1#L116"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 54,
+          "text": "-RedirectStandardOutput $log -RedirectStandardError ($log + '.err') -WindowStyle Hidden -PassThru"
+        }
+      ]
+    },
+    "evals/m32-vector-env.ps1": {
+      "cases": [
+        "recall-vector"
+      ],
+      "assertions": [
+        {
+          "line": 65,
+          "name": "Backend starts with SIMO_RECALL_VECTOR=1",
+          "condition": "$ready $(if ($ready) { $base } else { 'no /api/health in 25s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m32-vector-env.ps1#L65"
+        },
+        {
+          "line": 83,
+          "name": "Seed rebuilds local vector index",
+          "condition": "($seeded.ok -eq $true -and [int]$seeded.vectors.documents -ge 1) (\"documents=\" + $seeded.vectors.documents + \" terms=\" + $seeded.vectors.terms)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m32-vector-env.ps1#L83"
+        },
+        {
+          "line": 86,
+          "name": "Explicit rebuild keeps vector index",
+          "condition": "($rebuilt.ok -eq $true -and [int]$rebuilt.vectors.documents -ge 1) (\"documents=\" + $rebuilt.vectors.documents)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m32-vector-env.ps1#L86"
+        },
+        {
+          "line": 92,
+          "name": "Vector recall returns items",
+          "condition": "($items.Count -ge 1) (\"items=\" + $items.Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m32-vector-env.ps1#L92"
+        },
+        {
+          "line": 93,
+          "name": "Vector recall trace.paths contains vector",
+          "condition": "($pathNames -contains 'vector') (\"paths=\" + ($pathNames -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m32-vector-env.ps1#L93"
+        },
+        {
+          "line": 94,
+          "name": "Vector recall reports vector_used",
+          "condition": "($warnings -contains 'vector_used') (\"warnings=\" + ($warnings -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m32-vector-env.ps1#L94"
+        },
+        {
+          "line": 95,
+          "name": "R2 hopLimit=2 by default",
+          "condition": "([int]$recall.trace.queryPlan.hopLimit -eq 2) (\"hopLimit=\" + $recall.trace.queryPlan.hopLimit)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m32-vector-env.ps1#L95"
+        },
+        {
+          "line": 96,
+          "name": "Vector recall hits seeded memory",
+          "condition": "(@($items | Where-Object { [string]$_.itemId -eq $mem }).Count -ge 1) (\"mem=\" + $mem)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/m32-vector-env.ps1#L96"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 57,
+          "text": "-RedirectStandardOutput $log -RedirectStandardError ($log + '.err') -WindowStyle Hidden -PassThru"
+        }
+      ]
+    },
+    "evals/card-persist.ps1": {
+      "cases": [
+        "card-persist"
+      ],
+      "assertions": [
+        {
+          "line": 75,
+          "name": "Backend starts",
+          "condition": "($null -ne $proc) $base",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/card-persist.ps1#L75"
+        },
+        {
+          "line": 95,
+          "name": "Card sent before restart",
+          "condition": "($sent.ok -eq $true -and -not [string]::IsNullOrWhiteSpace($cardId)) (\"cardId=\" + $cardId)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/card-persist.ps1#L95"
+        },
+        {
+          "line": 99,
+          "name": "Message carries card before restart",
+          "condition": "($before -match [regex]::Escape($cardId) -and $before -match [regex]::Escape($fallback)) 'cardId+fallback present'",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/card-persist.ps1#L99"
+        },
+        {
+          "line": 104,
+          "name": "Backend restarts on same home",
+          "condition": "($null -ne $proc) $base",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/card-persist.ps1#L104"
+        },
+        {
+          "line": 108,
+          "name": "Card survives restart in messages",
+          "condition": "($after -match [regex]::Escape($cardId) -and $after -match [regex]::Escape($fallback)) 'cardId+fallback present'",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/card-persist.ps1#L108"
+        },
+        {
+          "line": 110,
+          "name": "Card survives restart via GET /api/cards",
+          "condition": "($card.ok -eq $true -and [string]$card.id -eq $cardId) (\"version=\" + $card.version)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/card-persist.ps1#L110"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 54,
+          "text": "-RedirectStandardOutput $log -RedirectStandardError ($log + '.err') -WindowStyle Hidden -PassThru"
+        }
+      ]
+    },
+    "evals/workflow-restart.ps1": {
+      "cases": [
+        "workflow-restart"
+      ],
+      "assertions": [
+        {
+          "line": 82,
+          "name": "Backend starts (fresh home)",
+          "condition": "$s1.Ready $(if ($s1.Ready) { $base } else { 'no /api/health in 20s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L82"
+        },
+        {
+          "line": 88,
+          "name": "POST /api/chat accepted (workflow trigger)",
+          "condition": "(@(200, 202) -contains $post.StatusCode) (\"HTTP \" + $post.StatusCode)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L88"
+        },
+        {
+          "line": 95,
+          "name": "Workflow created before restart",
+          "condition": "($wfCountBefore -ge 1) (\"workflows=\" + $wfCountBefore)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L95"
+        },
+        {
+          "line": 99,
+          "name": "Workflow has >= 2 tasks before restart",
+          "condition": "($tasksBefore -ge 2) (\"tasks=\" + $tasksBefore)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L99"
+        },
+        {
+          "line": 104,
+          "name": "Process stopped before restart",
+          "condition": "(-not $alive1) (\"pid=\" + $s1.Proc.Id)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L104"
+        },
+        {
+          "line": 107,
+          "name": "Backend restarts on same SIMO_HOME",
+          "condition": "$s2.Ready $(if ($s2.Ready) { $base } else { 'no /api/health in 20s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L107"
+        },
+        {
+          "line": 113,
+          "name": "Workflow survives restart (same id)",
+          "condition": "($idsAfter -contains $wfId) (\"id=\" + $wfId + \"; seen=\" + ($idsAfter -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L113"
+        },
+        {
+          "line": 117,
+          "name": "Workflow detail reachable after restart",
+          "condition": "($null -ne $detail.workflow) (\"status=\" + $detail.workflow.status)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L117"
+        },
+        {
+          "line": 131,
+          "name": "Workflow converges after restart (not hanging)",
+          "condition": "(@('done', 'partial', 'failed', 'cancelled', 'paused', 'interrupted') -contains $finalStatus) (\"status=\" + $finalStatus)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L131"
+        },
+        {
+          "line": 134,
+          "name": "Resumable workflow auto-resumed to done (M19-B)",
+          "condition": "$true (\"status=\" + $finalStatus)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L134"
+        },
+        {
+          "line": 145,
+          "name": "Non-resumable workflow has explicit report (no silent loss)",
+          "condition": "$explicit (\"status=\" + $finalStatus + \"; messages=\" + @($msgs0.messages).Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L145"
+        },
+        {
+          "line": 151,
+          "name": "No duplicate task rows after restart",
+          "condition": "($idsNow.Count -eq @($idsNow | Select-Object -Unique).Count) (\"tasks=\" + $idsNow.Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L151"
+        },
+        {
+          "line": 152,
+          "name": "Task states are explicit (no silent drop)",
+          "condition": "(@($statuses | Where-Object { $_ -eq '' }).Count -eq 0) (\"statuses=\" + ($statuses -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L152"
+        },
+        {
+          "line": 157,
+          "name": "Messages survive restart (creation reply present)",
+          "condition": "$hasProbe (\"messages=\" + @($msgs.messages).Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/workflow-restart.ps1#L157"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 60,
+          "text": "-RedirectStandardOutput $log -RedirectStandardError ($log + '.err') -WindowStyle Hidden -PassThru"
+        }
+      ]
+    },
+    "evals/schedule-restart.ps1": {
+      "cases": [
+        "schedule-restart"
+      ],
+      "assertions": [
+        {
+          "line": 88,
+          "name": "Backend starts (fresh home)",
+          "condition": "$s1.Ready $(if ($s1.Ready) { $base } else { 'no /api/health in 20s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/schedule-restart.ps1#L88"
+        },
+        {
+          "line": 99,
+          "name": "interval schedule created",
+          "condition": "($null -ne $schA.id) (\"id=\" + $schA.id + \"; nextRunAt=\" + $schA.nextRunAt)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/schedule-restart.ps1#L99"
+        },
+        {
+          "line": 106,
+          "name": "once schedule created (due in 3s)",
+          "condition": "($null -ne $schB.id) (\"id=\" + $schB.id + \"; nextRunAt=\" + $schB.nextRunAt)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/schedule-restart.ps1#L106"
+        },
+        {
+          "line": 111,
+          "name": "Process stopped before restart",
+          "condition": "(-not $alive1) (\"pid=\" + $s1.Proc.Id)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/schedule-restart.ps1#L111"
+        },
+        {
+          "line": 114,
+          "name": "Backend restarts on same SIMO_HOME",
+          "condition": "$s2.Ready $(if ($s2.Ready) { $base } else { 'no /api/health in 20s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/schedule-restart.ps1#L114"
+        },
+        {
+          "line": 120,
+          "name": "interval schedule survives restart",
+          "condition": "($ids -contains $schA.id) (\"seen=\" + ($ids -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/schedule-restart.ps1#L120"
+        },
+        {
+          "line": 123,
+          "name": "interval still enabled after restart",
+          "condition": "([bool]$afterA.enabled) (\"enabled=\" + $afterA.enabled)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/schedule-restart.ps1#L123"
+        },
+        {
+          "line": 124,
+          "name": "interval nextRunAt recomputed (> 0)",
+          "condition": "([int64]$afterA.nextRunAt -gt 0) (\"nextRunAt=\" + $afterA.nextRunAt)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/schedule-restart.ps1#L124"
+        },
+        {
+          "line": 130,
+          "name": "missed once caught up (runCount >= 1)",
+          "condition": "([int]$afterB.runCount -ge 1) (\"runCount=\" + $afterB.runCount)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/schedule-restart.ps1#L130"
+        },
+        {
+          "line": 131,
+          "name": "missed once finished (done/failed)",
+          "condition": "(@('done', 'failed', 'running') -contains $statusB) (\"lastStatus=\" + $statusB)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/schedule-restart.ps1#L131"
+        },
+        {
+          "line": 138,
+          "name": "delivered prompt visible in target session",
+          "condition": "$delivered (\"messages=\" + @($msgs.messages).Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/schedule-restart.ps1#L138"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 57,
+          "text": "-RedirectStandardOutput $l -RedirectStandardError ($l + '.err') -WindowStyle Hidden -PassThru"
+        }
+      ]
+    },
+    "evals/category-backfill.ps1": {
+      "cases": [
+        "category-backfill"
+      ],
+      "assertions": [
+        {
+          "line": 95,
+          "name": "Pre-M14 build starts (old schema)",
+          "condition": "$old.Ready $(if ($old.Ready) { $base } else { 'no /api/health in 20s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/category-backfill.ps1#L95"
+        },
+        {
+          "line": 106,
+          "name": "Old build has agent messages before upgrade",
+          "condition": "($oldAgents.Count -ge 1) (\"agent messages=\" + $oldAgents.Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/category-backfill.ps1#L106"
+        },
+        {
+          "line": 120,
+          "name": "SIMO_HOME db file exists before upgrade",
+          "condition": "(Test-Path $dbPath) $dbPath",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/category-backfill.ps1#L120"
+        },
+        {
+          "line": 125,
+          "name": "Current (M14) build starts on old home (migration v10)",
+          "condition": "$new.Ready $(if ($new.Ready) { $base } else { 'no /api/health in 20s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/category-backfill.ps1#L125"
+        },
+        {
+          "line": 131,
+          "name": "Messages readable after upgrade",
+          "condition": "($all.Count -ge 2) (\"messages=\" + $all.Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/category-backfill.ps1#L131"
+        },
+        {
+          "line": 135,
+          "name": "Historical agent messages backfilled to consultation",
+          "condition": "($agents.Count -ge 1 -and $consultation.Count -eq $agents.Count) `",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/category-backfill.ps1#L135"
+        },
+        {
+          "line": 140,
+          "name": "Historical user messages stay uncategorized",
+          "condition": "($users.Count -ge 1 -and $emptyCats.Count -eq $users.Count) `",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/category-backfill.ps1#L140"
+        },
+        {
+          "line": 144,
+          "name": "Messages expose sessionPath after upgrade",
+          "condition": "$hasPath 'sessionPath present'",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/category-backfill.ps1#L144"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 15,
+          "text": "#       -OldExe toolchain\\tmp\\simo-m13.exe -NewExe toolchain\\tmp\\release\\simo.exe -Port 18905"
+        },
+        {
+          "line": 20,
+          "text": "[string]$OldExe = '',"
+        },
+        {
+          "line": 37,
+          "text": "if (-not $OldExe) {"
+        },
+        {
+          "line": 39,
+          "text": "$OldExe = if (Test-Path $preM14) { $preM14 } else { Join-Path $repo 'toolchain\\tmp\\simo-m13.exe' }"
+        },
+        {
+          "line": 42,
+          "text": "if (-not (Test-Path $OldExe)) { Write-Host \"FAIL: old (pre-M14) exe not found: $OldExe\"; exit 2 }"
+        },
+        {
+          "line": 51,
+          "text": "Write-Host \"old exe: $OldExe\""
+        }
+      ]
+    },
+    "evals/reply-persist.ps1": {
+      "cases": [
+        "reply-persist"
+      ],
+      "assertions": [
+        {
+          "line": 86,
+          "name": "Backend starts (fresh home)",
+          "condition": "$s1.Ready $(if ($s1.Ready) { $base } else { 'no /api/health in 20s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L86"
+        },
+        {
+          "line": 92,
+          "name": "Session created",
+          "condition": "(-not [string]::IsNullOrWhiteSpace($sid)) (\"sid=\" + $sid)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L92"
+        },
+        {
+          "line": 100,
+          "name": "First turn produced an agent reply",
+          "condition": "($null -ne $agent) (\"agentId=\" + $(if ($agent) { $agent.id } else { '<none>' }))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L100"
+        },
+        {
+          "line": 104,
+          "name": "Referenced agent reply has non-empty text",
+          "condition": "($agentTextLen -gt 0) (\"len=\" + $agentTextLen)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L104"
+        },
+        {
+          "line": 110,
+          "name": "Reply POST returns a message id",
+          "condition": "(-not [string]::IsNullOrWhiteSpace($bMsgId)) (\"messageId=\" + $bMsgId)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L110"
+        },
+        {
+          "line": 115,
+          "name": "Reply message carries replyTo before restart",
+          "condition": "($null -ne $snap) `",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L115"
+        },
+        {
+          "line": 118,
+          "name": "replyTo points at the referenced agent message",
+          "condition": "($beforeId -eq $agentId) `",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L118"
+        },
+        {
+          "line": 125,
+          "name": "Backend restarts on same SIMO_HOME",
+          "condition": "$s2.Ready $(if ($s2.Ready) { $base } else { 'no /api/health in 20s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L125"
+        },
+        {
+          "line": 130,
+          "name": "Reply message still present after restart",
+          "condition": "($null -ne $replyUser3) (\"id=\" + $bMsgId)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L130"
+        },
+        {
+          "line": 133,
+          "name": "replyTo snapshot survives restart",
+          "condition": "($null -ne $snap3) $(if ($snap3) { 'replyTo present' } else { 'no snapshot' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L133"
+        },
+        {
+          "line": 135,
+          "name": "replyTo.id unchanged",
+          "condition": "([string]$snap3.id -eq $beforeId) (\"id=\" + $snap3.id)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L135"
+        },
+        {
+          "line": 136,
+          "name": "replyTo.role correct",
+          "condition": "([string]$snap3.role -eq 'agent') (\"role=\" + $snap3.role)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L136"
+        },
+        {
+          "line": 137,
+          "name": "replyTo.text non-empty",
+          "condition": "(-not [string]::IsNullOrWhiteSpace([string]$snap3.text)) (\"len=\" + ([string]$snap3.text).Length)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L137"
+        },
+        {
+          "line": 138,
+          "name": "replyTo.sessionId correct",
+          "condition": "([string]$snap3.sessionId -eq $sid) (\"sessionId=\" + $snap3.sessionId)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L138"
+        },
+        {
+          "line": 139,
+          "name": "replyTo.sessionTitle non-empty",
+          "condition": "(-not [string]::IsNullOrWhiteSpace([string]$snap3.sessionTitle)) (\"title=\" + $snap3.sessionTitle)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L139"
+        },
+        {
+          "line": 141,
+          "name": "replyTo.id unchanged",
+          "condition": "$false 'no snapshot'",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L141"
+        },
+        {
+          "line": 142,
+          "name": "replyTo.role correct",
+          "condition": "$false 'no snapshot'",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L142"
+        },
+        {
+          "line": 143,
+          "name": "replyTo.text non-empty",
+          "condition": "$false 'no snapshot'",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L143"
+        },
+        {
+          "line": 144,
+          "name": "replyTo.sessionId correct",
+          "condition": "$false 'no snapshot'",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L144"
+        },
+        {
+          "line": 145,
+          "name": "replyTo.sessionTitle non-empty",
+          "condition": "$false 'no snapshot'",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/reply-persist.ps1#L145"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 52,
+          "text": "-RedirectStandardOutput $l -RedirectStandardError ($l + '.err') -WindowStyle Hidden -PassThru"
+        }
+      ]
+    },
+    "evals/runtime-recovery.ps1": {
+      "cases": [
+        "runtime-recovery"
+      ],
+      "assertions": [
+        {
+          "line": 91,
+          "name": "Backend starts (fresh home)",
+          "condition": "$s1.Ready $(if ($s1.Ready) { $base } else { 'no /api/health in 25s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L91"
+        },
+        {
+          "line": 98,
+          "name": "Session created",
+          "condition": "(-not [string]::IsNullOrWhiteSpace($sid)) (\"sid=\" + $sid)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L98"
+        },
+        {
+          "line": 111,
+          "name": "Workflow created before crash",
+          "condition": "(-not [string]::IsNullOrWhiteSpace($workflowId)) (\"workflowId=\" + $workflowId)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L111"
+        },
+        {
+          "line": 123,
+          "name": "Process killed mid-workflow",
+          "condition": "($null -eq (Get-Process -Id $s1.Proc.Id -ErrorAction SilentlyContinue)) (\"pid=\" + $s1.Proc.Id)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L123"
+        },
+        {
+          "line": 127,
+          "name": "Backend restarts on same SIMO_HOME",
+          "condition": "$s2.Ready $(if ($s2.Ready) { $base } else { 'no /api/health in 25s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L127"
+        },
+        {
+          "line": 132,
+          "name": "Workflow survives restart (same id)",
+          "condition": "($ids2 -contains $workflowId) (\"seen=\" + ($ids2 -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L132"
+        },
+        {
+          "line": 148,
+          "name": "Workflow converges (not hanging)",
+          "condition": "$converged (\"status=\" + $finalStatus)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L148"
+        },
+        {
+          "line": 150,
+          "name": "Strict: resumable workflow auto-resumed to done",
+          "condition": "($finalStatus -eq 'done') (\"status=\" + $finalStatus)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L150"
+        },
+        {
+          "line": 155,
+          "name": "No duplicate task rows",
+          "condition": "($afterIds.Count -eq @($afterIds | Select-Object -Unique).Count) (\"tasks=\" + $afterIds.Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L155"
+        },
+        {
+          "line": 167,
+          "name": "Previously-done tasks not re-run/reset",
+          "condition": "($regressed.Count -eq 0) (\"regressed=\" + ($regressed -join ';'))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L167"
+        },
+        {
+          "line": 172,
+          "name": "Session receives recovery/interruption report",
+          "condition": "$reported (\"messages=\" + @($msgs.messages).Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L172"
+        },
+        {
+          "line": 180,
+          "name": "Debug runtime exposes recovery audit",
+          "condition": "($recoveries.Count -ge 1) (\"recoveries=\" + $recoveries.Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-recovery.ps1#L180"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 67,
+          "text": "-RedirectStandardOutput $l -RedirectStandardError ($l + '.err') -WindowStyle Hidden -PassThru"
+        }
+      ]
+    },
+    "evals/runtime-long-approval.ps1": {
+      "cases": [
+        "runtime-long-approval"
+      ],
+      "assertions": [
+        {
+          "line": 99,
+          "name": "Backend starts (fresh home)",
+          "condition": "$s1.Ready $(if ($s1.Ready) { $base } else { 'no /api/health in 25s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L99"
+        },
+        {
+          "line": 107,
+          "name": "Write approval becomes pending",
+          "condition": "($null -ne $pending1) (\"id=\" + $(if ($pending1) { $pending1.id } else { '<none>' }))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L107"
+        },
+        {
+          "line": 114,
+          "name": "Process killed while approval pending",
+          "condition": "($null -eq (Get-Process -Id $s1.Proc.Id -ErrorAction SilentlyContinue)) (\"pid=\" + $s1.Proc.Id)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L114"
+        },
+        {
+          "line": 117,
+          "name": "Backend restarts on same SIMO_HOME",
+          "condition": "$s2.Ready $(if ($s2.Ready) { $base } else { 'no /api/health in 25s' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L117"
+        },
+        {
+          "line": 122,
+          "name": "Approval survives restart",
+          "condition": "($kept.Count -eq 1) (\"found=\" + $kept.Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L122"
+        },
+        {
+          "line": 124,
+          "name": "Approval still pending after restart",
+          "condition": "($keptStatus -eq 'pending') (\"status=\" + $keptStatus)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L124"
+        },
+        {
+          "line": 127,
+          "name": "Approve after restart succeeds",
+          "condition": "([string]$allow.status -eq 'approved') (\"status=\" + [string]$allow.status)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L127"
+        },
+        {
+          "line": 133,
+          "name": "Approved approval executed (status approved, result present)",
+          "condition": "`",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L133"
+        },
+        {
+          "line": 150,
+          "name": "Second approval becomes pending",
+          "condition": "($null -ne $pending2) (\"id=\" + $(if ($pending2) { $pending2.id } else { '<none>' }))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L150"
+        },
+        {
+          "line": 158,
+          "name": "Expired approval is not auto-approved",
+          "condition": "($st2 -eq 'expired') (\"status=\" + $st2 + \"; decidedBy=\" + $by2)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L158"
+        },
+        {
+          "line": 159,
+          "name": "Timeout decided by system/timeout",
+          "condition": "($by2 -eq 'timeout' -or $by2 -eq 'system') (\"decidedBy=\" + $by2)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L159"
+        },
+        {
+          "line": 160,
+          "name": "Expired approval did not execute",
+          "condition": "([string]::IsNullOrWhiteSpace([string]$exp.result)) (\"resultLen=\" + ([string]$exp.result).Length)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/runtime-long-approval.ps1#L160"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 63,
+          "text": "-RedirectStandardOutput $l -RedirectStandardError ($l + '.err') -WindowStyle Hidden -PassThru"
+        }
+      ]
+    },
+    "evals/team-v1-persist.ps1": {
+      "cases": [
+        "team-v1-persist"
+      ],
+      "assertions": [
+        {
+          "line": 76,
+          "name": "Backend starts (first run)",
+          "condition": "$s1.Ready $(if ($s1.Ready) { $base } else { 'no /api/health' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L76"
+        },
+        {
+          "line": 87,
+          "name": "Template created",
+          "condition": "($tpl.ok -eq $true -and $tpl.data.id -ne '') (\"templateId=\" + $tpl.data.id)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L87"
+        },
+        {
+          "line": 92,
+          "name": "Team created with 2 members",
+          "condition": "($teamId -ne '' -and $members.Count -eq 2) (\"teamId=$teamId; members=\" + $members.Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L92"
+        },
+        {
+          "line": 101,
+          "name": "Internal team message sent",
+          "condition": "($sent.ok -eq $true) (\"messageId=\" + $sent.data.id)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L101"
+        },
+        {
+          "line": 105,
+          "name": "Internal message visible before restart",
+          "condition": "($countBefore -ge 1) (\"messages=\" + $countBefore)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L105"
+        },
+        {
+          "line": 110,
+          "name": "Backend restarts on same SIMO_HOME",
+          "condition": "$s2.Ready $(if ($s2.Ready) { $base } else { 'no /api/health' })",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L110"
+        },
+        {
+          "line": 114,
+          "name": "Team survives restart (same id)",
+          "condition": "($teamAfter.ok -eq $true -and [string]$teamAfter.team.id -eq $teamId) (\"teamId=\" + $teamAfter.team.id)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L114"
+        },
+        {
+          "line": 116,
+          "name": "Members survive restart (2)",
+          "condition": "($membersAfter.Count -eq 2) (\"members=\" + $membersAfter.Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L116"
+        },
+        {
+          "line": 118,
+          "name": "Member sessions still addressable",
+          "condition": "(($sessionsAfter -contains $fromSession) -and ($sessionsAfter -contains $toSession)) (\"sessions=\" + ($sessionsAfter -join ','))",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L118"
+        },
+        {
+          "line": 122,
+          "name": "Internal message survives restart (no loss)",
+          "condition": "($countAfter -ge $countBefore) (\"before=$countBefore; after=$countAfter\")",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L122"
+        },
+        {
+          "line": 124,
+          "name": "Internal message content intact",
+          "condition": "$hasContent $content",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L124"
+        },
+        {
+          "line": 128,
+          "name": "Member sessions listed after restart",
+          "condition": "(($allSessions -contains $fromSession) -and ($allSessions -contains $toSession)) (\"sessions=\" + $allSessions.Count)",
+          "link": "https://github.com/YJM1024/simo/blob/940cddc41561233efe7b90f231c4607f0669ce9b/evals/team-v1-persist.ps1#L128"
+        }
+      ],
+      "prerequisites": [
+        {
+          "line": 51,
+          "text": "-RedirectStandardOutput $log -RedirectStandardError ($log + '.err') -WindowStyle Hidden -PassThru"
+        }
+      ]
+    }
+  }
+}

@@ -113,6 +113,9 @@ export function projection(sessionId: string): SessionSpecProjection {
 
 export function appHandlers(snap: AppSnapshot): Array<ReturnType<typeof http.get>> {
   return [
+    http.get('/api/ui/state', ({ request }) => HttpResponse.json({
+      sessionId: new URL(request.url).searchParams.get('sessionId'), revision: 0,
+    })),
     http.get('/api/sessions/tree', () => {
       snap.listCalls += 1
       if (snap.treeFail) return HttpResponse.json({ code: 'INTERNAL' }, { status: 500 })
