@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startFixture } from './model-fixture.mjs'
+import { moduleForSuite, reviewSuite } from './report-completion.mjs'
 import { allSuites, knownSuite } from './suites.mjs'
 
 const [buildFile, output, start, list]=process.argv.slice(2)
@@ -76,7 +77,15 @@ const replay={manifest:path.resolve(buildFile),entry:'frontend/e2e/five/isolated
   initialPort:firstPort,expectScopedOwner:process.env.SIMO_EXPECT_SCOPED_OWNER || '0',
   scriptSHA256:sha(fileURLToPath(import.meta.url)),fixtureSHA256:sha(fileURLToPath(new URL('./model-fixture.mjs',import.meta.url)))}
 
-for (const [index,suite] of suites.entries()) {
+const collection={format:2,state:'running',startedAt:new Date().toISOString(),build,replay,suites:summaries}
+const saveCollection=()=>{
+  const target=path.join(out,'summary.json')
+  fs.writeFileSync(target+'.tmp',JSON.stringify(collection,null,2)+'\n')
+  fs.renameSync(target+'.tmp',target)
+}
+assert.equal(new Set(suites).size,suites.length,'Duplicate suite in the run plan')
+saveCollection()
+async function runIsolated(index,suite) {
   const domain=/^p(?:10|[1-9])(?=-|$)/.exec(suite)?.[0]
   assert(domain && (knownSuite(domain,suite) || ['p5-r1','p5-r2','p5-ranking','p5-upgrade-restart','p1-persistence-restart','p1-wire-restart','p2-recovery-restart'].includes(suite)), 'Unknown suite: '+suite)
   const port=firstPort+index
@@ -168,7 +177,8 @@ for (const [index,suite] of suites.entries()) {
       env.SIMO_P5_COMPARE_RECALL_BASE_URL='http://'+peer
       summary.comparison={r1:'http://'+address,r2:'http://'+peer,r2Home:otherHome,assets:served,buildId:build.buildId}
     }
-    const moduleName=restart?initialSuite:suite==='p5-ranking'?'p5-more':suite.startsWith('p5-r')?'p5':suite
+    const moduleName=moduleForSuite(suite)
+    env.SIMO_ISOLATED_BROWSER_SUITE=suite
     const canRestart = suite==='p1-resilience' || suite==='p1-sync'
     const child=spawn(process.execPath,[runner,'--domains',domain,'--suite',moduleName,
       '--base',provider?.browserURL??productURL,'--out',dir,'--build',path.resolve(buildFile)],{env,stdio:canRestart?['inherit','inherit','inherit','ipc']:'inherit'})
@@ -193,13 +203,14 @@ for (const [index,suite] of suites.entries()) {
         } finally { restarting=false }
       })
     }
-    const [code]=await once(child,'exit')
-    summary.exit=code
+    const [code,signal]=await once(child,'exit')
+    summary.browserExit=code
+    summary.browserSignal=signal
     const report=JSON.parse(fs.readFileSync(path.join(dir,'report.json'),'utf8'))
-    assert(report.finishedAt,'Browser checks did not finish')
-    summary.checks=report.checks.length
-    summary.failed=report.checks.filter(item=>item.result==='failed').length
-    summary.issues=report.issues.length
+    const review=reviewSuite(suite,report,{code,signal},domain)
+    Object.assign(summary,review,{issues:report.issues?.length ?? null})
+    summary.exit=review.status==='passed'?0:1
+    if(review.status==='incomplete') throw new Error(review.problems.join('; '))
       if(suite==='p8'&&!restart){
         const scenario=report.checks.find(item=>item.id==='AC-SYS-004-01'&&item.result==='passed')
         assert(scenario?.observed?.stagedForRestart,'P8 browser flow did not stage a real restore for restart')
@@ -256,6 +267,7 @@ for (const [index,suite] of suites.entries()) {
       }
   } catch(err) {
     summary.error=String(err?.message || err)
+    summary.status='incomplete'
     summary.exit=1
   } finally {
     const interrupted=path.join(dir,'restart-fixture.json')
@@ -273,7 +285,22 @@ for (const [index,suite] of suites.entries()) {
     if (provider) await provider.close()
     summary.finishedAt=new Date().toISOString()
     summaries.push(summary)
-    fs.writeFileSync(path.join(out,'summary.json'),JSON.stringify({build,replay,suites:summaries},null,2)+'\n')
+    saveCollection()
   }
 }
-if (summaries.some(item=>item.exit!==0)) process.exitCode=1
+for (const [index,suite] of suites.entries()) {
+  try { await runIsolated(index,suite) }
+  catch(error) {
+    let report
+    try { report=JSON.parse(fs.readFileSync(path.join(out,suite,'report.json'),'utf8')) } catch {}
+    const result=reviewSuite(suite,report,undefined)
+    const summary=summaries.find(item=>item.suite===suite) || {suite}
+    Object.assign(summary,result,{exit:1,status:'incomplete',error:String(error?.message || error),finishedAt:new Date().toISOString()})
+    if(!summaries.includes(summary)) summaries.push(summary)
+    saveCollection()
+  }
+}
+collection.finishedAt=new Date().toISOString()
+collection.state=summaries.length===suites.length && summaries.every(item=>item.status==='passed')?'passed':'failed'
+saveCollection()
+if(collection.state!=='passed') process.exitCode=1

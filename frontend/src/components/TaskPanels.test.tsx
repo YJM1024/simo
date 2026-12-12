@@ -258,6 +258,41 @@ it('详情显示实际预算、启动上下文和来源，保留用户展开的�
   expect(props.onClose).toHaveBeenCalledOnce()
 })
 
+it('详情预算未知时不伪报0，旧任务响应不串入当前任务，真实零值仍显示', () => {
+  const other: TaskDetailPayload = {
+    task: { ...task, id: 'previous-task' }, steps: [], traces: [], tracesHasMore: false,
+    deliverables: [], budget: { usedTokens: 13, maxTokens: 10, usedSteps: 0, maxSteps: 8 },
+  }
+  const props = { open: true, detail: null, fallbackTask: task, loading: true, onClose: vi.fn() }
+  const view = render(<TaskDetailLayer {...props} />)
+  let dialog = within(screen.getByRole('dialog'))
+  expect(dialog.getByText('预算信息加载中…')).toBeVisible()
+  expect(dialog.queryByText(/已用 0\/0 tokens/)).toBeNull()
+
+  view.rerender(<TaskDetailLayer {...props} detail={other} />)
+  dialog = within(screen.getByRole('dialog'))
+  expect(dialog.getByText('预算信息加载中…')).toBeVisible()
+  expect(dialog.queryByText('已用 13/10 tokens · 0/8 步')).toBeNull()
+
+  const otherSession: TaskDetailPayload = {
+    ...other, task: { ...task, sessionId: 'other-session' },
+  }
+  view.rerender(<TaskDetailLayer {...props} detail={otherSession} />)
+  dialog = within(screen.getByRole('dialog'))
+  expect(dialog.getByText('预算信息加载中…')).toBeVisible()
+  expect(dialog.queryByText('已用 13/10 tokens · 0/8 步')).toBeNull()
+
+  view.rerender(<TaskDetailLayer {...props} loading={false} error="预算读取失败" />)
+  expect(within(screen.getByRole('dialog')).getByText('预算信息暂不可用')).toBeVisible()
+
+  const zeroBudget: TaskDetailPayload = {
+    task, steps: [], traces: [], tracesHasMore: false, deliverables: [],
+    budget: { usedTokens: 0, maxTokens: 0, usedSteps: 0, maxSteps: 0 },
+  }
+  view.rerender(<TaskDetailLayer {...props} loading={false} detail={zeroBudget} />)
+  expect(within(screen.getByRole('dialog')).getByText('已用 0/0 tokens · 0/0 步')).toBeVisible()
+})
+
 it('21 个图节点依赖层按四个一行换行，失败边标虚线，点击跳到具体任务，空图与失败可恢复', () => {
   const nodes = Array.from({ length: 21 }, (_, i) => ({ ...task, id: 'n' + i, title: '节点' + i }))
   nodes[0] = { ...nodes[0], status: 'failed', displayStatus: 'failed' }

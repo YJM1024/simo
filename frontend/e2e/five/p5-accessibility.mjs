@@ -71,13 +71,18 @@ export async function run({ page, check, snapshot }) {
             await assertFocusVisible(locator)
             return
           }
+          const beforeTab = await page.evaluate(() => {
+            const active = document.activeElement
+            return { tag: active?.tagName, label: active?.getAttribute('aria-label'), text: active?.textContent?.trim().slice(0, 40) }
+          })
           await page.keyboard.press(direction === 'backward' ? 'Shift+Tab' : 'Tab')
           const focusState = await page.evaluate(() => {
             const active = document.activeElement
             return { tag: active?.tagName, label: active?.getAttribute('aria-label'), text: active?.textContent?.trim().slice(0, 40),
               inDialog: !!active && !!document.querySelector('dialog.memory-panel')?.contains(active) }
           })
-          assert.equal(focusState.inDialog, true, `键盘焦点必须留在记忆对话框内：${JSON.stringify(focusState)}`)
+          assert.equal(focusState.inDialog, true,
+            `按${direction === 'backward' ? 'Shift+Tab' : 'Tab'}后焦点必须留在记忆对话框内；按键前=${JSON.stringify(beforeTab)}，按键后=${JSON.stringify(focusState)}`)
         }
         throw new Error('Tab 键未能聚焦目标记忆控件')
       }
@@ -98,6 +103,13 @@ export async function run({ page, check, snapshot }) {
       assert.equal(result.status(), 200)
       const item = dialog.getByRole('list', { name: '记忆条目' }).getByRole('listitem').filter({ hasText: marker })
       await item.waitFor()
+      const searchFocus = await page.evaluate(() => {
+        const active = document.activeElement
+        const panel = document.querySelector('dialog.memory-panel')
+        return { tag: active?.tagName, label: active?.getAttribute('aria-label'), inDialog: !!active && !!panel?.contains(active) }
+      })
+      assert.equal(searchFocus.inDialog, true,
+        `提交搜索并读取异步结果后，键盘焦点必须留在记忆对话框：${JSON.stringify(searchFocus)}`)
       await snapshot('375px键盘搜索与真实记忆结果')
 
       const geometry = async primarySelector => page.evaluate(selector => {

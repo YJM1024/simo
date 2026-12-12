@@ -537,7 +537,10 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
   /** PRD-TASK-005：任务来自子会话时，详情标明来源；空串表示会话本身就是任务的归属会话。 */
   sourceSessionTitle?: string
 }): React.ReactNode {
-  const detail = loadedDetail ?? (fallbackTask ? fallbackDetail(fallbackTask) : null)
+  const matchingLoadedDetail = !fallbackTask ||
+    (loadedDetail?.task.id === fallbackTask.id && loadedDetail.task.sessionId === fallbackTask.sessionId)
+    ? loadedDetail : null
+  const detail = matchingLoadedDetail ?? (fallbackTask ? fallbackDetail(fallbackTask) : null)
   const [expanded, setExpanded] = useState<string | null>(null)
   const [traceLimit, setTraceLimit] = useState(TRACE_PAGE_SIZE)
   const [earlierPage, setEarlierPage] = useState<Pick<TaskDetailPayload, 'traces' | 'tracesHasMore'> | null>(null)
@@ -681,7 +684,10 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
   const taskMode = task?.mode === 'explore' ? 'explore' : 'plan'
   const steps = detail?.steps ?? []
   const doneSteps = steps.filter((step) => step.status === 'done').length
-  const budget = detail?.budget
+  const budget = matchingLoadedDetail?.budget
+  const hasCompleteBudget = budget != null &&
+    Number.isFinite(budget.usedTokens) && Number.isFinite(budget.maxTokens) &&
+    Number.isFinite(budget.usedSteps) && Number.isFinite(budget.maxSteps)
   // 预算触顶时暂停的是某一条具体步骤：恢复要从这一步继续，界面上要指出是第几步。
   const pausedStep = task?.waitingReason === 'resource'
     ? steps.find((step) => step.status === 'running') ?? steps.find((step) => step.status === 'pending') ?? null
@@ -804,7 +810,15 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
             <div><dt>输入</dt><dd>{context?.inputs?.length ? context.inputs.join(' · ') : '无'}</dd></div>
             <div><dt>历史消息</dt><dd>{context?.historyCount ?? 0} 条</dd></div>
           </dl>
-          <p className="task-budget">已用 {budget?.usedTokens ?? 0}/{budget?.maxTokens ?? 0} tokens · {budget?.usedSteps ?? 0}/{budget?.maxSteps ?? 0} 步</p>
+          {hasCompleteBudget ? (
+            <p className="task-budget">已用 {budget.usedTokens}/{budget.maxTokens} tokens · {budget.usedSteps}/{budget.maxSteps} 步</p>
+          ) : loading ? (
+            <p className="task-budget" role="status">预算信息加载中…</p>
+          ) : error ? (
+            <p className="task-budget" role="status">预算信息暂不可用</p>
+          ) : (
+            <p className="task-budget" role="status">预算信息未记录</p>
+          )}
           <div className="task-detail-section"><span className="task-detail-label">产出文件</span></div>
           {deliverables.length === 0 ? <p className="task-detail-empty-files">这一任务还没有产出文件</p> : (
             <ul className="task-files">

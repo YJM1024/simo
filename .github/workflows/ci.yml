@@ -140,10 +140,15 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File deploy\ci.ps1 -GoPackageJobs 2 -GoTestTimeout 20m -GoLayerCoverage
 
       - name: Replay previously intermittent native integration tests
-        if: ${{ !cancelled() && github.ref == 'refs/heads/codex/simo-complete-five' && steps.windows-go.outcome == 'success' }}
+        id: windows-native-replay
+        if: ${{ !cancelled() && github.ref == 'refs/heads/codex/simo-complete-five' && (steps.windows-go.outcome == 'success' || steps.windows-go.outcome == 'failure') && hashFiles('backend/internal/webui/dist/assets/app.js') != '' }}
         timeout-minutes: 6
         shell: pwsh
         run: |
+          $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
+          $env:SIMO_PYTHON = (Get-Command python -ErrorAction Stop).Source
+          $env:SIMO_CHROME = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (-not (Test-Path $env:SIMO_CHROME)) { throw 'System Chrome is required for native Go media tests' }
           $report = Join-Path $env:GITHUB_WORKSPACE '.tmp/windows-native-stability'
           New-Item -ItemType Directory -Path $report -Force | Out-Null
           $names = @(
@@ -161,7 +166,7 @@ jobs:
           }
 
       - name: Upload native integration replay evidence
-        if: ${{ !cancelled() && github.ref == 'refs/heads/codex/simo-complete-five' && steps.windows-go.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.windows-native-replay.outcome == 'success' || steps.windows-native-replay.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: windows-native-stability

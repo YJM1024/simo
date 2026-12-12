@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { MemoryRead, memoryPath } from './MemoryRead'
 import { RecallView, ConsolidationView, IndexView } from './MemoryOperations'
 
@@ -30,12 +30,30 @@ const nav = ['条目', '实体与关系', '争议', '召回', '向量与巩固',
 export function MemoryEntry({ sessionId }: { sessionId: string }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [open, setOpen] = useState(false)
+  const keepTabFocusInDialog = (event: KeyboardEvent<HTMLDialogElement>) => {
+    if (event.key !== 'Tab') return
+    const panel = event.currentTarget
+    const focusable = Array.from(panel.querySelectorAll<HTMLElement>(
+      'a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])',
+    )).filter(element => !element.hidden && element.getAttribute('aria-hidden') !== 'true')
+    if (!focusable.length) return
+    const first = focusable[0]
+    const last = focusable[focusable.length - 1]
+    const active = document.activeElement
+    if (event.shiftKey && (active === first || active === panel)) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && (active === last || active === panel)) {
+      event.preventDefault()
+      first.focus()
+    }
+  }
   useEffect(() => {
     if (open && dialog.current && !dialog.current.open) dialog.current.showModal()
   }, [open])
   return <>
     <button className="btn sm" type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}>记忆</button>
-    {open && <dialog ref={dialog} className="memory-panel" aria-label="记忆" onClose={() => setOpen(false)}>
+    {open && <dialog ref={dialog} className="memory-panel" aria-label="记忆" onClose={() => setOpen(false)} onKeyDown={keepTabFocusInDialog}>
       <header><h2>记忆</h2><button className="btn sm" type="button" onClick={() => dialog.current?.close()}>关闭记忆</button></header>
       <MemoryViews key={sessionId} sessionId={sessionId} />
     </dialog>}

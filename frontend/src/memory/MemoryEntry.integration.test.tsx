@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryEntry } from './MemoryEntry'
 import { dialogInJsdom, fixtureItem, memoryFixture } from '../../testing/memory-fixture'
 
@@ -70,6 +71,30 @@ describe('记忆面板与 HTTP 接口', () => {
     expect(new URL(api.calls.at(-1)!.path, 'http://local').searchParams.get('sessionId')).toBe('会话/一')
     click('关闭记忆')
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('键盘提交搜索后保持输入焦点，异步结果更新不丢失键盘位置', async () => {
+    const user = userEvent.setup()
+    const search = await screen.findByRole('textbox', { name: '记忆关键词' })
+    await user.type(search, '海棠{Enter}')
+    expect(await screen.findByText(fixtureItem.content)).toBeVisible()
+    expect(document.activeElement).toBe(search)
+    expect(api.calls.at(-1)).toMatchObject({ path: '/api/memory/items?q=%E6%B5%B7%E6%A3%A0', method: 'GET' })
+  })
+
+  it('记忆对话框首末 Tab 与 Shift+Tab 均循环留在面板内', async () => {
+    const dialog = screen.getByRole('dialog', { name: '记忆' })
+    const close = screen.getByRole('button', { name: '关闭记忆' })
+    const search = await screen.findByRole('textbox', { name: '记忆关键词' })
+    const submit = screen.getByRole('button', { name: '搜索' })
+    submit.focus()
+    fireEvent.keyDown(dialog, { key: 'Tab' })
+    expect(document.activeElement).toBe(close)
+    close.focus()
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(submit)
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    expect(search).toBeInTheDocument()
   })
 
   it('维护操作拒绝、重试和成功刷新各自的数据', async () => {

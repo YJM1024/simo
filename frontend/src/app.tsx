@@ -1923,7 +1923,8 @@ export default function App(): React.ReactNode {
     }
   }
   const quotaPct = statsTotals?.tokens ? Math.min(100, Math.max(1, Math.round(statsTotals.tokens / 100000 * 100))) : 0
-  const selectedTask = taskDetail?.task ?? tasks.find(task => task.id === detailTaskId && task.sessionId === activeId) ?? null
+  const currentTaskDetail = taskDetail?.task.id === detailTaskId && taskDetail.task.sessionId === activeId ? taskDetail : null
+  const selectedTask = currentTaskDetail?.task ?? tasks.find(task => task.id === detailTaskId && task.sessionId === activeId) ?? null
   const displayedTask = taskWithDeadlineReminder(selectedTask, taskDeadlineReminders)
   // 行数字直接取会话对象上的 messageCount（后端按会话自身统计），底部汇总仍用 statsTotals.messages。
 
@@ -2080,7 +2081,7 @@ export default function App(): React.ReactNode {
                 onOpenTaskById={(taskId) => openTaskDetail(taskId)}
                 onOpenFile={openTaskFile}
                 detailTaskId={detailTaskId}
-                detail={taskDetail && displayedTask && displayedTask !== selectedTask ? { ...taskDetail, task: displayedTask } : taskDetail}
+                detail={currentTaskDetail && displayedTask && displayedTask !== selectedTask ? { ...currentTaskDetail, task: displayedTask } : currentTaskDetail}
                 detailTask={detailNotFound ? null : displayedTask}
                 detailLoading={detailLoading}
                 detailError={detailError}

@@ -90,7 +90,10 @@ export async function run({ page, baseURL, check, snapshot }) {
       await taskDetails.waitFor()
       await taskDetails.getByText(title, { exact: true }).waitFor()
       await taskDetails.locator('.task-status[data-status="failed"]').waitFor()
-      await taskDetails.getByText(detail.task.failReason, { exact: false }).waitFor()
+      await taskDetails.locator('.task-detail-note').filter({ hasText: detail.task.failReason }).waitFor()
+      const failedStep = taskDetails.locator('.task-step[data-status="failed"]')
+      await failedStep.waitFor()
+      await failedStep.locator('.task-step-fail').getByText('失败：' + detail.task.failReason, { exact: true }).waitFor()
 
       const home = process.env.SIMO_HOME
       assert(home, 'Isolated service home is unavailable')

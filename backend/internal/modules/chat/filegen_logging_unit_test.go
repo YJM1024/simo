@@ -42,3 +42,15 @@ func TestUnitRenderGeneratedHTMLUsesDirectFileDiagnostics(t *testing.T) {
 		t.Fatalf("render error lost process diagnostics: %v", err)
 	}
 }
+
+func TestUnitChromeCleanupErrorRedactsTemporaryRoot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "simo-chrome-private", "render.log")
+	cleanupErr := &os.PathError{Op: "remove", Path: path, Err: errors.New("permission denied")}
+	err := withTempCleanupError(nil, path, cleanupErr)
+	if strings.Contains(err.Error(), filepath.Dir(path)) {
+		t.Fatalf("cleanup error exposed temporary root: %v", err)
+	}
+	if !strings.Contains(err.Error(), filepath.Base(path)) || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("cleanup error lost useful local details: %v", err)
+	}
+}

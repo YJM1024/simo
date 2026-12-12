@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"image/png"
@@ -112,24 +113,32 @@ func (m *Module) toolMakePDF(ctx context.Context, sessionID string, args map[str
 	return m.finishGenerated(ctx, sessionID, name, "application/pdf", "pdf", target)
 }
 
-func (m *Module) renderGeneratedHTML(ctx context.Context, chrome, dir, htmlPath string, options ...string) error {
+func (m *Module) renderGeneratedHTML(ctx context.Context, chrome, dir, htmlPath string, options ...string) (returnErr error) {
 	// Chrome helpers can keep scratch files on exit. Own their whole directory and
 	// keep its Unix singleton socket path independent of the application data path.
 	browserTemp, err := os.MkdirTemp("", "simo-chrome-")
 	if err != nil {
 		return fmt.Errorf("创建 Chrome 临时目录失败: %w", err)
 	}
-	defer os.RemoveAll(browserTemp)
+	var logPath string
+	defer func() {
+		if err := removeTempPathWithRetry(logPath, 750*time.Millisecond); err != nil {
+			returnErr = withTempCleanupError(returnErr, logPath, err)
+		}
+		if err := removeTempPathWithRetry(browserTemp, 750*time.Millisecond); err != nil {
+			returnErr = withTempCleanupError(returnErr, browserTemp, err)
+		}
+	}()
 	cmdCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	inputURL := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(htmlPath), "/")}
 	args := []string{"--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--user-data-dir=" + filepath.Join(dir, "profile")}
 	args = append(args, options...)
-	log, err := os.CreateTemp(browserTemp, "chrome-render-*.log")
+	log, err := os.CreateTemp("", "simo-chrome-render-*.log")
 	if err != nil {
 		return fmt.Errorf("创建 Chrome 日志失败: %w", err)
 	}
-	logPath := log.Name()
+	logPath = log.Name()
 	cmd := m.toolProcess(cmdCtx, toolCommand{
 		executable: chrome, args: append(args, inputURL.String()), stderr: log,
 		env: append(os.Environ(), "TMP="+browserTemp, "TEMP="+browserTemp, "TMPDIR="+browserTemp),
@@ -144,6 +153,40 @@ func (m *Module) renderGeneratedHTML(ctx context.Context, chrome, dir, htmlPath 
 		return fmt.Errorf("关闭 Chrome 日志失败: %w", closeErr)
 	}
 	return nil
+}
+
+func removeTempPathWithRetry(path string, retryFor time.Duration) error {
+	if path == "" {
+		return nil
+	}
+	deadline := time.Now().Add(retryFor)
+	for {
+		err := os.RemoveAll(path)
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func withTempCleanupError(cause error, path string, cleanupErr error) error {
+	// Keep machine-specific temp roots out of user-facing task failures. The
+	// basename is enough to correlate the owned scratch entry with local logs.
+	cleanupText := cleanupErr.Error()
+	cleanPath := filepath.Clean(path)
+	for _, candidate := range []string{path, cleanPath, filepath.ToSlash(path), filepath.ToSlash(cleanPath)} {
+		if candidate != "" {
+			cleanupText = strings.ReplaceAll(cleanupText, candidate, filepath.Base(cleanPath))
+		}
+	}
+	message := fmt.Errorf("Chrome 临时文件清理失败 (%s): %s", filepath.Base(cleanPath), cleanupText)
+	if cause == nil {
+		return message
+	}
+	return fmt.Errorf("%w; %v", cause, message)
 }
 
 func readLimitedFile(path string, limit int64) ([]byte, error) {

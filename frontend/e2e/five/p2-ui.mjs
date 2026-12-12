@@ -54,7 +54,13 @@ export async function run({page,baseURL,check,snapshot}) {
     await c3.waitFor()
     assert.match(await c3.innerText(),/1 个子会话/)
     await snapshot('上级自有工作与C3待审')
-    return {parent,parentTask,c3:'pending'}
+    const c3PlanId=await c3.getAttribute('data-plan-id')
+    assert(c3PlanId)
+    await c3.getByRole('button',{name:'确认执行'}).click()
+    await page.locator('.msg-plan-card[data-plan-id="'+c3PlanId+'"][data-status="confirmed"]').waitFor()
+    await tab('overview')
+    await rail.getByRole('button',{name:'含 1 个子会话'}).waitFor()
+    return {parent,parentTask,c3BeforeConfirmation:'pending',c3AfterConfirmation:'confirmed',c3PlanId}
   })
   await testcase('004-02','C3真实等待一分钟仍未自动执行，用户确认后才创建子会话',async()=>{
     await select('main')
@@ -64,7 +70,7 @@ export async function run({page,baseURL,check,snapshot}) {
     const session=await active.getAttribute('data-session-id')
     await page.locator('aside.inspector[data-session="'+session+'"]').waitFor()
     await send(childWork+' 首次确认必须由用户操作')
-    const c3=page.locator('.conversation-scroll .msg[data-session-id="'+session+'"] .msg-plan-card[data-status="pending"][data-complexity="C3"]')
+    const c3=page.locator('.conversation-scroll .msg-plan-card[data-status="pending"][data-complexity="C3"]')
     await c3.waitFor()
     const planId=await c3.getAttribute('data-plan-id')
     const inspect=()=>{
@@ -112,6 +118,7 @@ export async function run({page,baseURL,check,snapshot}) {
     return {actualWaitMs,session,planId,children:children.map(row=>row.id)}
   },'full')
   await testcase('005-02','父级只显示自身任务，从含一个子会话的入口跳转到不同任务',async()=>{
+    await select(parent)
     await tab('tasks')
     assert.deepEqual(await rail.locator('button.task-card').evaluateAll(nodes=>nodes.map(n=>n.dataset.taskId)),[parentTask])
     await tab('overview')

@@ -13,6 +13,8 @@ export async function startFixture(scenario,browserTarget) {
   let observedFollowup
   let followupReceipts=[]
   let childExecutions=0
+  let p2TokenCalls=0
+  let p2TokenUsage=0
   const frame=(payload,finish=null)=>'data: '+JSON.stringify({id:'local-fixture',object:'chat.completion.chunk',
     model:'local-fixture',choices:[{index:0,delta:payload,finish_reason:finish}]})+'\n\n'
   const server=http.createServer(async(req,res)=>{
@@ -95,7 +97,11 @@ export async function startFixture(scenario,browserTarget) {
       }
       else if(!system.includes('任务执行器')) delta={content:'已收到工作请求。'}
       else if(scenario==='p1-queues') delta={content:'已归并本次明确提供的验收输入。'}
-      else if(scenario==='p2-token-budget' && system.includes('任务执行器')) delta={content:'我已核对当前项目，确认预算用量并保存阶段结果。'}
+      else if(scenario==='p2-token-budget' && system.includes('任务执行器')) {
+        p2TokenCalls++
+        p2TokenUsage=p2TokenCalls===1?6:p2TokenCalls===2?7:1
+        delta={content:p2TokenCalls===1?'第一步已完成并记录核对结果。':p2TokenCalls===2?'第二步用量超过本轮剩余预算。':'已完成恢复后的剩余任务步骤。'}
+      }
       else if(scenario==='p1-task-boundaries' && system.includes('任务执行器')) {
         const priorTools=messages.filter(message=>message.role==='tool').length
         if(priorTools===0) delta=call('allowed-workspace-read','read',{file_path:'main/acceptance/allowed.txt'})
@@ -141,7 +147,7 @@ export async function startFixture(scenario,browserTarget) {
       }
       res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'})
       const usage=scenario==='p2-token-budget' && system.includes('任务执行器')
-        ?'data: '+JSON.stringify({id:'local-fixture',object:'chat.completion.chunk',model:'local-fixture',choices:[],usage:{prompt_tokens:12,completion_tokens:1,total_tokens:13}})+'\n\n'
+        ?'data: '+JSON.stringify({id:'local-fixture',object:'chat.completion.chunk',model:'local-fixture',choices:[],usage:{prompt_tokens:p2TokenUsage-1,completion_tokens:1,total_tokens:p2TokenUsage}})+'\n\n'
         :''
       res.end(frame({role:'assistant'})+frame(delta)+frame({},delta.tool_calls?'tool_calls':'stop')+usage+'data: [DONE]\n\n')
     } catch {

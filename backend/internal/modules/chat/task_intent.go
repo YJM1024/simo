@@ -3,6 +3,8 @@ package chat
 import (
 	"context"
 	"strings"
+
+	coretask "simo/internal/core/task"
 )
 
 type internalTurnKey struct{}
@@ -37,7 +39,12 @@ func classifyTaskIntent(text string) (bool, string) {
 		return false, "internal_control"
 	}
 	lower := strings.ToLower(trimmed)
-	question := isSimpleQuestion(trimmed)
+	if hasAny(lower, []string{"复述这句", "复述原文", "重复原文", "照抄原文", "引用原句"}) {
+		return false, "quoted_request"
+	}
+	if strings.Contains(lower, "已经按") && hasAny(lower, []string{"核对", "核验", "检查", "汇报"}) {
+		return false, "completed_request"
+	}
 	strongAction := hasAny(lower, []string{
 		"整理", "生成", "实现", "修复", "调研", "规划", "设计", "搭建", "开发", "导出",
 		"排序", "列一个", "列出", "写一份", "写个", "写一个", "做一个", "做一份", "做一件",
@@ -53,8 +60,17 @@ func classifyTaskIntent(text string) (bool, string) {
 	weakAction := hasAny(lower, []string{
 		"分析", "总结", "翻译", "查一下", "查查", "搜一下", "读取", "看看", "解释", "介绍", "讲讲",
 	})
+	question := isSimpleQuestion(trimmed) && !(hasAny(lower, []string{"帮我", "麻烦"}) && strongAction && deliverable)
 	if strings.Contains(lower, "任务") && !question {
 		return true, "explicit_task_marker"
+	}
+	structuredVerification := hasAny(lower, []string{"核对", "核验", "核查", "检查", "读取"})
+	structuredReport := hasAny(lower, []string{"汇报", "报告", "结论", "结果"})
+	if !question && structuredVerification && structuredReport {
+		steps, _ := coretask.DerivePlanSteps(trimmed)
+		if len(steps) >= 2 {
+			return true, "structured_verification_with_report"
+		}
 	}
 	if strongAction && deliverable {
 		return true, "action_and_deliverable"

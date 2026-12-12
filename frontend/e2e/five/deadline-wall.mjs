@@ -196,7 +196,8 @@ try {
   assert.equal(await initialDetail.locator('[data-task-deadline-reminder]').count(), 0)
   await sample('initial')
   await screenshot(page, 'initial')
-  await wait(Math.max(0, report.deadlineAt + 10000 - Date.now()))
+  const latestAllowed = report.deadlineAt + 10000
+  while (Date.now() < latestAllowed) await wait(Math.max(1, latestAllowed - Date.now()))
   const deadlineSample = await sample('deadline-plus-10s')
   await screenshot(page, 'deadline-plus-10s')
   const initialLive = report.liveReminders.filter(event => event.data?.taskId === timed.id)
@@ -221,7 +222,6 @@ try {
   const final = await sample('30-minutes-wall-clock')
   await screenshot(page, '30-minutes-wall-clock')
 
-  const latestAllowed = report.deadlineAt + 10000
   const persisted = final.events.filter(event => event.reminder_task === timed.id)
   const live = report.liveReminders.filter(event => event.data?.taskId === timed.id)
   const visible = report.visibleReminders.filter(event => event.taskId === timed.id)
