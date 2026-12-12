@@ -285,22 +285,21 @@ export async function run({page,baseURL,check,snapshot}) {
     assert.equal(visibleTasks.length,1,'the confirmed plan must produce one task in its owning session')
     const taskId=visibleTasks[0].id
     assert(taskId)
-    await tab('tasks')
-    const taskCard=rail.locator('button.task-card[data-task-id="'+taskId+'"]')
-    await taskCard.waitFor()
-    assert.equal(await taskCard.getAttribute('data-task-id'),taskId)
+    const progress=page.locator('.conversation-scroll .msg.msg-progress[data-session-id="'+session+'"][data-task-id="'+taskId+'"]').last()
+    await progress.waitFor()
+    const open=progress.locator('.msg-progress-link > button')
+    await open.waitFor()
     const scoped=await read('/api/sessions/'+encodeURIComponent(session)+'/tasks/'+encodeURIComponent(taskId))
     assert.equal(scoped.task.id,taskId)
     assert.equal(scoped.task.sessionId,session)
     assert.equal(scoped.task.status,'done')
 
-    const open=taskCard
     let openFocused=false
     for(let attempt=0;attempt<160;attempt++){
       if(await open.evaluate(node=>document.activeElement===node)){openFocused=true;break}
       await page.keyboard.press('Tab')
     }
-    assert.equal(openFocused,true,'keyboard navigation must reach the task detail for this task')
+    assert.equal(openFocused,true,'keyboard navigation must reach the visible same-task progress link')
     await page.keyboard.press('Enter')
     const detail=page.locator('[aria-label="任务详情"]')
     await detail.waitFor()
@@ -314,7 +313,7 @@ export async function run({page,baseURL,check,snapshot}) {
     await snapshot('P2-E3窄屏键盘确认任务并回读详情')
     await page.keyboard.press('Escape')
     await detail.waitFor({state:'hidden'})
-    assert.equal(await open.evaluate(node=>document.activeElement===node),true,'closing detail must restore focus to the task card control')
+    assert.equal(await open.evaluate(node=>document.activeElement===node),true,'closing detail must restore focus to the progress link')
     return {session,planId,taskId,status:sameAgain.task.status,foreignStatus:foreign.status(),keyboard:true}
     } finally {
       await page.setViewportSize({width:1600,height:1000})

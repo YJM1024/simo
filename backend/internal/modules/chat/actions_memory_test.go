@@ -348,7 +348,7 @@ func TestUnitM20ToolMemoryReadsUseCurrentSessionVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := value.(map[string]any)["items"].([]map[string]any)
-	if len(items) != 1 || items[0]["id"] != "visible" || items[0]["ownerAgent"] != "agent:reviewer" || f.m.memory.(*sol30MemoryPort).filter.Limit != 500 {
+	if len(items) != 1 || items[0]["id"] != "visible" || items[0]["ownerAgent"] != "agent:reviewer" || f.m.memory.(*sol30MemoryPort).filter != (corememory.ItemFilter{SessionID: "child", AgentID: "agent:reviewer", OwnerAgent: "agent:reviewer", Status: "all", Limit: 1}) {
 		t.Fatalf("session-visible agent memory = %#v", value)
 	}
 	if !reflect.DeepEqual(owner.calls, []string{"get:child"}) {
@@ -532,8 +532,8 @@ func TestUnitM20EntityGetProjectsRelationshipsCountsAndRecentMemories(t *testing
 }
 
 func TestUnitM20ToolEntityReadUsesVisibleScopeForEntityRelationsCountsAndRecentRows(t *testing.T) {
-	queryArgs := []driver.Value{"entity-a", "reviewer", "reviewer", "domain:session-child", "domain:agent-reviewer", "reviewer", "agent:reviewer", "domain:session-child"}
-	relationArgs := []driver.Value{"entity-a", "entity-a", "entity-a", "reviewer", "reviewer", "domain:session-child", "domain:agent-reviewer", "reviewer", "agent:reviewer", "domain:session-child"}
+	queryArgs := []driver.Value{"entity-a", "reviewer", "agent:reviewer", "domain:session-child", "domain:agent-reviewer", "reviewer", "agent:reviewer", "domain:session-child"}
+	relationArgs := []driver.Value{"entity-a", "entity-a", "entity-a", "reviewer", "agent:reviewer", "domain:session-child", "domain:agent-reviewer", "reviewer", "agent:reviewer", "domain:session-child"}
 	countArgs := []driver.Value{"entity-a", "domain:session-child", "domain:agent-reviewer", "reviewer", "agent:reviewer", "domain:session-child"}
 	expectEntityRead := func(f loopFixture, stopAt string) {
 		f.m.memory = &sol30MemoryPort{}

@@ -226,7 +226,7 @@ export async function run({page,context,check,snapshot}) {
     await open();const skill=await findCapability('skill.unavailable-note');const toggle=skill.locator('.toggle');assert.equal(await toggle.isDisabled(),true);assert.equal(await skill.getByRole('button',{name:'运行'}).count(),0);const mcp=page.locator('.system-card-wide').filter({has:page.getByRole('heading',{name:/MCP 接入/})}).locator('.capability-row').filter({hasText:'Unavailable acceptance MCP'});assert.equal(await mcp.getByRole('button',{name:'Unavailable acceptance MCP启用'}).isDisabled(),true);const registered=await page.evaluate(async()=>fetch('/api/capabilities/mcp').then(r=>r.json()));assert.equal(registered.servers.find(s=>s.id==='acceptance-unavailable').available,false);await snapshot('P9未安装节点无虚假能力入口');return {skillEnabled:false,skillRunnable:false,mcpEnabled:false,mcpAvailable:false}
   }})
 
-  await check({id:'TC-P9-E3',scope:'full',title:'375px 下键盘完成目录搜索、Skill 详情与只读本机 CLI 执行，焦点可见且页面无横溢',run:async()=>{
+  await check({id:'TC-P9-E3',scope:'full',title:'375px 下键盘完成目录搜索、Skill 详情与本机 MCP echo 审批执行，焦点可见且页面无横溢',run:async()=>{
     await page.setViewportSize({width:375,height:812})
     const measure=async()=>page.evaluate(()=>({width:innerWidth,documentWidth:document.documentElement.scrollWidth,bodyWidth:document.body.scrollWidth}))
     const assertNoOverflow=async label=>{
@@ -262,6 +262,25 @@ export async function run({page,context,check,snapshot}) {
     }
 
     const skill=await searchByKeyboard('skill.acceptance-note')
+    const skillToggle=skill.locator('button.toggle')
+    const skillWasEnabled=await skillToggle.getAttribute('aria-pressed')==='true'
+    const setSkillEnabledByKeyboard=async enabled=>{
+      if((await skillToggle.getAttribute('aria-pressed')==='true')===enabled)return
+      await tabTo(skillToggle)
+      const changed=page.waitForResponse(response=>response.request().method()==='PUT'&&new URL(response.url()).pathname==='/api/capabilities/skill.acceptance-note')
+      await page.keyboard.press('Enter')
+      assert.equal((await changed).status(),200,'keyboard toggle must persist the real Skill state')
+      await page.waitForFunction(async expected=>{
+        const response=await fetch('/api/capabilities/skill.acceptance-note',{cache:'no-store'})
+        if(!response.ok)return false
+        const body=await response.json()
+        return body.capability?.enabled===expected
+      },enabled)
+    }
+    await setSkillEnabledByKeyboard(true)
+    const skillRead=await page.evaluate(async()=>fetch('/api/capabilities/skill.acceptance-note',{cache:'no-store'}).then(response=>response.json()))
+    assert.equal(skillRead.capability.enabled,true)
+    assert.match(skillRead.capability.content,/harmless local documentation sample/)
     const details=skill.getByRole('button',{name:'详情',exact:true})
     await tabTo(details)
     const detailResponse=page.waitForResponse(response=>response.request().method()==='GET'&&new URL(response.url()).pathname==='/api/capabilities/skill.acceptance-note')
@@ -274,47 +293,49 @@ export async function run({page,context,check,snapshot}) {
     await tabTo(detailClose)
     await page.keyboard.press('Enter')
     await detail.waitFor({state:'hidden'})
+    if(!skillWasEnabled)await setSkillEnabledByKeyboard(false)
     await snapshot('P9 375px键盘搜索并读取Skill详情')
 
-    const executable=await searchByKeyboard('cli_local_version_probe')
+    const executable=await searchByKeyboard('mcp.acceptance-echo.echo')
     const runButton=executable.getByRole('button',{name:'运行',exact:true})
     await tabTo(runButton)
     await page.keyboard.press('Enter')
     const runDialog=page.getByRole('dialog')
     await runDialog.getByLabel('参数（JSON 对象）').waitFor()
     const args=runDialog.getByLabel('参数（JSON 对象）')
+    await tabTo(args)
+    await page.keyboard.press('ControlOrMeta+A')
+    await page.keyboard.insertText('{"message":"keyboard-e3"}')
     const argsBounds=await args.evaluate(element=>{const rect=element.getBoundingClientRect();return {left:rect.left,right:rect.right,width:innerWidth}})
     assert(argsBounds.left>=0&&argsBounds.right<=argsBounds.width+1,`run arguments are clipped at 375px: ${JSON.stringify(argsBounds)}`)
     const submit=runDialog.getByRole('button',{name:'提交执行',exact:true})
     await tabTo(submit)
-    const runResponse=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/api/capabilities/cli_local_version_probe/run')
+    const runResponse=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/api/capabilities/mcp.acceptance-echo.echo/run')
     await page.keyboard.press('Enter')
     const response=await runResponse
-    assert([200,202].includes(response.status()),'read-only local version probe should return a result or approval')
-    let approvalId=''
-    if(response.status()===202) {
-      const pending=await response.json()
-      approvalId=pending.approvalId
-      assert(approvalId)
-      const approval=page.locator('.approval-card').filter({hasText:'cli_local_version_probe'})
-      await approval.waitFor()
-      const allow=approval.getByRole('button',{name:'仅本次允许',exact:true})
-      await tabTo(allow)
-      const approvalResponse=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/approvals/'+approvalId)
-      await page.keyboard.press('Enter')
-      const accepted=await approvalResponse
-      assert.equal(accepted.status(),200)
-      const receipt=await accepted.json()
-      assert.equal(receipt.status,'approved')
-      assert.match(String(receipt.result),/simo|version/i,'fixed local version probe must return its actual version')
-    } else {
-      const result=await response.json()
-      assert.match(String(result.result),/simo|version/i)
-    }
+    assert.equal(response.status(),202,'the real MCP echo must enter the normal user approval flow')
+    const pending=await response.json()
+    const approvalId=pending.approvalId
+    assert(approvalId)
+    const approval=page.locator('.approval-card').filter({hasText:'mcp.acceptance-echo.echo'})
+    await approval.waitFor()
+    const allow=approval.getByRole('button',{name:'仅本次允许',exact:true})
+    await tabTo(allow)
+    const approvalResponse=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/approvals/'+approvalId)
+    await page.keyboard.press('Enter')
+    const accepted=await approvalResponse
+    assert.equal(accepted.status(),200)
+    const receipt=await accepted.json()
+    assert.equal(receipt.status,'approved')
+    const receiptContent=typeof receipt.result==='string'?JSON.parse(receipt.result):receipt.result
+    assert.deepEqual(receiptContent,{content:[{type:'text',text:'echo:keyboard-e3'}]},'approved local MCP receipt must contain the exact fixture echo result')
     const resultCard=page.locator('.result-card')
-    await resultCard.getByText(/simo|version/i).waitFor()
+    const visibleResult=JSON.parse(await resultCard.locator('pre').innerText())
+    assert.deepEqual(visibleResult,receiptContent,'visible result must match the durable approval receipt')
+    assert.equal(visibleResult.content.filter(item=>item.type==='text').length,1)
+    assert.equal(visibleResult.content[0].text,'echo:keyboard-e3')
     await assertNoOverflow('tools result')
-    await snapshot('P9 375px键盘启动安全版本探针并读取结果')
+    await snapshot('P9 375px键盘审批本机MCP回显并读取结果')
     const closeResult=resultCard.getByRole('button',{name:'关闭',exact:true})
     await tabTo(closeResult)
     await page.keyboard.press('Enter')
@@ -324,6 +345,6 @@ export async function run({page,context,check,snapshot}) {
     assert.equal(await refresh.isVisible(),true,'after closing the result, keyboard focus can return to tools controls')
     await assertNoOverflow('tools page restored')
     await snapshot('P9 工具结果关闭后焦点返回页面操作')
-    return {viewport:375,initialGeometry,finalGeometry:await measure(),keyboardSearch:true,skillDetail:true,probe:'cli_local_version_probe',approvalId:approvalId||undefined,keyboardApproval:!!approvalId,focusVisible:true,noHorizontalOverflow:true}
+    return {viewport:375,initialGeometry,finalGeometry:await measure(),keyboardSearch:true,skillDetail:true,capability:'mcp.acceptance-echo.echo',result:visibleResult,approvalId,keyboardApproval:true,focusVisible:true,noHorizontalOverflow:true}
   }})
 }

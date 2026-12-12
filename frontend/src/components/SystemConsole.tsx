@@ -224,6 +224,7 @@ export function SettingsAndSystem({ onOpenTools, themeOverride, onThemeChange }:
   const [busy, setBusy] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState<Backup | null>(null);
   const [sessionId, setSessionId] = useState('main');
+  const permissionSession = useRef('main');
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -566,17 +567,21 @@ export function SettingsAndSystem({ onOpenTools, themeOverride, onThemeChange }:
     }
   }
   async function loadSessionPermission(id: string) {
-    setSessionId(id);
+    const target=id.trim();
+    permissionSession.current=target;
+    setSessionId(target);
     setPermission(null);
     setPermissionError('');
     try {
-      const r: unknown = await request<unknown>(`/api/permissions?sessionId=${encodeURIComponent(id)}`);
+      const r: unknown = await request<unknown>(`/api/permissions?sessionId=${encodeURIComponent(target)}`);
+      if(permissionSession.current!==target)return;
       if (!isPermission(r)) throw new Error('服务未返回有效权限策略；请刷新重试');
       setPermission(r);
       setPermissionError('');
       setError('');
     }
       catch (e) {
+        if(permissionSession.current!==target)return;
         setPermission(null);
         setPermissionError(apiMessage(e));
         setError(apiMessage(e));
@@ -626,7 +631,7 @@ export function SettingsAndSystem({ onOpenTools, themeOverride, onThemeChange }:
         </article>
         <article className="system-card"><div className="system-card-title"><div><span className="eyebrow">PERMISSION BOUNDARY</span><h2>{text('权限·沙盒·审批', 'Permissions, sandbox, approvals')}</h2></div><span className="state-pill">{text('默认会话策略', 'Default session policy')}</span></div><p className="muted">{text('执行权限由服务端检查。界面隐藏或禁用操作不构成安全边界。', 'The server enforces execution permissions. Hiding or disabling controls is not a security boundary.')}</p>
           <div className="system-form">
-            <label>{text('作用会话', 'Session scope')}<input value={sessionId} onChange={e => setSessionId(e.target.value)} onBlur={() => void loadSessionPermission(sessionId)} aria-label={text('作用会话', 'Session scope')} />
+            <label>{text('作用会话', 'Session scope')}<input value={sessionId} onChange={e => setSessionId(e.target.value)} onBlur={() => { const target=sessionId.trim(); if(target!==permissionSession.current)void loadSessionPermission(target) }} aria-label={text('作用会话', 'Session scope')} />
               <small>{text('修改会话 ID 后离开输入框读取该会话策略。', 'Change the session ID and leave the field to load its policy.')}</small>
             </label>
             {!permission && <div className="system-empty" role="alert">

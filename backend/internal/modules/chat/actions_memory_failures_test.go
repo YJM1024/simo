@@ -169,9 +169,12 @@ func TestUnitM20LegacyMemoryActionsSanitizeProjectionFailures(t *testing.T) {
 	})
 	t.Run("tool pyramid source", func(t *testing.T) {
 		f := unitLoop(t)
-		f.m.memory = &sol30MemoryPort{err: errors.New("private SQL diagnostic")}
+		f.m.memory = &sol30MemoryPort{}
 		f.m.sessions = sol30SessionAdmin{&sol30SessionPort{rows: []coresession.Session{{ID: "child", OwnerAgentID: "reviewer"}}}}
 		expectM20ReadableEntity(t, f)
+		f.sql.ExpectQuery("SELECT p.id,p.level,p.view,p.text,p.coverage,p.status FROM pyramid_nodes").
+			WithArgs("entity", 0, "what_happened", "domain:session-child", "domain:agent-reviewer", "reviewer", "agent:reviewer", "domain:session-child").
+			WillReturnError(errors.New("private SQL diagnostic"))
 		data, err := f.m.executeLegacyMemoryReadAction(t.Context(), "child", "memory.pyramid", map[string]any{"entityId": "entity"})
 		assertM20ActionInternal(t, data, err)
 	})

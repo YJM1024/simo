@@ -39,8 +39,10 @@ func TestIntegrationI95ProjectionLegacyTeamWarnsOnUnreadableChildAndRecovers(t *
 	legacyURL := "/api/tasks/" + local.ID + "?sessionId=" + owner
 	type member struct{ Role, SessionID, TaskID, AgentID, Name string }
 	type team struct {
-		Members []member
-		Total   int
+		Members  []member
+		Total    int
+		Partial  bool
+		Warnings []struct{ Code, Message string }
 	}
 	verify := func(children []string) {
 		t.Helper()
@@ -61,7 +63,7 @@ func TestIntegrationI95ProjectionLegacyTeamWarnsOnUnreadableChildAndRecovers(t *
 			t.Fatalf("legacy detail disagrees with list: %+v", detail)
 		}
 		result := convStoreRequest[team](t, site, "GET", teamURL, nil, 200)
-		if result.Total != len(children)+1 || len(result.Members) != result.Total || result.Members[0].TaskID != local.ID || result.Members[0].Role != "task" {
+		if result.Partial || len(result.Warnings) != 0 || result.Total != len(children)+1 || len(result.Members) != result.Total || result.Members[0].TaskID != local.ID || result.Members[0].Role != "task" {
 			t.Fatalf("team response lost its known task: %+v", result)
 		}
 		byID := map[string]member{}

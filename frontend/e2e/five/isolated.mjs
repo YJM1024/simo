@@ -41,7 +41,7 @@ const firstPort=Number(start)
 assert(Number.isInteger(firstPort) && firstPort>=1024 && firstPort+suites.length<65536)
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const sha=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex')
-async function verifyService(processHandle,address) {
+async function verifyService(processHandle,address,expectedHome) {
   const base='http://'+address
   let ready=false
   for (let i=0;i<100 && processHandle.exitCode===null;i++) {
@@ -53,6 +53,14 @@ async function verifyService(processHandle,address) {
     await pause(100)
   }
   assert(ready && processHandle.exitCode===null,'Frozen service did not become ready at '+address)
+  if (expectedHome) {
+    const infoResponse=await fetch(base+'/api/system/info',{redirect:'error'})
+    assert(infoResponse.ok,'Isolated service information unavailable at '+address)
+    const info=await infoResponse.json()
+    assert.equal(typeof info.dataDirectory,'string','Missing isolated data directory')
+    assert.equal(path.relative(expectedHome,info.dataDirectory),'','Port is not serving the current isolated home')
+    assert.equal(processHandle.exitCode,null,'Isolated server exited before the browser was opened')
+  }
   const homepage=await fetch(base+'/')
   assert(homepage.ok && (await homepage.text()).includes('content="'+build.buildId+'"'),'Unexpected build at '+address)
   const assets={}
@@ -88,7 +96,11 @@ saveCollection()
 async function runIsolated(index,suite) {
   const domain=/^p(?:10|[1-9])(?=-|$)/.exec(suite)?.[0]
   assert(domain && (knownSuite(domain,suite) || ['p5-r1','p5-r2','p5-ranking','p5-upgrade-restart','p1-persistence-restart','p1-wire-restart','p2-recovery-restart'].includes(suite)), 'Unknown suite: '+suite)
-  const port=firstPort+index
+  // The deployment criterion exercises the product's documented default address.
+  // Reserve it across the plan even when another suite's dynamic range crosses it.
+  const defaultDeployment = suite==='p1-domain-environment'
+  const dynamicPort = firstPort+index
+  const port = defaultDeployment ? 8787 : dynamicPort + (firstPort<=8787 && dynamicPort>=8787 ? 1 : 0)
   const address='127.0.0.1:'+port
   const probe=net.createServer()
   await new Promise((resolve,reject)=>probe.once('error',reject).listen(port,'127.0.0.1',resolve))
@@ -161,7 +173,7 @@ async function runIsolated(index,suite) {
   if (provider) Object.assign(summary,{scope:'system Chrome + production executor + scripted local HTTP model', modelURL:provider.url})
   if (upgrade) Object.assign(summary,{fixtureTree,restart})
   try {
-    summary.assets=await verifyService(server,address)
+    summary.assets=await verifyService(server,address,defaultDeployment ? home : undefined)
     if (suite==='p5-ranking') {
       const freePort=net.createServer()
       await new Promise((resolve,reject)=>freePort.once('error',reject).listen(0,'127.0.0.1',resolve))
@@ -194,7 +206,7 @@ async function runIsolated(index,suite) {
           const log=fs.openSync(path.join(dir,'verified-restart.log'),'a')
           try { server=spawn(binary,serveArgs,{env,stdio:['ignore',log,log]}) } finally { fs.closeSync(log) }
           exited=once(server,'exit')
-          const assets=await verifyService(server,address)
+          const assets=await verifyService(server,address,defaultDeployment ? home : undefined)
           const observation={oldPid,newPid:server.pid,buildId:build.buildId,assets}
           assert.notEqual(oldPid,server.pid)
           ;(summary.observedRestarts??=[]).push(observation)
@@ -228,7 +240,7 @@ async function runIsolated(index,suite) {
         fs.closeSync(restartLog)
         exited=once(server,'exit')
         summary.recovery.restartPid=server.pid
-        summary.recovery.assets=await verifyService(server,address)
+        summary.recovery.assets=await verifyService(server,address,defaultDeployment ? home : undefined)
         const historyResponse=await fetch('http://'+address+'/api/sessions/main/messages/all')
         assert.equal(historyResponse.status,200,'restored chat history endpoint must be available')
         const history=await historyResponse.json()
@@ -295,7 +307,7 @@ for (const [index,suite] of suites.entries()) {
     let report
     try { report=JSON.parse(fs.readFileSync(path.join(out,suite,'report.json'),'utf8')) } catch {}
     const result=reviewSuite(suite,report,undefined)
-    const summary=summaries.find(item=>item.suite===suite) || {suite}
+    const summary=summaries.find(item=>item.suite===suite) || {suite,...(suite==='p1-domain-environment'?{port:8787}:{})}
     Object.assign(summary,result,{exit:1,status:'incomplete',error:String(error?.message || error),finishedAt:new Date().toISOString()})
     if(!summaries.includes(summary)) summaries.push(summary)
     saveCollection()

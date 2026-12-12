@@ -207,6 +207,8 @@ export async function run({ page, baseURL, check, snapshot }) {
     }
     await search.fill(title)
     await page.locator('.session-row[data-session-id="'+subject+'"]').waitFor()
+    await search.fill('')
+    await row('main').waitFor()
     return {subject,archived:true,visible,deadline}
   })
 
@@ -244,33 +246,53 @@ export async function run({ page, baseURL, check, snapshot }) {
     await snapshot('方案确认前')
     const confirmed=page.locator('.msg-plan-card[data-status="confirmed"]').last().getByText(/已生成 1 个任务，关联 0 个子会话/)
     const counter=tasksBlock.locator('.insp-block-head span').getByText('1',{exact:true})
-    const triggered=performance.now()
+    await page.evaluate(installDeadlineSampler)
+    const triggerEpoch=await clickEpochMs(plan.getByRole('button',{name:'确认执行'}))
+    const deadlinePromise=page.evaluate(({triggerEpoch,session})=>window.simoDeadlineSample(
+      triggerEpoch-performance.timeOrigin,5000,()=>({
+        tasks:[...document.querySelectorAll('.conversation-scroll article.msg[data-task-id]')].map(item=>({
+          taskId:item.dataset.taskId,session:item.dataset.sessionId,
+        })),
+        count:document.querySelector('aside.inspector[data-session="'+CSS.escape(session)+'"] [data-block="tasks"] .insp-block-head span')?.textContent?.trim() ?? '',
+      }),state=>state.tasks.length===1 && Boolean(state.tasks[0].taskId) && state.tasks[0].session===session && state.count==='1'
+    ),{triggerEpoch,session:subject})
     await Promise.all([
-      plan.getByRole('button',{name:'确认执行'}).click(),
       confirmed.waitFor({timeout:5000}),
       taskRows().first().waitFor({timeout:5000}),
-      counter.waitFor({timeout:5000})
+      counter.waitFor({timeout:5000}),
+      deadlinePromise,
     ])
-    const shownMs=Math.round(performance.now()-triggered)
-    assert(shownMs<=5000,'confirmed task/card/counter must be visible within 5 seconds')
+    const deadline=await deadlinePromise
+    const shownMs=deadline.validAfterMs
+    assert(shownMs!==null && shownMs<=5000,'confirmed task/card/counter must be visible by the five-second deadline')
     assert.equal(await taskRows().count(),1)
     workId=await taskRows().first().getAttribute('data-task-id')
     assert.ok(workId)
     assert.equal(await tasksBlock.getByText('本会话还没有任务。',{exact:true}).count(),0)
     await snapshot('已确认且任务出现')
-    return {subject,workId,shownMs,proposalAcceptedMs:proposed.acceptedMs}
+    return {subject,workId,shownMs,deadline,proposalAcceptedMs:proposed.acceptedMs}
   })
 
   await test('009-07','任务详情仅有一个关闭入口，保持只读','full',async () => {
     await inspector.locator('button[data-tab="tasks"]').click()
-    await page.locator('button.task-card[data-task-id="'+workId+'"]').click()
+    const card=page.locator('button.task-card[data-task-id="'+workId+'"]')
+    await page.evaluate(installDeadlineSampler)
+    const triggerEpoch=await clickEpochMs(card)
+    const deadlinePromise=page.evaluate(({triggerEpoch,workId})=>window.simoDeadlineSample(
+      triggerEpoch-performance.timeOrigin,1000,()=>{
+        const detail=document.querySelector('[aria-label="任务详情"]')
+        const buttons=[...(detail?.querySelectorAll('button') ?? [])].map(button=>button.getAttribute('aria-label') || button.textContent.trim())
+        return {taskId:detail?.getAttribute('data-task-id') ?? null,buttons,visible:Boolean(detail && detail.getClientRects().length)}
+      },state=>state.visible && state.taskId===workId && state.buttons.filter(name=>name==='关闭任务详情').length===1 && !state.buttons.some(name=>/重试|取消|编辑|删除/.test(name))
+    ),{triggerEpoch,workId})
     const detail=page.getByLabel('任务详情',{exact:true})
     await detail.locator('.task-detail-title').waitFor()
     assert.equal(await detail.getByRole('button',{name:/重试|取消|编辑|删除/}).count(),0)
     assert.equal(await detail.getByRole('button',{name:'关闭任务详情'}).count(),1)
+    const deadline=await deadlinePromise
     await snapshot('任务详情与归属')
     await detail.getByRole('button',{name:'关闭任务详情'}).click()
-    return {workId,session:subject}
+    return {workId,session:subject,deadline}
   })
 
   await test('009-10','概览四节的折叠状态按会话保留，换到主会话时仍为各自默认值','full',async () => {
@@ -281,17 +303,72 @@ export async function run({ page, baseURL, check, snapshot }) {
     const files=inspector.locator('[data-block="deliverables"] .insp-block-head')
     await goal.click()
     await files.click()
+    await page.evaluate(() => {
+      window.addEventListener('pagehide', () => {
+        sessionStorage.setItem('__p1ReloadTriggerEpoch', String(performance.timeOrigin + performance.now()))
+      }, { once: true })
+    })
+    await page.addInitScript((expectedSession) => {
+      const triggerEpoch = Number(sessionStorage.getItem('__p1ReloadTriggerEpoch'))
+      sessionStorage.removeItem('__p1ReloadTriggerEpoch')
+      const targetEpoch = triggerEpoch + 1000
+      const read = () => {
+        const active = document.querySelector('.session-row.is-active')
+        const session = active?.dataset.sessionId ?? null
+        const panel = [...document.querySelectorAll('aside.inspector')].find(item => item.dataset.session === session)
+        return { session, sections: [...(panel?.querySelectorAll('.insp-block-head') ?? [])].map(item => item.getAttribute('aria-expanded')) }
+      }
+      const accepts = state => state.session === expectedSession && state.sections.length === 4 && state.sections.join(',') === 'false,true,true,false'
+      window.__p1ReloadDeadline = new Promise((resolve, reject) => {
+        let validSinceEpoch = null
+        let animation
+        const track = () => {
+          if (!Number.isFinite(triggerEpoch)) return
+          if (accepts(read())) {
+            if (validSinceEpoch === null) validSinceEpoch = performance.timeOrigin + performance.now()
+          } else validSinceEpoch = null
+        }
+        const finish = () => {
+          observer.disconnect()
+          if (animation !== undefined) cancelAnimationFrame(animation)
+          const state = read()
+          const sampledEpochMs = performance.timeOrigin + performance.now()
+          const result = { triggerEpochMs: triggerEpoch, delayMs: 1000, sampledEpochMs,
+            lagMs: sampledEpochMs - targetEpoch,
+            validAfterMs: validSinceEpoch === null ? null : validSinceEpoch - triggerEpoch,
+            state }
+          if (!Number.isFinite(triggerEpoch) || validSinceEpoch === null || validSinceEpoch > targetEpoch) {
+            reject(new Error('Reload state missed its one-second deadline: ' + JSON.stringify(result)))
+          } else resolve(result)
+        }
+        const frame = () => { track(); animation = requestAnimationFrame(frame) }
+        const observer = new MutationObserver(track)
+        track()
+        observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
+        animation = requestAnimationFrame(frame)
+        setTimeout(finish, Math.max(0, targetEpoch - (performance.timeOrigin + performance.now())))
+      })
+    }, subject)
     await page.reload({waitUntil:'domcontentloaded'})
+    const reloadDeadlinePromise=page.evaluate(async()=>await window.__p1ReloadDeadline)
     const openSections=(id,expected)=>page.waitForFunction(({id,expected})=>{
       const panel=[...document.querySelectorAll('aside.inspector')].find(el=>el.dataset.session===id)
       const values=[...panel?.querySelectorAll('.insp-block-head')??[]].map(el=>el.getAttribute('aria-expanded'))
       return values.length===expected.length && values.every((value,index)=>value===expected[index])
     },{id,expected},{timeout:1000})
-    await openSections(subject,['false','true','true','false'])
-    await Promise.all([root(),openSections('main',['true','true','true','true'])])
+    await Promise.all([openSections(subject,['false','true','true','false']),reloadDeadlinePromise])
+    const reloadDeadline=await reloadDeadlinePromise
+    const mainClickEpoch=await clickEpochMs(row('main'))
+    const mainDeadlinePromise=page.evaluate(({mainClickEpoch})=>window.simoDeadlineSample(mainClickEpoch-performance.timeOrigin,1000,()=>({
+      active:document.querySelector('.session-row.is-active')?.dataset.sessionId ?? null,
+      sections:[...document.querySelector('aside.inspector[data-session="main"]')?.querySelectorAll('.insp-block-head') ?? []].map(item=>item.getAttribute('aria-expanded')),
+    }),state=>state.active==='main' && state.sections.length===4 && state.sections.every(value=>value==='true')),{mainClickEpoch})
+    await openSections('main',['true','true','true','true'])
+    const mainDeadline=await mainDeadlinePromise
     assert.deepEqual(await heads.evaluateAll(els=>els.map(el=>el.getAttribute('aria-expanded'))),['true','true','true','true'])
     await snapshot('根会话独立概览')
     await pick(subject)
+    return {subject,reloadDeadline,mainDeadline}
   })
 
   await test('001-05','会话树各行之和与全局汇总相同，切换不改变该汇总','full',async () => {

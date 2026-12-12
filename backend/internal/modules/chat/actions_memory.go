@@ -534,11 +534,26 @@ func (m *Module) executeLegacyMemoryReadAction(ctx context.Context, sessionID, n
 			}
 			return nil, memoryActionInternal("核验金字塔范围失败")
 		}
-		pyramid, err := m.memory.MemoryPyramid(ctx, entityID, level, view)
+		// An entity can span sessions. Check the entire node in one snapshot
+		// against the source versions and the exact ordered text written by
+		// refreshPyramidBucket. This also catches a missing link in a summary.
+		visibility, visibilityArgs := memoryVisibilitySQL("m", sessionID, owner)
+		params := append([]any{entityID, level, view}, visibilityArgs...)
+		nodes, err := readActionRows(ctx, m.store, `SELECT p.id,p.level,p.view,p.text,p.coverage,p.status FROM pyramid_nodes p
+			JOIN pyramid_sources s ON s.node_id=p.id
+			LEFT JOIN memories m ON s.source_kind='memory' AND m.id=s.source_id AND m.version=s.source_version
+			WHERE p.entity_id=? AND p.level=? AND p.view=? AND p.status='active'
+			GROUP BY p.id
+			HAVING COUNT(*)=COUNT(CASE WHEN `+visibility+` THEN 1 END)
+			AND p.text=CASE WHEN p.level=0 AND COUNT(*)=1 THEN MAX(m.content)
+				WHEN p.level>0 THEN group_concat(
+				(CASE WHEN m.status='disputed' THEN '（有争议）' ELSE '' END) || m.content ||
+					' [mem:' || m.id || '@' || m.version || ']', char(10) ORDER BY m.rowid) END
+			ORDER BY p.created_at DESC`, params...)
 		if err != nil {
-			return nil, memoryActionInternal("读取记忆金字塔失败")
+			return nil, memoryActionInternal("核验记忆金字塔来源失败")
 		}
-		return pyramid, nil
+		return map[string]any{"view": view, "level": level, "nodes": nodes}, nil
 	case "memory.traverse":
 		if m.store == nil {
 			return []corememory.ScopeInfo{}, nil

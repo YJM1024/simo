@@ -11,6 +11,7 @@ import socket
 import subprocess
 import time
 
+import current_session_replay
 from run_m8_backfill import run as verify_m8
 
 HERE=pathlib.Path(__file__).resolve().parent
@@ -105,6 +106,9 @@ def launch_script(exe,repo,destination,port,script,old,definitions):
     args.extend(["-Port",str(port)])
     if code=="runtime-recovery":
         args.append("-StrictResume")
+    if code in current_session_replay.SIGNED_HASHES:
+        args = [shell, "-NoProfile", "-NonInteractive", "-File", str(HERE / "session_scoped_process.ps1"),
+                "-Source", str(script), "-Binary", str(exe), "-Port", str(port)]
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
         probe.bind(("127.0.0.1",port))
@@ -128,6 +132,37 @@ def launch_script(exe,repo,destination,port,script,old,definitions):
         try: text=data.decode("utf-8-sig")
         except UnicodeDecodeError: text=data.decode(locale.getpreferredencoding(False),"replace")
     return exitcode,parse_events(text,code,definitions)
+
+
+
+def current_session_attempt(exe, out, file, original, definitions, port, plan):
+    stem = pathlib.Path(file).stem
+    root = out / "current-session-source"
+    script = root / file
+    script.parent.mkdir(parents=True, exist_ok=True)
+    adapted, mapping = current_session_replay.prepare(stem, original)
+    script.write_bytes(adapted)
+    attempt = {"script": str(script.relative_to(out).as_posix()),
+               "originalSHA256": hashlib.sha256(original).hexdigest(),
+               "replaySHA256": hashlib.sha256(adapted).hexdigest(),
+               "lineMap": mapping, "port": port, "status": "plan"}
+    if plan:
+        return attempt
+    folder = out / "current-session" / stem
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    exitcode, events = launch_script(exe, root, folder, port, script, None, definitions)
+    for event in events:
+        event["log"] = "current-session/" + event["log"]
+    checks = report_conditions(file, definitions, events)
+    records, valid = current_session_replay.identities(stem, (folder / "stdout.log").read_text(encoding="utf-8-sig", errors="replace"))
+    complete = exitcode == 0 and valid and len(checks) == len(mapping) and all(
+        c["result"] == "passed" and len(c["events"]) == 1 for c in checks)
+    attempt.update(status="passed" if complete else "failed", exitCode=exitcode,
+                   identities=records, identityChecksPassed=valid, conditions=checks,
+                   stdout=str((folder/"stdout.log").relative_to(out).as_posix()),
+                   stderr=str((folder/"stderr.log").relative_to(out).as_posix()))
+    return attempt
+
 
 
 def main():
@@ -161,7 +196,7 @@ def main():
     inventory=json.loads((HERE/"旧评估逐断言.json").read_text(encoding="utf-8"))["files"]
     wanted=set(args.case or [pathlib.Path(f).stem for f in inventory])
     if not wanted.issubset({pathlib.Path(f).stem for f in inventory}):p.error("unknown script")
-    if not 1024<=args.first_port<=65535-len(inventory) or any(args.first_port<=n<args.first_port+len(inventory) for n in (8787,)):p.error("choose unoccupied high ports outside the deployment")
+    if not 1024<=args.first_port<=65536-2*len(inventory) or any(args.first_port<=n<args.first_port+2*len(inventory) for n in (8787,)):p.error("choose unoccupied high ports outside the deployment")
     out.mkdir(parents=True,exist_ok=False)
     src=out/"legacy-source"
     (src/"evals").mkdir(parents=True)
@@ -197,13 +232,41 @@ def main():
                 details["conditions"]=report_conditions(file,entry["assertions"],events)
             except (OSError,subprocess.SubprocessError) as exc:
                 details.update(status="harness-failure",error=str(exc),conditions=report_conditions(file,entry["assertions"],[]))
+        if stem in current_session_replay.SIGNED_HASHES:
+            try:
+                replay = current_session_attempt(exe, out, file, data, entry["assertions"],
+                                                 args.first_port + len(inventory) + index, args.plan)
+                details["currentSessionReplay"] = replay
+                if not args.plan:
+                    stderr_path = out / stem / "stderr.log"
+                    stderr = stderr_path.read_text(encoding="utf-8-sig", errors="replace") if stderr_path.exists() else ""
+                    details["expectedHistoricalPrerequisite"] = current_session_replay.expected_original_boundary(stem, details, stderr)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                details["currentSessionReplay"] = {"status": "harness-failure", "error": str(exc)}
         save(out/"matrix.json",result)
     for name, details in result["scripts"].items():
         if not args.plan:
             details.update(qualify_conditions(name,details))
+        replay = details.get("currentSessionReplay", {})
+        if not args.plan and details.get("expectedHistoricalPrerequisite") and replay.get("status") == "passed":
+            missing = details["unverifiedRequired"]
+            replayed = {row["sourceLine"] for row in replay["conditions"] if row["result"] == "passed"}
+            details["currentSessionQualifiedLines"] = [row["line"] for row in missing if row["line"] in replayed]
+            details["originalUnverifiedRequired"] = missing
+            details["unverifiedRequired"] = [row for row in missing if row["line"] not in replayed]
     result["finishedAt"]=time.time()
     result["missingOrSkipped"]=[{"script":k,"sourceLine":e["sourceLine"],"result":e["result"]} for k,d in result["scripts"].items() for e in d["conditions"] if e["result"] not in ("passed","passed-equivalent")]
-    result["actualFailures"]=[k for k,d in result["scripts"].items() if d["status"] in ("harness-failure","failed") or any(e["result"] in ("failed","failed-equivalent") for e in d["conditions"]) or (d.get("currentMigrationResult") or {}).get("pass") is False]
+    result["originalAttemptsFailed"] = [name for name, d in result["scripts"].items() if d["status"] in ("failed", "harness-failure")]
+    result["actualFailures"] = []
+    for name, d in result["scripts"].items():
+        replay = d.get("currentSessionReplay", {})
+        recognised = bool(d.get("expectedHistoricalPrerequisite") and replay.get("status") == "passed"
+                          and d.get("currentSessionQualifiedLines") and not d["unverifiedRequired"])
+        if ((name in result["originalAttemptsFailed"] and not recognised)
+            or replay.get("status") in ("failed", "harness-failure")
+            or any(e["result"] in ("failed", "failed-equivalent") for e in d["conditions"])
+            or (d.get("currentMigrationResult") or {}).get("pass") is False):
+            result["actualFailures"].append(name)
     result["unverifiedRequired"] = [{"script":name,**row} for name,details in result["scripts"].items() for row in details.get("unverifiedRequired",[])]
     result["unverifiedHistoricalProcess"] = [{"script":name,**row} for name,details in result["scripts"].items() for row in details.get("unverifiedHistoricalProcess",[])]
     result["fullyVerified"] = not args.plan and not (result["actualFailures"] or result["unverifiedRequired"] or result["unverifiedHistoricalProcess"])

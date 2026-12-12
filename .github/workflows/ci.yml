@@ -63,12 +63,26 @@ jobs:
           go-version: '1.27.x'
           cache-dependency-path: backend/go.sum
 
+      - name: Setup Python for native image generation
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install and verify the native image dependency
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/simo-python"
+          simo_python="$RUNNER_TEMP/simo-python/bin/python"
+          "$simo_python" -m pip install --disable-pip-version-check 'Pillow==13.0.0'
+          "$simo_python" -c 'import sys, PIL; print("Python", sys.version.split()[0], "Pillow", PIL.__version__)'
+          printf 'SIMO_PYTHON=%s\n' "$simo_python" >> "$GITHUB_ENV"
+
       - name: Backend tests
         shell: bash
         run: |
           cd backend
-          # Linux runners have no Chrome/PowerShell and lack Office Python
-          # packages; those host capabilities are covered by the Windows job.
+          # Chrome, PowerShell and Office documents are exercised on Windows.
+          # The Linux job also verifies native PNG generation using Pillow.
           go test ./... -skip '^(TestM12PDFGenerationApprovalAndPreview|TestM12DocxAndXlsxHelpers|TestM9PwshApprovalAndExitCode|TestM9PwshEnvTimeoutAndSpill)$'
 
       - name: Verify the native Linux download and launcher

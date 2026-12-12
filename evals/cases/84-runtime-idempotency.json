@@ -67,12 +67,6 @@
       "saveAs": "effects"
     },
     {
-      "type": "capture",
-      "from": "rt.json.recoveries",
-      "mode": "array",
-      "saveAs": "recoveries"
-    },
-    {
       "type": "http",
       "method": "GET",
       "path": "/api/tasks?sessionId={{@sid}}",
@@ -86,6 +80,16 @@
       "target": "effects",
       "pattern": "\"status\"\\s*:\\s*\"committed\"",
       "atLeast": 1
+    },
+    {
+      "type": "regex",
+      "target": "rt.body",
+      "pattern": "\"recoveryStatus\"\\s*:\\s*\"available\""
+    },
+    {
+      "type": "regex",
+      "target": "rt.body",
+      "pattern": "\"recoveries\"\\s*:\\s*\\[\\s*\\]"
     },
     {
       "type": "regex",

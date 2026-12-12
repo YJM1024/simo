@@ -187,7 +187,7 @@ export async function run({page, check, snapshot}) {
     },sessionId)
     assert.equal(unarchive.status,200,'the retry fixture must restore the associated session to writable state')
     await restored.getByRole('button',{name:'重试'}).click()
-    await restored.locator('[role="status"]').filter({hasText:'已触发运行'}).waitFor()
+    await page.locator('.schedule-dashboard > p.notice-text[role="status"]').filter({hasText:'已触发运行'}).waitFor()
     const retryState=await pollSchedule(schedule.id,s=>s.lastStatus==='done'&&s.runCount===2,60000)
     let retryHistory=null
     const historyDeadline=Date.now()+15000

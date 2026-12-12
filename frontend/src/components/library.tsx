@@ -1772,7 +1772,11 @@ export function RightPanel(props: RightPanelProps): React.ReactNode {
     ? legacyGroups.pending.total + legacyGroups.running.total + legacyGroups.done.total : undefined)
   const countsRunning = counts?.running ?? (counts === undefined ? legacyGroups?.running.total : undefined)
   const closeDrawer = (): void => setDrawerOpen(false)
-  const mode: 'overlay' | 'drawer' = props.detailMode ?? (drawerRange ? 'drawer' : 'overlay')
+  // Keep the wide/overlay presentation when matchMedia is unavailable (for example,
+  // server-side rendering and jsdom); the hidden-inspector mobile mode requires a
+  // positive viewport match.
+  const mobileRange = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 759px)').matches
+  const mode: 'overlay' | 'drawer' | 'mobile' = props.detailMode ?? (mobileRange ? 'mobile' : drawerRange ? 'drawer' : 'overlay')
   const tabTitle = RIGHT_TABS.find((item) => item.key === activeTab)?.label ?? '概览'
   return (
     <aside

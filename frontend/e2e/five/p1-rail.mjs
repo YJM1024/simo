@@ -20,18 +20,28 @@ export async function run({page,check,snapshot}) {
     const title=pane.locator('[data-block="tasks"] .insp-block-head')
     assert.match(await title.innerText(),/0/)
     assert.equal(await page.locator('.msg-task-card').count(),0)
-    const start=Date.now()
-    await plan.getByRole('button',{name:'确认执行'}).click()
+    await page.evaluate(installDeadlineSampler)
+    const triggerEpoch=await clickEpochMs(plan.getByRole('button',{name:'确认执行'}))
+    const deadlinePromise=page.evaluate(({triggerEpoch,id})=>window.simoDeadlineSample(
+      triggerEpoch-performance.timeOrigin,5000,()=>({
+        cards:[...document.querySelectorAll('.conversation-scroll article.msg[data-task-id]')].map(item=>({id:item.dataset.taskId,session:item.dataset.sessionId})),
+        count:document.querySelector('aside.inspector[data-session="'+CSS.escape(id)+'"] [data-block="tasks"] .insp-block-head span')?.textContent?.trim() ?? '',
+      }),state=>state.cards.length===1 && Boolean(state.cards[0].id) && state.cards[0].session===id && state.count==='1'
+    ),{triggerEpoch,id})
     const card=page.locator('.msg-task-card[data-task-id]')
-    await card.waitFor({timeout:5000})
-    await page.waitForFunction(()=>/1/.test(document.querySelector('.inspector [data-block="tasks"] .insp-block-head')?.innerText || ''),{}, {timeout:5000})
+    await Promise.all([
+      card.waitFor({timeout:5000}),
+      page.waitForFunction(()=>/1/.test(document.querySelector('.inspector [data-block="tasks"] .insp-block-head')?.innerText || ''),{}, {timeout:5000}),
+      deadlinePromise,
+    ])
+    const deadline=await deadlinePromise
     assert.equal(await card.count(),1)
     task=await card.getAttribute('data-task-id')
     assert(task)
-    assert(Date.now()-start<=5000)
+    assert(deadline.validAfterMs!==null && deadline.validAfterMs<=5000)
     const n=await count.count() ? await count.innerText() : await title.innerText()
     await snapshot('当前会话任务数从零到一')
-    return {session:id,task,count:n}
+    return {session:id,task,count:n,deadline}
   }})
   await check({id:'AC-CONV-009-08',title:'任务页签保持40像素收起、320像素展开和三个竖条入口',scope:'full',run:async()=>{
     assert(task)

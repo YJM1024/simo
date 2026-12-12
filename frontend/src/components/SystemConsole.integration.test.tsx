@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { SettingsAndSystem, ToolsCapabilities } from './SystemConsole'
 
 const api = vi.hoisted(() => ({ request: vi.fn() }))
@@ -84,6 +85,44 @@ it('integrates settings, preferences, and validated backup recovery with the loc
   fireEvent.click(screen.getByRole('button',{name:'取消暂存'}))
   await screen.findByText('已取消暂存恢复')
   expect(calls).toContain('DELETE /api/system/backups/pending')
+})
+
+it('keeps the loaded permission selectable during keyboard focus changes and reloads only a changed session scope', async () => {
+  const user=userEvent.setup()
+  const permissionReads:string[]=[]
+  api.request.mockImplementation(async(path:string,init?:RequestInit)=>{
+    if(path==='/api/settings/model')return {model}
+    if(path==='/api/system/info')return info
+    if(path==='/api/system/backups')return {backups:[]}
+    if(path==='/api/health')return {ready:true}
+    if(path==='/api/runtime/status')return {uptimeMs:1,activeTasks:0}
+    if(path.startsWith('/api/system/audit'))return {events:[],nextBefore:0}
+    if(path==='/api/system/logs?limit=50')return {entries:[],nextBefore:0}
+    if(path==='/api/system/package')return {package:{version:'5.0.0',os:'darwin',arch:'arm64',available:false}}
+    if(path.startsWith('/api/permissions?sessionId=')){
+      permissionReads.push(`GET ${path}`)
+      return {sandbox:path.endsWith('review')?'workspace-write':'read-only',approval:'ask'}
+    }
+    throw new Error(`unexpected API request ${init?.method??'GET'} ${path}`)
+  })
+  render(<SettingsAndSystem />)
+  await screen.findByText('mock / integration-model')
+  const scope=screen.getByLabelText('作用会话')
+  const sandbox=screen.getByLabelText('文件与命令沙盒')
+  await waitFor(()=>expect(sandbox).toBeEnabled())
+  expect(permissionReads).toEqual(['GET /api/permissions?sessionId=main'])
+  scope.focus()
+  await user.tab()
+  expect(document.activeElement).toBe(sandbox)
+  expect(sandbox).toBeEnabled()
+  expect(sandbox).toHaveValue('read-only')
+  expect(permissionReads).toEqual(['GET /api/permissions?sessionId=main'])
+  fireEvent.change(scope,{target:{value:'review'}})
+  scope.focus()
+  await user.tab()
+  await waitFor(()=>expect(sandbox).toBeEnabled())
+  expect(sandbox).toHaveValue('workspace-write')
+  expect(permissionReads).toEqual(['GET /api/permissions?sessionId=main','GET /api/permissions?sessionId=review'])
 })
 
 it('confirms a dangerous permission transition and reads the persisted full-access policy back', async () => {

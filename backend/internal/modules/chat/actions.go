@@ -77,8 +77,26 @@ func (m *Module) publicActionPayload(def coreaction.Definition) map[string]any {
 	}
 	if def.DirectRestriction() == "" && !m.capabilityActionEnabled(def.Name) {
 		out["available"], out["reason"] = false, "动作能力已禁用或不可用"
+	} else if def.DirectRestriction() == "" {
+		// Only catalog metadata changes when an optional service isn't installed.
+		// Existing calls keep their wire contracts (including legacy empty lists).
+		switch {
+		case def.Namespace == "memory" && m.memory == nil:
+			out["available"], out["reason"] = false, "记忆模块未启用"
+		case m.taskSvc == nil && dependsOnTaskService(def):
+			out["available"], out["reason"] = false, "任务模块未启用"
+		}
 	}
 	return out
+}
+
+func dependsOnTaskService(def coreaction.Definition) bool {
+	switch def.Name {
+	case "session.tasks", "session.task.get", "session.task.cancel", "session.task.retry",
+		"session.followups", "session.deliverables", "file.deliverables", "team.board":
+		return true
+	}
+	return def.Namespace == "task" || def.Namespace == "workflow"
 }
 
 func actionPayload(def coreaction.Definition) map[string]any {
@@ -725,10 +743,19 @@ func (m *Module) listWorkspaceFiles(ctx context.Context) ([]map[string]any, erro
 		return out, nil
 	}
 	unavailable := &actionError{Code: "WORKSPACE_UNAVAILABLE", Status: http.StatusInternalServerError, Message: "无法读取工作区文件，请检查存储和权限后重试"}
-	entries, err := os.ReadDir(m.sandbox.Workspace)
+	// Windows can report a missing search path for ReadDir on an ordinary
+	// file. Only a genuinely absent root means no workspace was created.
+	root := m.sandbox.Workspace
+	info, err := os.Stat(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return out, nil
+		if _, linkErr := os.Lstat(root); errors.Is(linkErr, os.ErrNotExist) {
+			return out, nil
+		}
 	}
+	if err != nil || !info.IsDir() {
+		return nil, unavailable
+	}
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, unavailable
 	}

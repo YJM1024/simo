@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func (s *filesDeliverablesService) ActionDeliverables(_ context.Context, session
 }
 
 func TestUnitFilesActionIntegerRejectsMalformedPagination(t *testing.T) {
-	for _, tc := range []struct {
+	tests := []struct {
 		name  string
 		value any
 		valid bool
@@ -56,8 +57,18 @@ func TestUnitFilesActionIntegerRejectsMalformedPagination(t *testing.T) {
 		{"fractional float", float64(2), true, 2},
 		{"nan", math.NaN(), false, 0},
 		{"infinite", math.Inf(1), false, 0},
-		{"float outside int range", 1e100, false, int(^uint(0) >> 1)},
-	} {
+		{"float positive overflow", 1e100, false, 0},
+		{"float negative overflow", -1e100, false, 0},
+	}
+	if strconv.IntSize == 32 {
+		tests = append(tests, struct {
+			name  string
+			value any
+			valid bool
+			want  int
+		}{"int64 outside int range", int64(1) << 31, false, 0})
+	}
+	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			args := map[string]any{}
 			if tc.name != "missing default" {

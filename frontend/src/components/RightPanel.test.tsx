@@ -59,6 +59,15 @@ it('宽屏三栏图标与选中面板一致，逐会话恢复收起记忆，零�
   expect(aside).toHaveAttribute('data-collapsed', 'false')
 })
 
+it('浏览器没有 matchMedia 时使用兼容的宽屏详情布局且仍可渲染面板', () => {
+  vi.stubGlobal('matchMedia', undefined)
+  render(<RightPanel {...props} counts={counts} detailTaskId="task-1" detailLoading />)
+  const aside = screen.getByLabelText('会话右栏')
+  expect(aside).toBeVisible()
+  expect(aside).not.toHaveAttribute('data-drawer-open')
+  expect(screen.getByRole('dialog', { name: '任务详情' })).toHaveAttribute('data-layout', 'overlay')
+})
+
 it('抽屉按会话记忆打开，随输入框大小调整下缘，并可从 Esc、遮罩或收起按钮关闭', () => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   const observe = vi.fn(),

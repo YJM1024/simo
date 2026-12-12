@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -173,10 +174,19 @@ func filesActionInteger(args map[string]any, key string, fallback int) (int, boo
 	case int:
 		return number, true
 	case int64:
+		maxInt := int64(^uint(0) >> 1)
+		minInt := -maxInt - 1
+		if number < minInt || number > maxInt {
+			return 0, false
+		}
 		converted := int(number)
-		return converted, int64(converted) == number
+		return converted, true
 	case float64:
 		if math.IsNaN(number) || math.IsInf(number, 0) || math.Trunc(number) != number {
+			return 0, false
+		}
+		intLimit := math.Ldexp(1, strconv.IntSize-1)
+		if number < -intLimit || number >= intLimit {
 			return 0, false
 		}
 		converted := int(number)

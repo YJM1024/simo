@@ -569,7 +569,10 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
     closeRef.current?.focus()
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    const inertNodes = Array.from(document.querySelectorAll<HTMLElement>('.conversation-panel, .sidebar'))
+    const mobile = mode === 'mobile'
+    const inertNodes = Array.from(document.querySelectorAll<HTMLElement>(mobile
+      ? '.conversation-panel, .sidebar, .inspector, .topbar, .context'
+      : '.conversation-panel, .sidebar'))
     for (const node of inertNodes) node.setAttribute('inert', '')
     return () => {
       document.body.style.overflow = previousOverflow
@@ -706,7 +709,7 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
     </>
   )
 
-  return (
+  const detailLayer = (
     <section
       className="task-detail"
       role="dialog"
@@ -835,6 +838,7 @@ export function TaskDetailLayer({ open, detail: loadedDetail, fallbackTask = nul
       </div>
     </section>
   )
+  return mode === 'mobile' ? createPortal(detailLayer, document.body) : detailLayer
 }
 
 function StepItem({ step, traces, expanded, visibleTraceSet, expandedTraces, onToggle, onExpandTrace }: {

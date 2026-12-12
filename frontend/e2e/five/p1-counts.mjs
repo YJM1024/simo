@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {clickEpochMs, installDeadlineSampler} from './deadline-sample.mjs'
 
 export async function run({page,baseURL,check,snapshot}) {
   const row=id=>page.locator('.session-row[data-session-id="'+id+'"]')
@@ -35,19 +36,29 @@ export async function run({page,baseURL,check,snapshot}) {
     const note=page.locator('.quota-note').filter({hasText:total+' 条消息'})
     for(const [id,count] of Object.entries(values)) await row(id).locator('.session-count').filter({hasText:new RegExp('^'+count+'$')}).waitFor()
     await note.waitFor()
+    await page.evaluate(installDeadlineSampler)
     const changes=[]
     for(const id of ['main',child]) {
       const selector=row(id).locator('.session-title')
-      await selector.evaluate(element=>element.addEventListener('pointerup',()=>{window.qaCountSwitchAt=Date.now()},{once:true}))
-      await selector.click()
+      const triggerEpoch=await clickEpochMs(selector)
+      const deadlinePromise=page.evaluate(({triggerEpoch,id,expectedCount,total})=>window.simoDeadlineSample(
+        triggerEpoch-performance.timeOrigin,500,()=>{
+          const rows=[...document.querySelectorAll('.session-row')]
+          const current=rows.find(item=>item.classList.contains('is-active'))
+          const summary=Number(document.querySelector('.quota-note')?.textContent?.match(/(\d+) 条消息/)?.[1] ?? NaN)
+          const sum=rows.reduce((value,item)=>value+Number(item.querySelector('.session-count')?.textContent ?? 0),0)
+          const item=rows.find(node=>node.dataset.sessionId===id)
+          return {active:current?.dataset.sessionId ?? null,count:item?.querySelector('.session-count')?.textContent?.trim() ?? null,summary,sum}
+        },state=>state.active===id && state.count===String(expectedCount) && state.summary===total && state.sum===total
+      ),{triggerEpoch,id,expectedCount:values[id],total})
       await active(id).waitFor({timeout:500})
       assert.equal(await active(id).locator('.session-count').innerText(),String(values[id]))
       assert.match(await note.innerText(),new RegExp(total+' 条消息'))
-      const seen=Date.now()
-      const elapsed=seen-await page.evaluate(()=>window.qaCountSwitchAt)
-      assert(elapsed>=0 && elapsed<=500)
+      const deadline=await deadlinePromise
+      const elapsed=deadline.validAfterMs
+      assert(elapsed!==null && elapsed<=500)
       await snapshot(id==='main'?'主会话显示两条、全局六条':'子会话显示四条、全局六条')
-      changes.push({session:id,count:values[id],elapsed})
+      changes.push({session:id,count:values[id],elapsed,deadline})
     }
     return {service:values,global:total,changes}
   }})

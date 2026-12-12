@@ -404,6 +404,44 @@ it('只读弹层在首屏数据到达前可关闭，Tab焦点循环、Esc和背�
   expect(document.body.style.overflow).not.toBe('hidden')
 })
 
+it('窄屏任务详情从隐藏的右栏移到可见对话层并保留键盘焦点返回', () => {
+  const base = {
+    open: true,
+    detail: null as TaskDetailPayload | null,
+    fallbackTask: task,
+    loading: false,
+    mode: 'mobile',
+    onClose: vi.fn(),
+  }
+  const layout = (open: boolean) => (
+    <>
+      <button className="origin">来源任务</button>
+      <header className="topbar" />
+      <div className="context" />
+      <aside className="inspector" style={{ display: 'none' }}>
+        <TaskDetailLayer {...base} open={open} />
+      </aside>
+    </>
+  )
+  try {
+    const view = render(layout(false))
+    const origin = screen.getByRole('button', { name: '来源任务' })
+    origin.focus()
+    view.rerender(layout(true))
+    const dialog = screen.getByRole('dialog', { name: '任务详情' })
+    expect(dialog.parentElement).toBe(document.body)
+    expect(dialog).toHaveAttribute('data-task-id', task.id)
+    expect(document.querySelector('.inspector')).toHaveAttribute('inert')
+    expect(document.querySelector('.topbar')).toHaveAttribute('inert')
+    expect(document.querySelector('.context')).toHaveAttribute('inert')
+    view.rerender(layout(false))
+    expect(origin).toHaveFocus()
+    expect(document.querySelector('.inspector')).not.toHaveAttribute('inert')
+    expect(document.querySelector('.topbar')).not.toHaveAttribute('inert')
+    expect(document.querySelector('.context')).not.toHaveAttribute('inert')
+  } finally { cleanup() }
+})
+
 it('任务行控制按真实状态及写权限显示；中断可以重试，已完成没有操作，提交期间禁用', async () => {
   const changes = vi.fn(async (_: TaskView, _action: 'retry' | 'cancel') => {})
   const props = { counts, filter: 'all' as const, loading: false, onFilterChange: vi.fn(), onOpenTask: vi.fn() }

@@ -114,10 +114,14 @@ func TestIntegrationRendererWaitsForLateWindowsChromeHandlesThenCleansScratch(t 
 		if !ok {
 			t.Fatalf("renderer stderr is %T, want direct file handle", command.stderr)
 		}
+		// os/exec uses the last value for duplicate environment keys. The
+		// renderer appends its private TMP after the inherited host environment;
+		// inspecting the first value can mistake the runner's shared Temp folder
+		// for leaked renderer scratch data.
 		for _, entry := range command.env {
-			if strings.HasPrefix(entry, "TMP=") {
-				scratchPath = strings.TrimPrefix(entry, "TMP=")
-				break
+			key, value, found := strings.Cut(entry, "=")
+			if found && strings.EqualFold(key, "TMP") {
+				scratchPath = value
 			}
 		}
 		if scratchPath == "" {

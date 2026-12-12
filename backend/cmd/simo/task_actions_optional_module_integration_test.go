@@ -83,11 +83,24 @@ func TestIntegrationTaskActionsRespectOptionalModuleAcrossRestart(t *testing.T) 
 	if workflowID == "" || workflowResult.Data.SessionID != owner {
 		t.Fatalf("approved workflow was not persisted in its owning session: %+v", workflowResult)
 	}
-	if got := i95Decode[struct {
+	gotOwnerTasks := i95Decode[struct {
 		Tasks []coretask.Task `json:"tasks"`
 	}](t,
-		i95HTTP(t, first, http.MethodGet, "/api/tasks?sessionId="+owner, nil, http.StatusOK)); len(got.Tasks) != 1 || got.Tasks[0].ID != taskID {
-		t.Fatalf("owner task projection differs from confirmed task: %+v", got)
+		i95HTTP(t, first, http.MethodGet, "/api/tasks?sessionId="+owner, nil, http.StatusOK))
+	var foundTask, foundWorkflowTask bool
+	for _, item := range gotOwnerTasks.Tasks {
+		if item.SessionID != owner {
+			t.Fatalf("owner task list included a foreign task: %+v", item)
+		}
+		if item.ID == taskID {
+			foundTask = true
+		}
+		if item.WorkflowID == workflowID {
+			foundWorkflowTask = true
+		}
+	}
+	if len(gotOwnerTasks.Tasks) != 2 || !foundTask || !foundWorkflowTask {
+		t.Fatalf("owner task projection must include the confirmed task and approved workflow task: %+v", gotOwnerTasks.Tasks)
 	}
 	closeFirst()
 
@@ -96,6 +109,55 @@ func TestIntegrationTaskActionsRespectOptionalModuleAcrossRestart(t *testing.T) 
 	disabledCfg.Modules["tasks"] = false
 	disabled, closeDisabled := open(disabledCfg)
 	i95HTTP(t, disabled, http.MethodGet, "/api/tasks?sessionId="+owner, nil, http.StatusNotFound)
+	assertActionCatalog := func(site i95LiveSite, unavailable bool) {
+		t.Helper()
+		catalog := i95Decode[struct {
+			Actions []struct {
+				Name      string `json:"name"`
+				Available bool   `json:"available"`
+				Reason    string `json:"reason"`
+			} `json:"actions"`
+		}](t, i95HTTP(t, site, http.MethodGet, "/api/actions", nil, http.StatusOK))
+		byName := make(map[string]struct {
+			Available bool
+			Reason    string
+		}, len(catalog.Actions))
+		for _, action := range catalog.Actions {
+			byName[action.Name] = struct {
+				Available bool
+				Reason    string
+			}{Available: action.Available, Reason: action.Reason}
+		}
+		taskActions := []string{
+			"task.list", "task.get", "task.cancel", "task.retry", "task.runtime", "task.graph",
+			"task.plan.list", "task.plan.get", "task.plan.propose", "task.create", "task.resume",
+			"workflow.list", "workflow.get", "workflow.pause", "workflow.resume", "workflow.cancel",
+			"workflow.start", "workflow.runtime", "workflow.members", "session.tasks", "session.task.get",
+			"session.task.cancel", "session.task.retry", "session.followups", "session.deliverables",
+			"file.deliverables", "team.board",
+		}
+		for _, name := range taskActions {
+			status, ok := byName[name]
+			if !ok {
+				t.Fatalf("action catalog omitted %q", name)
+			}
+			if unavailable {
+				if status.Available || !strings.Contains(status.Reason, "任务模块未启用") {
+					t.Errorf("disabled task action %q must expose its unavailable reason, got %+v", name, status)
+				}
+			} else if !status.Available || status.Reason != "" {
+				t.Errorf("enabled task action %q must be available, got %+v", name, status)
+			}
+		}
+		for _, name := range []string{"schedule.list", "schedule.get", "schedule.create", "schedule.update", "schedule.delete", "schedule.run-now"} {
+			schedule, ok := byName[name]
+			if !ok || !schedule.Available || schedule.Reason != "" {
+				t.Errorf("task module state must not disable %s, got %+v (present=%v)", name, schedule, ok)
+			}
+		}
+	}
+	assertActionCatalog(disabled, true)
+	assertDisabledSessionTaskActions(t, disabled, owner, taskID, createdPlan.Plan.ID, workflowID)
 	assertActionError := func(site i95LiveSite, name string, args map[string]any, wantCode string, wantStatus int) {
 		t.Helper()
 		status, body, err := i95HTTPCall(t.Context(), site, http.MethodPost, "/api/actions/"+name, args)
@@ -127,16 +189,20 @@ func TestIntegrationTaskActionsRespectOptionalModuleAcrossRestart(t *testing.T) 
 	reenabledCfg.Modules = cloneModuleFlags(cfg.Modules)
 	reenabledCfg.Modules["tasks"] = true
 	reenabled, _ := open(reenabledCfg)
+	assertActionCatalog(reenabled, false)
 	gotTask := i95Decode[struct {
 		Task coretask.Task `json:"task"`
 	}](t,
 		i95HTTP(t, reenabled, http.MethodGet, "/api/tasks/"+taskID+"?sessionId="+owner, nil, http.StatusOK))
-	if gotTask.Task.ID != taskID || gotTask.Task.SessionID != owner || gotTask.Task.Status != coretask.StatusQueued {
+	if gotTask.Task.ID != taskID || gotTask.Task.SessionID != owner || gotTask.Task.Status != coretask.StatusQueued ||
+		gotTask.Task.Attempt != confirmed.Tasks[0].Attempt {
 		t.Fatalf("reenabling tasks changed the durable task: %+v", gotTask.Task)
 	}
-	plans := i95HTTP(t, reenabled, http.MethodGet, "/api/sessions/"+owner+"/task-plans", nil, http.StatusOK)
-	if !json.Valid(plans) || !containsJSONID(plans, createdPlan.Plan.ID) {
-		t.Fatalf("reenabling tasks lost the persisted plan %s: %s", createdPlan.Plan.ID, plans)
+	plans := i95Decode[struct {
+		Plans []coretask.TaskPlan `json:"plans"`
+	}](t, i95HTTP(t, reenabled, http.MethodGet, "/api/sessions/"+owner+"/task-plans", nil, http.StatusOK))
+	if len(plans.Plans) != 1 || plans.Plans[0].ID != createdPlan.Plan.ID {
+		t.Fatalf("reenabling tasks changed the persisted plan set: %+v", plans.Plans)
 	}
 	wf := i95WorkflowHTTP(t, reenabled, workflowID)
 	if wf.ID != workflowID || wf.SessionID != owner {
@@ -150,13 +216,4 @@ func cloneModuleFlags(source map[string]bool) map[string]bool {
 		copy[key] = value
 	}
 	return copy
-}
-
-func containsJSONID(data []byte, id string) bool {
-	var value any
-	if json.Unmarshal(data, &value) != nil {
-		return false
-	}
-	encoded, err := json.Marshal(value)
-	return err == nil && json.Valid(encoded) && strings.Contains(string(encoded), id)
 }

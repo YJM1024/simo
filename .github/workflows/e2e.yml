@@ -139,6 +139,7 @@ jobs:
             .tmp/simo-browser-acceptance/deadline/
             .tmp/simo-browser-acceptance/legacy/matrix.json
             .tmp/simo-browser-acceptance/legacy/legacy-source/evals/*.ps1
+            .tmp/simo-browser-acceptance/legacy/current-session-source/evals/*.ps1
             .tmp/simo-browser-acceptance/legacy/**/*.log
             .tmp/simo-browser-acceptance/legacy/category-m8-equivalent/result.json
             .tmp/simo-browser-acceptance/native/portable*.log

@@ -106,11 +106,13 @@ func TestUnitLegacyTeamWarnsAndKeepsReadableChildrenWhenARowCannotBeDecoded(t *t
 	u.mock.ExpectQuery("FROM tasks WHERE session_id = . ORDER BY").WithArgs("owner").WillReturnRows(taskRows(task))
 	u.mock.ExpectQuery("FROM sessions WHERE parent_id").WithArgs("owner").WillReturnRows(
 		unitRows("id title owner created", []driver.Value{"valid-child", "可读成员", "reviewer", int64(10)},
-			[]driver.Value{"broken-child", "不可读成员", "reviewer", nil}),
+			[]driver.Value{"broken-child", "不可读成员", "reviewer", nil},
+			[]driver.Value{"later-child", "后续可读成员", "builder", int64(30)}),
 	)
 	got := sol30HTTP[sol30TeamResponse](t, u.Module, "GET", "/api/team?sessionId=owner", "", 200)
 	if !got.OK || !got.Partial || len(got.Warnings) != 1 || got.Warnings[0]["code"] != "child_projection_incomplete" ||
-		got.Total != 2 || len(got.Members) != got.Total || got.Members[0].TaskID != task.ID || got.Members[1].SessionID != "valid-child" {
+		got.Total != 3 || len(got.Members) != got.Total || got.Members[0].TaskID != task.ID ||
+		got.Members[1].SessionID != "valid-child" || got.Members[2].SessionID != "later-child" {
 		t.Fatalf("team projection did not preserve known rows with a partial warning: %+v", got)
 	}
 	u.quiet(t)

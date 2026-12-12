@@ -68,6 +68,16 @@ func TestUnitTeamBoardProjectionReturnsHealthyEmptyChildList(t *testing.T) {
 	u.quiet(t)
 }
 
+func TestUnitTeamBoardProjectionFailsWhenTaskSourceIsUnavailable(t *testing.T) {
+	u := taskUnitFixture(t)
+	u.mock.ExpectQuery("FROM tasks").WithArgs("owner").WillReturnError(errors.New("tasks unavailable"))
+	board, err := u.TeamBoardForAction(u.ctx, "owner")
+	if err == nil || board != nil {
+		t.Fatalf("task-source failure returned an incomplete board: board=%#v err=%v", board, err)
+	}
+	u.quiet(t)
+}
+
 func TestUnitTeamBoardProjectionExplainsFailedTasksWithoutStoredReason(t *testing.T) {
 	u := taskUnitFixture(t)
 	u.mock.ExpectQuery("FROM tasks").WithArgs("owner").WillReturnRows(taskRows(coretask.Task{

@@ -243,15 +243,33 @@ export async function run({page,context,check,snapshot}) {
     const initialGeometry=await measure()
     assert(initialGeometry.documentWidth<=initialGeometry.width+1&&initialGeometry.bodyWidth<=initialGeometry.width+1,`settings page overflows 375px: ${JSON.stringify(initialGeometry)}`)
 
-    const settingsTab=tab('模型与权限')
+    const systemInfo=await page.evaluate(async()=>fetch('/api/system/info',{cache:'no-store'}).then(response=>response.json()))
+    assert(['darwin','windows'].includes(systemInfo.os),`native E3 requires a supported desktop OS, got ${systemInfo.os}`)
+    const useTypeAhead=systemInfo.os==='darwin'
+    let originalLanguage='zh-CN'
+    if(useTypeAhead) {
+      const appearance=tab('外观与快捷键')
+      await tabTo(appearance)
+      await page.keyboard.press('Enter')
+      const language=page.getByLabel(/界面语言|Interface language/)
+      await language.waitFor({state:'visible'})
+      originalLanguage=await language.inputValue()
+      if(originalLanguage!=='en-US') {
+        await tabTo(language)
+        await page.keyboard.press('e')
+        await page.getByRole('heading',{name:'Settings & system',exact:true}).waitFor()
+      }
+    }
+
+    const settingsTab=page.getByRole('button',{name:/Model & permissions|模型与权限/})
     await tabTo(settingsTab)
     await page.keyboard.press('Enter')
-    const sandbox=page.getByLabel('文件与命令沙盒')
+    const sandbox=page.getByLabel(/File and command sandbox|文件与命令沙盒/)
     await sandbox.waitFor({state:'visible'})
     await page.waitForFunction(()=>{
-      const label=[...document.querySelectorAll('label')].find(node=>node.textContent.includes('文件与命令沙盒'))
+      const label=[...document.querySelectorAll('label')].find(node=>/文件与命令沙盒|File and command sandbox/.test(node.textContent??''))
       const select=label?.querySelector('select')
-      return Boolean(select&&!select.disabled&&['read-only','workspace-write','danger-full-access'].includes(select.value))
+      return Boolean(select&&!select.disabled&&['read-only','workspace-write','danger-full-access'].includes(select.value)&&/文件与命令沙盒|File and command sandbox/.test(label.textContent??''))
     })
     const permissionBefore=await page.evaluate(async()=>fetch('/api/permissions?sessionId=main',{cache:'no-store'}).then(r=>r.json()))
     assert(['read-only','workspace-write','danger-full-access'].includes(permissionBefore.sandbox))
@@ -260,10 +278,23 @@ export async function run({page,context,check,snapshot}) {
     const choose=async value=>{
       await tabTo(sandbox)
       assert.equal(await sandbox.evaluate(element=>element.matches(':focus-visible')),true,'keyboard focus on permission control must be visible')
-      const current=await sandbox.inputValue()
-      const key=value==='read-only'?'Home':value==='danger-full-access'?'End':current==='read-only'?'ArrowDown':'ArrowUp'
+      const currentIndex=await sandbox.evaluate(element=>element.selectedIndex)
+      const targetIndex=await sandbox.evaluate((element,target)=>Array.from(element.options).findIndex(option=>option.value===target),value)
+      assert.notEqual(targetIndex,-1,`sandbox option ${value} must exist`)
+      assert.equal(Math.abs(targetIndex-currentIndex),1,'each keyboard permission change moves exactly one native option')
+      let key
+      if(useTypeAhead) {
+        const labels=await sandbox.evaluate(element=>Array.from(element.options,option=>option.textContent?.trim()??''))
+        key=labels[targetIndex]?.[0]?.toLowerCase()
+        assert.match(key??'',/[a-z]/,'English native option labels must expose a keyboard type-ahead character')
+      } else {
+        const current=await sandbox.inputValue()
+        key=value==='read-only'?'Home':value==='danger-full-access'?'End':current==='read-only'?'ArrowDown':'ArrowUp'
+      }
+      const savedResponse=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/api/permissions')
       await page.keyboard.press(key)
-      await page.keyboard.press('Enter')
+      const response=await savedResponse
+      assert.equal(response.status(),200,'native select keyboard choice must produce a real permission save')
       await page.getByRole('status').filter({hasText:'权限策略已保存'}).waitFor()
       const saved=await page.evaluate(async()=>fetch('/api/permissions?sessionId=main',{cache:'no-store'}).then(r=>r.json()))
       assert.equal(saved.sandbox,value,'keyboard action must be committed and readable from the real permissions API')
@@ -271,12 +302,22 @@ export async function run({page,context,check,snapshot}) {
       assert(bounds.left>=0&&bounds.right<=bounds.width+1,`sandbox control is clipped at 375px: ${JSON.stringify(bounds)}`)
       return saved
     }
-    const selected=permissionBefore.sandbox==='read-only'?'workspace-write':'read-only'
+    const currentIndex=await sandbox.evaluate(element=>element.selectedIndex)
+    const targetIndex=currentIndex===0?1:currentIndex===1?0:1
+    const selected=await sandbox.evaluate((element,index)=>element.options[index].value,targetIndex)
     const permissionSaved=await choose(selected)
     await snapshot('P8 375px键盘保存权限并从服务端读回')
     const restored=await choose(permissionBefore.sandbox)
     const finalGeometry=await measure()
     assert(finalGeometry.documentWidth<=finalGeometry.width+1&&finalGeometry.bodyWidth<=finalGeometry.width+1,`restored settings page overflows 375px: ${JSON.stringify(finalGeometry)}`)
-    return {viewport:375,keyboardUsed:true,focusVisible:true,initialSandbox:permissionBefore.sandbox,savedSandbox:permissionSaved.sandbox,restoredSandbox:restored.sandbox,documentWidth:finalGeometry.documentWidth}
+    if(useTypeAhead&&originalLanguage!=='en-US') {
+      const appearanceTab=page.getByRole('button',{name:/Appearance & shortcuts|外观与快捷键/})
+      await tabTo(appearanceTab)
+      await page.keyboard.press('Enter')
+      await page.getByRole('heading',{name:'Appearance & language'}).waitFor()
+      await page.getByLabel(/Interface language/).selectOption('zh-CN')
+      await page.getByRole('heading',{name:'设置与系统',exact:true}).waitFor()
+    }
+    return {viewport:375,keyboardUsed:true,keyboardLanguage:useTypeAhead?'en-US':originalLanguage,restoredLanguage:originalLanguage,focusVisible:true,initialSandbox:permissionBefore.sandbox,savedSandbox:permissionSaved.sandbox,restoredSandbox:restored.sandbox,documentWidth:finalGeometry.documentWidth}
   }})
 }

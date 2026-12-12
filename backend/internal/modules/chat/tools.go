@@ -243,6 +243,13 @@ func normalizeToolArgs(tool string, args map[string]any) {
 		if _, ok := args["pattern"]; !ok {
 			if value, ok := args["path"]; ok {
 				args["pattern"] = value
+				// Older calls put a workspace-relative wildcard in path. Keep
+				// the literal directory before it as the root for the usual checks.
+				if raw, ok := value.(string); ok && filepath.IsLocal(raw) {
+					if i := strings.IndexAny(raw, "*?"); i >= 0 {
+						args["path"] = filepath.Dir(raw[:i] + "_")
+					}
+				}
 			}
 		}
 	}
@@ -623,7 +630,7 @@ func (m *Module) runTool(ctx context.Context, sessionID, tool string, args map[s
 		name := stringArg(args, "name")
 		if name != "" {
 			if definition, ok := coreaction.Find(name); ok && m.capabilityActionEnabled(definition.Name) {
-				raw, _ := json.Marshal(actionPayload(definition))
+				raw, _ := json.Marshal(m.publicActionPayload(definition))
 				return string(raw)
 			}
 			return "Error: 未知动作 (code=unknown_action)"
@@ -634,7 +641,9 @@ func (m *Module) runTool(ctx context.Context, sessionID, tool string, args map[s
 			if !m.capabilityActionEnabled(definition.Name) || namespace != "" && definition.Namespace != namespace {
 				continue
 			}
+			status := m.publicActionPayload(definition)
 			list = append(list, map[string]any{"name": definition.Name, "description": definition.Description,
+				"available": status["available"], "reason": status["reason"],
 				"risk": definition.Risk, "params": json.RawMessage(definition.Params)})
 		}
 		raw, _ := json.Marshal(map[string]any{"actions": list, "count": len(list)})

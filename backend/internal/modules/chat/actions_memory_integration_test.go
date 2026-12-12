@@ -276,13 +276,17 @@ func TestIntegrationI95LegacyMemoryReadsHonorSessionVisibility(t *testing.T) {
 		"name": "memory.entity.get", "args": map[string]any{"id": "legacy-agent-current"},
 	})
 	var detail map[string]any
-	if err := json.Unmarshal([]byte(currentDetail), &detail); err != nil || detail["id"] != "legacy-agent-current" || detail["ownerAgent"] != "agent:reviewer" {
+	if err := json.Unmarshal([]byte(currentDetail), &detail); err != nil {
 		t.Fatalf("visible current-owner agent did not resolve to its readable detail: %q (%v)", currentDetail, err)
+	}
+	entity, _ := detail["entity"].(map[string]any)
+	if entity["id"] != "legacy-agent-current" || entity["ownerAgent"] != "agent:reviewer" {
+		t.Fatalf("visible current-owner agent detail has the wrong entity: %q", currentDetail)
 	}
 	foreignDetail := fiveCall(t, chatModule, current, "actions_invoke", map[string]any{
 		"name": "memory.entity.get", "args": map[string]any{"id": "legacy-agent-sibling"},
 	})
-	if !strings.Contains(foreignDetail, "not_found") || strings.Contains(foreignDetail, "legacy-agent-sibling") {
+	if !strings.Contains(foreignDetail, "不存在") || strings.Contains(foreignDetail, "legacy-agent-sibling") || strings.Contains(foreignDetail, "sibling only reference") {
 		t.Fatalf("invisible sibling agent detail was not hidden as a generic miss: %q", foreignDetail)
 	}
 	operatorAgents := fiveHTTP(t, mux, http.MethodPost, "/api/actions/memory.agents", map[string]any{"q": "legacy-agent"}, http.StatusOK)["data"].([]any)
