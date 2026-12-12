@@ -246,6 +246,8 @@ export async function run({page,baseURL,check,snapshot}) {
   },'full')
 
   await testcase('004-02','30分钟提醒与12小时概览只标记，等待方案仍可由用户拒绝',async()=>{
+    await page.clock.install({time:new Date()})
+    await page.reload({waitUntil:'load'})
     await select('main')
     await buttons('新建会话').first().click()
     const active=rows.and(page.locator('.is-active:not([data-session-id="main"])'))
@@ -270,7 +272,7 @@ export async function run({page,baseURL,check,snapshot}) {
     }
     try {
       const plan=await verifyNoExecution()
-      await page.clock.install({time:new Date(plan.created_at)})
+      await page.clock.setSystemTime(new Date(plan.created_at))
       await page.clock.fastForward(30*60*1000+1000)
       await card.getByRole('status').filter({hasText:/已等待 30 分钟未确认/}).waitFor()
       assert.equal(await card.getByRole('button',{name:'确认执行'}).count(),1)
