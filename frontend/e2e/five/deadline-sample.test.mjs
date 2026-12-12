@@ -13,11 +13,47 @@ function browserClock() {
     requestAnimationFrame:callback=>{ frame=callback;return 2 }, cancelAnimationFrame:()=>{},
   })
   return {sample:window.simoDeadlineSample,
+    advanceTo(t){now=t},
     changedAt(t){now=t;mutation()},
     timerAt(t){now=t;timer()},
     frameAt(t){now=t;frame()},
   }
 }
+
+test('host wakeup uses the browser clock and retains measured latency',async()=>{
+  const clock=browserClock()
+  let wake
+  const observed=clock.sample(100,2000,()=>true,Boolean,epoch=>{
+    assert.equal(epoch,1_802_100)
+    return new Promise(resolve=>{wake=resolve})
+  })
+  clock.advanceTo(2113)
+  wake(0)
+  const receipt=await observed
+  assert.equal(receipt.via,'host')
+  assert.equal(receipt.lagMs,13)
+  assert.equal(receipt.sampledEpochMs,1_802_113)
+})
+
+test('an early host notification cannot cut short the observation window',async()=>{
+  const clock=browserClock()
+  let state=true
+  const observed=clock.sample(100,2000,()=>state,Boolean,async()=>{})
+  clock.advanceTo(2099)
+  await Promise.resolve()
+  state=false
+  clock.timerAt(2100)
+  await assert.rejects(observed,/"validAfterMs":null/)
+})
+
+test('a host notification cannot certify a state that first becomes valid too late',async()=>{
+  const clock=browserClock()
+  let state=false
+  const observed=clock.sample(100,2000,()=>state,Boolean,async()=>{})
+  clock.advanceTo(2101)
+  state=true
+  await assert.rejects(observed,/"validAfterMs":2001/)
+})
 
 test('a frame at the exact deadline wins over a coalesced timer and stale callbacks do not read again',async()=>{
   const clock=browserClock()

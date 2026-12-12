@@ -1,6 +1,6 @@
 // Install in a real browser document. All timestamps use the browser clock.
 export function installDeadlineSampler() {
-  window.simoDeadlineSample = (trigger, delay, read, accepts) => {
+  window.simoDeadlineSample = (trigger, delay, read, accepts, wakeHost) => {
     const target = trigger + delay
     const armed = performance.now()
     if (!Number.isFinite(trigger) || trigger < 0 || armed >= target) {
@@ -52,6 +52,11 @@ export function installDeadlineSampler() {
       if (typeof requestAnimationFrame === 'function') animation = requestAnimationFrame(frame)
       observe.observe(document, {subtree:true, childList:true, attributes:true, characterData:true})
       timer = setTimeout(timeout, target - performance.now())
+      // Only the document's monotonic clock determines eligibility. A host
+      // wakeup can prompt a read, never supply a timestamp or replace a state.
+      if (wakeHost) wakeHost(performance.timeOrigin + target).then(() => {
+        if (!finished && performance.now() >= target) sample('host')
+      }).catch(reject)
     })
   }
 }

@@ -34,12 +34,12 @@ function installWireSampler() {
               const read=()=>{
                 const ids=frames.filter(item=>item.socketIndex===socketIndex&&item.direction==='received'&&
                   Number.isInteger(item.frame.id)&&item.frame.id>0&&item.at<=performance.now()).map(item=>item.frame.id)
-                return {socketIndex,connected:connected()?1:0,subscribeCount:frames.filter(item=>item.socketIndex===socketIndex&&
+                return {socketIndex,visibility:document.visibilityState,focused:document.hasFocus(),connected:connected()?1:0,subscribeCount:frames.filter(item=>item.socketIndex===socketIndex&&
                   item.direction==='sent'&&item.frame.type==='subscribe'&&item.frame.data?.sessionId==='main').length,
                   ids,uniqueCount:new Set(ids).size,strictlyIncreasing:ids.every((id,index)=>index===0||ids[index-1]<id)}
               }
               return window.simoDeadlineSample(at,2000,read,state=>state.connected===1&&state.subscribeCount===1&&
-                state.uniqueCount===state.ids.length&&state.strictlyIncreasing)
+                state.uniqueCount===state.ids.length&&state.strictlyIncreasing,window.qaSimoWakeHost)
             }
             const arm=()=>{
               if(typeof window.simoDeadlineSample!=='function'){requestAnimationFrame(arm);return}
@@ -131,6 +131,11 @@ export async function run({page,context,baseURL,check,snapshot,out}) {
   const other=await online.newPage()
   // Retain native WebSocket references so this acceptance case can close one live
   // connection while leaving the application-owned reconnect and traffic intact.
+  // A headless document can coalesce both its timer and animation frame.
+  // Prompt each client independently without driving its clock or UI.
+  for(const tab of [page,other]) {
+    await tab.exposeFunction('qaSimoWakeHost',epoch=>wait(Math.max(0,Math.min(2100,Math.ceil(epoch-Date.now())+1))))
+  }
   await page.addInitScript(installDeadlineSampler)
   await page.addInitScript(installWireSampler)
   const a=observe(page)
@@ -152,16 +157,6 @@ export async function run({page,context,baseURL,check,snapshot,out}) {
         page.evaluate(()=>window.qaSimoSubscriptionSample),
         other.evaluate(()=>window.qaSimoSubscriptionSample)
       ])
-      assert.equal(sampleA?.error,undefined,sampleA?.error||'A subscribe+2s sample failed')
-      assert.equal(sampleB?.error,undefined,sampleB?.error||'B subscribe+2s sample failed')
-      for(const sample of [sampleA?.result,sampleB?.result]) {
-        assert(sample,'subscribe+2s sample is missing')
-        assert(sample.lagMs>=0&&sample.lagMs<=25,'subscription sample exceeded 2s tolerance: '+JSON.stringify(sample))
-        assert.equal(sample.state.connected,1)
-        assert.equal(sample.state.subscribeCount,1)
-        assert.equal(sample.state.uniqueCount,sample.state.ids.length)
-        assert.equal(sample.state.strictlyIncreasing,true)
-      }
       const initial='你好，实时同步验收开始。'
       await send(other,initial)
       await body(page).locator('.from-user').filter({hasText:initial}).waitFor()
@@ -204,6 +199,25 @@ export async function run({page,context,baseURL,check,snapshot,out}) {
       assert.equal(await visible.count(),1)
       await snapshot('恢复连接后的唯一消息及已连接状态')
       await snapshot('在线客户端的相同消息顺序',other)
+      // Keep the original samples. Establish the real message history and
+      // reconnection before reporting any timing failure, so the next checks
+      // have their own prerequisites and can still produce valid evidence.
+      try {
+        assert.equal(sampleA?.error,undefined,sampleA?.error||'A subscribe+2s sample failed')
+        assert.equal(sampleB?.error,undefined,sampleB?.error||'B subscribe+2s sample failed')
+        for(const sample of [sampleA?.result,sampleB?.result]) {
+          assert(sample,'subscribe+2s sample is missing')
+          assert(sample.lagMs>=0&&sample.lagMs<=25,'subscription sample exceeded 2s tolerance: '+JSON.stringify(sample))
+          assert.equal(sample.state.connected,1)
+          assert.equal(sample.state.subscribeCount,1)
+          assert.equal(sample.state.uniqueCount,sample.state.ids.length)
+          assert.equal(sample.state.strictlyIncreasing,true)
+        }
+      } catch(error) {
+        error.observed={subscriptionSamples:{A:sampleA,B:sampleB},observedLiveIDs:liveA,
+          subscribedSince:request.data.since,disconnectedEventIDs:emitted,replayedEventIDs:replayed}
+        throw error
+      }
       return {session:'main',subscriptionSamples:{A:sampleA.result,B:sampleB.result},observedLiveIDs:liveA,
         subscribedSince:request.data.since,disconnectedEventIDs:emitted,replayedEventIDs:replayed,duplicateCount:0}
     }})
