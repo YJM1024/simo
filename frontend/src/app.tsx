@@ -1796,7 +1796,8 @@ export default function App(): React.ReactNode {
 
   const createSession = async (): Promise<void> => {
     const available = sessions.filter(session => !session.draft)
-    const root = available.find(session => session.parentId === '' || session.parentId === 'main') ?? available[0]
+    // A materialized local draft can precede the root until the next tree read.
+    const root = available.find(session => session.id === 'main') ?? available.find(session => session.parentId === '')
     const creation = ++sessionCreation.current
     const selection = ++sessionSelection.current
     setOpError('')

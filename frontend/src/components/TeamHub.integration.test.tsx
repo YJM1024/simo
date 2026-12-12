@@ -177,14 +177,40 @@ it('shows a partial team board, keeps readable rows, and clears the warning afte
   boardPartial = true
   render(<TeamHub sessionId="main" />)
 
-  expect(await screen.findByRole('alert')).toHaveTextContent('部分子会话成员暂不可读取，请刷新重试')
-  expect(screen.getByText('研究评审组', { selector: 'strong' })).toBeVisible()
+  const warning = '部分子会话成员暂不可读取，请刷新重试'
+  const loading = '正在加载团队与智能体…'
+  expect(await screen.findByRole('alert')).toHaveTextContent(warning)
+  expect(await screen.findByText('研究评审组', { selector: 'strong' })).toBeVisible()
   expect(screen.getByText('child-research')).toBeVisible()
   expect(screen.getByText('child-review')).toBeVisible()
 
+  // Board warnings can clear while the retry is still fetching team messages.
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  let caller: string | null = null
+  server.use(http.get('/api/teams/team-1/messages', async ({ request }) => {
+    caller = new URL(request.url).searchParams.get('sessionId')
+    await pending
+    return HttpResponse.json({ messages: [{
+      id: 'retry-message', fromSessionId: 'child-research', toSessionId: 'child-review',
+      payload: { content: '重试后更新的评审消息' }, status: 'delivered', createdAt: 1,
+    }] })
+  }))
   boardPartial = false
-  fireEvent.click(screen.getByRole('button', { name: '重试' }))
-  await waitFor(() => expect(screen.queryByText('部分子会话成员暂不可读取，请刷新重试')).not.toBeInTheDocument())
+  try {
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => {
+      expect(caller).toBe('main')
+      expect(screen.queryByText(warning)).not.toBeInTheDocument()
+      expect(screen.getByText(loading)).toBeVisible()
+    })
+  } finally {
+    release()
+  }
+  expect(await screen.findByText('重试后更新的评审消息')).toBeVisible()
+  expect(screen.queryByText(loading)).not.toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.getByText('研究评审组', { selector: 'strong' })).toBeVisible()
   expect(screen.getByText('child-research')).toBeVisible()
   expect(screen.getByText('child-review')).toBeVisible()
 })

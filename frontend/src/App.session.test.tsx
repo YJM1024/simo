@@ -26,6 +26,7 @@ vi.mock('./components', async (importOriginal) => {
           <span data-testid="stats">
             {props.sessionCount}/{props.archivedCount}/{props.messageCount}
           </span>
+          <button onClick={() => props.onSelect('main')}>选择主会话</button>
           <button onClick={() => props.onSelect('child')}>选择子会话</button>
           <button onClick={props.onRefresh}>更新树</button>
           <button onClick={props.onCreate}>添加草稿</button>
@@ -455,6 +456,23 @@ it('草稿首次发送前无后台任务或投影，错误反馈展示且输入�
   await waitFor(() =>
     expect(vi.mocked(api.getSpecProjection).mock.calls.some(([id]) => id === 'draft')).toBe(true)
   )
+})
+
+it('首条消息已发送但服务端树尚未刷新时，新会话仍挂在主会话下', async () => {
+  vi.mocked(api.createSessionDraft).mockResolvedValueOnce({ id: 'first' }).mockResolvedValueOnce({ id: 'second' })
+  vi.mocked(api.sendChat).mockResolvedValue({ messageId: 'sent' })
+  render(<App />)
+  await screen.findByTestId('intro')
+  fireEvent.click(screen.getByText('添加草稿'))
+  await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('first'))
+  fireEvent.click(screen.getByText('提交正文'))
+  await waitFor(() => expect(views.sidebar?.sessions.find(row => row.id === 'first')?.draft).toBe(false))
+  fireEvent.click(screen.getByText('选择主会话'))
+  await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('main'))
+  fireEvent.click(screen.getByText('添加草稿'))
+  await waitFor(() => expect(screen.getByTestId('selected')).toHaveTextContent('second'))
+  expect(vi.mocked(api.createSessionDraft).mock.calls).toEqual([['main', '新会话'], ['main', '新会话']])
+  expect(views.sidebar?.sessions.find(row => row.id === 'second')?.parentId).toBe('main')
 })
 
 it('同树重复创建复用草稿，迟到的创建确认尊重之后的主动会话切换', async () => {

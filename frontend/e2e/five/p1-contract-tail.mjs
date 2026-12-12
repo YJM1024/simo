@@ -39,6 +39,8 @@ async function populatedSession(page,text) {
   await page.getByRole('button',{name:'发送',exact:true}).click()
   await page.locator('.conversation-scroll .from-user').getByText(text,{exact:true}).waitFor()
   await draft.getByRole('button',{name:'会话操作'}).waitFor()
+  assert.equal(await draft.getAttribute('data-session-id'),id)
+  assert.equal(await draft.getAttribute('data-depth'),'1','新会话应在主会话下，与其他新会话同级')
   return id
 }
 
