@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -10,6 +11,7 @@ export async function run({ page, baseURL, check, snapshot }) {
   const scalar = db.prepare('SELECT status,waiting_reason,outcome,attempt,progress,budget_json FROM tasks WHERE id=?')
   const stepRows = db.prepare('SELECT id,status,seq FROM task_steps WHERE task_id=? ORDER BY seq')
   const eventRows = db.prepare("SELECT type,json_extract(payload,'$.status') status FROM events WHERE coalesce(json_extract(payload,'$.taskId'),json_extract(payload,'$.id'))=? ORDER BY id")
+  const actionRows = db.prepare("SELECT step_id,tool,text FROM task_traces WHERE task_id=? AND category='action' ORDER BY seq")
   async function request(endpoint) {
     const response = await page.request.get(baseURL + endpoint)
     assert.equal(response.status(), 200, endpoint)
@@ -18,6 +20,9 @@ export async function run({ page, baseURL, check, snapshot }) {
 
   await check({ id: 'AC-TASK-006-06', scope: 'full', title: '真实token用量耗尽后持久等待同一步，追加预算恢复原任务与步骤', run: async () => {
     try {
+      const allowedFile = path.join(process.env.SIMO_HOME, 'workspace', 'main', 'acceptance', 'allowed.txt')
+      fs.mkdirSync(path.dirname(allowedFile), { recursive: true })
+      fs.writeFileSync(allowedFile, 'token预算恢复测试使用的本地只读凭证。\n', { mode: 0o600 })
       await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
       const active = page.locator('.session-row.is-active:not([data-session-id="main"])')
       await active.waitFor()
@@ -65,8 +70,15 @@ export async function run({ page, baseURL, check, snapshot }) {
       assert.equal(await resumeButton.isEnabled(), true)
       const stepsAtPause = stepRows.all(taskId)
       assert.equal(stepsAtPause.length, 3)
-      const completedAtPause = stepsAtPause.filter(step => step.status === 'done')
-      assert.equal(completedAtPause.length, 1, 'the first step must finish using its actual model usage before the second exceeds budget')
+      const currentStepAtPause = initial.currentStepId
+      assert(currentStepAtPause)
+      assert.equal(stepsAtPause.filter(step => step.status === 'running').length, 1)
+      assert.equal(stepsAtPause.find(step => step.id === currentStepAtPause)?.status, 'running')
+      const actionsAtPause = actionRows.all(taskId)
+      assert.equal(actionsAtPause.length, 1, 'the authorized read must have one persisted action receipt before budget exhaustion')
+      assert.equal(actionsAtPause[0].tool, 'read')
+      assert.equal(actionsAtPause[0].step_id, currentStepAtPause)
+      assert.match(actionsAtPause[0].text, /工具 read 调用成功/)
       const progressAtPause = initial.task.progress
       await snapshot('token预算真实耗尽并持久等待')
 
@@ -83,6 +95,7 @@ export async function run({ page, baseURL, check, snapshot }) {
       assert.equal(resumed.budget.usedTokens, 0)
       const resumedSteps = stepRows.all(taskId)
       assert.deepEqual(resumedSteps.map(step => step.id), stepsAtPause.map(step => step.id))
+      assert.equal(resumed.currentStepId, currentStepAtPause, 'resuming must continue the same normalized task step')
       assert(resumed.task.progress >= progressAtPause)
       await detail.locator('.task-detail-title-row .task-status[data-status="done"]').waitFor({ timeout: 30000 })
       const final = await request('/api/tasks/' + encodeURIComponent(taskId) + '?sessionId=' + encodeURIComponent(sessionId))
@@ -92,12 +105,13 @@ export async function run({ page, baseURL, check, snapshot }) {
       assert.equal(final.task.attempt, 1)
       assert.equal(stepRows.all(taskId).length, 3)
       assert.equal(stepRows.all(taskId).filter(step => step.status === 'done').length, 3)
+      assert.deepEqual(actionRows.all(taskId), actionsAtPause, 'the successful read must not be replayed after resume')
       const durableEvents = eventRows.all(taskId)
       assert(durableEvents.some(event => event.status === 'running'))
       assert(durableEvents.some(event => event.status === 'done'))
       await snapshot('追加token预算后同任务完成')
       return { sessionId, taskId, paused: initial.task, runtimeBudget: runtime.runtime.budget,
-        stepsAtPause, final: final.task, eventCount: durableEvents.length }
+        stepsAtPause, currentStepAtPause, completedAction: actionsAtPause[0], final: final.task, eventCount: durableEvents.length }
     } finally {
       db.close()
     }

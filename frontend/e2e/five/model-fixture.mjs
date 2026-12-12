@@ -100,7 +100,9 @@ export async function startFixture(scenario,browserTarget) {
       else if(scenario==='p2-token-budget' && system.includes('任务执行器')) {
         p2TokenCalls++
         p2TokenUsage=p2TokenCalls===1?6:p2TokenCalls===2?7:1
-        delta={content:p2TokenCalls===1?'第一步已完成并记录核对结果。':p2TokenCalls===2?'第二步用量超过本轮剩余预算。':'已完成恢复后的剩余任务步骤。'}
+        delta=p2TokenCalls===1
+          ?call('token-budget-read','read',{file_path:'main/acceptance/allowed.txt'})
+          :{content:p2TokenCalls===2?'读取结果已收到；第二轮真实用量将超过本轮剩余预算。':'已在保留原读取回执的基础上完成剩余核对。'}
       }
       else if(scenario==='p1-task-boundaries' && system.includes('任务执行器')) {
         const priorTools=messages.filter(message=>message.role==='tool').length
