@@ -99,7 +99,6 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Go
-        id: windows-go
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -131,6 +130,7 @@ jobs:
       # One command runs: preflight -> web build -> go vet/test -> build exe
       # -> mock evals (4 blocks, fresh server + GUID home per block) -> package -> docker (SKIP when absent)
       - name: Pipeline (deploy/ci.ps1)
+        id: windows-go
         shell: pwsh
         run: |
           $env:SIMO_PWSH = (Get-Command powershell -ErrorAction Stop).Source
