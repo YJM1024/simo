@@ -702,6 +702,12 @@ func TestIntegrationStartupKeepsQueuedTaskWhenStorageIsOfflineThenDispatchesOnce
 		calls.Add(1)
 		i95ModelEvents(w, `{"choices":[{"delta":{"content":"已核对暂存发票"}}]}`, "[DONE]")
 	}))
+	// This first process only creates a durable queued row for the offline-startup
+	// scenario. Real-mode services normally dispatch immediately, so hold this
+	// one worker explicitly instead of racing shutdown against its zero-delay
+	// dispatcher. The offline and repaired services below retain their normal
+	// zero-delay production behavior.
+	i95WorkflowService(t, first).StartDelay = time.Hour
 	item := i95StartTask(t, first, "读取暂存发票")
 	if item.Status != coretask.StatusQueued || item.Attempt != 1 {
 		t.Fatalf("original queue receipt = %+v", item)
@@ -715,6 +721,24 @@ func TestIntegrationStartupKeepsQueuedTaskWhenStorageIsOfflineThenDispatchesOnce
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = storage.Close() })
+	var status string
+	var progress, attempt int
+	var startedAt int64
+	var reportMessageID, endMessageID string
+	if err := storage.QueryRow(t.Context(), `SELECT status,progress,attempt,started_at,report_message_id,end_message_id
+		FROM tasks WHERE id=?`, item.ID).Scan(&status, &progress, &attempt, &startedAt, &reportMessageID, &endMessageID); err != nil {
+		t.Fatal(err)
+	}
+	var startReceipts int
+	if err := storage.QueryRow(t.Context(), `SELECT COUNT(*) FROM messages
+		WHERE task_id=? AND category='progress' AND text LIKE '任务开始：%'`, item.ID).Scan(&startReceipts); err != nil {
+		t.Fatal(err)
+	}
+	if status != string(coretask.StatusQueued) || progress != 0 || attempt != 1 || startedAt != 0 ||
+		reportMessageID != "" || endMessageID != "" || startReceipts != 0 || calls.Load() != 0 {
+		t.Fatalf("first service did not leave one committed, undispatched queue entry: status=%s progress=%d attempt=%d started=%d report=%q end=%q starts=%d calls=%d",
+			status, progress, attempt, startedAt, reportMessageID, endMessageID, startReceipts, calls.Load())
+	}
 	i95ExecSQL(t, storage, "ALTER TABLE tasks RENAME TO offline_tasks")
 	if err := storage.Close(); err != nil {
 		t.Fatal(err)

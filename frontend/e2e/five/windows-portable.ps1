@@ -15,7 +15,8 @@ $build = Get-Content (Join-Path $out 'build.json') -Raw | ConvertFrom-Json
 $old = git rev-parse --verify "$PriorRevision^{commit}"
 $previous = Join-Path $out 'previous-source'
 $previousExe = Join-Path $out 'previous-simo.exe'
-$oldVersion = $old.Substring(0, 12)
+$legacyHardcodedVersion = $old -eq '47874f14c7b7a71defbda555c12dcb594aa3ec5c'
+$oldVersion = if ($legacyHardcodedVersion) { 'm1' } else { $old.Substring(0, 12) }
 $newVersion = $build.version
 $packages = Join-Path $proof 'packages'
 $installed = Join-Path $proof 'install'
@@ -102,6 +103,12 @@ function Verify-Binary($state, $expectedVersion, $expectedHash, $expectedCLI) {
   return $version
 }
 
+function Verify-WorkspaceMarker($file, $expectedHash) {
+  if (-not (Test-Path -LiteralPath $file) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedHash) {
+    throw 'The original workspace file was not preserved'
+  }
+}
+
 Start-Transcript -Path (Join-Path $proof 'portable.log')
 try {
   if ((git rev-parse HEAD) -ne $build.sourceHead) { throw 'The maintenance files must come from the tested source revision' }
@@ -132,6 +139,7 @@ try {
 
   Write-Host "Building prior revision $old on the native Windows runner"
   git worktree add --detach $previous $old
+  if ((git -C $previous rev-parse HEAD) -ne $old) { throw 'The rollback checkout does not match its recorded source' }
   $oldLock = Join-Path $previous 'frontend/pnpm-lock.yaml'
   $currentLock = Join-Path $root 'frontend/pnpm-lock.yaml'
   if ((Get-FileHash $oldLock).Hash -ne (Get-FileHash $currentLock).Hash) {
@@ -144,14 +152,27 @@ try {
   $embed = Join-Path $previous 'backend/internal/webui/dist'
   New-Item -ItemType Directory -Force $embed | Out-Null
   Copy-Item (Join-Path $previous 'frontend/dist/*') $embed -Recurse -Force
+  $goArgs = @('build', '-buildvcs=true')
+  # The verified historical program predates the linkable Version variable.
+  if (-not $legacyHardcodedVersion) { $goArgs += @('-ldflags', "-X simo/internal/platform/system.Version=$oldVersion") }
+  $goArgs += @('-o', $previousExe, './cmd/simo')
   Push-Location (Join-Path $previous 'backend')
-  try { go build -ldflags "-X simo/internal/platform/system.Version=$oldVersion" -o $previousExe ./cmd/simo } finally { Pop-Location }
+  try { go @goArgs } finally { Pop-Location }
+  if (-not ((go version -m $previousExe) -match ('^\s*build\s+vcs\.revision=' + [regex]::Escape($old) + '\s*$'))) {
+    throw 'The rollback binary does not record the expected Git revision'
+  }
   $previousHash = (Get-FileHash $previousExe -Algorithm SHA256).Hash.ToLowerInvariant()
   $previousCLI = & $previousExe version
-  if ($previousCLI -ne "simo $oldVersion") { throw "The prior executable version does not match its source revision: $previousCLI" }
+  if ($previousCLI -ne "simo $oldVersion") { throw "The prior executable differs from its recorded version: $previousCLI" }
   & powershell -NoProfile -ExecutionPolicy Bypass -File deploy/package.ps1 -SkipBuild -Exe $previousExe -Version $oldVersion -OutDir $packages
   $priorPackage = Join-Path $packages "simo-$oldVersion-win-x64.zip"
   $priorZipHash = (Get-FileHash -LiteralPath $priorPackage -Algorithm SHA256).Hash.ToLowerInvariant()
+  $priorExtracted = Join-Path $proof 'verified-rollback-archive'
+  Expand-Archive -LiteralPath $priorPackage -DestinationPath $priorExtracted
+  $priorManifest = Get-Content -LiteralPath (Join-Path $priorExtracted 'manifest.json') -Raw | ConvertFrom-Json
+  if ($priorManifest.version -ne $oldVersion -or $priorManifest.exeSha256 -ne $previousHash) {
+    throw 'The rollback archive does not match the previously built program'
+  }
 
   Write-Host "Downloading $newVersion from the candidate's native package API"
   $previousHome = $env:SIMO_HOME
@@ -214,6 +235,9 @@ try {
   $marker = "Windows native acceptance $newVersion"
   Invoke-RestMethod "$base/api/chat" -TimeoutSec 15 -Method Post -ContentType 'application/json' -Body (@{ sessionId = 'main'; text = $marker } | ConvertTo-Json) | Out-Null
   if ((Invoke-RestMethod "$base/api/sessions/main/messages" -TimeoutSec 15).messages.text -notcontains $marker) { throw 'The prior installation did not persist the test message' }
+  $workspaceFile = Join-Path $data 'workspace/acceptance-rollback.txt'
+  [IO.File]::WriteAllText($workspaceFile, $marker)
+  $workspaceHash = (Get-FileHash -LiteralPath $workspaceFile -Algorithm SHA256).Hash.ToLowerInvariant()
 
   Write-Host "Upgrading the native installation using the exact downloaded bytes"
   & powershell -NoProfile -ExecutionPolicy Bypass -File $upgradeScript -Package $newPackagePath -InstallDir $installed
@@ -221,12 +245,16 @@ try {
   $upgradedVersion = Verify-Binary $newState $newVersion $build.sha256 "simo $newVersion"
   $upgraded = (Invoke-RestMethod "$base/api/sessions/main/messages" -TimeoutSec 15).messages.text -contains $marker
   if (-not $upgraded) { throw 'The installed candidate lost the earlier native session message' }
+  Verify-WorkspaceMarker $workspaceFile $workspaceHash
 
   $latestMarker = "Native post-upgrade rollback check $newVersion"
   Invoke-RestMethod "$base/api/chat" -TimeoutSec 15 -Method Post -ContentType 'application/json' -Body (@{ sessionId = 'main'; text = $latestMarker } | ConvertTo-Json) | Out-Null
   if ((Invoke-RestMethod "$base/api/sessions/main/messages" -TimeoutSec 15).messages.text -notcontains $latestMarker) { throw 'The candidate did not persist the post-upgrade message' }
 
   $rollbackPointer = Get-Content (Join-Path $installed 'previous.json') -Raw | ConvertFrom-Json
+  if ($rollbackPointer.version -ne $oldVersion -or $rollbackPointer.appDir -ne $oldState.appDir -or -not $rollbackPointer.backup) {
+    throw 'The recorded rollback pointer does not identify the original installation and backup'
+  }
   $backupFilename = "simo-$newVersion-windows-rehearsal-backup.zip"
   $rehearsalBackup = Join-Path $packages $backupFilename
   Copy-Item -LiteralPath $rollbackPointer.backup -Destination $rehearsalBackup
@@ -242,8 +270,10 @@ try {
   $restored = $restoredMessages -contains $marker
   if (-not $restored) { throw 'Native rollback lost the earlier session message' }
   if ($restoredMessages -contains $latestMarker) { throw 'Native rollback did not restore the actual pre-upgrade data snapshot' }
+  Verify-WorkspaceMarker $workspaceFile $workspaceHash
 
   $faultListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+  $faultListener.ExclusiveAddressUse = $true
   $faultListener.Start()
   $faultPort = $faultListener.LocalEndpoint.Port
   try {
@@ -264,17 +294,20 @@ try {
   if ((Invoke-RestMethod "$base/api/sessions/main/messages" -TimeoutSec 15).messages.text -notcontains $marker) {
     throw 'Automatic rollback lost the persisted earlier session message'
   }
+  Verify-WorkspaceMarker $workspaceFile $workspaceHash
 
   [ordered]@{
     revision = $build.sourceHead; priorRevision = $old; os = 'Windows'; downloadURL = $package.downloadUrl;
     downloadedFilename = $package.filename; downloadedSHA256 = $zipHash; installedBinarySHA256 = $build.sha256;
     maintenanceFilename = $toolsFilename; maintenanceSHA256 = $toolsHash; maintenanceFiles = $toolFiles;
     rollbackPackageFilename = (Split-Path -Leaf $priorPackage); rollbackPackageSHA256 = $priorZipHash;
+    priorVersionCommand = $previousCLI; priorBinarySHA256 = $previousHash; priorPackageVersion = $priorManifest.version;
     rehearsalBackupFilename = $backupFilename; rehearsalBackupSHA256 = $backupHash;
     freshVersionCommand = $freshVersion; upgradedVersionCommand = $upgradedVersion; rollbackVersionCommand = $rollbackVersion;
     freshVersion = $freshState.version; upgradedVersion = $newState.version; rollbackVersion = $rolledBack.version;
     priorMessageSurvivedUpgrade = $upgraded; priorMessageSurvivedRollback = $restored;
     postUpgradeMessageAbsentAfterRollback = $true;
+    priorWorkspaceFileSHA256 = $workspaceHash; priorWorkspaceFileSurvivedUpgradeAndBothRollbacks = $true;
     automaticRollback = [ordered]@{ exitCode = $failedUpgradeExit; faultPort = $faultPort; version = $afterFailedUpgrade.version; priorMessagePreserved = $true };
     capturedStart = $captureStart; capturedStop = $captureStop; capturedServicePID = $instance.pid; capturedServiceExecutable = $nativePath;
   } | ConvertTo-Json | Set-Content (Join-Path $proof 'portable.json')
