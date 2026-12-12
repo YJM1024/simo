@@ -184,8 +184,7 @@ try {
     const inspector = page.locator('aside[data-session="' + session + '"]')
     const tab = inspector.locator('button[data-tab="tasks"]')
     if (await tab.getAttribute('aria-current') !== 'page') {
-      await inspector.locator('.exec-row[data-task-id="' + timed.id + '"]').waitFor({ timeout: 8000 })
-      await tab.click({ timeout: 8000 })
+      await inspector.locator('button[data-tab="tasks"]:not([aria-disabled="true"])').click({ timeout: 8000 })
     }
     await inspector.locator('button.task-card[data-task-id="' + timed.id + '"]').click({ timeout: 8000 })
     const detail = page.getByRole('dialog', { name: '任务详情' })
