@@ -901,3 +901,56 @@ it('shows a damaged backup as unavailable and prevents download or restore attem
   fireEvent.click(screen.getByRole('button', { name: '运维与安装' }))
   expect(await screen.findByText('invalid-package.zip · 大小未知')).toBeVisible()
 })
+
+it.each(['success','failure'])('discards a delayed permission write after changing the session (%s)', async outcome => {
+  let settle!: () => void
+  const delayed=new Promise((resolve,reject)=>{
+    settle=()=>outcome==='success'?resolve({sandbox:'workspace-write',approval:'never'}):reject(new Error('old write failed'))
+  })
+  let childReads=0
+  let completeFirst!: () => void
+  const firstRead=new Promise(resolve=>{completeFirst=()=>resolve({sandbox:'workspace-write',approval:'never'})})
+  api.request.mockImplementation(async(path:string,init?:RequestInit)=>{
+    if(path==='/api/settings/model')return {model}
+    if(path==='/api/system/info')return info
+    if(path==='/api/system/backups')return {backups:[]}
+    if(path==='/api/health')return {ready:true}
+    if(path==='/api/runtime/status')return {uptimeMs:1,activeTasks:0}
+    if(path.startsWith('/api/system/audit'))return {events:[],nextBefore:0}
+    if(path==='/api/system/logs?limit=50')return {entries:[]}
+    if(path==='/api/system/package')return {package:{version:'5',os:'darwin',arch:'arm64',available:false}}
+    if(path==='/api/permissions?sessionId=main')return {sandbox:'workspace-write',approval:'ask'}
+    if(path==='/api/permissions?sessionId=child') {
+      childReads++
+      if(childReads===1)return firstRead
+      if(childReads===2)throw new Error('child read failed')
+      return {sandbox:'read-only',approval:'ask'}
+    }
+    if(path==='/api/permissions' && init?.method==='POST')return delayed
+    throw new Error('unexpected '+path)
+  })
+  render(<SettingsAndSystem />)
+  const session=await screen.findByLabelText('作用会话')
+  const approval=screen.getByLabelText('操作审批')
+  const change=(value:string)=>{
+    fireEvent.change(session,{target:{value}})
+    expect(approval).toBeDisabled()
+    fireEvent.blur(session)
+  }
+  fireEvent.change(approval,{target:{value:'never'}})
+  change('child')
+  change('main')
+  change('child')
+  await screen.findByRole('button',{name:'重试读取权限'})
+  await act(async()=>{completeFirst();settle()})
+  expect(screen.queryByText('权限策略已保存')).not.toBeInTheDocument()
+  expect(screen.queryAllByText('old write failed')).toHaveLength(0)
+  expect(screen.getAllByText('child read failed').length).toBeGreaterThan(0)
+  expect(approval).toBeDisabled()
+  expect(approval).toHaveValue('')
+  fireEvent.click(screen.getByRole('button',{name:'重试读取权限'}))
+  await waitFor(()=>expect(approval).toBeEnabled())
+  expect(approval).toHaveValue('ask')
+  expect(screen.getByLabelText('文件与命令沙盒')).toHaveValue('read-only')
+  expect(screen.queryAllByText('child read failed')).toHaveLength(0)
+})

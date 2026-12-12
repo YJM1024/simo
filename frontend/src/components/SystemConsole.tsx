@@ -224,8 +224,24 @@ export function SettingsAndSystem({ onOpenTools, themeOverride, onThemeChange }:
   const [busy, setBusy] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState<Backup | null>(null);
   const [sessionId, setSessionId] = useState('main');
-  const permissionSession = useRef('main');
+  const permissionSession = useRef<string | null>('main');
+  // A session ID alone cannot distinguish two reads in an A → B → A switch.
+  const permissionRequest = useRef(0);
+  function clearPermissionNotice() {
+    setNotice(previous => previous === '权限策略已保存' ? '' : previous);
+  }
+  function editPermissionSession(value: string) {
+    if (value === sessionId) return;
+    permissionRequest.current++;
+    permissionSession.current = null;
+    setSessionId(value);
+    setPermission(null);
+    clearPermissionNotice();
+    setPermissionError('');
+  }
   const load = useCallback(async () => {
+    permissionRequest.current++;
+    clearPermissionNotice();
     setLoading(true);
     setError('');
     setModel(null);
@@ -378,6 +394,7 @@ export function SettingsAndSystem({ onOpenTools, themeOverride, onThemeChange }:
     const needsFullAccessConfirmation = patch.sandbox === 'danger-full-access' && (permission?.sandbox ?? permission?.mode) !== 'danger-full-access';
     if (needsFullAccessConfirmation && !window.confirm('完整访问会允许工具超出工作区访问文件或运行命令。只为确有需要的会话启用，并确认继续？'))
       return;
+    const requestId = ++permissionRequest.current;
     setBusy(true);
     setError('');
     setNotice('');
@@ -385,15 +402,16 @@ export function SettingsAndSystem({ onOpenTools, themeOverride, onThemeChange }:
     setPermissionError('');
     try {
       const res: unknown = await request<unknown>('/api/permissions', { method: 'POST', body: JSON.stringify({ sessionId, ...patch, ...(needsFullAccessConfirmation ? { confirm: true } : {}) }) });
+      if (requestId !== permissionRequest.current) return;
       if (!isPermission(res)) throw new Error('服务未返回有效权限策略；请刷新重试');
       setPermission(res);
       setPermissionError('');
       setNotice('权限策略已保存');
     }
     catch (cause) {
+      if (requestId !== permissionRequest.current) return;
       setPermission(null);
       setPermissionError(apiMessage(cause));
-      setError(apiMessage(cause));
     }
     finally {
       setBusy(false);
@@ -568,24 +586,24 @@ export function SettingsAndSystem({ onOpenTools, themeOverride, onThemeChange }:
   }
   async function loadSessionPermission(id: string) {
     const target=id.trim();
+    const requestId = ++permissionRequest.current;
+    clearPermissionNotice();
     permissionSession.current=target;
     setSessionId(target);
     setPermission(null);
     setPermissionError('');
     try {
       const r: unknown = await request<unknown>(`/api/permissions?sessionId=${encodeURIComponent(target)}`);
-      if(permissionSession.current!==target)return;
+      if (requestId !== permissionRequest.current) return;
       if (!isPermission(r)) throw new Error('服务未返回有效权限策略；请刷新重试');
       setPermission(r);
       setPermissionError('');
-      setError('');
     }
-      catch (e) {
-        if(permissionSession.current!==target)return;
-        setPermission(null);
-        setPermissionError(apiMessage(e));
-        setError(apiMessage(e));
-      }
+    catch (e) {
+      if (requestId !== permissionRequest.current) return;
+      setPermission(null);
+      setPermissionError(apiMessage(e));
+    }
   }
   return <section className="page-workbench" aria-label="设置与系统"><div className="page"><div className="page-inner system-console">
     <header className="page-head system-head">
@@ -631,11 +649,11 @@ export function SettingsAndSystem({ onOpenTools, themeOverride, onThemeChange }:
         </article>
         <article className="system-card"><div className="system-card-title"><div><span className="eyebrow">PERMISSION BOUNDARY</span><h2>{text('权限·沙盒·审批', 'Permissions, sandbox, approvals')}</h2></div><span className="state-pill">{text('默认会话策略', 'Default session policy')}</span></div><p className="muted">{text('执行权限由服务端检查。界面隐藏或禁用操作不构成安全边界。', 'The server enforces execution permissions. Hiding or disabling controls is not a security boundary.')}</p>
           <div className="system-form">
-            <label>{text('作用会话', 'Session scope')}<input value={sessionId} onChange={e => setSessionId(e.target.value)} onBlur={() => { const target=sessionId.trim(); if(target!==permissionSession.current)void loadSessionPermission(target) }} aria-label={text('作用会话', 'Session scope')} />
+            <label>{text('作用会话', 'Session scope')}<input value={sessionId} onChange={e => editPermissionSession(e.target.value)} onBlur={() => { const target=sessionId.trim(); if(target!==permissionSession.current)void loadSessionPermission(target) }} aria-label={text('作用会话', 'Session scope')} />
               <small>{text('修改会话 ID 后离开输入框读取该会话策略。', 'Change the session ID and leave the field to load its policy.')}</small>
             </label>
-            {!permission && <div className="system-empty" role="alert">
-              {permissionError || (loading ? text('正在读取权限策略…', 'Loading permission policy…') : text('权限策略不可用；刷新后重试。', 'Permission policy is unavailable. Refresh to retry.'))}
+            {!permission && permissionError && <div className="system-empty" role="alert">
+              {permissionError}
               <button className="btn sm" type="button" onClick={() => void loadSessionPermission(sessionId)}>{text('重试读取权限', 'Retry permission read')}</button>
             </div>}
             <label>{text('文件与命令沙盒', 'File and command sandbox')}<select value={permission?.sandbox ?? permission?.mode ?? ''} disabled={busy || !permission} onChange={e => void savePermissions({ sandbox: e.target.value })}>{!permission && <option value="">{text('未知', 'Unknown')}</option>}<option value="read-only">{text('只读', 'Read only')}</option>

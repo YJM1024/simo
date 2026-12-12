@@ -46,8 +46,15 @@ export function Icon({ name, size = 16 }: { name: string; size?: number }): Reac
 
 export function Segmented({ value, onChange }: { value: 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools'; onChange: (value: 'chat' | 'workbench' | 'schedules' | 'team' | 'settings' | 'tools') => void }): React.ReactNode {
   const { language } = useAppPreferences()
+  const navigation = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const showActive = () => navigation.current?.querySelector('.is-active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    showActive()
+    window.addEventListener('resize', showActive)
+    return () => window.removeEventListener('resize', showActive)
+  }, [value, language])
   return (
-    <nav className="nav" aria-label={language === 'en-US' ? 'Pages' : '页面'}>
+    <nav ref={navigation} className="nav" aria-label={language === 'en-US' ? 'Pages' : '页面'}>
       <button type="button" className={`nav-chip ${value === 'chat' ? 'is-active' : ''}`} onClick={() => onChange('chat')}>{preferenceText('对话', language)}</button>
       <button type="button" className={`nav-chip ${value === 'workbench' ? 'is-active' : ''}`} onClick={() => onChange('workbench')}>{preferenceText('工作台', language)}</button>
       <button type="button" className={`nav-chip ${value === 'schedules' ? 'is-active' : ''}`} onClick={() => onChange('schedules')}>{preferenceText('调度', language)}</button>

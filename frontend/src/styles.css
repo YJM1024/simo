@@ -9,6 +9,8 @@
 /* Keep the horizontally scrollable page tabs inside the space left by the
    persistent top-right controls on narrow screens. */
 @media (max-width: 30em) {
+  .topbar .crumb { display: none; }
+  .schedule-dashboard > header > .btn { flex: none; white-space: nowrap; }
   .topbar .nav { flex: 1 1 0; width: 0; min-width: 0; }
   .topbar .top-right { position: relative; z-index: 2; flex: 0 0 auto; }
 }

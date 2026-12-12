@@ -384,6 +384,12 @@ it('writes permission changes only to the selected session scope', async () => {
   expect(writes).toEqual([expect.objectContaining({ sessionId: 'child', approval: 'never' })])
   expect(policies.main).toEqual({ sandbox: 'read-only', approval: 'ask' })
   expect(policies.child).toEqual({ sandbox: 'workspace-write', approval: 'never' })
+  fireEvent.change(session, { target: { value: 'main' } })
+  expect(screen.queryByText('权限策略已保存')).not.toBeInTheDocument()
+  expect(screen.getByLabelText('操作审批')).toBeDisabled()
+  fireEvent.blur(session)
+  await waitFor(() => expect(screen.getByLabelText('操作审批')).toHaveValue('ask'))
+  expect(screen.getByLabelText('操作审批')).toBeEnabled()
 })
 
 it('handles restored backup download, import and API failures with explicit messages', async () => {

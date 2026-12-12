@@ -1106,7 +1106,7 @@ body { overflow: hidden; }
 @media (max-width: 30em) { .metrics-kpis { grid-template-columns: 1fr; } .metrics-head { flex-direction: column; } }
 
 .metrics-window { display: inline-flex; border: 1px solid var(--line); border-radius: var(--r-8); overflow: hidden; }
-.metrics-window button { height: var(--size-28); padding: 0 var(--sp-10); border: 0; background: var(--surface); color: var(--muted); font-size: var(--font-11); }
+.metrics-window button { height: var(--size-28); padding: 0 var(--space-10); border: 0; background: var(--surface); color: var(--muted); font-size: var(--font-11); }
 .metrics-window button.active { background: var(--accent-soft); color: var(--accent); }
 
 .metrics-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-10); background: var(--surface); }

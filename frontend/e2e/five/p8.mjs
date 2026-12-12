@@ -306,6 +306,11 @@ export async function run({page,context,check,snapshot}) {
     const targetIndex=currentIndex===0?1:currentIndex===1?0:1
     const selected=await sandbox.evaluate((element,index)=>element.options[index].value,targetIndex)
     const permissionSaved=await choose(selected)
+    const activeTab=page.locator('.topbar .nav-chip.is-active')
+    assert(await activeTab.evaluate(tab=>{
+      const rect=tab.getBoundingClientRect(),nav=tab.parentElement.getBoundingClientRect()
+      return rect.left>=nav.left && rect.right<=nav.right && rect.right<=document.querySelector('.top-right').getBoundingClientRect().left
+    }),'active page tab is clipped or covered on a narrow viewport')
     await snapshot('P8 375px键盘保存权限并从服务端读回')
     const restored=await choose(permissionBefore.sandbox)
     const finalGeometry=await measure()

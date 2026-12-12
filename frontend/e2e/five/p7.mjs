@@ -274,6 +274,9 @@ export async function run({page, check, snapshot}) {
     const navStyle=await page.locator('.topbar .nav').evaluate(node=>({overflowX:getComputedStyle(node).overflowX,wrap:[...node.querySelectorAll('button')].some(button=>getComputedStyle(button).whiteSpace!=='nowrap')}))
     assert.equal(navStyle.overflowX,'auto','narrow navigation remains horizontally reachable')
     assert.equal(navStyle.wrap,false,'navigation labels stay on one line')
+    const refresh=page.locator('.schedule-dashboard > header > button')
+    assert(await refresh.evaluate(btn=>btn.scrollWidth<=btn.clientWidth+1 && btn.scrollHeight<=btn.clientHeight+1 &&
+      getComputedStyle(btn).whiteSpace==='nowrap'), 'narrow refresh should remain legible on one line')
     await page.keyboard.press('Tab')
     await snapshot('P7窄屏键盘状态')
     return {horizontalOverflow:overflow,navOverflow:navStyle.overflowX,labelsWrap:navStyle.wrap,keyboard:true,timezoneList:await page.locator('.schedule-card').count()}

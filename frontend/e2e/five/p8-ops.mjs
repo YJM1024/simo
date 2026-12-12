@@ -284,6 +284,7 @@ export async function run({page,baseURL,check,snapshot}) {
     const result=await body(write)
     const parentAfter=await read(scopedPath('main'))
     const childAfter=await read(scopedPath(session))
+    await page.getByText('权限策略已保存',{exact:true}).waitFor()
     await snapshot('从实际子会话控件提交收紧审批策略')
     const observed={session,write:write.request().postDataJSON(),responseScope:result.sessionId,
       parentBefore:parent.approval,parentAfter:parentAfter.approval,childAfter:childAfter.approval}
@@ -334,6 +335,7 @@ export async function run({page,baseURL,check,snapshot}) {
         await scope.getByRole('alert').filter({hasText:code===200?/服务未返回有效权限策略/:statusFor(code)}).waitFor()
         assert.equal(await approval.isDisabled(),true)
         assert.equal(await approval.inputValue(),'')
+        assert.equal(await page.getByText('权限策略已保存',{exact:true}).count(),0,'不得展示上一作用域的成功提示')
         await snapshot('子会话权限读取 '+code+' 时无法更改旧策略')
       } finally { await page.unroute(match,failure) }
       const retry=scope.getByRole('button',{name:'重试读取权限'})
